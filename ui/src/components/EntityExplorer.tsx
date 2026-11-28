@@ -328,7 +328,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                       {activeDetail.excludeFromMigrations ? (
                         <Badge variant="warning">Excluded from Migrations</Badge>
                       ) : (
-                        <Badge variant="success">Under Migration</Badge>
+                        <Badge variant="success">Managed</Badge>
                       )}
                       {activeDetail.isUnlogged && <Badge variant="violet">UNLOGGED</Badge>}
                     </div>

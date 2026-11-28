@@ -562,8 +562,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
 
             var report = await loaded.Manager.DiagnoseAsync(
                 settings.RegistryFilter,
-                checkDatabase: settings.CheckDb,
-                discoveredAssemblies: loaded.LoadedAssemblies);
+                checkDatabase: settings.CheckDb);
 
             var modeLabel = settings.CheckDb ? "Live DB" : "Offline";
             AnsiConsole.MarkupLine("[bold]db-migrator doctor[/]");
@@ -636,30 +635,85 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
 
     private static void RenderItems(IReadOnlyList<DoctorCheckItem> items)
     {
-        var ungrouped = items.Where(i => string.IsNullOrWhiteSpace(i.EntityName));
+        var ungrouped = items.Where(i => string.IsNullOrWhiteSpace(i.EntityName) && string.IsNullOrWhiteSpace(i.RegistryName));
         foreach (var item in ungrouped)
         {
             RenderSingleItem(item, indent: "  ");
         }
 
-        var groupedByEntity = items
-            .Where(i => !string.IsNullOrWhiteSpace(i.EntityName))
-            .GroupBy(i => i.EntityName!, StringComparer.Ordinal);
+        var byRegistry = items
+            .Where(i => !string.IsNullOrWhiteSpace(i.RegistryName))
+            .GroupBy(i => i.RegistryName!, StringComparer.Ordinal);
+
+        foreach (var regGroup in byRegistry)
+        {
+            AnsiConsole.MarkupLine($"  [bold cyan]{Markup.Escape(regGroup.Key)}[/]");
+            RenderEntityGroups(regGroup, baseIndent: "    ");
+        }
+
+        var entityOnly = items
+            .Where(i => string.IsNullOrWhiteSpace(i.RegistryName) && !string.IsNullOrWhiteSpace(i.EntityName))
+            .ToList();
+
+        if (entityOnly.Count > 0)
+        {
+            RenderEntityGroups(entityOnly, baseIndent: "  ");
+        }
+    }
+
+    private static void RenderEntityGroups(IEnumerable<DoctorCheckItem> items, string baseIndent)
+    {
+        var groupedByEntity = items.GroupBy(
+            i => i.EntityName ?? i.TableName ?? "General",
+            StringComparer.Ordinal);
 
         foreach (var group in groupedByEntity)
         {
             var worst = group.Max(i => i.Severity);
             var badge = worst == DoctorSeverity.Error ? $"[red]{FailIcon}[/]" : "[yellow]![/]";
-            AnsiConsole.MarkupLine($"  {badge} [bold]{Markup.Escape(group.Key)}[/]");
-            foreach (var item in group)
+            var tableName = group.Select(i => i.TableName).FirstOrDefault(t => !string.IsNullOrWhiteSpace(t));
+            var tableSuffix = !string.IsNullOrWhiteSpace(tableName) && !string.Equals(tableName, group.Key, StringComparison.Ordinal)
+                ? $" [grey]({Markup.Escape(tableName)})[/]"
+                : string.Empty;
+
+            AnsiConsole.MarkupLine($"{baseIndent}{badge} [bold]{Markup.Escape(group.Key)}[/]{tableSuffix}");
+
+            var columnItems = group.Where(i => !string.IsNullOrWhiteSpace(i.ColumnName))
+                .GroupBy(i => i.ColumnName!, StringComparer.Ordinal);
+            var tableItems = group.Where(i => string.IsNullOrWhiteSpace(i.ColumnName));
+
+            foreach (var item in tableItems)
             {
-                var itemBadge = item.Severity == DoctorSeverity.Error ? $"[red]{FailIcon}[/]" : "[yellow]![/]";
-                AnsiConsole.MarkupLine($"      {itemBadge} {Markup.Escape(item.Message)}");
-                if (!string.IsNullOrWhiteSpace(item.Hint))
+                RenderEntityDetailItem(item, $"{baseIndent}    ");
+            }
+
+            foreach (var colGroup in columnItems)
+            {
+                AnsiConsole.MarkupLine($"{baseIndent}    [bold]{Markup.Escape(colGroup.Key)}[/]:");
+                foreach (var item in colGroup)
                 {
-                    AnsiConsole.MarkupLine($"        [grey]{ArrowIcon} {Markup.Escape(item.Hint)}[/]");
+                    RenderEntityDetailItem(item, $"{baseIndent}      ");
                 }
             }
+        }
+    }
+
+    private static void RenderEntityDetailItem(DoctorCheckItem item, string indent)
+    {
+        var itemBadge = item.Severity == DoctorSeverity.Error ? $"[red]{FailIcon}[/]" : "[yellow]![/]";
+        if (!string.IsNullOrWhiteSpace(item.Expected) && !string.IsNullOrWhiteSpace(item.Actual))
+        {
+            AnsiConsole.MarkupLine(
+                $"{indent}{itemBadge} Expected [green]{Markup.Escape(item.Expected)}[/], got [red]{Markup.Escape(item.Actual)}[/]");
+        }
+        else
+        {
+            AnsiConsole.MarkupLine($"{indent}{itemBadge} {Markup.Escape(item.Message)}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.Hint))
+        {
+            AnsiConsole.MarkupLine($"{indent}  [grey]{ArrowIcon} {Markup.Escape(item.Hint)}[/]");
         }
     }
 

@@ -881,6 +881,8 @@ internal static class StandaloneSchemaDiffer
             var changed = !string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase)
                           || o.IsNullable != n.IsNullable
                           || o.IsIdentity != n.IsIdentity
+                          || o.IdentityStrategy != n.IdentityStrategy
+                          || !Equals(o.IdentityOptions, n.IdentityOptions)
                           || !string.Equals(o.DefaultValueSql, n.DefaultValueSql, StringComparison.Ordinal)
                           || !string.Equals(o.ComputedColumnSql, n.ComputedColumnSql, StringComparison.Ordinal)
                           || computedStorageChanged;

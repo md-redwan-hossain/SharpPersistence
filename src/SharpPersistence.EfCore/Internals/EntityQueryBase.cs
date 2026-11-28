@@ -63,7 +63,8 @@ internal abstract class EntityQueryBase<T> : IEntityQuery<T>
     public IEntityQuery<T> OffsetPaginate(int page, int limit)
     {
         (page, limit) = NormalizePagination(page, limit);
-        Query = Query.Skip((page - 1) * limit).Take(limit);
+        var skip = (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
+        Query = Query.Skip(skip).Take(limit);
         return this;
     }
 

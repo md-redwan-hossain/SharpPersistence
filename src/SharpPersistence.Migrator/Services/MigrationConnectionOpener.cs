@@ -24,16 +24,14 @@ internal sealed class MigrationConnectionOpener
     public bool CanResolveProviderFactory() =>
         (_options.ProviderFactory ?? _dialect.ResolveDefaultProviderFactory()) is not null;
 
-    public async Task<(DbConnection Connection, bool OwnsConnection)> OpenAsync(CancellationToken ct)
+    public async Task<DbConnection> OpenAsync(CancellationToken ct)
     {
         DbConnection conn;
-        bool ownsConnection;
 
         if (_options.ConnectionFactory is not null)
         {
             conn = _options.ConnectionFactory(_serviceProvider)
                    ?? throw new InvalidOperationException("ConnectionFactory returned null.");
-            ownsConnection = true;
         }
         else if (!string.IsNullOrWhiteSpace(_options.ConnectionString))
         {
@@ -46,7 +44,6 @@ internal sealed class MigrationConnectionOpener
             conn = factory.CreateConnection()
                    ?? throw new InvalidOperationException("DbProviderFactory.CreateConnection() returned null.");
             conn.ConnectionString = _options.ConnectionString;
-            ownsConnection = true;
         }
         else
         {
@@ -62,15 +59,11 @@ internal sealed class MigrationConnectionOpener
             }
             catch
             {
-                if (ownsConnection)
-                {
-                    await conn.DisposeAsync().ConfigureAwait(false);
-                }
-
+                await conn.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
         }
 
-        return (conn, ownsConnection);
+        return conn;
     }
 }

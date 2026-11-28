@@ -249,7 +249,6 @@ internal sealed class UiDataService
         var report = await _loaded.Manager.DiagnoseAsync(
             registryFilter: null,
             checkDatabase: checkDatabase,
-            discoveredAssemblies: _loaded.LoadedAssemblies,
             ct: ct);
 
         return new UiDoctorDto(
@@ -381,26 +380,20 @@ internal sealed class UiDataService
             ExclusionConstraints: exclusions);
     }
 
-    internal static string GetShortName(string fullEntityName)
-    {
-        var plusIdx = fullEntityName.LastIndexOf('+');
-        if (plusIdx >= 0 && plusIdx + 1 < fullEntityName.Length)
-        {
-            return fullEntityName[(plusIdx + 1)..];
-        }
-
-        var dotIdx = fullEntityName.LastIndexOf('.');
-        return dotIdx >= 0 && dotIdx + 1 < fullEntityName.Length
-            ? fullEntityName[(dotIdx + 1)..]
-            : fullEntityName;
-    }
+    internal static string GetShortName(string fullEntityName) =>
+        SchemaDriftVerifier.GetShortEntityName(fullEntityName);
 
     private static List<UiDoctorItemDto> MapDoctorItems(IReadOnlyList<DoctorCheckItem> items) =>
         items.Select(static i => new UiDoctorItemDto(
             Severity: i.Severity.ToString(),
             Message: i.Message,
             Hint: i.Hint,
-            EntityName: i.EntityName)).ToList();
+            EntityName: i.EntityName,
+            RegistryName: i.RegistryName,
+            TableName: i.TableName,
+            ColumnName: i.ColumnName,
+            Expected: i.Expected,
+            Actual: i.Actual)).ToList();
 
     internal sealed class TupleKeyComparer : IEqualityComparer<(string Registry, string Entity)>
     {

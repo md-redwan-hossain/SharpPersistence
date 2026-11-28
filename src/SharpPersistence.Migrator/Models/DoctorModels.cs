@@ -13,7 +13,12 @@ internal sealed record DoctorCheckItem(
     DoctorSeverity Severity,
     string Message,
     string? Hint = null,
-    string? EntityName = null);
+    string? EntityName = null,
+    string? RegistryName = null,
+    string? TableName = null,
+    string? ColumnName = null,
+    string? Expected = null,
+    string? Actual = null);
 
 internal sealed record DoctorRegistryReport(
     string RegistryName,

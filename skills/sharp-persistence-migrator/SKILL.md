@@ -159,6 +159,7 @@ public sealed partial class SalesDbContext : DbContext
 ```
 
 - `HasConversion<TProvider>()` and `HasConversion(Type)` are built into `ColumnBuilder` (`SharpPersistence.Migrator`); use `SharpPersistence.Migrator.EfCore`'s `.HasConversion(ValueConverter)` when you need a custom EF Core `ValueConverter` at runtime.
+- Identity columns: configure `UseIdentityByDefaultColumn()`, `UseIdentityAlwaysColumn()`, and `HasIdentityOptions(new IdentityColumnOptions { StartValue = ..., IncrementBy = ..., MinValue = ..., MaxValue = ..., Cyclic = ..., NumbersToCache = ... })` on `Property(...)`. Get-only properties (`public long Id { get; }`) are ignored by convention like EF Core, and mapped when explicitly referenced via `HasKey(...)` or `Property(...)`.
 
 ## Script Naming Convention, Runlist & History Table
 

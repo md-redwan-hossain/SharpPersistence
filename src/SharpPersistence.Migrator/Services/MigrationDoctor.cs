@@ -42,10 +42,9 @@ internal sealed class MigrationDoctor
     public async Task<DoctorReport> DiagnoseAsync(
         string? registryFilter,
         bool checkDatabase,
-        IReadOnlyList<Assembly>? discoveredAssemblies,
         CancellationToken ct)
     {
-        var wiringChecks = _wiringValidator.Validate(registryFilter, discoveredAssemblies);
+        var wiringChecks = _wiringValidator.Validate(registryFilter);
         var registryReports = new List<DoctorRegistryReport>();
         var crossRegistryChecks = new List<DoctorCheckItem>();
         var migrationCoverageChecks = new List<DoctorCheckItem>();
@@ -230,6 +229,8 @@ internal sealed class MigrationDoctor
         CancellationToken ct)
     {
         var stateDir = _scriptStore.ResolveSnapshotDirectory();
+        var scannedByRegistry = SchemaScanner.ScanAllByRegistry(_options, _options.Registries)
+            .ToDictionary(static x => x.Registry, static x => x.Model);
         var totalPendingChanges = 0;
 
         foreach (var registry in targetRegistries)
@@ -240,7 +241,7 @@ internal sealed class MigrationDoctor
                 ? await File.ReadAllTextAsync(snapshotPath, ct).ConfigureAwait(false)
                 : null;
 
-            var currentSchema = SchemaScanner.ScanRegistry(registry, _options);
+            var currentSchema = scannedByRegistry[registry];
 
             totalPendingChanges += StandaloneSchemaDiffer.CountPendingOperations(currentSchema, previousJson, _options.Dialect);
         }

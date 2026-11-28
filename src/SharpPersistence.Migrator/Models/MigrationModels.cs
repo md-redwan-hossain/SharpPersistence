@@ -30,4 +30,7 @@ internal sealed record SchemaDriftItem(
     string TableName,
     string? ColumnName,
     string Kind,
-    string Details);
+    string Details,
+    string? EntityName = null,
+    string? Expected = null,
+    string? Actual = null);

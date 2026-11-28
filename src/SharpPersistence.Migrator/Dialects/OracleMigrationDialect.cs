@@ -370,8 +370,8 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
 
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = unqualifiedTables.Count is > 0 and <= 1000
-                ? $"SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE FROM USER_TAB_COLUMNS WHERE TABLE_NAME IN ({string.Join(", ", unqualifiedTables.Select(t => $"'{EscapeLiteral(t)}'"))})"
-                : "SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE FROM USER_TAB_COLUMNS";
+                ? $"SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS WHERE TABLE_NAME IN ({string.Join(", ", unqualifiedTables.Select(t => $"'{EscapeLiteral(t)}'"))})"
+                : "SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
@@ -389,7 +389,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         {
             await using var cmd = conn.CreateCommand();
             OracleCommandHelper.EnableBindByName(cmd);
-            cmd.CommandText = "SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE FROM ALL_TAB_COLUMNS WHERE OWNER = :owner";
+            cmd.CommandText = "SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE OWNER = :owner";
             var p = cmd.CreateParameter();
             p.ParameterName = "owner";
             p.Value = owner;
@@ -417,10 +417,16 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         var charLen = reader.IsDBNull(dataTypeOrdinal + 1) ? (int?)null : Convert.ToInt32(reader.GetValue(dataTypeOrdinal + 1));
         var precision = reader.IsDBNull(dataTypeOrdinal + 2) ? (int?)null : Convert.ToInt32(reader.GetValue(dataTypeOrdinal + 2));
         var scale = reader.IsDBNull(dataTypeOrdinal + 3) ? (int?)null : Convert.ToInt32(reader.GetValue(dataTypeOrdinal + 3));
+        var dataLen = reader.IsDBNull(dataTypeOrdinal + 4) ? (int?)null : Convert.ToInt32(reader.GetValue(dataTypeOrdinal + 4));
 
         if (dataType is "VARCHAR2" or "NVARCHAR2" or "CHAR" or "NCHAR" && charLen is > 0)
         {
             return $"{dataType}({charLen.Value})";
+        }
+
+        if (string.Equals(dataType, "RAW", StringComparison.OrdinalIgnoreCase) && dataLen is > 0)
+        {
+            return $"RAW({dataLen.Value})";
         }
 
         if (string.Equals(dataType, "NUMBER", StringComparison.OrdinalIgnoreCase) && precision.HasValue)

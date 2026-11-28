@@ -186,7 +186,12 @@ internal sealed record UiDoctorItemDto(
     string Severity,
     string Message,
     string? Hint,
-    string? EntityName);
+    string? EntityName,
+    string? RegistryName = null,
+    string? TableName = null,
+    string? ColumnName = null,
+    string? Expected = null,
+    string? Actual = null);
 
 internal sealed record UiDependenciesDto(
     IReadOnlyList<UiDependencyNodeDto> Nodes,

@@ -97,6 +97,18 @@ internal sealed class TableDefinition
 
     public void SetPrimaryKey(IReadOnlyList<string> propNames, string? constraintName = null)
     {
+        foreach (var propName in propNames)
+        {
+            if (!ColumnsByProp.ContainsKey(propName) && !IgnoredProperties.Contains(propName))
+            {
+                var prop = EntityType.GetProperty(propName, BindingFlags.Public | BindingFlags.Instance);
+                if (prop is not null && prop.CanRead && SchemaScanner.IsScalarType(prop.PropertyType))
+                {
+                    GetOrAddColumn(prop.Name, prop.PropertyType);
+                }
+            }
+        }
+
         PkProperties = propNames;
         PkName = constraintName;
     }
@@ -111,6 +123,20 @@ internal sealed class TableDefinition
         if (!ColumnsByProp.TryGetValue(propName, out var col))
         {
             col = new ColumnDefinition(propName, clrType, NamingFormatter.Format(propName, IdentifierCase));
+
+            var prop = EntityType.GetProperty(propName, BindingFlags.Public | BindingFlags.Instance);
+            if (prop is not null)
+            {
+                var nullability = NullabilityContext.Create(prop);
+                col.IsNullable = nullability.ReadState == NullabilityState.Nullable
+                                 || Nullable.GetUnderlyingType(prop.PropertyType) is not null;
+            }
+            else
+            {
+                col.IsNullable = Nullable.GetUnderlyingType(clrType) is not null;
+            }
+
+            SchemaScanner.ApplyGlobalPropertyConventions(col, clrType, PropertyConventions);
             ColumnsByProp[propName] = col;
         }
 
@@ -411,7 +437,23 @@ internal sealed class ColumnDefinition
     public int? Scale { get; set; }
     public bool? IsUnicode { get; set; }
     public string? DefaultValueSql { get; set; }
-    public bool IsIdentity { get; set; }
+    public bool IsIdentity
+    {
+        get => IdentityStrategy is not null;
+        set
+        {
+            if (value)
+            {
+                IdentityStrategy ??= IdentityGenerationStrategy.ByDefault;
+            }
+            else
+            {
+                IdentityStrategy = null;
+            }
+        }
+    }
+    public IdentityGenerationStrategy? IdentityStrategy { get; set; }
+    public IdentityColumnOptions? IdentityOptions { get; set; }
     public ValueGenerationMode ValueGenerated { get; set; }
     public string? ComputedColumnSql { get; set; }
     public SqlExpressionRenderDelegate? ComputedColumnSqlRenderer { get; set; }

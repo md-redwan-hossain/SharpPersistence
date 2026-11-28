@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.Enums;
@@ -328,19 +329,19 @@ internal static partial class EfCoreMigrationTranslator
 
                 case InsertDataOperation ins:
                     FlushSchemaOps();
-                    AppendInsertData(body, ins);
+                    AppendInsertData(body, ins, sqlDialect);
                     body.AppendLine();
                     break;
 
                 case UpdateDataOperation upd:
                     FlushSchemaOps();
-                    AppendUpdateData(body, upd);
+                    AppendUpdateData(body, upd, sqlDialect);
                     body.AppendLine();
                     break;
 
                 case DeleteDataOperation del:
                     FlushSchemaOps();
-                    AppendDeleteData(body, del);
+                    AppendDeleteData(body, del, sqlDialect);
                     body.AppendLine();
                     break;
 
@@ -428,16 +429,11 @@ internal static partial class EfCoreMigrationTranslator
 
     private static ColumnSchema MapColumn(ColumnOperation col, SqlDialect sqlDialect)
     {
-        var strategy = col["Npgsql:ValueGenerationStrategy"]?.ToString()
-                       ?? col["Oracle:Identity"]?.ToString()
-                       ?? col["SqlServer:Identity"]?.ToString();
-        var isIdentity = !string.IsNullOrWhiteSpace(strategy) &&
-                         (strategy.Contains("Identity", StringComparison.OrdinalIgnoreCase) ||
-                          strategy.Contains("Serial", StringComparison.OrdinalIgnoreCase));
+        var (identityStrategy, identityOptions) = ExtractIdentity(col);
 
         var defaultSql = !string.IsNullOrWhiteSpace(col.DefaultValueSql)
             ? col.DefaultValueSql
-            : (col.DefaultValue is not null ? FormatPgLiteral(col.DefaultValue) : null);
+            : (col.DefaultValue is not null ? FormatLiteral(col.DefaultValue, sqlDialect) : null);
 
         return new ColumnSchema
         {
@@ -451,7 +447,8 @@ internal static partial class EfCoreMigrationTranslator
             Scale = col.Scale,
             IsUnicode = col.IsUnicode,
             DefaultValueSql = defaultSql,
-            IsIdentity = isIdentity,
+            IdentityStrategy = identityStrategy,
+            IdentityOptions = identityOptions,
             ComputedColumnSql = col.ComputedColumnSql,
             IsComputedStored = col.IsStored ?? false,
             Comment = col.Comment,
@@ -462,9 +459,10 @@ internal static partial class EfCoreMigrationTranslator
     private static ColumnSchema MapAlterOldColumn(AlterColumnOperation alc, SqlDialect sqlDialect)
     {
         var old = alc.OldColumn;
+        var (identityStrategy, identityOptions) = ExtractIdentity(old);
         var defaultSql = !string.IsNullOrWhiteSpace(old.DefaultValueSql)
             ? old.DefaultValueSql
-            : (old.DefaultValue is not null ? FormatPgLiteral(old.DefaultValue) : null);
+            : (old.DefaultValue is not null ? FormatLiteral(old.DefaultValue, sqlDialect) : null);
 
         return new ColumnSchema
         {
@@ -478,11 +476,56 @@ internal static partial class EfCoreMigrationTranslator
             Scale = old.Scale,
             IsUnicode = old.IsUnicode,
             DefaultValueSql = defaultSql,
+            IdentityStrategy = identityStrategy,
+            IdentityOptions = identityOptions,
             ComputedColumnSql = old.ComputedColumnSql,
             IsComputedStored = old.IsStored ?? false,
             Comment = old.Comment,
             IsRowVersion = old.IsRowVersion
         };
+    }
+
+    private static (IdentityGenerationStrategy? Strategy, IdentityColumnOptions? Options) ExtractIdentity(
+        Microsoft.EntityFrameworkCore.Infrastructure.IAnnotatable col)
+    {
+        var rawStrategy = col["Npgsql:ValueGenerationStrategy"]?.ToString()
+                          ?? col["Oracle:Identity"]?.ToString()
+                          ?? col["SqlServer:Identity"]?.ToString();
+
+        IdentityGenerationStrategy? strategy = null;
+        if (!string.IsNullOrWhiteSpace(rawStrategy) &&
+            (rawStrategy.Contains("Identity", StringComparison.OrdinalIgnoreCase) ||
+             rawStrategy.Contains("Serial", StringComparison.OrdinalIgnoreCase)))
+        {
+            strategy = rawStrategy.Contains("Always", StringComparison.OrdinalIgnoreCase)
+                ? IdentityGenerationStrategy.Always
+                : IdentityGenerationStrategy.ByDefault;
+        }
+
+        IdentityColumnOptions? options = null;
+        if (col["Npgsql:IdentityOptions"]?.ToString() is { Length: > 0 } rawOptions)
+        {
+            var parts = rawOptions.Split(',', StringSplitOptions.TrimEntries);
+            var startValue = parts.Length > 0 && long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sv) ? sv : 1L;
+            var incrementBy = parts.Length > 1 && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var inc) ? inc : 1L;
+            long? minValue = parts.Length > 2 && long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var min) ? min : null;
+            long? maxValue = parts.Length > 3 && long.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var max) ? max : null;
+            bool? cyclic = parts.Length > 4 && bool.TryParse(parts[4], out var cyc) ? cyc : null;
+            long? cache = parts.Length > 5 && long.TryParse(parts[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out var c) ? c : null;
+
+            options = new IdentityColumnOptions
+            {
+                StartValue = startValue,
+                IncrementBy = incrementBy,
+                MinValue = minValue,
+                MaxValue = maxValue,
+                Cyclic = cyclic,
+                NumbersToCache = cache
+            };
+            strategy ??= IdentityGenerationStrategy.ByDefault;
+        }
+
+        return (strategy, options);
     }
 
     private static SequenceSchema MapSequence(
@@ -518,7 +561,7 @@ internal static partial class EfCoreMigrationTranslator
             _ => DbReferentialAction.NoAction
         };
 
-    private static void AppendInsertData(StringBuilder sb, InsertDataOperation ins)
+    private static void AppendInsertData(StringBuilder sb, InsertDataOperation ins, SqlDialect sqlDialect)
     {
         var rows = ins.Values.GetLength(0);
         var cols = ins.Columns.Length;
@@ -535,7 +578,7 @@ internal static partial class EfCoreMigrationTranslator
             var vals = new string[cols];
             for (var c = 0; c < cols; c++)
             {
-                vals[c] = FormatPgLiteral(ins.Values[r, c]);
+                vals[c] = FormatLiteral(ins.Values[r, c], sqlDialect);
             }
 
             var singleLineVals = string.Join(", ", vals);
@@ -565,7 +608,7 @@ internal static partial class EfCoreMigrationTranslator
         }
     }
 
-    private static void AppendUpdateData(StringBuilder sb, UpdateDataOperation upd)
+    private static void AppendUpdateData(StringBuilder sb, UpdateDataOperation upd, SqlDialect sqlDialect)
     {
         var rows = upd.Values.GetLength(0);
         if (rows == 0)
@@ -579,7 +622,7 @@ internal static partial class EfCoreMigrationTranslator
             var sets = new string[upd.Columns.Length];
             for (var c = 0; c < upd.Columns.Length; c++)
             {
-                sets[c] = $"{Quote(upd.Columns[c])} = {FormatPgLiteral(upd.Values[r, c])}";
+                sets[c] = $"{Quote(upd.Columns[c])} = {FormatLiteral(upd.Values[r, c], sqlDialect)}";
             }
 
             var wheres = new string[upd.KeyColumns.Length];
@@ -588,7 +631,7 @@ internal static partial class EfCoreMigrationTranslator
                 var kv = upd.KeyValues[r, k];
                 wheres[k] = kv is null
                     ? $"{Quote(upd.KeyColumns[k])} IS NULL"
-                    : $"{Quote(upd.KeyColumns[k])} = {FormatPgLiteral(kv)}";
+                    : $"{Quote(upd.KeyColumns[k])} = {FormatLiteral(kv, sqlDialect)}";
             }
 
             var singleLine = $"UPDATE {qualified} SET {string.Join(", ", sets)} WHERE {string.Join(" AND ", wheres)};";
@@ -615,7 +658,7 @@ internal static partial class EfCoreMigrationTranslator
         }
     }
 
-    private static void AppendDeleteData(StringBuilder sb, DeleteDataOperation del)
+    private static void AppendDeleteData(StringBuilder sb, DeleteDataOperation del, SqlDialect sqlDialect)
     {
         var rows = del.KeyValues.GetLength(0);
         if (rows == 0)
@@ -632,7 +675,7 @@ internal static partial class EfCoreMigrationTranslator
                 var kv = del.KeyValues[r, k];
                 wheres[k] = kv is null
                     ? $"{Quote(del.KeyColumns[k])} IS NULL"
-                    : $"{Quote(del.KeyColumns[k])} = {FormatPgLiteral(kv)}";
+                    : $"{Quote(del.KeyColumns[k])} = {FormatLiteral(kv, sqlDialect)}";
             }
 
             var singleLine = $"DELETE FROM {qualified} WHERE {string.Join(" AND ", wheres)};";
@@ -653,12 +696,14 @@ internal static partial class EfCoreMigrationTranslator
         }
     }
 
-    private static string FormatPgLiteral(object? value)
+    private static string FormatLiteral(object? value, SqlDialect sqlDialect)
     {
         if (value is null || value is DBNull) return "NULL";
         return value switch
         {
-            bool b => b ? "true" : "false",
+            bool b => sqlDialect == SqlDialect.Oracle
+                ? (b ? "1" : "0")
+                : (b ? "true" : "false"),
             byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal
                 => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "0",
             Guid g => $"'{g:D}'",
@@ -666,7 +711,9 @@ internal static partial class EfCoreMigrationTranslator
             DateTime dt => $"'{dt:yyyy-MM-dd HH:mm:ss.ffffff}'",
             DateOnly d => $"'{d:yyyy-MM-dd}'",
             TimeOnly t => $"'{t:HH:mm:ss.ffffff}'",
-            byte[] bytes => $"'\\x{Convert.ToHexStringLower(bytes)}'",
+            byte[] bytes => sqlDialect == SqlDialect.Oracle
+                ? $"HEXTORAW('{Convert.ToHexString(bytes)}')"
+                : $"'\\x{Convert.ToHexStringLower(bytes)}'",
             Enum e => Convert.ToInt64(e, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
             _ => $"'{value.ToString()!.Replace("'", "''")}'"
         };

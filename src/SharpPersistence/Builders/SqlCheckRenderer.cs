@@ -143,7 +143,10 @@ internal static class SqlCheckRenderer
         }
 
         var rules = GetDialectRules(ctx.Dialect);
-        return $"{rules.QuoteOpen}{cased}{rules.QuoteClose}";
+        var escaped = string.IsNullOrEmpty(rules.QuoteClose)
+            ? cased
+            : cased.Replace(rules.QuoteClose, rules.QuoteClose + rules.QuoteClose, StringComparison.Ordinal);
+        return $"{rules.QuoteOpen}{escaped}{rules.QuoteClose}";
     }
 
     private static string FormatLength(string columnSql, SqlDialect dialect)
@@ -159,6 +162,7 @@ internal static class SqlCheckRenderer
             ? b ? "1" : "0"
             : b ? "TRUE" : "FALSE",
         Enum e => FormatEnumNumeric(e),
+        char c => $"'{(c == '\'' ? "''" : c.ToString())}'",
         string s => $"'{s.Replace("'", "''")}'",
         Guid g => $"'{g}'",
         DateOnly d => $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",

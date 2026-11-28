@@ -18,13 +18,11 @@ internal sealed class SchemaDriftVerifier
 
     public async Task<IReadOnlyList<SchemaDriftItem>> VerifyAsync(DbConnection conn, CancellationToken ct)
     {
-        var sortedRegistries = RegistryDependencyResolver.SortTopologically(_options);
+        var scannedRegistries = RegistryDependencyResolver.SortAndScanTopologically(_options);
 
         var expectedTables = new List<(string RegistryName, TableSchema Table)>();
-        foreach (var registry in sortedRegistries)
+        foreach (var (registry, schema) in scannedRegistries)
         {
-            var schema = SchemaScanner.ScanRegistry(registry, _options, sortedRegistries);
-
             var registryName = registry.GetType().Name;
             foreach (var table in schema.Tables)
             {
@@ -45,6 +43,7 @@ internal sealed class SchemaDriftVerifier
 
         foreach (var (registryName, table) in expectedTables)
         {
+            var shortEntityName = GetShortEntityName(table.EntityName);
             var lookupSchema = _dialect.NormalizeSchemaName(table.Schema);
             var key = (lookupSchema, table.TableName);
             if (!liveTables.TryGetValue(key, out var liveCols))
@@ -54,7 +53,10 @@ internal sealed class SchemaDriftVerifier
                     table.QualifiedName,
                     null,
                     "MissingTable",
-                    $"Table '{table.QualifiedName}' does not exist in the target database."));
+                    $"Table '{table.QualifiedName}' does not exist in the target database.",
+                    EntityName: shortEntityName,
+                    Expected: $"Table '{table.QualifiedName}'",
+                    Actual: "Missing"));
                 continue;
             }
 
@@ -71,7 +73,10 @@ internal sealed class SchemaDriftVerifier
                         table.QualifiedName,
                         col.ColumnName,
                         "MissingColumn",
-                        $"Column '{col.ColumnName}' ({col.SqlType}) is missing in database."));
+                        $"Column '{col.ColumnName}' ({col.SqlType}) is missing in database.",
+                        EntityName: shortEntityName,
+                        Expected: col.SqlType,
+                        Actual: "Missing"));
                     continue;
                 }
 
@@ -84,7 +89,10 @@ internal sealed class SchemaDriftVerifier
                         table.QualifiedName,
                         col.ColumnName,
                         "NullabilityMismatch",
-                        $"Expected {expectedNullText}, found {liveNullText} in database."));
+                        $"Expected {expectedNullText}, found {liveNullText} in database.",
+                        EntityName: shortEntityName,
+                        Expected: expectedNullText,
+                        Actual: liveNullText));
                 }
 
                 if (!_dialect.AreSqlTypesCompatible(col.SqlType, liveCol.SqlType))
@@ -94,7 +102,10 @@ internal sealed class SchemaDriftVerifier
                         table.QualifiedName,
                         col.ColumnName,
                         "TypeMismatch",
-                        $"Expected SQL type '{col.SqlType}', found '{liveCol.SqlType}' in database."));
+                        $"Expected SQL type '{col.SqlType}', found '{liveCol.SqlType}' in database.",
+                        EntityName: shortEntityName,
+                        Expected: col.SqlType,
+                        Actual: liveCol.SqlType));
                 }
             }
 
@@ -107,11 +118,28 @@ internal sealed class SchemaDriftVerifier
                         table.QualifiedName,
                         liveColName,
                         "ExtraColumn",
-                        $"Column '{liveColName}' exists in database but is not mapped in C# schema."));
+                        $"Column '{liveColName}' exists in database but is not mapped in C# schema.",
+                        EntityName: shortEntityName,
+                        Expected: "Not mapped",
+                        Actual: liveCols[liveColName].SqlType));
                 }
             }
         }
 
         return drift;
+    }
+
+    internal static string GetShortEntityName(string entityName)
+    {
+        var plusIdx = entityName.LastIndexOf('+');
+        if (plusIdx >= 0 && plusIdx + 1 < entityName.Length)
+        {
+            return entityName[(plusIdx + 1)..];
+        }
+
+        var lastDot = entityName.LastIndexOf('.');
+        return lastDot >= 0 && lastDot < entityName.Length - 1
+            ? entityName[(lastDot + 1)..]
+            : entityName;
     }
 }

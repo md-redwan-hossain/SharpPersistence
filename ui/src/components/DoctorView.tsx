@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Database, Loader2, RefreshCw, X, XCircle } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
@@ -17,9 +17,28 @@ interface Props {
   onDoctorLoaded: (doctor: UiDoctor) => void;
 }
 
+interface EntityIssueGroup {
+  entityKey: string;
+  tableName: string | null;
+  tableItems: UiDoctorItem[];
+  columns: { columnName: string; items: UiDoctorItem[] }[];
+  totalCount: number;
+  hasError: boolean;
+}
+
+interface RegistryTabData {
+  registryName: string;
+  errorCount: number;
+  warningCount: number;
+  totalCount: number;
+  entityGroups: EntityIssueGroup[];
+  ungroupedItems: UiDoctorItem[];
+}
+
 export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   const [loading, setLoading] = useState(doctor === null);
   const [error, setError] = useState<string | null>(null);
+  const [activeRegistryTab, setActiveRegistryTab] = useState<string>("");
 
   const runCheck = async (checkDb: boolean, signal?: AbortSignal) => {
     setLoading(true);
@@ -46,6 +65,51 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
     return () => controller.abort();
   }, [doctor]);
 
+  const { generalDbChecks, registryTabs, totalRegistryIssues } = useMemo(() => {
+    if (!doctor) {
+      return { generalDbChecks: [] as UiDoctorItem[], registryTabs: [] as RegistryTabData[], totalRegistryIssues: 0 };
+    }
+
+    const generalDb = doctor.databaseChecks.filter((i) => !i.registryName);
+    const dbByRegistry = new Map<string, UiDoctorItem[]>();
+    for (const item of doctor.databaseChecks) {
+      if (!item.registryName || item.severity === "Pass") continue;
+      const list = dbByRegistry.get(item.registryName) ?? [];
+      list.push(item);
+      dbByRegistry.set(item.registryName, list);
+    }
+
+    const seenRegistries = new Set<string>();
+    const tabs: RegistryTabData[] = [];
+
+    for (const reg of doctor.registryReports) {
+      seenRegistries.add(reg.registryName);
+      const regItems = [
+        ...reg.items.filter((i) => i.severity !== "Pass"),
+        ...(dbByRegistry.get(reg.registryName) ?? []),
+      ];
+      tabs.push(buildRegistryTabData(reg.registryName, regItems));
+    }
+
+    for (const [regName, items] of dbByRegistry) {
+      if (!seenRegistries.has(regName)) {
+        tabs.push(buildRegistryTabData(regName, items));
+      }
+    }
+
+    const total = tabs.reduce((sum, t) => sum + t.totalCount, 0);
+    return { generalDbChecks: generalDb, registryTabs: tabs, totalRegistryIssues: total };
+  }, [doctor]);
+
+  useEffect(() => {
+    if (registryTabs.length === 0) return;
+    const stillExists = registryTabs.some((t) => t.registryName === activeRegistryTab);
+    if (!stillExists) {
+      const firstWithIssues = registryTabs.find((t) => t.totalCount > 0) ?? registryTabs[0];
+      setActiveRegistryTab(firstWithIssues.registryName);
+    }
+  }, [registryTabs, activeRegistryTab]);
+
   if (loading && !doctor) {
     return (
       <div className="h-64 flex items-center justify-center gap-2 text-xs text-muted-foreground">
@@ -67,11 +131,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
 
   if (!doctor) return null;
 
-  const registryIssues = doctor.registryReports.flatMap((reg) =>
-    reg.items
-      .filter((i) => i.severity !== "Pass")
-      .map((item) => ({ registryName: reg.registryName, item }))
-  );
+  const activeTab = registryTabs.find((t) => t.registryName === activeRegistryTab) ?? registryTabs[0] ?? null;
 
   return (
     <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto p-3 sm:p-6">
@@ -121,22 +181,44 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
             </TableHeader>
             <TableBody>
               {doctor.registryReports.map((reg) => {
-                const errors = reg.items.filter((i) => i.severity === "Error");
-                const warnings = reg.items.filter((i) => i.severity === "Warning");
+                const tab = registryTabs.find((t) => t.registryName === reg.registryName);
+                const dbErrorsForReg = doctor.databaseChecks.filter(
+                  (i) => i.severity === "Error" && i.registryName === reg.registryName
+                );
+                const combinedErrors = [
+                  ...reg.items.filter((i) => i.severity === "Error"),
+                  ...dbErrorsForReg,
+                ];
+                const totalErrors = tab?.errorCount ?? combinedErrors.length;
+                const totalWarnings = tab?.warningCount ?? reg.items.filter((i) => i.severity === "Warning").length;
 
                 const invalidEntities = new Set(
-                  errors.map((i) => i.entityName).filter((n): n is string => Boolean(n))
+                  combinedErrors
+                    .map((i) => i.entityName ?? i.tableName)
+                    .filter((n): n is string => Boolean(n))
                 ).size;
-                const invalidFks = errors.filter((i) => /\b(fk|foreign key|principal)\b/i.test(i.message)).length;
-                const invalidConstraints = errors.filter((i) => /\b(constraint|check|exclusion)\b/i.test(i.message)).length;
-                const invalidCols = errors.filter(
-                  (i) =>
+                const invalidFks = combinedErrors.filter((i) => /\b(fk|foreign key|principal)\b/i.test(i.message)).length;
+                const invalidConstraints = combinedErrors.filter((i) => /\b(constraint|check|exclusion)\b/i.test(i.message)).length;
+                const invalidColKeys = new Set<string>();
+                let unstructuredColErrors = 0;
+                for (const i of combinedErrors) {
+                  if (i.columnName) {
+                    invalidColKeys.add(`${i.entityName ?? i.tableName ?? ""}::${i.columnName}`);
+                  } else if (
                     /\b(column|computed|property|type)\b/i.test(i.message) &&
                     !/\b(fk|foreign key|principal|constraint|check|exclusion)\b/i.test(i.message)
-                ).length;
+                  ) {
+                    unstructuredColErrors++;
+                  }
+                }
+                const invalidCols = invalidColKeys.size + unstructuredColErrors;
 
                 return (
-                  <TableRow key={reg.registryName}>
+                  <TableRow
+                    key={reg.registryName}
+                    className={totalRegistryIssues > 0 ? "cursor-pointer hover:bg-muted/40" : undefined}
+                    onClick={totalRegistryIssues > 0 ? () => setActiveRegistryTab(reg.registryName) : undefined}
+                  >
                     <TableCell className="font-mono font-semibold whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
                         <span>{reg.registryName}</span>
@@ -146,10 +228,10 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                       </div>
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
-                      {errors.length > 0 ? (
-                        <Badge variant="destructive">{errors.length} Error{errors.length === 1 ? "" : "s"}</Badge>
-                      ) : warnings.length > 0 ? (
-                        <Badge variant="warning">{warnings.length} Warning{warnings.length === 1 ? "" : "s"}</Badge>
+                      {totalErrors > 0 ? (
+                        <Badge variant="destructive">{totalErrors} Error{totalErrors === 1 ? "" : "s"}</Badge>
+                      ) : totalWarnings > 0 ? (
+                        <Badge variant="warning">{totalWarnings} Warning{totalWarnings === 1 ? "" : "s"}</Badge>
                       ) : (
                         <Badge variant="success">Valid</Badge>
                       )}
@@ -173,46 +255,114 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
           </Table>
         </Card>
 
-        {registryIssues.length > 0 && (
+        {/* Tabbed Per-Registry Diagnostics */}
+        {registryTabs.length > 0 && totalRegistryIssues > 0 && (
           <Card className="overflow-hidden">
-            <CardHeader>
-              <CardTitle>Registry Issues ({registryIssues.length})</CardTitle>
-            </CardHeader>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Severity</TableHead>
-                  <TableHead>Registry</TableHead>
-                  <TableHead>Entity</TableHead>
-                  <TableHead>Details</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {registryIssues.map(({ registryName, item }, idx) => (
-                  <TableRow key={idx}>
-                    <TableCell className="whitespace-nowrap">
-                      {item.severity === "Error" ? (
-                        <Badge variant="destructive">Error</Badge>
+            <CardHeader className="pb-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+                <CardTitle>Diagnostics by Registry ({totalRegistryIssues})</CardTitle>
+              </div>
+              <div className="flex items-center gap-1 overflow-x-auto border-b border-border/70 -mx-4 sm:-mx-5 px-4 sm:px-5">
+                {registryTabs.map((tab) => {
+                  const isActive = activeTab?.registryName === tab.registryName;
+                  return (
+                    <button
+                      key={tab.registryName}
+                      type="button"
+                      onClick={() => setActiveRegistryTab(tab.registryName)}
+                      className={`inline-flex items-center gap-2 px-3 py-2 text-xs font-mono border-b-2 transition-colors whitespace-nowrap ${
+                        isActive
+                          ? "border-primary text-foreground font-semibold"
+                          : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
+                      }`}
+                    >
+                      <span>{tab.registryName}</span>
+                      {tab.errorCount > 0 ? (
+                        <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                          {tab.errorCount}
+                        </Badge>
+                      ) : tab.warningCount > 0 ? (
+                        <Badge variant="warning" className="text-[10px] px-1.5 py-0">
+                          {tab.warningCount}
+                        </Badge>
                       ) : (
-                        <Badge variant="warning">Warning</Badge>
+                        <Badge variant="success" className="text-[10px] px-1.5 py-0">
+                          0
+                        </Badge>
                       )}
-                    </TableCell>
-                    <TableCell className="font-mono whitespace-nowrap">{registryName}</TableCell>
-                    <TableCell className="font-mono whitespace-nowrap">
-                      {item.entityName ?? <span className="opacity-40">{"\u2014"}</span>}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      <div className="text-foreground break-words">{item.message}</div>
-                      {item.hint && (
-                        <div className="mt-0.5 text-muted-foreground break-words">
-                          {"\u2192"} {item.hint}
+                    </button>
+                  );
+                })}
+              </div>
+            </CardHeader>
+
+            {activeTab && (
+              <div className="p-4 sm:p-5 space-y-3">
+                {activeTab.totalCount === 0 ? (
+                  <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400 py-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>All checks passed for {activeTab.registryName}.</span>
+                  </div>
+                ) : (
+                  <>
+                    {activeTab.ungroupedItems.map((item, idx) => (
+                      <div key={`ungrouped-${idx}`} className="rounded-lg border border-border/70 p-3">
+                        <DiagnosticDetailRow item={item} />
+                      </div>
+                    ))}
+
+                    {activeTab.entityGroups.map((group) => (
+                      <div
+                        key={group.entityKey}
+                        className="rounded-lg border border-border/80 bg-muted/20 overflow-hidden"
+                      >
+                        <div className="px-3.5 py-2.5 bg-muted/40 border-b border-border/60 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            {group.hasError ? (
+                              <XCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                            ) : (
+                              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                            )}
+                            <span className="font-mono text-xs font-semibold text-foreground">
+                              {group.entityKey}
+                            </span>
+                            {group.tableName && group.tableName !== group.entityKey && (
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                ({group.tableName})
+                              </span>
+                            )}
+                          </div>
+                          <Badge variant={group.hasError ? "destructive" : "warning"}>
+                            {group.totalCount} {group.totalCount === 1 ? "issue" : "issues"}
+                          </Badge>
                         </div>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+
+                        <div className="px-4 py-3 space-y-3 font-mono text-xs">
+                          {group.tableItems.map((item, idx) => (
+                            <div key={`tbl-${idx}`} className="pl-2 border-l-2 border-border/80">
+                              <DiagnosticDetailRow item={item} />
+                            </div>
+                          ))}
+
+                          {group.columns.map((col) => (
+                            <div key={col.columnName} className="pl-3 border-l-2 border-border space-y-1.5">
+                              <div className="font-semibold text-foreground">
+                                {col.columnName}:
+                              </div>
+                              <div className="pl-3 space-y-1.5">
+                                {col.items.map((item, idx) => (
+                                  <DiagnosticDetailRow key={`col-${idx}`} item={item} />
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
           </Card>
         )}
 
@@ -224,8 +374,123 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
           <CheckSection title="Migration Scripts & Runlist" items={doctor.migrationCoverageChecks} />
         )}
 
-        {doctor.databaseChecks.length > 0 && (
-          <CheckSection title="Live Database" items={doctor.databaseChecks} />
+        {generalDbChecks.length > 0 && (
+          <CheckSection title="Live Database" items={generalDbChecks} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): RegistryTabData {
+  const ungroupedItems: UiDoctorItem[] = [];
+  const entityMap = new Map<
+    string,
+    {
+      tableName: string | null;
+      tableItems: UiDoctorItem[];
+      columnMap: Map<string, UiDoctorItem[]>;
+      hasError: boolean;
+    }
+  >();
+
+  let errorCount = 0;
+  let warningCount = 0;
+
+  for (const item of items) {
+    if (item.severity === "Error") errorCount++;
+    else if (item.severity === "Warning") warningCount++;
+
+    const entityKey = item.entityName || item.tableName;
+    if (!entityKey) {
+      ungroupedItems.push(item);
+      continue;
+    }
+
+    let entry = entityMap.get(entityKey);
+    if (!entry) {
+      entry = {
+        tableName: item.tableName ?? null,
+        tableItems: [],
+        columnMap: new Map(),
+        hasError: false,
+      };
+      entityMap.set(entityKey, entry);
+    }
+
+    if (!entry.tableName && item.tableName) {
+      entry.tableName = item.tableName;
+    }
+
+    if (item.severity === "Error") {
+      entry.hasError = true;
+    }
+
+    if (item.columnName) {
+      const colList = entry.columnMap.get(item.columnName) ?? [];
+      colList.push(item);
+      entry.columnMap.set(item.columnName, colList);
+    } else {
+      entry.tableItems.push(item);
+    }
+  }
+
+  const entityGroups: EntityIssueGroup[] = Array.from(entityMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([entityKey, data]) => {
+      const columns = Array.from(data.columnMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([columnName, colItems]) => ({ columnName, items: colItems }));
+      const colCount = columns.reduce((sum, c) => sum + c.items.length, 0);
+      return {
+        entityKey,
+        tableName: data.tableName,
+        tableItems: data.tableItems,
+        columns,
+        totalCount: data.tableItems.length + colCount,
+        hasError: data.hasError,
+      };
+    });
+
+  return {
+    registryName,
+    errorCount,
+    warningCount,
+    totalCount: items.length,
+    entityGroups,
+    ungroupedItems,
+  };
+}
+
+function DiagnosticDetailRow({ item }: { item: UiDoctorItem }) {
+  const hasDiff = Boolean(item.expected && item.actual);
+
+  return (
+    <div className="flex items-start gap-2 text-xs">
+      {item.severity === "Error" ? (
+        <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+      ) : (
+        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+      )}
+      <div className="min-w-0 flex-1 space-y-1">
+        {hasDiff ? (
+          <div className="flex flex-wrap items-center gap-1.5 font-sans">
+            <span className="text-muted-foreground">Expected</span>
+            <code className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-mono text-[11px]">
+              {item.expected}
+            </code>
+            <span className="text-muted-foreground">, got</span>
+            <code className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20 font-mono text-[11px]">
+              {item.actual}
+            </code>
+          </div>
+        ) : (
+          <div className="font-sans text-foreground break-words">{item.message}</div>
+        )}
+        {item.hint && (
+          <div className="font-sans text-muted-foreground break-words">
+            {"\u2192"} {item.hint}
+          </div>
         )}
       </div>
     </div>

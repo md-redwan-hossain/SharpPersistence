@@ -176,7 +176,7 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
-    public DbMigratorOptionsBuilder AddRegistry(IEntityRegistry registry)
+    internal DbMigratorOptionsBuilder AddRegistry(IEntityRegistry registry)
     {
         State.Registries.Add(registry);
         return this;

@@ -68,7 +68,21 @@ internal sealed class DoctorEntityValidator(
                     DoctorSeverity.Error,
                     $"Column '{cb.PropertyName}' belongs to nullable owned navigation '{cb.OwnedNavigationPath}' and must be nullable.",
                     Hint: "Remove .IsRequired() on this owned property or make the navigation property non-nullable.",
-                    EntityName: entityName));
+                    EntityName: entityName,
+                    ColumnName: cb.ColumnName));
+            }
+
+            try
+            {
+                _ = SchemaFinalizer.ResolveAndValidateIdentity(cb, entityName);
+            }
+            catch (InvalidOperationException ex)
+            {
+                items.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    ex.Message,
+                    EntityName: entityName,
+                    ColumnName: cb.ColumnName));
             }
 
             try

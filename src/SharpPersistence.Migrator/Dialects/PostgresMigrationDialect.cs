@@ -325,9 +325,34 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             return "character varying" + lower["varchar".Length..];
         }
 
+        if (lower.StartsWith("char(", StringComparison.Ordinal))
+        {
+            return "character" + lower["char".Length..];
+        }
+
         if (lower.StartsWith("decimal(", StringComparison.Ordinal))
         {
             return "numeric" + lower["decimal".Length..];
+        }
+
+        if (lower.StartsWith("timestamptz(", StringComparison.Ordinal) && lower.EndsWith(')'))
+        {
+            return $"timestamp{lower["timestamptz".Length..]} with time zone";
+        }
+
+        if (lower.StartsWith("timestamp(", StringComparison.Ordinal) && lower.EndsWith(')'))
+        {
+            return $"timestamp{lower["timestamp".Length..]} without time zone";
+        }
+
+        if (lower.StartsWith("timetz(", StringComparison.Ordinal) && lower.EndsWith(')'))
+        {
+            return $"time{lower["timetz".Length..]} with time zone";
+        }
+
+        if (lower.StartsWith("time(", StringComparison.Ordinal) && lower.EndsWith(')'))
+        {
+            return $"time{lower["time".Length..]} without time zone";
         }
 
         var normalized = lower switch
@@ -339,6 +364,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             "float4" => "real",
             "float8" => "double precision",
             "varchar" => "character varying",
+            "char" => "character",
             "decimal" => "numeric",
             "timestamptz" => "timestamp with time zone",
             "timestamp" => "timestamp without time zone",

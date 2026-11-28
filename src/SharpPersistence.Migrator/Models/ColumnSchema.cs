@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Enums;
 
 namespace SharpPersistence.Migrator.Models;
@@ -32,7 +33,28 @@ internal sealed class ColumnSchema
     public string? DefaultValueSql { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool IsIdentity { get; set; }
+    public bool IsIdentity
+    {
+        get => IdentityStrategy is not null;
+        set
+        {
+            if (value)
+            {
+                IdentityStrategy ??= IdentityGenerationStrategy.ByDefault;
+            }
+            else
+            {
+                IdentityStrategy = null;
+                IdentityOptions = null;
+            }
+        }
+    }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IdentityGenerationStrategy? IdentityStrategy { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IdentityColumnOptions? IdentityOptions { get; set; }
 
     [JsonIgnore]
     public ValueGenerationMode ValueGenerated { get; set; }

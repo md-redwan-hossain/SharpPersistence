@@ -50,7 +50,7 @@ public sealed class UiSnapshotBuilderTests
 
         using var sp = services.BuildServiceProvider();
         var manager = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
-        var loaded = new LoadedMigrationContext(sp, manager, Directory.GetCurrentDirectory(), "TestHost", "TestHost.csproj", "Test", []);
+        var loaded = new LoadedMigrationContext(sp, manager, Directory.GetCurrentDirectory(), "TestHost", "TestHost.csproj", "Test");
 
         var dataService = new UiDataService(loaded);
         var overview = dataService.BuildOverview();
@@ -156,7 +156,7 @@ public sealed class UiSnapshotBuilderTests
 
             using var sp = services.BuildServiceProvider();
             var manager = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
-            var loaded = new LoadedMigrationContext(sp, manager, tempRoot, "TestHost", "TestHost.csproj", "Test", []);
+            var loaded = new LoadedMigrationContext(sp, manager, tempRoot, "TestHost", "TestHost.csproj", "Test");
             var dataService = new UiDataService(loaded);
 
             // 1. Dependencies graph & entity type replacements

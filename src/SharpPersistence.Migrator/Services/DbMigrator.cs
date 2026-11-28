@@ -43,35 +43,19 @@ internal sealed class DbMigrator : IDbMigrator
 
     public async Task EnsureHistoryTableAsync(CancellationToken cancellationToken = default)
     {
-        var (conn, ownsConnection) = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await _historyStore.EnsureHistoryTableAsync(conn, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (ownsConnection)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
-        }
+        await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await _historyStore.EnsureHistoryTableAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<AppliedMigrationRecord>> GetAppliedMigrationsAsync(CancellationToken cancellationToken = default)
     {
-        var (conn, ownsConnection) = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
+        if (!await _historyStore.HistoryTableExistsAsync(conn, cancellationToken).ConfigureAwait(false))
         {
-            await _historyStore.EnsureHistoryTableAsync(conn, cancellationToken).ConfigureAwait(false);
-            return await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false);
+            return [];
         }
-        finally
-        {
-            if (ownsConnection)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
-        }
+
+        return await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> CanConnectToDatabaseAsync(CancellationToken cancellationToken = default)
@@ -80,12 +64,7 @@ internal sealed class DbMigrator : IDbMigrator
 
         try
         {
-            var (conn, ownsConnection) = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
-            if (ownsConnection)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
-
+            await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -98,34 +77,8 @@ internal sealed class DbMigrator : IDbMigrator
         }
     }
 
-    public async Task<bool> HasPendingMigrationAsync(CancellationToken cancellationToken = default)
-    {
-        var discovered = _scriptStore.DiscoverScripts();
-        if (discovered.Count == 0)
-        {
-            return false;
-        }
-
-        var (conn, ownsConnection) = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (!await _historyStore.HistoryTableExistsAsync(conn, cancellationToken).ConfigureAwait(false))
-            {
-                return true;
-            }
-
-            var applied = await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false);
-            var appliedIds = applied.Select(static a => a.ScriptId).ToHashSet();
-            return discovered.Any(s => !appliedIds.Contains(s.ScriptId));
-        }
-        finally
-        {
-            if (ownsConnection)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
-        }
-    }
+    public async Task<bool> HasPendingMigrationAsync(CancellationToken cancellationToken = default) =>
+        (await GetPendingMigrationsAsync(cancellationToken).ConfigureAwait(false)).Count > 0;
 
     public async Task<IReadOnlyList<string>> GetPendingMigrationsAsync(CancellationToken cancellationToken = default)
     {
@@ -135,28 +88,18 @@ internal sealed class DbMigrator : IDbMigrator
             return [];
         }
 
-        var (conn, ownsConnection) = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
+        if (!await _historyStore.HistoryTableExistsAsync(conn, cancellationToken).ConfigureAwait(false))
         {
-            if (!await _historyStore.HistoryTableExistsAsync(conn, cancellationToken).ConfigureAwait(false))
-            {
-                return discovered.Select(s => $"{s.RegistryName}/{s.ScriptName}").ToList();
-            }
+            return discovered.Select(s => $"{s.RegistryName}/{s.ScriptName}").ToList();
+        }
 
-            var applied = await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false);
-            var appliedIds = applied.Select(static a => a.ScriptId).ToHashSet();
-            return discovered
-                .Where(s => !appliedIds.Contains(s.ScriptId))
-                .Select(s => $"{s.RegistryName}/{s.ScriptName}")
-                .ToList();
-        }
-        finally
-        {
-            if (ownsConnection)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
-        }
+        var applied = await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false);
+        var appliedIds = applied.Select(static a => a.ScriptId).ToHashSet();
+        return discovered
+            .Where(s => !appliedIds.Contains(s.ScriptId))
+            .Select(s => $"{s.RegistryName}/{s.ScriptName}")
+            .ToList();
     }
 
     public async Task<IReadOnlyList<MigrationStatusItem>> GetStatusAsync(CancellationToken cancellationToken = default)
@@ -175,7 +118,7 @@ internal sealed class DbMigrator : IDbMigrator
             return await GetPendingMigrationsAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var (conn, ownsConnection) = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
         IAsyncDisposable? migrationLock = null;
 
         try
@@ -305,11 +248,6 @@ internal sealed class DbMigrator : IDbMigrator
             {
                 await migrationLock.DisposeAsync().ConfigureAwait(false);
             }
-
-            if (ownsConnection)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
         }
     }
 
@@ -343,25 +281,33 @@ internal sealed class DbMigrator : IDbMigrator
             return [];
         }
 
-        var (conn, ownsConnection) = await _connectionOpener.OpenAsync(ct).ConfigureAwait(false);
+        await using var conn = await _connectionOpener.OpenAsync(ct).ConfigureAwait(false);
         IAsyncDisposable? migrationLock = null;
         try
         {
             if (!dryRun)
             {
                 migrationLock = await _dialect.AcquireLockAsync(conn, _options, ct).ConfigureAwait(false);
+                await _historyStore.EnsureHistoryTableAsync(conn, ct).ConfigureAwait(false);
             }
 
-            await _historyStore.EnsureHistoryTableAsync(conn, ct).ConfigureAwait(false);
             var efAppliedIds = await _historyStore.ReadEfCoreMigrationIdsAsync(conn, ct).ConfigureAwait(false);
             if (efAppliedIds.Count == 0)
             {
                 return [];
             }
 
-            var existingApplied = (await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false))
-                .Select(a => a.ScriptId)
-                .ToHashSet();
+            HashSet<Guid> existingApplied;
+            if (dryRun && !await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
+            {
+                existingApplied = [];
+            }
+            else
+            {
+                existingApplied = (await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false))
+                    .Select(a => a.ScriptId)
+                    .ToHashSet();
+            }
 
             var synced = new List<string>();
             foreach (var migrationId in efAppliedIds)
@@ -393,18 +339,12 @@ internal sealed class DbMigrator : IDbMigrator
             {
                 await migrationLock.DisposeAsync().ConfigureAwait(false);
             }
-
-            if (ownsConnection)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
         }
     }
 
     public Task<DoctorReport> DiagnoseAsync(
         string? registryFilter = null,
         bool checkDatabase = false,
-        IReadOnlyList<Assembly>? discoveredAssemblies = null,
         CancellationToken ct = default)
     {
         var doctor = new MigrationDoctor(
@@ -414,7 +354,7 @@ internal sealed class DbMigrator : IDbMigrator
             _scriptStore,
             _historyStore,
             _driftVerifier);
-        return doctor.DiagnoseAsync(registryFilter, checkDatabase, discoveredAssemblies, ct);
+        return doctor.DiagnoseAsync(registryFilter, checkDatabase, ct);
     }
 
     internal string ResolveMigrationsDirectory() => _scriptStore.ResolveMigrationsDirectory();

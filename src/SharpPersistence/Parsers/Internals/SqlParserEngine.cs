@@ -25,6 +25,7 @@ internal sealed class SqlParserEngine
 
         var lines = source.Split(NewLineSeparators, StringSplitOptions.None);
         var sqlBlocks = new Dictionary<string, SqlBlockInfo>(StringComparer.OrdinalIgnoreCase);
+        string? activeTag = null;
 
         for (var i = 0; i < lines.Length; i++)
         {
@@ -39,23 +40,35 @@ internal sealed class SqlParserEngine
             if (IsBlockTag(lineText, StartPrefix))
             {
                 var uniqueTag = ExtractUniqueName(ref line, StartPrefix);
-                switch (string.IsNullOrEmpty(uniqueTag))
+                if (!string.IsNullOrEmpty(uniqueTag))
                 {
-                    case false when sqlBlocks.ContainsKey(uniqueTag):
+                    if (activeTag is not null)
+                    {
+                        ValidationErrors.Add(FormatParserExceptionMessage(
+                            $"Nested or overlapping start tag '{{0}}' found before end tag '{activeTag}'.",
+                            actualValue: uniqueTag,
+                            lineNumber: line.Number,
+                            column: GetColumnPosition(line.Text, StartPrefix),
+                            sqlSource: _sqlSource));
+                    }
+                    else if (sqlBlocks.ContainsKey(uniqueTag))
+                    {
                         ValidationErrors.Add(FormatParserExceptionMessage(
                             "Duplicate tag '{0}' found. Each tag must be unique.",
                             actualValue: uniqueTag,
                             lineNumber: line.Number,
                             column: GetColumnPosition(line.Text, StartPrefix),
                             sqlSource: _sqlSource));
-                        break;
-                    case false:
+                    }
+                    else
+                    {
                         sqlBlocks[uniqueTag] = new SqlBlockInfo
                         {
                             StartLine = line.Number,
                             StartFound = true
                         };
-                        break;
+                        activeTag = uniqueTag;
+                    }
                 }
             }
             else if (IsBlockTag(lineText, EndPrefix))
@@ -73,6 +86,10 @@ internal sealed class SqlParserEngine
                         break;
                     case false when sqlBlocks.TryGetValue(uniqueTag, out var openBlock):
                         sqlBlocks[uniqueTag] = openBlock with { EndLine = line.Number, EndFound = true };
+                        if (string.Equals(activeTag, uniqueTag, StringComparison.OrdinalIgnoreCase))
+                        {
+                            activeTag = null;
+                        }
                         break;
                     case false:
                         ValidationErrors.Add(FormatParserExceptionMessage(
@@ -88,14 +105,6 @@ internal sealed class SqlParserEngine
 
         foreach (var (key, blockInfo) in sqlBlocks)
         {
-            if (!blockInfo.StartFound)
-            {
-                ValidationErrors.Add(FormatParserExceptionMessage(
-                    "Start tag '{0}' is missing.",
-                    actualValue: key,
-                    sqlSource: _sqlSource));
-            }
-
             if (!blockInfo.EndFound)
             {
                 ValidationErrors.Add(FormatParserExceptionMessage(

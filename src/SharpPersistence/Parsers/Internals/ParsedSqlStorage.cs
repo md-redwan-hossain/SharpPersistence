@@ -42,6 +42,8 @@ internal sealed class ParsedSqlStorage : IParsedSqlStorage
     internal void Freeze()
     {
         _frozen = _sqlStatements.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        _sqlStatements.Clear();
+        _sqlStatements.TrimExcess();
     }
 
     private bool TryLookup(string uniqueTag, [NotNullWhen(true)] out string? sql) =>

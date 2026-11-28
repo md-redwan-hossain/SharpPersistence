@@ -20,8 +20,7 @@ internal sealed record LoadedMigrationContext(
     string RootPath,
     string HostName,
     string StartupProjectDisplayPath,
-    string BootstrapSource,
-    IReadOnlyList<Assembly> LoadedAssemblies);
+    string BootstrapSource);
 
 internal static class TargetAssemblyLoader
 {
@@ -62,43 +61,14 @@ internal static class TargetAssemblyLoader
         var outputRoot = projectDir;
 
         var hostName = Path.GetFileNameWithoutExtension(assemblyPath);
-        var loadedAssemblies = new List<Assembly>();
 
-        var primaryAssembly = RunWithStatus(errConsole, $"Loading assemblies ([cyan]{Markup.Escape(hostName)}[/])...", () =>
+        var primaryAssembly = RunWithStatus(errConsole, $"Loading assembly ([cyan]{Markup.Escape(hostName)}[/])...", () =>
         {
             var alc = new TargetLoadContext(assemblyPath);
             var primary = alc.LoadFromAssemblyPath(assemblyPath);
             hostName = primary.GetName().Name ?? hostName;
-            loadedAssemblies.Add(primary);
 
             var targetDir = Path.GetDirectoryName(assemblyPath)!;
-            var defaultAssemblyNames = AssemblyLoadContext.Default.Assemblies
-                .Select(a => a.GetName().Name)
-                .Where(n => !string.IsNullOrWhiteSpace(n))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var refName in primary.GetReferencedAssemblies())
-            {
-                if (IsFrameworkOrCoreAssembly(refName.Name) ||
-                    (refName.Name is not null && defaultAssemblyNames.Contains(refName.Name)))
-                {
-                    continue;
-                }
-
-                var candidate = Path.Combine(targetDir, $"{refName.Name}.dll");
-                if (File.Exists(candidate))
-                {
-                    try
-                    {
-                        loadedAssemblies.Add(alc.LoadFromAssemblyPath(candidate));
-                    }
-                    catch
-                    {
-                        // Ignore unloadable satellite/native assemblies
-                    }
-                }
-            }
-
             foreach (var providerDll in new[] { "Npgsql.dll", "Oracle.ManagedDataAccess.dll" })
             {
                 var providerPath = Path.Combine(targetDir, providerDll);
@@ -119,8 +89,7 @@ internal static class TargetAssemblyLoader
         });
 
         // Tier 1: Optional IDesignTimeDbMigratorFactory fallback (for class libraries or custom offline config)
-        var factoryType = loadedAssemblies
-            .SelectMany(DoctorWiringValidator.GetLoadableTypes)
+        var factoryType = DoctorWiringValidator.GetLoadableTypes(primaryAssembly)
             .FirstOrDefault(t => !t.IsAbstract && !t.IsInterface && typeof(IDesignTimeDbMigratorFactory).IsAssignableFrom(t));
 
         if (factoryType is not null)
@@ -144,7 +113,7 @@ internal static class TargetAssemblyLoader
 
             bootstrapSw.Stop();
             WriteLoadedSummary(errConsole, startupDisplayPath, factoryType.Name, buildSeconds, bootstrapSw.Elapsed.TotalSeconds, totalSw.Elapsed.TotalSeconds);
-            return new LoadedMigrationContext(provider, manager, outputRoot, hostName, startupDisplayPath, factoryType.Name, loadedAssemblies);
+            return new LoadedMigrationContext(provider, manager, outputRoot, hostName, startupDisplayPath, factoryType.Name);
         }
 
         // Tier 2: Resolve IHost / IServiceProvider from Program.Main via Microsoft.Extensions.Hosting DiagnosticListener
@@ -162,7 +131,7 @@ internal static class TargetAssemblyLoader
         options.OverrideRootPath(outputRoot);
 
         WriteLoadedSummary(errConsole, startupDisplayPath, "Program.cs", buildSeconds, hostSw.Elapsed.TotalSeconds, totalSw.Elapsed.TotalSeconds);
-        return new LoadedMigrationContext(host, hostManager, outputRoot, hostName, startupDisplayPath, "Program.cs", loadedAssemblies);
+        return new LoadedMigrationContext(host, hostManager, outputRoot, hostName, startupDisplayPath, "Program.cs");
     }
 
     internal static IAnsiConsole CreateStderrConsole() =>
@@ -307,7 +276,8 @@ internal static class TargetAssemblyLoader
 
         var dll = Directory.EnumerateFiles(binDir, $"{assemblyName}.dll", SearchOption.AllDirectories)
             .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}ref{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
-                        !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                        !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                        !p.Contains($"{Path.DirectorySeparatorChar}publish{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(File.GetLastWriteTimeUtc)
             .FirstOrDefault();
 
@@ -368,13 +338,14 @@ internal static class TargetAssemblyLoader
         throw new FileNotFoundException($"Project file or directory not found: '{full}'.");
     }
 
-    private static string ReadAssemblyName(string csprojPath)
+    internal static string ReadAssemblyName(string csprojPath)
     {
         try
         {
             var doc = XDocument.Load(csprojPath);
             var explicitName = doc.Descendants("AssemblyName").FirstOrDefault()?.Value.Trim();
-            if (!string.IsNullOrWhiteSpace(explicitName))
+            if (!string.IsNullOrWhiteSpace(explicitName) &&
+                !explicitName.Contains("$(", StringComparison.Ordinal))
             {
                 return explicitName;
             }
@@ -392,13 +363,10 @@ internal static class TargetAssemblyLoader
         (name.Equals("SharpPersistence", StringComparison.OrdinalIgnoreCase) ||
          name.Equals("SharpPersistence.Abstractions", StringComparison.OrdinalIgnoreCase) ||
          name.Equals("SharpPersistence.Migrator", StringComparison.OrdinalIgnoreCase) ||
-         name.Equals("Humanizer", StringComparison.OrdinalIgnoreCase));
-
-    private static bool IsFrameworkOrCoreAssembly(string? name) =>
-        string.IsNullOrWhiteSpace(name) ||
-        name.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
-        name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
-        IsSharedCliAssembly(name);
+         name.Equals("Humanizer", StringComparison.OrdinalIgnoreCase) ||
+         name.Equals("Microsoft.EntityFrameworkCore", StringComparison.OrdinalIgnoreCase) ||
+         name.Equals("Microsoft.EntityFrameworkCore.Abstractions", StringComparison.OrdinalIgnoreCase) ||
+         name.Equals("Microsoft.EntityFrameworkCore.Relational", StringComparison.OrdinalIgnoreCase));
 
     private sealed class TargetLoadContext : AssemblyLoadContext
     {

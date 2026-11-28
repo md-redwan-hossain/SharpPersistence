@@ -193,11 +193,10 @@ internal static partial class UiDdlCatalogChecker
         CancellationToken ct)
     {
         DbConnection? conn = null;
-        var owns = false;
 
         try
         {
-            (conn, owns) = await opener.OpenAsync(ct).ConfigureAwait(false);
+            conn = await opener.OpenAsync(ct).ConfigureAwait(false);
             return await EvaluateObjectAsync(conn, options.Dialect, req, null, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -207,7 +206,7 @@ internal static partial class UiDdlCatalogChecker
         }
         finally
         {
-            if (owns && conn is not null)
+            if (conn is not null)
                 await conn.DisposeAsync().ConfigureAwait(false);
         }
     }
@@ -224,11 +223,10 @@ internal static partial class UiDdlCatalogChecker
         var historyStore = new MigrationHistoryStore(options);
 
         DbConnection? conn = null;
-        var owns = false;
 
         try
         {
-            (conn, owns) = await opener.OpenAsync(ct).ConfigureAwait(false);
+            conn = await opener.OpenAsync(ct).ConfigureAwait(false);
 
             bool? isApplied = null;
             if (Guid.TryParse(scriptId, out var parsedId) &&
@@ -263,7 +261,7 @@ internal static partial class UiDdlCatalogChecker
         }
         finally
         {
-            if (owns && conn is not null)
+            if (conn is not null)
                 await conn.DisposeAsync().ConfigureAwait(false);
         }
     }

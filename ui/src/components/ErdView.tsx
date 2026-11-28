@@ -27,12 +27,119 @@ const REGISTRY_COLORS = [
   "#6366f1",
 ];
 
-const CARD_W = 244;
-const HEADER_H = 44;
-const ROW_H = 22;
+const CARD_W = 300;
+const TITLE_LINE_H = 15;
+const SUBTITLE_LINE_H = 13;
+const COL_LINE_H = 13;
+const ROW_PAD_Y = 7;
 const MAX_ROWS = 10;
 const GAP_X = 88;
 const GAP_Y = 64;
+
+const TITLE_MAX_CHARS = 34;
+const SUBTITLE_MAX_CHARS = 42;
+const COL_NAME_MAX_CHARS = 24;
+const COL_TYPE_MAX_CHARS = 18;
+
+interface MeasuredColumn {
+  columnName: string;
+  isPrimaryKey: boolean;
+  isForeignKey: boolean;
+  nameLines: string[];
+  typeLines: string[];
+  y: number;
+  height: number;
+}
+
+interface MeasuredCard {
+  x: number;
+  y: number;
+  h: number;
+  headerH: number;
+  titleLines: string[];
+  subtitleLines: string[];
+  columns: MeasuredColumn[];
+  overflowY: number;
+  node: UiErdNode;
+}
+
+function wrapText(text: string, maxChars: number): string[] {
+  if (!text) return [""];
+  if (text.length <= maxChars) return [text];
+
+  const lines: string[] = [];
+  let remaining = text;
+
+  while (remaining.length > maxChars) {
+    let splitIdx = -1;
+    for (let i = maxChars; i >= Math.floor(maxChars * 0.4); i--) {
+      const ch = remaining[i];
+      if (ch === " " || ch === "." || ch === "_" || ch === "(" || ch === ",") {
+        splitIdx = ch === " " ? i : i + 1;
+        break;
+      }
+    }
+
+    if (splitIdx <= 0 || splitIdx > remaining.length) {
+      splitIdx = maxChars;
+    }
+
+    const chunk = remaining.slice(0, splitIdx).trimEnd();
+    if (chunk.length > 0) {
+      lines.push(chunk);
+    }
+    remaining = remaining.slice(splitIdx).trimStart();
+  }
+
+  if (remaining.length > 0) {
+    lines.push(remaining);
+  }
+
+  return lines.length > 0 ? lines : [text];
+}
+
+function measureCard(node: UiErdNode): Omit<MeasuredCard, "x" | "y"> {
+  const titleLines = wrapText(node.shortEntityName, TITLE_MAX_CHARS);
+  const subtitleLines = wrapText(node.qualifiedName, SUBTITLE_MAX_CHARS);
+  const headerH = 10 + titleLines.length * TITLE_LINE_H + 3 + subtitleLines.length * SUBTITLE_LINE_H + 8;
+
+  const visibleCols = node.columns.slice(0, MAX_ROWS);
+  const columns: MeasuredColumn[] = [];
+  let cursorY = headerH + 6;
+
+  for (const col of visibleCols) {
+    const prefix = col.isPrimaryKey ? "PK " : col.isForeignKey ? "FK " : "";
+    const nameLines = wrapText(`${prefix}${col.columnName}`, COL_NAME_MAX_CHARS);
+    const typeLines = wrapText(col.sqlType, COL_TYPE_MAX_CHARS);
+    const lineCount = Math.max(nameLines.length, typeLines.length);
+    const height = lineCount * COL_LINE_H + ROW_PAD_Y;
+
+    columns.push({
+      columnName: col.columnName,
+      isPrimaryKey: col.isPrimaryKey,
+      isForeignKey: col.isForeignKey,
+      nameLines,
+      typeLines,
+      y: cursorY + 10,
+      height,
+    });
+
+    cursorY += height;
+  }
+
+  const overflowY = cursorY + 10;
+  const h = node.totalColumns > MAX_ROWS ? cursorY + 20 : cursorY + 8;
+
+  return {
+    h,
+    headerH,
+    titleLines,
+    subtitleLines,
+    columns,
+    overflowY,
+    node,
+  };
+}
 
 export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const defaultFilter =
@@ -90,7 +197,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const erd = erdCache[activeRegistry] ?? null;
 
   const layout = useMemo(() => {
-    const positions = new Map<string, { x: number; y: number; h: number; node: UiErdNode }>();
+    const positions = new Map<string, MeasuredCard>();
     if (!erd) return { positions, edges: [] };
 
     const cols = Math.max(2, Math.ceil(Math.sqrt(erd.nodes.length)));
@@ -101,12 +208,13 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       for (let c = 0; c < cols; c++) {
         const idx = r * cols + c;
         if (idx >= erd.nodes.length) break;
-        const node = erd.nodes[idx];
-        const visibleRows =
-          Math.min(node.columns.length, MAX_ROWS) + (node.totalColumns > MAX_ROWS ? 1 : 0);
-        const h = HEADER_H + visibleRows * ROW_H + 10;
-        if (h > maxRowH) maxRowH = h;
-        positions.set(node.key, { x: c * (CARD_W + GAP_X), y: rowY, h, node });
+        const measured = measureCard(erd.nodes[idx]);
+        if (measured.h > maxRowH) maxRowH = measured.h;
+        positions.set(measured.node.key, {
+          ...measured,
+          x: c * (CARD_W + GAP_X),
+          y: rowY,
+        });
       }
       rowY += maxRowH + GAP_Y;
     }
@@ -120,9 +228,9 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
         return {
           ...edge,
           fromX: fromRight ? from.x + CARD_W : from.x,
-          fromY: from.y + HEADER_H + 14,
+          fromY: from.y + from.headerH + 14,
           toX: fromRight ? to.x : to.x + CARD_W,
-          toY: to.y + HEADER_H + 14,
+          toY: to.y + to.headerH + 14,
         };
       })
       .filter((e): e is NonNullable<typeof e> => e !== null);
@@ -261,7 +369,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
 
               {Array.from(layout.positions.entries()).map(([key, pos]) => {
                 const color = registryColorMap.get(pos.node.registryName) ?? "#0ea5e9";
-                const visibleCols = pos.node.columns.slice(0, MAX_ROWS);
+                const subtitleStartY = 10 + pos.titleLines.length * TITLE_LINE_H + 11;
                 return (
                   <g
                     key={key}
@@ -280,41 +388,61 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                       strokeWidth={1.2}
                     />
                     <rect width={CARD_W} height={4} rx={2} fill={color} />
-                    <text x={12} y={21} className="fill-foreground text-[12px] font-bold">
-                      {pos.node.shortEntityName}
-                    </text>
-                    <text x={12} y={36} className="fill-muted-foreground text-[10px] font-mono">
-                      {pos.node.qualifiedName}
-                    </text>
-                    <line x1={0} y1={HEADER_H} x2={CARD_W} y2={HEADER_H} className="stroke-border" />
 
-                    {visibleCols.map((col, idx) => {
-                      const y = HEADER_H + (idx + 1) * ROW_H - 5;
-                      return (
-                        <g key={col.columnName}>
-                          <text
-                            x={12}
-                            y={y}
-                            className={`text-[10.5px] font-mono ${
-                              col.isPrimaryKey
-                                ? "fill-amber-600 dark:fill-amber-400 font-semibold"
-                                : col.isForeignKey
-                                  ? "fill-sky-600 dark:fill-sky-400"
-                                  : "fill-foreground"
-                            }`}
-                          >
-                            {col.isPrimaryKey ? "PK " : col.isForeignKey ? "FK " : ""}
-                            {col.columnName.length > 20 ? `${col.columnName.slice(0, 19)}…` : col.columnName}
-                          </text>
-                          <text x={CARD_W - 10} y={y} textAnchor="end" className="fill-muted-foreground text-[9.5px] font-mono">
-                            {col.sqlType.length > 14 ? `${col.sqlType.slice(0, 13)}…` : col.sqlType}
-                          </text>
-                        </g>
-                      );
-                    })}
+                    <text x={12} y={21} className="fill-foreground text-[12px] font-bold">
+                      {pos.titleLines.map((line, i) => (
+                        <tspan key={i} x={12} dy={i === 0 ? 0 : TITLE_LINE_H}>
+                          {line}
+                        </tspan>
+                      ))}
+                    </text>
+
+                    <text x={12} y={subtitleStartY} className="fill-muted-foreground text-[10px] font-mono">
+                      {pos.subtitleLines.map((line, i) => (
+                        <tspan key={i} x={12} dy={i === 0 ? 0 : SUBTITLE_LINE_H}>
+                          {line}
+                        </tspan>
+                      ))}
+                    </text>
+
+                    <line x1={0} y1={pos.headerH} x2={CARD_W} y2={pos.headerH} className="stroke-border" />
+
+                    {pos.columns.map((col) => (
+                      <g key={col.columnName}>
+                        <text
+                          x={12}
+                          y={col.y}
+                          className={`text-[10.5px] font-mono ${
+                            col.isPrimaryKey
+                              ? "fill-amber-600 dark:fill-amber-400 font-semibold"
+                              : col.isForeignKey
+                                ? "fill-sky-600 dark:fill-sky-400"
+                                : "fill-foreground"
+                          }`}
+                        >
+                          {col.nameLines.map((line, i) => (
+                            <tspan key={i} x={12} dy={i === 0 ? 0 : COL_LINE_H}>
+                              {line}
+                            </tspan>
+                          ))}
+                        </text>
+                        <text
+                          x={CARD_W - 12}
+                          y={col.y}
+                          textAnchor="end"
+                          className="fill-muted-foreground text-[9.5px] font-mono"
+                        >
+                          {col.typeLines.map((line, i) => (
+                            <tspan key={i} x={CARD_W - 12} dy={i === 0 ? 0 : COL_LINE_H}>
+                              {line}
+                            </tspan>
+                          ))}
+                        </text>
+                      </g>
+                    ))}
 
                     {pos.node.totalColumns > MAX_ROWS && (
-                      <text x={12} y={HEADER_H + (MAX_ROWS + 1) * ROW_H - 5} className="fill-muted-foreground text-[10px] italic">
+                      <text x={12} y={pos.overflowY} className="fill-muted-foreground text-[10px] italic">
                         +{pos.node.totalColumns - MAX_ROWS} more columns
                       </text>
                     )}

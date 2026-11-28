@@ -185,6 +185,11 @@ export const UiDoctorItemSchema = z.object({
   message: z.string(),
   hint: z.string().nullable(),
   entityName: z.string().nullable(),
+  registryName: z.string().nullable().optional(),
+  tableName: z.string().nullable().optional(),
+  columnName: z.string().nullable().optional(),
+  expected: z.string().nullable().optional(),
+  actual: z.string().nullable().optional(),
 });
 
 export const UiDoctorRegistrySchema = z.object({

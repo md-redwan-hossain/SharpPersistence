@@ -6,41 +6,41 @@ namespace SharpPersistence.Parsers;
 
 public class SqlParser
 {
-    private readonly SqlParserEngine _parser = new();
-    private readonly List<string> _validationErrors = [];
     private const string DefaultDirectoryName = "sharp_persistence_sql_files";
 
     public IParsedSqlStorage ParseFromStorage(string directoryName = DefaultDirectoryName,
         bool throwIfDirectoryNotExists = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryName);
-        _validationErrors.Clear();
-        _parser.ValidationErrors.Clear();
+        var parser = new SqlParserEngine();
+        var validationErrors = new List<string>();
 
-        var sqlFiles = LoadFromDirectory(directoryName, throwIfDirectoryNotExists);
+        var sqlFiles = LoadFromDirectory(directoryName, throwIfDirectoryNotExists, validationErrors);
         foreach (var sqlFile in sqlFiles)
         {
-            _parser.Parse(sqlFile.Content, sqlFile.FileName);
+            parser.Parse(sqlFile.Content, sqlFile.FileName);
         }
 
-        ThrowExceptionIfErrorsExist();
-        _parser.ParsedSqlStatements.Freeze();
-        return _parser.ParsedSqlStatements;
+        ThrowExceptionIfErrorsExist(validationErrors, parser.ValidationErrors);
+        parser.ParsedSqlStatements.Freeze();
+        return parser.ParsedSqlStatements;
     }
 
     public IParsedSqlStorage ParseFromString(string sqlContent)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sqlContent);
-        _validationErrors.Clear();
-        _parser.ValidationErrors.Clear();
+        var parser = new SqlParserEngine();
 
-        _parser.Parse(sqlContent, "sql from string");
-        ThrowExceptionIfErrorsExist();
-        _parser.ParsedSqlStatements.Freeze();
-        return _parser.ParsedSqlStatements;
+        parser.Parse(sqlContent, "sql from string");
+        ThrowExceptionIfErrorsExist([], parser.ValidationErrors);
+        parser.ParsedSqlStatements.Freeze();
+        return parser.ParsedSqlStatements;
     }
 
-    private IEnumerable<SqlFile> LoadFromDirectory(string directoryName, bool throwIfDirectoryNotExists = false)
+    private static IEnumerable<SqlFile> LoadFromDirectory(
+        string directoryName,
+        bool throwIfDirectoryNotExists,
+        List<string> validationErrors)
     {
         ArgumentNullException.ThrowIfNull(directoryName);
 
@@ -55,7 +55,7 @@ public class SqlParser
 
         if (throwIfDirectoryNotExists)
         {
-            _validationErrors.Add($"{directoryName}: error: No such directory exists.");
+            validationErrors.Add($"{directoryName}: error: No such directory exists.");
         }
 
         return [];
@@ -75,18 +75,20 @@ public class SqlParser
         }
     }
 
-    private void ThrowExceptionIfErrorsExist()
+    private static void ThrowExceptionIfErrorsExist(
+        IReadOnlyList<string> validationErrors,
+        IReadOnlyList<string> parserErrors)
     {
         List<string> allErrors = [];
 
-        if (_validationErrors.Count > 0)
+        if (validationErrors.Count > 0)
         {
-            allErrors.AddRange(_validationErrors);
+            allErrors.AddRange(validationErrors);
         }
 
-        if (_parser.ValidationErrors.Count > 0)
+        if (parserErrors.Count > 0)
         {
-            allErrors.AddRange(_parser.ValidationErrors);
+            allErrors.AddRange(parserErrors);
         }
 
         if (allErrors.Count > 0)

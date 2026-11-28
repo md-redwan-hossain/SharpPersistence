@@ -55,7 +55,10 @@ internal sealed class MigrationScriptStore
 
     public static string ComputeSha256(string content)
     {
-        var body = MigrationScriptHeader.StripHeader(content);
+        var body = MigrationScriptHeader.StripHeader(content)
+            .TrimStart('\uFEFF')
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("\r", "\n", StringComparison.Ordinal);
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(body));
         return Convert.ToHexStringLower(bytes);
     }

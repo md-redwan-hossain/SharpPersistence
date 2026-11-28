@@ -113,6 +113,27 @@ public abstract class ColumnBuilderBase<TBuilder>
         return Self;
     }
 
+    public TBuilder UseIdentityByDefaultColumn()
+    {
+        Definition.IdentityStrategy = IdentityGenerationStrategy.ByDefault;
+        Definition.ValueGenerated = ValueGenerationMode.OnAdd;
+        return Self;
+    }
+
+    public TBuilder UseIdentityAlwaysColumn()
+    {
+        Definition.IdentityStrategy = IdentityGenerationStrategy.Always;
+        Definition.ValueGenerated = ValueGenerationMode.OnAdd;
+        return Self;
+    }
+
+    public TBuilder HasIdentityOptions(IdentityColumnOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        Definition.IdentityOptions = options;
+        return Self;
+    }
+
     public TBuilder ValueGeneratedNever()
     {
         Definition.IsIdentity = false;

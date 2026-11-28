@@ -50,16 +50,6 @@ internal sealed class MigrationScriptGenerator(
         var generatedScriptIds = new List<Guid>();
         var deferredScriptIds = new List<Guid>();
 
-        if (dialect.SupportsGlobalExtensionsAndEnums && string.IsNullOrWhiteSpace(registryFilter))
-        {
-            var globalItem = await GenerateGlobalObjectsAsync(migrationName, timestamp, stateDir, sqlRootDir, dryRun, ct).ConfigureAwait(false);
-            if (globalItem is { } g)
-            {
-                generated.Add(g.Item);
-                generatedScriptIds.Add(g.ScriptId);
-            }
-        }
-
         var orphanedSnapshots = await LoadOrphanedSnapshotsAsync(stateDir, sortedRegistries, ct).ConfigureAwait(false);
         var planned = new List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, SchemaDiffResult Diff)>(targets.Count);
 
@@ -110,6 +100,16 @@ internal sealed class MigrationScriptGenerator(
         }
 
         DetectCrossRegistryTableMoves(planned);
+
+        if (dialect.SupportsGlobalExtensionsAndEnums && string.IsNullOrWhiteSpace(registryFilter))
+        {
+            var globalItem = await GenerateGlobalObjectsAsync(migrationName, timestamp, stateDir, sqlRootDir, dryRun, ct).ConfigureAwait(false);
+            if (globalItem is { } g)
+            {
+                generated.Add(g.Item);
+                generatedScriptIds.Add(g.ScriptId);
+            }
+        }
 
         foreach (var (registryName, snapshotPath, renamedFromPath, result) in planned)
         {

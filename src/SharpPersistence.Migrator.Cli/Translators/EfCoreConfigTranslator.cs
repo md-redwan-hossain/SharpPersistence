@@ -593,6 +593,11 @@ internal static class EfCoreConfigTranslator
         {
             var visited = (InvocationExpressionSyntax)base.VisitInvocationExpression(node)!;
 
+            if (TryRewriteHasIdentityOptions(visited, out var rewrittenIdentity))
+            {
+                return rewrittenIdentity;
+            }
+
             if (visited.Expression is MemberAccessExpressionSyntax member)
             {
                 var methodName = member.Name.Identifier.ValueText;
@@ -1072,6 +1077,87 @@ internal static class EfCoreConfigTranslator
                 .Insert(0, indent);
 
             return stmt.WithLeadingTrivia(newLeading);
+        }
+
+        private static bool TryRewriteHasIdentityOptions(
+            InvocationExpressionSyntax inv,
+            out InvocationExpressionSyntax rewritten)
+        {
+            rewritten = inv;
+            if (inv.Expression is not MemberAccessExpressionSyntax ma ||
+                !string.Equals(ma.Name.Identifier.ValueText, "HasIdentityOptions", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var args = inv.ArgumentList.Arguments;
+            if (args.Count == 1 && args[0].NameColon is null &&
+                args[0].Expression is ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax)
+            {
+                return false;
+            }
+
+            string? startValue = null;
+            string? incrementBy = null;
+            string? minValue = null;
+            string? maxValue = null;
+            string? cyclic = null;
+            string? numbersToCache = null;
+
+            for (var i = 0; i < args.Count; i++)
+            {
+                var arg = args[i];
+                var exprText = arg.Expression.ToString();
+                if (string.Equals(exprText, "null", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var paramName = arg.NameColon?.Name.Identifier.ValueText;
+                if (paramName is not null)
+                {
+                    switch (paramName)
+                    {
+                        case "startValue": startValue = exprText; break;
+                        case "incrementBy": incrementBy = exprText; break;
+                        case "minValue": minValue = exprText; break;
+                        case "maxValue": maxValue = exprText; break;
+                        case "cyclic": cyclic = exprText; break;
+                        case "numbersToCache": numbersToCache = exprText; break;
+                    }
+                }
+                else
+                {
+                    switch (i)
+                    {
+                        case 0: startValue = exprText; break;
+                        case 1: incrementBy = exprText; break;
+                        case 2: minValue = exprText; break;
+                        case 3: maxValue = exprText; break;
+                        case 4: cyclic = exprText; break;
+                        case 5: numbersToCache = exprText; break;
+                    }
+                }
+            }
+
+            var assignments = new List<string>(6)
+            {
+                $"StartValue = {startValue ?? "1"}",
+                $"IncrementBy = {incrementBy ?? "1"}"
+            };
+
+            if (minValue is not null) assignments.Add($"MinValue = {minValue}");
+            if (maxValue is not null) assignments.Add($"MaxValue = {maxValue}");
+            if (cyclic is not null) assignments.Add($"Cyclic = {cyclic}");
+            if (numbersToCache is not null) assignments.Add($"NumbersToCache = {numbersToCache}");
+
+            var dtoExpr = SyntaxFactory.ParseExpression(
+                $"new IdentityColumnOptions {{ {string.Join(", ", assignments)} }}");
+            var newArgList = SyntaxFactory.ArgumentList(
+                SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Argument(dtoExpr)));
+
+            rewritten = inv.WithArgumentList(newArgList).WithTriviaFrom(inv);
+            return true;
         }
 
         private static string ReplaceLeadingIdentifier(string expr, string oldIdent, string newIdent)

@@ -21,12 +21,11 @@ internal sealed class DoctorDatabaseValidator(
     {
         var checks = new List<DoctorCheckItem>();
         DbConnection? conn = null;
-        var ownsConnection = false;
 
         try
         {
             var sw = Stopwatch.StartNew();
-            (conn, ownsConnection) = await connectionOpener.OpenAsync(ct).ConfigureAwait(false);
+            conn = await connectionOpener.OpenAsync(ct).ConfigureAwait(false);
 
             await using (var pingCmd = conn.CreateCommand())
             {
@@ -48,7 +47,7 @@ internal sealed class DoctorDatabaseValidator(
                 DoctorSeverity.Error,
                 $"Failed to connect to database: {root.Message}",
                 Hint: "Verify your connection string, credentials, and network access."));
-            if (ownsConnection && conn is not null)
+            if (conn is not null)
             {
                 await conn.DisposeAsync().ConfigureAwait(false);
             }
@@ -75,10 +74,7 @@ internal sealed class DoctorDatabaseValidator(
         }
         finally
         {
-            if (ownsConnection)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
+            await conn.DisposeAsync().ConfigureAwait(false);
         }
 
         return checks;
@@ -217,9 +213,19 @@ internal sealed class DoctorDatabaseValidator(
 
         foreach (var diff in diffs)
         {
+            var target = string.IsNullOrWhiteSpace(diff.ColumnName)
+                ? diff.TableName
+                : $"{diff.TableName}.{diff.ColumnName}";
+
             checks.Add(new DoctorCheckItem(
                 DoctorSeverity.Error,
-                $"[{diff.RegistryName}] {diff.TableName}: {diff.Details}"));
+                $"[{diff.RegistryName}] {target}: {diff.Details}",
+                EntityName: diff.EntityName ?? diff.TableName,
+                RegistryName: diff.RegistryName,
+                TableName: diff.TableName,
+                ColumnName: diff.ColumnName,
+                Expected: diff.Expected,
+                Actual: diff.Actual));
         }
     }
 }

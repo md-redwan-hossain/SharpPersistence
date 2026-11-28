@@ -1,5 +1,6 @@
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Services;
@@ -115,6 +116,7 @@ internal static class SchemaFinalizer
             }
 
             var isPgXmin = tb.IsPostgresXmin(cb);
+            var (identityStrategy, valueGenerated) = ResolveAndValidateIdentity(cb, tb.EntityType.Name);
 
             table.Columns.Add(new ColumnSchema
             {
@@ -129,8 +131,9 @@ internal static class SchemaFinalizer
                 Scale = cb.Scale,
                 IsUnicode = cb.IsUnicode,
                 DefaultValueSql = cb.DefaultValueSql,
-                IsIdentity = cb.IsIdentity,
-                ValueGenerated = cb.ValueGenerated,
+                IdentityStrategy = identityStrategy,
+                IdentityOptions = cb.IdentityOptions,
+                ValueGenerated = valueGenerated,
                 ComputedColumnSql = cb.ComputedColumnSqlRenderer is not null
                     ? cb.ComputedColumnSqlRenderer(
                         tb.Dialect,
@@ -149,6 +152,68 @@ internal static class SchemaFinalizer
                 IsOwnedColumn = cb.OwnedNavigationPath is not null,
                 Annotations = new Dictionary<string, object?>(cb.Annotations, StringComparer.Ordinal)
             });
+        }
+    }
+
+    internal static (IdentityGenerationStrategy? Strategy, ValueGenerationMode ValueGenerated) ResolveAndValidateIdentity(
+        ColumnDefinition cb,
+        string entityName)
+    {
+        var strategy = cb.IdentityStrategy;
+        var valueGenerated = cb.ValueGenerated;
+
+        if (cb.IdentityOptions is not null)
+        {
+            if (valueGenerated == ValueGenerationMode.Never)
+            {
+                throw new InvalidOperationException(
+                    $"Column '{cb.PropertyName}' on entity '{entityName}' cannot configure HasIdentityOptions together with ValueGeneratedNever().");
+            }
+
+            ValidateIdentityOptions(cb.IdentityOptions, cb.PropertyName, entityName);
+            strategy ??= IdentityGenerationStrategy.ByDefault;
+            if (valueGenerated == ValueGenerationMode.Default)
+            {
+                valueGenerated = ValueGenerationMode.OnAdd;
+            }
+        }
+
+        return (strategy, valueGenerated);
+    }
+
+    private static void ValidateIdentityOptions(
+        IdentityColumnOptions options,
+        string propertyName,
+        string entityName)
+    {
+        if (options.IncrementBy == 0)
+        {
+            throw new InvalidOperationException(
+                $"Identity option IncrementBy for '{propertyName}' on entity '{entityName}' cannot be 0.");
+        }
+
+        if (options.NumbersToCache is < 1)
+        {
+            throw new InvalidOperationException(
+                $"Identity option NumbersToCache for '{propertyName}' on entity '{entityName}' must be at least 1.");
+        }
+
+        if (options.MinValue.HasValue && options.MaxValue.HasValue && options.MinValue.Value > options.MaxValue.Value)
+        {
+            throw new InvalidOperationException(
+                $"Identity option MinValue ({options.MinValue.Value}) cannot be greater than MaxValue ({options.MaxValue.Value}) for '{propertyName}' on entity '{entityName}'.");
+        }
+
+        if (options.MinValue.HasValue && options.StartValue < options.MinValue.Value)
+        {
+            throw new InvalidOperationException(
+                $"Identity option StartValue ({options.StartValue}) cannot be less than MinValue ({options.MinValue.Value}) for '{propertyName}' on entity '{entityName}'.");
+        }
+
+        if (options.MaxValue.HasValue && options.StartValue > options.MaxValue.Value)
+        {
+            throw new InvalidOperationException(
+                $"Identity option StartValue ({options.StartValue}) cannot be greater than MaxValue ({options.MaxValue.Value}) for '{propertyName}' on entity '{entityName}'.");
         }
     }
 

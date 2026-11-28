@@ -11,9 +11,7 @@ internal sealed class DoctorWiringValidator(
     ISqlDialectMetadata dialect,
     MigrationConnectionOpener connectionOpener)
 {
-    public List<DoctorCheckItem> Validate(
-        string? registryFilter,
-        IReadOnlyList<Assembly>? discoveredAssemblies)
+    public List<DoctorCheckItem> Validate(string? registryFilter)
     {
         var checks = new List<DoctorCheckItem>
         {
@@ -75,28 +73,6 @@ internal sealed class DoctorWiringValidator(
                 DoctorSeverity.Error,
                 $"Registry '{registryFilter}' is not registered in DI.",
                 Hint: "Check the --registry name or register it inside AddDbMigrator."));
-        }
-
-        if (discoveredAssemblies is { Count: > 0 })
-        {
-            var registeredTypes = options.Registries.Select(r => r.GetType()).ToHashSet();
-            foreach (var assembly in discoveredAssemblies)
-            {
-                foreach (var type in GetLoadableTypes(assembly))
-                {
-                    if (type.IsAbstract || type.IsInterface || !type.IsClass ||
-                        !typeof(IEntityRegistry).IsAssignableFrom(type) ||
-                        registeredTypes.Contains(type))
-                    {
-                        continue;
-                    }
-
-                    checks.Add(new DoctorCheckItem(
-                        DoctorSeverity.Warning,
-                        $"Unregistered registry found: {type.Name} ({assembly.GetName().Name})",
-                        Hint: "Register it in DI or call AddGeneratedEntityRegistries()."));
-                }
-            }
         }
 
         return checks;

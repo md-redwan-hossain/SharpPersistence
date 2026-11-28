@@ -341,15 +341,7 @@ internal static class SchemaScanner
                 continue;
             }
 
-            var nullability = nullabilityContext.Create(prop);
-            var isNullable = nullability.ReadState == NullabilityState.Nullable
-                             || Nullable.GetUnderlyingType(prop.PropertyType) is not null;
-
             var col = tableBuilder.GetOrAddColumn(prop.Name, prop.PropertyType);
-            col.ColumnName = NamingFormatter.Format(prop.Name, identifierCase);
-            col.IsNullable = isNullable;
-
-            ApplyGlobalPropertyConventions(col, prop.PropertyType, propertyConventions);
 
             if (string.Equals(prop.Name, "Id", StringComparison.OrdinalIgnoreCase))
             {
