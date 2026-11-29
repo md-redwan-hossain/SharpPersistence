@@ -22,7 +22,8 @@ internal static class KnownNames
         internal const string Configure = "Configure";
         internal const string OnModelCreating = "OnModelCreating";
         internal const string OnModelCreatingPartial = "OnModelCreatingPartial";
-        internal const string ApplySchemaToEfCore = "ApplySchemaToEfCore";
+        internal const string ApplyDatabaseModelForPostgreSql = "ApplyDatabaseModelForPostgreSql";
+        internal const string ApplyDatabaseModelForOracle = "ApplyDatabaseModelForOracle";
         internal const string Map = "Map";
         internal const string Entity = "Entity";
         internal const string ConfigureEntities = "ConfigureEntities";
@@ -49,6 +50,8 @@ internal static class KnownNames
     {
         internal const string MigratorAbstractions = "SharpPersistence.Migrator.Abstractions";
         internal const string MigratorModels = "SharpPersistence.Migrator.Models";
+        internal const string MigratorEfCorePostgreSql = "SharpPersistence.Migrator.EfCore.PostgreSql";
+        internal const string MigratorEfCoreOracle = "SharpPersistence.Migrator.EfCore.Oracle";
         internal const string EntityFrameworkCore = "Microsoft.EntityFrameworkCore";
     }
 }

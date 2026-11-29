@@ -54,7 +54,7 @@ public sealed class MigrationRunlistTests : IDisposable
     private DbMigrator CreateManager()
     {
         var builder = new DbMigratorOptionsBuilder();
-        builder.UsePostgreSql("Host=localhost;Database=test")
+        builder.UsePostgreSql()
             .UseRootPath(_tempDir)
             .AddRegistry<OrdersRegistry>()
             .AddRegistry<UsersRegistry>();
@@ -256,7 +256,7 @@ public sealed class MigrationRunlistTests : IDisposable
     public async Task CanConnectToDatabaseAsync_ReturnsFalse_WhenDatabaseUnreachable()
     {
         var builder = new DbMigratorOptionsBuilder();
-        builder.UsePostgreSql("Host=127.0.0.1;Port=1;Database=nonexistent;Timeout=1")
+        builder.UsePostgreSql(() => new Npgsql.NpgsqlConnection("Host=127.0.0.1;Port=1;Database=nonexistent;Timeout=1"))
             .UseRootPath(_tempDir);
         var migrator = new DbMigrator(builder.Build(), new EmptyServiceProvider());
 

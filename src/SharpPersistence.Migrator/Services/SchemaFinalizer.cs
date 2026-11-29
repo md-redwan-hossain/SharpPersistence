@@ -464,6 +464,7 @@ internal static class SchemaFinalizer
                                    table.PrimaryKey.PropertyNames.SequenceEqual(fk.DependentProps, StringComparer.Ordinal);
                 var hasUniqueIndex = table.Indexes.Any(ix =>
                     ix.IsUnique &&
+                    string.IsNullOrWhiteSpace(ix.FilterSql) &&
                     ix.PropertyNames.SequenceEqual(fk.DependentProps, StringComparer.Ordinal));
 
                 if (!isPrimaryKey && !hasUniqueIndex)

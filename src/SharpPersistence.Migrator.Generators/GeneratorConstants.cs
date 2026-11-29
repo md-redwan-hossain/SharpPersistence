@@ -31,6 +31,8 @@ internal static class GeneratorConstants
 
     public const string BindEntityRegistryAttributeMetadataName = "SharpPersistence.Migrator.EfCore.Attributes.BindEntityRegistryAttribute`1";
     public const string EntityRegistryItemAttributeMetadataName = "SharpPersistence.Migrator.EfCore.Attributes.EntityRegistryItemAttribute`1";
+    public const string PostgresEfCoreModelBridgeMetadataName = "SharpPersistence.Migrator.EfCore.PostgreSql.PostgresEfCoreModelBridgeExtensions";
+    public const string OracleEfCoreModelBridgeMetadataName = "SharpPersistence.Migrator.EfCore.Oracle.OracleEfCoreModelBridgeExtensions";
     public const string DatabaseModelMetadataName = "SharpPersistence.Migrator.Models.DatabaseModel";
     public const string EfCoreDbContextMetadataName = "Microsoft.EntityFrameworkCore.DbContext";
     public const string EfCoreDbSetMetadataName = "Microsoft.EntityFrameworkCore.DbSet`1";
@@ -152,6 +154,14 @@ internal static class GeneratorConstants
         id: DiagnosticIds.InvalidRegistryEntityReference,
         title: "Entity type does not belong to this registry",
         messageFormat: "{0}",
+        category: DiagnosticCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor DbContextMissingEfCoreProviderBridge = new(
+        id: DiagnosticIds.DbContextMissingEfCoreProviderBridge,
+        title: "Missing or ambiguous EF Core provider bridge package",
+        messageFormat: "DbContext '{0}' {1}",
         category: DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);

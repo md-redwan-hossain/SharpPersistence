@@ -19,7 +19,7 @@ internal sealed class DbMigrator : IDbMigrator
     {
         _options = options;
         _dialect = MigrationDialectRegistry.Get(options);
-        _connectionOpener = new MigrationConnectionOpener(options, serviceProvider, _dialect);
+        _connectionOpener = new MigrationConnectionOpener(options, serviceProvider);
         _scriptStore = new MigrationScriptStore(options);
         _historyStore = new MigrationHistoryStore(options);
         _driftVerifier = new SchemaDriftVerifier(options);
@@ -215,7 +215,15 @@ internal sealed class DbMigrator : IDbMigrator
                     }
                     catch
                     {
-                        await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                        try
+                        {
+                            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // Preserve the original migration exception if rollback fails (e.g. dropped connection).
+                        }
+
                         throw;
                     }
                 }

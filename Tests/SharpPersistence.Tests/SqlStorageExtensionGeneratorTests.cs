@@ -287,4 +287,23 @@ public sealed class SqlStorageExtensionGeneratorTests
         Assert.Contains(spsql006, d => d.GetMessage().Contains("does_not_exist"));
         Assert.Contains(spsql006, d => d.GetMessage().Contains("bad_tag"));
     }
+
+    [Fact]
+    public void SqlStorageExtensionGenerator_ReportsSpsql001_OnOverlappingStartTags()
+    {
+        const string sql = """
+            -- #start# outer_query
+            SELECT 1;
+            -- #start# inner_query
+            SELECT 2;
+            -- #end# outer_query
+            -- #end# inner_query
+            """;
+
+        var (_, diags, runResult) = RunGenerator([(@"D:\Repo\App\Overlap.sql", sql)]);
+
+        Assert.Contains(diags, d => d.Id == "SPSQL001" && d.GetMessage().Contains("inner_query"));
+        var generated = string.Concat(runResult.GeneratedTrees.Select(t => t.GetText(TestContext.Current.CancellationToken).ToString()));
+        Assert.DoesNotContain("GetOuterQuerySql", generated);
+    }
 }

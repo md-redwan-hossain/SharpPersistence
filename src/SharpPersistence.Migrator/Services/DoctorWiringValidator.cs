@@ -1,15 +1,10 @@
 using System.Reflection;
-using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Services;
 
-internal sealed class DoctorWiringValidator(
-    DbMigratorOptions options,
-    ISqlDialectMetadata dialect,
-    MigrationConnectionOpener connectionOpener)
+internal sealed class DoctorWiringValidator(DbMigratorOptions options)
 {
     public List<DoctorCheckItem> Validate(string? registryFilter)
     {
@@ -24,30 +19,14 @@ internal sealed class DoctorWiringValidator(
         {
             checks.Add(new DoctorCheckItem(
                 DoctorSeverity.Pass,
-                "Database connection configured via custom connection factory"));
-        }
-        else if (!string.IsNullOrWhiteSpace(options.ConnectionString))
-        {
-            if (options.ProviderFactory is not null || connectionOpener.CanResolveProviderFactory())
-            {
-                checks.Add(new DoctorCheckItem(
-                    DoctorSeverity.Pass,
-                    "Database connection string and driver verified"));
-            }
-            else
-            {
-                checks.Add(new DoctorCheckItem(
-                    DoctorSeverity.Error,
-                    $"Connection string is set, but no database driver could be loaded for '{options.Dialect}'.",
-                    Hint: dialect.ProviderPackageHint));
-            }
+                "Database connection configured via connection factory"));
         }
         else
         {
             checks.Add(new DoctorCheckItem(
                 DoctorSeverity.Error,
                 "No database connection configured in AddDbMigrator.",
-                Hint: "Call UsePostgreSql(...) or UseOracle(...) with a connection string or connection factory."));
+                Hint: "Call UsePostgreSql(() => new NpgsqlConnection(...)) or UseOracle(() => new OracleConnection(...))."));
         }
 
         if (options.Registries.Count == 0)

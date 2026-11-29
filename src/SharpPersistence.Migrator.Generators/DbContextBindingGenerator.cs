@@ -98,6 +98,9 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
             case DiagnosticIds.DbContextMissingSchemaWiring:
                 spc.ReportDiagnostic(Diagnostic.Create(GeneratorConstants.DbContextSchemaNotWired, location, diag.Arg0, diag.Arg1));
                 break;
+            case DiagnosticIds.DbContextMissingEfCoreProviderBridge:
+                spc.ReportDiagnostic(Diagnostic.Create(GeneratorConstants.DbContextMissingEfCoreProviderBridge, location, diag.Arg0, diag.Arg1));
+                break;
         }
     }
 }

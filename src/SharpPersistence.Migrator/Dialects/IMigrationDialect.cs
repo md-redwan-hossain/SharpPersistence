@@ -14,7 +14,6 @@ internal interface ISqlDialectMetadata
     SqlDialect Dialect { get; }
     bool SupportsGlobalExtensionsAndEnums { get; }
     bool SupportsComputedStorageMode { get; }
-    string ProviderPackageHint { get; }
 
     string NormalizeSchemaName(string? schema);
     bool AreSqlTypesCompatible(string depSqlType, string prinSqlType);
@@ -27,7 +26,6 @@ internal interface IMigrationDialect : ISqlDialectMetadata
     bool SupportsTransactionalDdl { get; }
 
     ISqlDialectGenerator CreateDdlGenerator();
-    DbProviderFactory? ResolveDefaultProviderFactory();
     IEnumerable<string> SplitScriptStatements(string sql);
     string FormatEmptyMigration(string migrationName);
     bool TryStripOuterTransaction(string sql, out string innerSql);
@@ -70,32 +68,6 @@ internal static class MigrationDialectRegistry
             SqlDialect.Oracle => new OracleMigrationDialect(oracleCompatibility),
             _ => throw new NotSupportedException($"SQL dialect '{dialect}' is not supported yet.")
         };
-
-    internal static DbProviderFactory? ResolveProviderFactory(string typeName, string assemblyName)
-    {
-        var type = Type.GetType($"{typeName}, {assemblyName}");
-        if (type is null)
-        {
-            var asm = AppDomain.CurrentDomain.GetAssemblies()
-                .FirstOrDefault(a => string.Equals(a.GetName().Name, assemblyName, StringComparison.OrdinalIgnoreCase));
-            type = asm?.GetType(typeName);
-        }
-
-        if (type is null)
-        {
-            return null;
-        }
-
-        const System.Reflection.BindingFlags flags =
-            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static;
-
-        if (type.GetField("Instance", flags)?.GetValue(null) is DbProviderFactory fieldFactory)
-        {
-            return fieldFactory;
-        }
-
-        return type.GetProperty("Instance", flags)?.GetValue(null) as DbProviderFactory;
-    }
 
     internal static void AddLiveColumn(
         Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>> result,

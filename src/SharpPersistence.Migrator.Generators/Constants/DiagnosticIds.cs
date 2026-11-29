@@ -18,4 +18,5 @@ internal static class DiagnosticIds
     internal const string RequiredColumnInsideOptionalOwnedNavigation = "SPM014";
     internal const string InvalidEntityReplacement = "SPM015";
     internal const string InvalidRegistryEntityReference = "SPM016";
+    internal const string DbContextMissingEfCoreProviderBridge = "SPM017";
 }

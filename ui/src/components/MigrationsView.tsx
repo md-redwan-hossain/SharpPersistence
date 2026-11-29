@@ -60,7 +60,7 @@ export function MigrationsView({ runlistCount, dryRun, onDryRunLoaded }: Props) 
         <span className="text-[11px] text-muted-foreground hidden sm:inline">
           {subTab === "runlist"
             ? "Effective migration script execution order"
-            : "Read-only preview of pending changes vs. EntityChangelogs snapshots"}
+            : "Read-only preview of pending changes vs. DbMigrator/Snapshots"}
         </span>
       </div>
 

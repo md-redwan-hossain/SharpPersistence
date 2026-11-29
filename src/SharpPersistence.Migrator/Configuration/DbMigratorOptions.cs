@@ -16,8 +16,6 @@ internal sealed class DbMigratorOptions
     public SqlIdentifierCase IdentifierCase { get; internal set; }
     public bool PluralizeTableNames { get; internal set; }
     public Func<Type, string, string>? TableNameConvention { get; internal set; }
-    public string? ConnectionString { get; internal set; }
-    public DbProviderFactory? ProviderFactory { get; internal set; }
     public Func<IServiceProvider, DbConnection>? ConnectionFactory { get; internal set; }
     public string? HistorySchema { get; internal set; }
     public string? RootPath { get; internal set; }

@@ -1,4 +1,5 @@
 using System.Text;
+using SharpPersistence.Migrator.Constants;
 
 namespace SharpPersistence.Migrator.Generators;
 
@@ -12,7 +13,19 @@ internal static class DbContextBindingEmitter
         sb.AppendLine();
         sb.AppendLine("using System.Linq;");
         sb.AppendLine("using Microsoft.EntityFrameworkCore;");
-        sb.AppendLine("using SharpPersistence.Migrator.EfCore;");
+        if (model.GenerateOnModelCreating)
+        {
+            var providerNamespace = model.ProviderKind switch
+            {
+                EfCoreProviderKind.PostgreSql => KnownNames.Namespaces.MigratorEfCorePostgreSql,
+                EfCoreProviderKind.Oracle => KnownNames.Namespaces.MigratorEfCoreOracle,
+                _ => null
+            };
+            if (providerNamespace is not null)
+            {
+                sb.AppendLine($"using {providerNamespace};");
+            }
+        }
         sb.AppendLine();
 
         if (!string.IsNullOrWhiteSpace(model.Namespace))
@@ -103,16 +116,20 @@ internal static class DbContextBindingEmitter
                 ? "_sharpPersistenceSchema"
                 : model.ExistingSchemaMemberName!;
 
+            var applyMethodName = model.ProviderKind == EfCoreProviderKind.Oracle
+                ? KnownNames.Methods.ApplyDatabaseModelForOracle
+                : KnownNames.Methods.ApplyDatabaseModelForPostgreSql;
+
             sb.AppendLine($"{memberIndent}protected override void OnModelCreating(ModelBuilder modelBuilder)");
             sb.AppendLine($"{memberIndent}{{");
             sb.AppendLine($"{memberIndent}    base.OnModelCreating(modelBuilder);");
             if (model.BoundEntityTypeNames.Length > 0)
             {
-                sb.AppendLine($"{memberIndent}    modelBuilder.ApplySchemaToEfCore({schemaRef}, _sharpPersistenceBoundEntityTypes);");
+                sb.AppendLine($"{memberIndent}    modelBuilder.{applyMethodName}({schemaRef}, _sharpPersistenceBoundEntityTypes);");
             }
             else
             {
-                sb.AppendLine($"{memberIndent}    modelBuilder.ApplySchemaToEfCore({schemaRef});");
+                sb.AppendLine($"{memberIndent}    modelBuilder.{applyMethodName}({schemaRef});");
             }
 
             sb.AppendLine($"{memberIndent}    OnModelCreatingPartial(modelBuilder);");

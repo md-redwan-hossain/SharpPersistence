@@ -28,6 +28,7 @@ internal sealed class MigrationHistoryStore
     {
         var records = new List<AppliedMigrationRecord>();
         await using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = _options.CommandTimeoutSeconds;
         cmd.CommandText = $"""
             SELECT "script_id", "script_name", "checksum_sha256", "applied_at"
             FROM {Qualify(_options.HistorySchema, DbMigratorConsts.HistoryTableName)}

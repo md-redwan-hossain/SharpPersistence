@@ -41,7 +41,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
 
             var sql = File.ReadAllText(script.FullPath);
-            var stripped = StripSqlComments(sql);
+            var stripped = SqlDdlPatterns.StripComments(sql);
             strippedByScript[script.Id] = stripped;
             var profile = AnalyzeStripped(stripped);
             profiles[script.Id] = profile;
@@ -163,7 +163,7 @@ internal static partial class SqlScriptDependencyAnalyzer
         {
             var s = orderedByTimestamp[i];
             var sql = File.Exists(s.FullPath) ? File.ReadAllText(s.FullPath) : string.Empty;
-            var stripped = StripSqlComments(sql);
+            var stripped = SqlDdlPatterns.StripComments(sql);
             strippedByScript[s.Id] = stripped;
             var profile = AnalyzeStripped(stripped);
             profiles[s.Id] = profile;
@@ -414,112 +414,6 @@ internal static partial class SqlScriptDependencyAnalyzer
                 }
             }
         }
-    }
-
-    private static string StripSqlComments(string sql)
-    {
-        if (string.IsNullOrEmpty(sql))
-        {
-            return sql;
-        }
-
-        var sb = new System.Text.StringBuilder(sql.Length);
-        var inSingleQuote = false;
-        var inDoubleQuote = false;
-
-        for (var i = 0; i < sql.Length; i++)
-        {
-            var c = sql[i];
-
-            if (inSingleQuote)
-            {
-                sb.Append(c);
-                if (c == '\'')
-                {
-                    if (i + 1 < sql.Length && sql[i + 1] == '\'')
-                    {
-                        sb.Append('\'');
-                        i++;
-                    }
-                    else
-                    {
-                        inSingleQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (inDoubleQuote)
-            {
-                sb.Append(c);
-                if (c == '"')
-                {
-                    if (i + 1 < sql.Length && sql[i + 1] == '"')
-                    {
-                        sb.Append('"');
-                        i++;
-                    }
-                    else
-                    {
-                        inDoubleQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (c == '\'')
-            {
-                inSingleQuote = true;
-                sb.Append(c);
-                continue;
-            }
-
-            if (c == '"')
-            {
-                inDoubleQuote = true;
-                sb.Append(c);
-                continue;
-            }
-
-            if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
-            {
-                i += 2;
-                while (i < sql.Length && sql[i] != '\n' && sql[i] != '\r')
-                {
-                    i++;
-                }
-
-                if (i < sql.Length)
-                {
-                    sb.Append(sql[i]);
-                }
-
-                continue;
-            }
-
-            if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
-            {
-                i += 2;
-                while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/'))
-                {
-                    i++;
-                }
-
-                if (i + 1 < sql.Length)
-                {
-                    i++;
-                }
-
-                sb.Append(' ');
-                continue;
-            }
-
-            sb.Append(c);
-        }
-
-        return sb.ToString();
     }
 
     private static string NormalizeIdent(string raw)

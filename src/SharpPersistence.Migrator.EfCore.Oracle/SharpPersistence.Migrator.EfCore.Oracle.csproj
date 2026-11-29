@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Version>10.0.0</Version>
+        <Title>SharpPersistence.Migrator.EfCore.Oracle</Title>
+        <PackageTags>sql database migration efcore entity-framework oracle odp</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>Oracle EF Core runtime model bridge for SharpPersistence.Migrator.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Oracle.EntityFrameworkCore" />
+        <PackageReference Include="System.Security.Cryptography.Pkcs" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
+    </ItemGroup>
+
+</Project>

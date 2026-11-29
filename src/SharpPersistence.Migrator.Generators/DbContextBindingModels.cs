@@ -42,6 +42,13 @@ internal readonly record struct GeneratedDbContextProperty
     public required bool IsReadOnly { get; init; }
 }
 
+internal enum EfCoreProviderKind
+{
+    None = 0,
+    PostgreSql = 1,
+    Oracle = 2
+}
+
 internal sealed record DbContextBindingModel
 {
     public required string HintName { get; init; }
@@ -53,6 +60,7 @@ internal sealed record DbContextBindingModel
     public required bool GenerateConstructor { get; init; }
     public required bool GenerateOnModelCreating { get; init; }
     public required string? ExistingSchemaMemberName { get; init; }
+    public required EfCoreProviderKind ProviderKind { get; init; }
     public required EquatableArray<PendingDiagnostic> Diagnostics { get; init; }
 }
 
@@ -90,6 +98,7 @@ internal sealed record BoundDbContextSnapshot
     public required bool GenerateConstructor { get; init; }
     public required bool GenerateOnModelCreating { get; init; }
     public required string? ExistingSchemaMemberName { get; init; }
+    public required EfCoreProviderKind ProviderKind { get; init; }
     public required EquatableArray<PendingDiagnostic> InitialDiagnostics { get; init; }
     public required bool IsInvalidDeclaration { get; init; }
 }

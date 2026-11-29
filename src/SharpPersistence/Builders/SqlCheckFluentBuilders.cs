@@ -175,11 +175,19 @@ public sealed class SqlColumnBuilder<TEntity, TProp>
     public SqlPredicate LessThanOrEqualRawColumn(string columnName)
         => Compare(SqlOperators.LessThanOrEqual, RawColExpression(columnName));
 
-    public SqlPredicate In(params TProp[] values) => In((IEnumerable<TProp>)values);
+    public SqlPredicate In(TProp first, params TProp[] rest)
+    {
+        ArgumentNullException.ThrowIfNull(rest);
+        return BuildIn([first, .. rest], negated: false);
+    }
 
     public SqlPredicate In(IEnumerable<TProp> values) => BuildIn(values, negated: false);
 
-    public SqlPredicate NotIn(params TProp[] values) => NotIn((IEnumerable<TProp>)values);
+    public SqlPredicate NotIn(TProp first, params TProp[] rest)
+    {
+        ArgumentNullException.ThrowIfNull(rest);
+        return BuildIn([first, .. rest], negated: true);
+    }
 
     public SqlPredicate NotIn(IEnumerable<TProp> values) => BuildIn(values, negated: true);
 

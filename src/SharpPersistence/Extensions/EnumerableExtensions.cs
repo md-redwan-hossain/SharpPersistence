@@ -4,6 +4,8 @@ public static class EnumerableExtensions
 {
     public static IEnumerable<T> EnumerableOffsetPaginate<T>(this IEnumerable<T> enumerable, int page, int limit)
     {
+        ArgumentNullException.ThrowIfNull(enumerable);
+
         if (page <= 0)
         {
             page = 1;
@@ -14,6 +16,7 @@ public static class EnumerableExtensions
             limit = 1;
         }
 
-        return enumerable.Skip((page - 1) * limit).Take(limit);
+        var skip = (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
+        return enumerable.Skip(skip).Take(limit);
     }
 }

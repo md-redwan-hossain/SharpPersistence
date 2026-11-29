@@ -747,7 +747,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL";
         }
 
-        var defaultClause = string.IsNullOrWhiteSpace(col.DefaultValueSql)
+        var defaultClause = col.IsIdentity || string.IsNullOrWhiteSpace(col.DefaultValueSql)
             ? string.Empty
             : $" DEFAULT ({col.DefaultValueSql})";
         var identityClause = FormatIdentityClause(col);
@@ -800,25 +800,15 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         {
             if (oldOpts is not null)
             {
-                clauses.Add("SET START WITH 1");
-                clauses.Add("SET INCREMENT BY 1");
                 if (oldOpts.MinValue.HasValue) clauses.Add("SET NO MINVALUE");
                 if (oldOpts.MaxValue.HasValue) clauses.Add("SET NO MAXVALUE");
+                clauses.Add("SET START WITH 1");
+                clauses.Add("SET INCREMENT BY 1");
                 if (oldOpts.NumbersToCache.HasValue) clauses.Add("SET CACHE 1");
                 if (oldOpts.Cyclic == true) clauses.Add("SET NO CYCLE");
             }
 
             return clauses;
-        }
-
-        if (oldOpts is null || oldOpts.StartValue != newOpts.StartValue)
-        {
-            clauses.Add($"SET START WITH {newOpts.StartValue}");
-        }
-
-        if (oldOpts is null || oldOpts.IncrementBy != newOpts.IncrementBy)
-        {
-            clauses.Add($"SET INCREMENT BY {newOpts.IncrementBy}");
         }
 
         if (oldOpts?.MinValue != newOpts.MinValue)
@@ -829,6 +819,16 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         if (oldOpts?.MaxValue != newOpts.MaxValue)
         {
             clauses.Add(newOpts.MaxValue.HasValue ? $"SET MAXVALUE {newOpts.MaxValue.Value}" : "SET NO MAXVALUE");
+        }
+
+        if (oldOpts is null || oldOpts.StartValue != newOpts.StartValue)
+        {
+            clauses.Add($"SET START WITH {newOpts.StartValue}");
+        }
+
+        if (oldOpts is null || oldOpts.IncrementBy != newOpts.IncrementBy)
+        {
+            clauses.Add($"SET INCREMENT BY {newOpts.IncrementBy}");
         }
 
         if (oldOpts?.NumbersToCache != newOpts.NumbersToCache)

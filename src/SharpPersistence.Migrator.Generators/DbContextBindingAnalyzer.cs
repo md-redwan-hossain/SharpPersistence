@@ -38,6 +38,7 @@ internal static class DbContextBindingAnalyzer
         public required bool GenerateConstructor { get; init; }
         public required bool GenerateOnModelCreating { get; init; }
         public required string? ExistingSchemaMemberName { get; init; }
+        public required EfCoreProviderKind ProviderKind { get; init; }
     }
 
     public static EquatableArray<PendingDiagnostic> AnalyzeOrphanItemClass(GeneratorAttributeSyntaxContext ctx)
@@ -173,6 +174,7 @@ internal static class DbContextBindingAnalyzer
             GenerateConstructor = wiring.GenerateConstructor,
             GenerateOnModelCreating = wiring.GenerateOnModelCreating,
             ExistingSchemaMemberName = wiring.ExistingSchemaMemberName,
+            ProviderKind = wiring.ProviderKind,
             InitialDiagnostics = new EquatableArray<PendingDiagnostic>(diagnostics.ToImmutable()),
             IsInvalidDeclaration = false
         };
@@ -342,6 +344,7 @@ internal static class DbContextBindingAnalyzer
                 GenerateConstructor = false,
                 GenerateOnModelCreating = false,
                 ExistingSchemaMemberName = null,
+                ProviderKind = EfCoreProviderKind.None,
                 Diagnostics = snapshot.InitialDiagnostics
             };
         }
@@ -476,6 +479,7 @@ internal static class DbContextBindingAnalyzer
             GenerateConstructor = snapshot.GenerateConstructor,
             GenerateOnModelCreating = snapshot.GenerateOnModelCreating,
             ExistingSchemaMemberName = snapshot.ExistingSchemaMemberName,
+            ProviderKind = snapshot.ProviderKind,
             Diagnostics = new EquatableArray<PendingDiagnostic>(diagnostics.ToImmutable())
         };
     }
@@ -494,7 +498,8 @@ internal static class DbContextBindingAnalyzer
             {
                 GenerateConstructor = false,
                 GenerateOnModelCreating = false,
-                ExistingSchemaMemberName = null
+                ExistingSchemaMemberName = null,
+                ProviderKind = EfCoreProviderKind.None
             };
         }
 
@@ -505,11 +510,14 @@ internal static class DbContextBindingAnalyzer
 
         if (!hasExplicitConstructor && existingOnModelCreating is null)
         {
+            var providerKind = ResolveProviderBridge(compilation, dbContextSymbol.Name, typeLocation, diagnostics);
+            var hasProvider = providerKind != EfCoreProviderKind.None;
             return new WiringResult
             {
-                GenerateConstructor = true,
-                GenerateOnModelCreating = true,
-                ExistingSchemaMemberName = null
+                GenerateConstructor = hasProvider,
+                GenerateOnModelCreating = hasProvider,
+                ExistingSchemaMemberName = null,
+                ProviderKind = providerKind
             };
         }
 
@@ -517,11 +525,13 @@ internal static class DbContextBindingAnalyzer
         {
             if (existingSchemaMember is not null)
             {
+                var providerKind = ResolveProviderBridge(compilation, dbContextSymbol.Name, typeLocation, diagnostics);
                 return new WiringResult
                 {
                     GenerateConstructor = false,
-                    GenerateOnModelCreating = true,
-                    ExistingSchemaMemberName = existingSchemaMember
+                    GenerateOnModelCreating = providerKind != EfCoreProviderKind.None,
+                    ExistingSchemaMemberName = existingSchemaMember,
+                    ProviderKind = providerKind
                 };
             }
 
@@ -529,31 +539,70 @@ internal static class DbContextBindingAnalyzer
                 DiagnosticIds.DbContextMissingSchemaWiring,
                 typeLocation,
                 dbContextSymbol.Name,
-                "declares a custom constructor without a DatabaseModel field or property, so OnModelCreating was not auto-generated; override OnModelCreating and call modelBuilder.ApplySchemaToEfCore(schema)"));
+                "declares a custom constructor without a DatabaseModel field or property, so OnModelCreating was not auto-generated; override OnModelCreating and call modelBuilder.ApplyDatabaseModelForPostgreSql(schema) or modelBuilder.ApplyDatabaseModelForOracle(schema)"));
             return new WiringResult
             {
                 GenerateConstructor = false,
                 GenerateOnModelCreating = false,
-                ExistingSchemaMemberName = null
+                ExistingSchemaMemberName = null,
+                ProviderKind = EfCoreProviderKind.None
             };
         }
 
-        if (existingOnModelCreating is not null && !CallsApplySchemaToEfCore(existingOnModelCreating))
+        if (existingOnModelCreating is not null && !CallsApplyDatabaseModel(existingOnModelCreating))
         {
             var methodLoc = SourceLocationInfo.From(existingOnModelCreating.Locations.FirstOrDefault()) ?? typeLocation;
             diagnostics.Add(new PendingDiagnostic(
                 DiagnosticIds.DbContextMissingSchemaWiring,
                 methodLoc,
                 dbContextSymbol.Name,
-                "overrides OnModelCreating without calling ApplySchemaToEfCore(...); bound entity schemas may not be applied to EF Core"));
+                "overrides OnModelCreating without calling ApplyDatabaseModelForPostgreSql(...) or ApplyDatabaseModelForOracle(...); bound entity schemas may not be applied to EF Core"));
         }
 
         return new WiringResult
         {
             GenerateConstructor = false,
             GenerateOnModelCreating = false,
-            ExistingSchemaMemberName = existingSchemaMember
+            ExistingSchemaMemberName = existingSchemaMember,
+            ProviderKind = EfCoreProviderKind.None
         };
+    }
+
+    private static EfCoreProviderKind ResolveProviderBridge(
+        Compilation compilation,
+        string dbContextName,
+        SourceLocationInfo? typeLocation,
+        ImmutableArray<PendingDiagnostic>.Builder diagnostics)
+    {
+        var hasPostgres = compilation.GetTypeByMetadataName(GeneratorConstants.PostgresEfCoreModelBridgeMetadataName) is not null;
+        var hasOracle = compilation.GetTypeByMetadataName(GeneratorConstants.OracleEfCoreModelBridgeMetadataName) is not null;
+
+        if (hasPostgres && !hasOracle)
+        {
+            return EfCoreProviderKind.PostgreSql;
+        }
+
+        if (hasOracle && !hasPostgres)
+        {
+            return EfCoreProviderKind.Oracle;
+        }
+
+        if (hasPostgres && hasOracle)
+        {
+            diagnostics.Add(new PendingDiagnostic(
+                DiagnosticIds.DbContextMissingEfCoreProviderBridge,
+                typeLocation,
+                dbContextName,
+                "cannot auto-select an EF Core provider bridge because both SharpPersistence.Migrator.EfCore.PostgreSql and SharpPersistence.Migrator.EfCore.Oracle are referenced; override OnModelCreating and call ApplyDatabaseModelForPostgreSql(...) or ApplyDatabaseModelForOracle(...) explicitly"));
+            return EfCoreProviderKind.None;
+        }
+
+        diagnostics.Add(new PendingDiagnostic(
+            DiagnosticIds.DbContextMissingEfCoreProviderBridge,
+            typeLocation,
+            dbContextName,
+            "cannot generate OnModelCreating because no EF Core provider bridge package is referenced; install SharpPersistence.Migrator.EfCore.PostgreSql or SharpPersistence.Migrator.EfCore.Oracle"));
+        return EfCoreProviderKind.None;
     }
 
     private static IMethodSymbol? FindCustomOnModelCreating(
@@ -587,7 +636,7 @@ internal static class DbContextBindingAnalyzer
         return null;
     }
 
-    private static bool CallsApplySchemaToEfCore(IMethodSymbol onModelCreatingMethod)
+    private static bool CallsApplyDatabaseModel(IMethodSymbol onModelCreatingMethod)
     {
         // If inherited from a metadata-only referenced assembly (no syntax refs), assume base class handles wiring
         if (onModelCreatingMethod.DeclaringSyntaxReferences.IsDefaultOrEmpty)
@@ -600,7 +649,8 @@ internal static class DbContextBindingAnalyzer
             var syntax = syntaxRef.GetSyntax();
             foreach (var id in syntax.DescendantNodes().OfType<IdentifierNameSyntax>())
             {
-                if (string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplySchemaToEfCore, StringComparison.Ordinal))
+                if (string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplyDatabaseModelForPostgreSql, StringComparison.Ordinal) ||
+                    string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplyDatabaseModelForOracle, StringComparison.Ordinal))
                 {
                     return true;
                 }
@@ -862,6 +912,7 @@ internal static class DbContextBindingAnalyzer
             GenerateConstructor = false,
             GenerateOnModelCreating = false,
             ExistingSchemaMemberName = null,
+            ProviderKind = EfCoreProviderKind.None,
             InitialDiagnostics = new EquatableArray<PendingDiagnostic>(diagnostics),
             IsInvalidDeclaration = true
         };

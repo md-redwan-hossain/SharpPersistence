@@ -100,6 +100,7 @@ In `MyApp.DbMigrator/Program.cs`, register `AddDbMigrator(...)` with your databa
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Npgsql;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Generated;
 
@@ -107,7 +108,8 @@ var builder = Host.CreateApplicationBuilder(args);
 
 builder.Services.AddDbMigrator(opt =>
 {
-    opt.UsePostgreSql(builder.Configuration.GetConnectionString("Default")!)
+    var connectionString = builder.Configuration.GetConnectionString("Default")!;
+    opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
         .AddGeneratedEntityRegistries();
 });
 

@@ -20,7 +20,7 @@ services.AddScoped<IUnitOfWork, UnitOfWork<AppDbContext>>();
 
 ## Composable Queries (`Query()`)
 
-`repo.Query()` returns `IEntityQuery<TEntity>` with **non-tracking enabled by default** (`AsNoTracking`).
+`repo.Query()` returns `IEntityQuery<TEntity>` with **non-tracking enabled by default** (`AsNoTracking`). Calling `Select<TResult>(...)` narrows the query to `IProjectedEntityQuery<TResult>`, which intentionally omits `EnableTracking()` and `IgnoreQueryFilters(...)` so entity-level options are enforced at compile time to run before projection.
 
 ```csharp
 // Filtered, sorted, paginated projection (no change tracking)

@@ -6,15 +6,17 @@ using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.EfCore;
 
-public static class EfCoreModelBridge
+internal static class EfCoreModelBridge
 {
-    public static void ApplySchemaToEfCore(
+    internal static void ApplyDatabaseModel(
         this ModelBuilder modelBuilder,
         DatabaseModel schema,
+        IEfCoreProviderBridge providerBridge,
         IEnumerable<Type>? includedEntityTypes = null)
     {
         ArgumentNullException.ThrowIfNull(modelBuilder);
         ArgumentNullException.ThrowIfNull(schema);
+        ArgumentNullException.ThrowIfNull(providerBridge);
 
         HashSet<Type>? includedSet = includedEntityTypes is null ? null : [.. includedEntityTypes];
         if (schema.Sequences is { Count: > 0 })
@@ -115,7 +117,7 @@ public static class EfCoreModelBridge
                         continue;
                     }
 
-                    ApplyColumnFacets(entity.Property(col.PropertyName), col);
+                    ApplyColumnFacets(entity.Property(col.PropertyName), col, providerBridge);
                 }
 
                 if (table.OwnedNavigations is { Count: > 0 })
@@ -123,7 +125,7 @@ public static class EfCoreModelBridge
                     foreach (var owned in table.OwnedNavigations)
                     {
                         entity.OwnsOne(owned.OwnedClrType, owned.NavigationName, ob =>
-                            ApplyOwnedNavigation(ob, owned, table, owned.IsOptional));
+                            ApplyOwnedNavigation(ob, owned, table, providerBridge, owned.IsOptional));
 
                         if (!owned.IsOptional)
                         {
@@ -192,6 +194,7 @@ public static class EfCoreModelBridge
         OwnedNavigationBuilder ownedBuilder,
         OwnedNavigationSchema owned,
         TableSchema table,
+        IEfCoreProviderBridge providerBridge,
         bool insideOptionalOwned)
     {
         foreach (var ignoredProp in owned.IgnoredProperties)
@@ -215,7 +218,7 @@ public static class EfCoreModelBridge
             }
 
             mappedLocalProps.Add(localPropName);
-            ApplyColumnFacets(ownedBuilder.Property(localPropName), col, insideOptionalOwned);
+            ApplyColumnFacets(ownedBuilder.Property(localPropName), col, providerBridge, insideOptionalOwned);
         }
 
         var nestedNavNames = new HashSet<string>(
@@ -253,7 +256,7 @@ public static class EfCoreModelBridge
         {
             var nestedOptional = insideOptionalOwned || nested.IsOptional;
             ownedBuilder.OwnsOne(nested.OwnedClrType, nested.NavigationName, nb =>
-                ApplyOwnedNavigation(nb, nested, table, nestedOptional));
+                ApplyOwnedNavigation(nb, nested, table, providerBridge, nestedOptional));
 
             if (!nested.IsOptional)
             {
@@ -262,7 +265,11 @@ public static class EfCoreModelBridge
         }
     }
 
-    private static void ApplyColumnFacets(PropertyBuilder prop, ColumnSchema col, bool insideOptionalOwned = false)
+    private static void ApplyColumnFacets(
+        PropertyBuilder prop,
+        ColumnSchema col,
+        IEfCoreProviderBridge providerBridge,
+        bool insideOptionalOwned = false)
     {
         prop.HasColumnName(col.ColumnName)
             .HasColumnType(col.SqlType);
@@ -340,7 +347,11 @@ public static class EfCoreModelBridge
         {
             prop.ValueGeneratedOnAddOrUpdate();
         }
-        else if (col.IsIdentity || col.ValueGenerated == ValueGenerationMode.OnAdd)
+        else if (col.IsIdentity)
+        {
+            providerBridge.ConfigureIdentity(prop, col);
+        }
+        else if (col.ValueGenerated == ValueGenerationMode.OnAdd)
         {
             prop.ValueGeneratedOnAdd();
         }

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace SharpPersistence.Migrator.Services;
@@ -6,9 +7,6 @@ internal static partial class SqlDdlPatterns
 {
     internal const string Ident = """(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_$]*))""";
     internal const string Qualified = $"""(?:{Ident}\s*\.\s*)?{Ident}""";
-
-    [GeneratedRegex("""--[^\r\n]*|/\*[\s\S]*?\*/""", RegexOptions.Compiled)]
-    internal static partial Regex Comments();
 
     [GeneratedRegex("""'(?:''|[^'])*'""", RegexOptions.Compiled)]
     internal static partial Regex SingleQuotedLiteral();
@@ -61,8 +59,111 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""\bTABLESPACE\s+{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex Tablespace();
 
-    internal static string StripComments(string sql) =>
-        Comments().Replace(sql, " ");
+    internal static string StripComments(string sql)
+    {
+        if (string.IsNullOrEmpty(sql))
+        {
+            return sql;
+        }
+
+        var sb = new StringBuilder(sql.Length);
+        var inSingleQuote = false;
+        var inDoubleQuote = false;
+
+        for (var i = 0; i < sql.Length; i++)
+        {
+            var c = sql[i];
+
+            if (inSingleQuote)
+            {
+                sb.Append(c);
+                if (c == '\'')
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == '\'')
+                    {
+                        sb.Append('\'');
+                        i++;
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (inDoubleQuote)
+            {
+                sb.Append(c);
+                if (c == '"')
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == '"')
+                    {
+                        sb.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inDoubleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+                sb.Append(c);
+                continue;
+            }
+
+            if (c == '"')
+            {
+                inDoubleQuote = true;
+                sb.Append(c);
+                continue;
+            }
+
+            if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+            {
+                i += 2;
+                while (i < sql.Length && sql[i] != '\n' && sql[i] != '\r')
+                {
+                    i++;
+                }
+
+                if (i < sql.Length)
+                {
+                    sb.Append(sql[i]);
+                }
+
+                continue;
+            }
+
+            if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            {
+                i += 2;
+                while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/'))
+                {
+                    i++;
+                }
+
+                if (i + 1 < sql.Length)
+                {
+                    i++;
+                }
+
+                sb.Append(' ');
+                continue;
+            }
+
+            sb.Append(c);
+        }
+
+        return sb.ToString();
+    }
 
     internal static string StripStringLiterals(string sql) =>
         SingleQuotedLiteral().Replace(sql, "''");

@@ -1,3 +1,11 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
+#if NET10_0
+using Oracle.EntityFrameworkCore.Metadata;
+using SharpPersistence.Migrator.EfCore.Oracle;
+#endif
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
@@ -5,6 +13,7 @@ using SharpPersistence.Migrator.Cli.Translators;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
+using SharpPersistence.Migrator.EfCore.PostgreSql;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
@@ -145,7 +154,7 @@ public sealed class IdentityColumnTests
         var alterSql = generator.GenerateSql([new AlterColumnOp("public", "orders", oldCol, newCol)]);
         Assert.Contains("""ALTER TABLE "public"."orders" ALTER COLUMN "id" SET GENERATED ALWAYS;""", alterSql);
         Assert.Contains(
-            """SET START WITH 1000 SET INCREMENT BY 2 SET MINVALUE 1 SET MAXVALUE 9999999 SET CACHE 20 SET NO CYCLE;""",
+            """SET MINVALUE 1 SET MAXVALUE 9999999 SET START WITH 1000 SET INCREMENT BY 2 SET CACHE 20 SET NO CYCLE;""",
             alterSql);
     }
 
@@ -438,4 +447,90 @@ public sealed class IdentityColumnTests
         Assert.Equal("id", error.ColumnName);
         Assert.Contains("IncrementBy", error.Message);
     }
+
+    private sealed class PostgresIdentityBridgeDbContext(
+        DbContextOptions<PostgresIdentityBridgeDbContext> options,
+        DatabaseModel model) : DbContext(options)
+    {
+        public DbSet<GetOnlyIdEntity> Entities => Set<GetOnlyIdEntity>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyDatabaseModelForPostgreSql(model);
+        }
+    }
+
+    [Fact]
+    public void ApplyDatabaseModelForPostgreSql_ConfiguresNpgsqlIdentityStrategyAndOptions()
+    {
+        var registry = new GetOnlyIdConfiguredRegistry();
+        var model = SchemaScanner.ScanRegistries(
+            SqlDialect.PostgreSql,
+            SqlIdentifierCase.LowerSnakeCase,
+            null,
+            null,
+            null,
+            registry);
+
+        var dbOptions = new DbContextOptionsBuilder<PostgresIdentityBridgeDbContext>()
+            .UseNpgsql("Host=localhost;Database=test")
+            .Options;
+
+        using var db = new PostgresIdentityBridgeDbContext(dbOptions, model);
+        var runtimeEntity = db.Model.FindEntityType(typeof(GetOnlyIdEntity));
+        Assert.NotNull(runtimeEntity);
+
+        var runtimeIdProp = runtimeEntity.FindProperty(nameof(GetOnlyIdEntity.Id));
+        Assert.NotNull(runtimeIdProp);
+        Assert.Equal(NpgsqlValueGenerationStrategy.IdentityAlwaysColumn, NpgsqlPropertyExtensions.GetValueGenerationStrategy(runtimeIdProp));
+
+        var designTimeEntity = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(GetOnlyIdEntity));
+        Assert.NotNull(designTimeEntity);
+
+        var designTimeIdProp = designTimeEntity.FindProperty(nameof(GetOnlyIdEntity.Id));
+        Assert.NotNull(designTimeIdProp);
+        Assert.Equal(1000L, designTimeIdProp.GetIdentityStartValue());
+        Assert.Equal(2L, designTimeIdProp.GetIdentityIncrementBy());
+        Assert.Equal(1L, designTimeIdProp.GetIdentityMinValue());
+        Assert.Equal(9_999_999L, designTimeIdProp.GetIdentityMaxValue());
+    }
+#if NET10_0
+
+    private sealed class OracleIdentityBridgeDbContext(
+        DbContextOptions<OracleIdentityBridgeDbContext> options,
+        DatabaseModel model) : DbContext(options)
+    {
+        public DbSet<GetOnlyIdEntity> Entities => Set<GetOnlyIdEntity>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyDatabaseModelForOracle(model);
+        }
+    }
+
+    [Fact]
+    public void ApplyDatabaseModelForOracle_ConfiguresOracleIdentityStrategy()
+    {
+        var registry = new GetOnlyIdConfiguredRegistry();
+        var model = SchemaScanner.ScanRegistries(
+            SqlDialect.Oracle,
+            SqlIdentifierCase.UpperSnakeCase,
+            null,
+            null,
+            null,
+            registry);
+
+        var dbOptions = new DbContextOptionsBuilder<OracleIdentityBridgeDbContext>()
+            .UseOracle("Data Source=localhost:1521/ORCL;User Id=test;Password=test")
+            .Options;
+
+        using var db = new OracleIdentityBridgeDbContext(dbOptions, model);
+        var runtimeEntity = db.Model.FindEntityType(typeof(GetOnlyIdEntity));
+        Assert.NotNull(runtimeEntity);
+
+        var runtimeIdProp = runtimeEntity.FindProperty(nameof(GetOnlyIdEntity.Id));
+        Assert.NotNull(runtimeIdProp);
+        Assert.Equal(OracleValueGenerationStrategy.IdentityColumn, OraclePropertyExtensions.GetValueGenerationStrategy(runtimeIdProp));
+    }
+#endif
 }

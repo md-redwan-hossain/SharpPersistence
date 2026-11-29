@@ -1,3 +1,4 @@
+using Npgsql;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
@@ -64,7 +65,7 @@ public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory
 {
     public void Configure(DbMigratorOptionsBuilder options, string[] args)
     {
-        options.UsePostgreSql("Host=localhost;Database=webapi_example;Username=postgres;Password=postgres")
+        options.UsePostgreSql(() => new NpgsqlConnection("Host=localhost;Database=webapi_example;Username=postgres;Password=postgres"))
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .AddRegistry<WebApiExampleRegistry>();
     }

@@ -16,7 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SharpPersistence.Abstractions\SharpPersistence.Abstractions.csproj" />
-    <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
+    <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore.PostgreSql\SharpPersistence.Migrator.EfCore.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\SharpPersistence\SharpPersistence.csproj" />
   </ItemGroup>
 

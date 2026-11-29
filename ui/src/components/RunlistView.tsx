@@ -20,6 +20,7 @@ export function RunlistView() {
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sqlCache, setSqlCache] = useState<Record<string, string>>({});
+  const [sqlError, setSqlError] = useState<string | null>(null);
   const [loadingSql, setLoadingSql] = useState(false);
 
   useEffect(() => {
@@ -63,15 +64,23 @@ export function RunlistView() {
   }, [runlist, selectedId]);
 
   useEffect(() => {
+    setSqlError(null);
     if (!activeScript || sqlCache[activeScript.id] !== undefined) return;
 
     const controller = new AbortController();
     setLoadingSql(true);
     fetch(API_ROUTES.runlistSql(activeScript.id), { signal: controller.signal })
-      .then((res) => (res.ok ? res.text() : "-- Failed to load SQL script"))
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        return res.text();
+      })
       .then((text) => setSqlCache((prev) => ({ ...prev, [activeScript.id]: text })))
       .catch(() => {
-        // Aborted or failed
+        if (!controller.signal.aborted) {
+          setSqlError("-- Failed to load SQL script");
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoadingSql(false);
@@ -80,7 +89,7 @@ export function RunlistView() {
     return () => controller.abort();
   }, [activeScript, sqlCache]);
 
-  const activeSql = activeScript ? sqlCache[activeScript.id] ?? "" : "";
+  const activeSql = activeScript ? sqlCache[activeScript.id] ?? sqlError ?? "" : "";
 
   if (loading) {
     return (

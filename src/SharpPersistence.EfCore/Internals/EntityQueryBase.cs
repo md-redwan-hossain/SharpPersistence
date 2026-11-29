@@ -8,7 +8,7 @@ namespace SharpPersistence.EfCore.Internals;
 /// <summary>
 /// Shared base class for <see cref="EntityQuery{T}"/> and <see cref="EntityProjectedQuery{T}"/>
 /// </summary>
-internal abstract class EntityQueryBase<T> : IEntityQuery<T>
+internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
 {
     protected IQueryable<T> Query;
     protected bool Ordered;
@@ -18,13 +18,13 @@ internal abstract class EntityQueryBase<T> : IEntityQuery<T>
         Query = query;
     }
 
-    public IEntityQuery<T> Where(Expression<Func<T, bool>> condition)
+    public IProjectedEntityQuery<T> Where(Expression<Func<T, bool>> condition)
     {
         Query = Query.Where(condition);
         return this;
     }
 
-    public IEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector)
+    public IProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector)
     {
         if (Ordered && Query is IOrderedQueryable<T> ordered)
         {
@@ -39,7 +39,7 @@ internal abstract class EntityQueryBase<T> : IEntityQuery<T>
         return this;
     }
 
-    public IEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector)
+    public IProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector)
     {
         if (Ordered && Query is IOrderedQueryable<T> ordered)
         {
@@ -54,13 +54,7 @@ internal abstract class EntityQueryBase<T> : IEntityQuery<T>
         return this;
     }
 
-    public abstract IEntityQuery<T> EnableTracking();
-
-    public abstract IEntityQuery<T> IgnoreQueryFilters();
-
-    public abstract IEntityQuery<T> IgnoreQueryFilters(IReadOnlyCollection<string> filterKeys);
-
-    public IEntityQuery<T> OffsetPaginate(int page, int limit)
+    public IProjectedEntityQuery<T> OffsetPaginate(int page, int limit)
     {
         (page, limit) = NormalizePagination(page, limit);
         var skip = (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
@@ -68,7 +62,7 @@ internal abstract class EntityQueryBase<T> : IEntityQuery<T>
         return this;
     }
 
-    public IEntityQuery<TResult> Select<TResult>(Expression<Func<T, TResult>> selector)
+    public IProjectedEntityQuery<TResult> Select<TResult>(Expression<Func<T, TResult>> selector)
     {
         return new EntityProjectedQuery<TResult>(Query.Select(selector));
     }

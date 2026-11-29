@@ -1,29 +1,76 @@
----
-layout: home
+# Installation and Packages
 
-hero:
-  name: SharpPersistence
-  text: Practical .NET persistence, SQL tools & C#-first migrations
-  tagline: Four focused building blocks for .NET apps—composable repositories & Unit of Work, type-safe SQL expression builders, a tagged .sql file parser, and a C#-first database migrator for PostgreSQL & Oracle.
-  actions:
-    - theme: brand
-      text: Installation & Packages
-      link: /getting-started/installation
-    - theme: alt
-      text: CLI Reference
-      link: /cli/commands
+`SharpPersistence` targets **.NET 10 (`net10.0`)** and **.NET 11 (`net11.0`)**. The library is distributed as modular NuGet packages so domain, application, and infrastructure layers maintain clean dependency boundaries.
 
-features:
-  - title: Repository & Unit of Work
-    details: Clean, composable queries via IRepositoryCore<T> and IEntityQuery<T>—non-tracking by default, bulk deletes, named query filters, and transaction-aware IUnitOfWork.
-    link: /getting-started/quick-start-repositories
-  - title: SQL Expression & Check Builders
-    details: Write type-safe, dialect-aware SQL check constraints, index filters, and computed columns in C# for PostgreSQL, Oracle, SQL Server, MySQL, and SQLite.
-    link: /getting-started/quick-start-expressions
-  - title: Tagged SQL File Parser
-    details: Keep raw SQL queries in .sql files with -- #start# / -- #end# markers, parse and validate them once via SqlParser, and look them up by tag through IParsedSqlStorage.
-    link: /core/sql-parser
-  - title: C#-First Database Migrator
-    details: Define tables in plain C# with compile-time entity discovery, generate safe-to-re-run SQL scripts for PostgreSQL & Oracle, validate with db-migrator doctor, and bridge to EF Core.
-    link: /getting-started/quick-start-migrator
----
+## Package Matrix
+
+| Package | Target Layer | Purpose |
+| --- | --- | --- |
+| `SharpPersistence.Abstractions` | Domain / Application | Zero-dependency repository, query, and unit-of-work contracts (`IRepositoryCore<T>`, `IEntityQuery<T>`, `IProjectedEntityQuery<T>`, `IUnitOfWork`, `IUnitOfWorkTransaction`) and compile-time entity discovery attributes (`[Entity]`, `[Entity<TGroup>]`, `IEntityGroup`). Bundles `SharpPersistence.Abstractions.Generators.dll`. |
+| `SharpPersistence` | Shared / Infrastructure | Dialect-aware `SqlCheckConstraintBuilder`, `SqlParser`, and collection/queryable helpers. |
+| `SharpPersistence.EfCore` | Infrastructure | EF Core implementations of `RepositoryCore<T, TDbContext>` and `UnitOfWork<TDbContext>`. |
+| `SharpPersistence.Migrator` | Infrastructure / Migrator Console | EF Core–free schema scanner, differ, DDL generators (PostgreSQL and Oracle), distributed locking, and migration runner. Bundles `SharpPersistence.Migrator.Generators.dll` and `SharpPersistence.Migrator.CodeFixes.dll`. |
+| `SharpPersistence.Migrator.EfCore.PostgreSql` | Infrastructure (PostgreSQL) | PostgreSQL EF Core runtime model bridge (`ApplyDatabaseModelForPostgreSql`), configuring Npgsql identity columns (`UseIdentityByDefaultColumn`, `UseIdentityAlwaysColumn`, `HasIdentityOptions`). Transitively includes `SharpPersistence.Migrator.EfCore`. |
+| `SharpPersistence.Migrator.EfCore.Oracle` | Infrastructure (Oracle, `net10.0`) | Oracle EF Core runtime model bridge (`ApplyDatabaseModelForOracle`), configuring Oracle identity columns (`UseIdentityColumn`). Transitively includes `SharpPersistence.Migrator.EfCore`. |
+| `SharpPersistence.Migrator.EfCore` | Shared Base (Transitive) | Shared EF Core bridge abstractions (`[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and EF Core `ValueConverter` extensions). Installed automatically by the PostgreSQL or Oracle bridge package. |
+| `SharpPersistence.Migrator.Cli` | Global / Local .NET Tool | `db-migrator` CLI (`config`, `ui`, `doctor`, `generate`, `migrate`, `runlist`, `status`, `pending`, `annotate-entities`, `translate-ef-configs`, `translate-ef-migrations`, `sync-ef-history`). |
+
+## Install NuGet Packages
+
+::: code-group
+
+```powershell [Domain / Application]
+dotnet add package SharpPersistence.Abstractions
+```
+
+```powershell [Repositories & Check Constraints]
+dotnet add package SharpPersistence
+dotnet add package SharpPersistence.EfCore
+```
+
+```powershell [Database Migrator (PostgreSQL)]
+dotnet add package SharpPersistence.Migrator
+# If bridging schemas to EF Core DbContext at runtime:
+dotnet add package SharpPersistence.Migrator.EfCore.PostgreSql
+```
+
+```powershell [Database Migrator (Oracle)]
+dotnet add package SharpPersistence.Migrator
+# If bridging schemas to EF Core DbContext at runtime (net10.0):
+dotnet add package SharpPersistence.Migrator.EfCore.Oracle
+```
+
+```powershell [CLI Tool]
+dotnet tool install --global SharpPersistence.Migrator.Cli
+# Or as a local tool manifest:
+dotnet new tool-manifest
+dotnet tool install SharpPersistence.Migrator.Cli
+```
+
+:::
+
+## Database Drivers (Migrator Without EF Core)
+
+`SharpPersistence.Migrator` intentionally has no direct dependency on PostgreSQL or Oracle drivers—you pass your own connection factory (`() => new NpgsqlConnection(...)` or `() => new OracleConnection(...)`) so the choice is explicit, compile-time checked, and AOT-safe.
+
+- **Standalone migrator project (no EF Core bridge):** Install the ADO.NET driver for your database below.
+- **Using `SharpPersistence.Migrator.EfCore.PostgreSql` or `.Oracle`:** Skip this step—those packages already pull `Npgsql` / `Oracle.ManagedDataAccess.Core` transitively.
+
+::: code-group
+
+```powershell [PostgreSQL]
+dotnet add package Npgsql
+```
+
+```powershell [Oracle]
+dotnet add package Oracle.ManagedDataAccess.Core
+```
+
+:::
+
+## See Also
+
+- [Quick Start: Database Migrator](/getting-started/quick-start-migrator)
+- [Quick Start: Repositories & Unit of Work](/getting-started/quick-start-repositories)
+- [Quick Start: SQL Expressions](/getting-started/quick-start-expressions)
+- [EF Core Runtime Model Bridge](/migrator-efcore/model-bridge)

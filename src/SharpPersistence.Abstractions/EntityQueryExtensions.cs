@@ -1,12 +1,12 @@
 namespace SharpPersistence.Abstractions;
 
 /// <summary>
-/// Convenience extensions for <see cref="IEntityQuery{T}"/>.
+/// Convenience extensions for <see cref="IProjectedEntityQuery{T}"/> and <see cref="IEntityQuery{T}"/>.
 /// </summary>
 public static class EntityQueryExtensions
 {
     public static Task<T?> GetFirstOrNullAsync<T>(
-        this IEntityQuery<T> query,
+        this IProjectedEntityQuery<T> query,
         CancellationToken cancellationToken = default)
         where T : struct
     {

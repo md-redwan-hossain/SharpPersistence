@@ -20,7 +20,7 @@ export default defineConfig({
 
   themeConfig: {
     nav: [
-      { text: 'Getting Started', link: '/getting-started/installation' },
+      { text: 'Getting Started', link: '/' },
       { text: 'Core & EF Core', link: '/core/abstractions' },
       { text: 'Migrator', link: '/migrator/setup-and-di' },
       { text: 'EF Bridge', link: '/migrator-efcore/model-bridge' },
@@ -31,7 +31,7 @@ export default defineConfig({
       {
         text: 'Getting Started',
         items: [
-          { text: 'Installation & Packages', link: '/getting-started/installation' },
+          { text: 'Installation & Packages', link: '/' },
           { text: 'Quick Start: Repositories & Unit of Work', link: '/getting-started/quick-start-repositories' },
           { text: 'Quick Start: SQL Expressions', link: '/getting-started/quick-start-expressions' },
           { text: 'Quick Start: Database Migrator', link: '/getting-started/quick-start-migrator' }

@@ -242,24 +242,27 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         }
 
         var lines = content!.Split(NewLineSeparators, StringSplitOptions.None);
-        var openTags = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        string? activeTag = null;
+        var activeStartLine = -1;
 
         for (var i = 0; i < lines.Length; i++)
         {
             var lineText = lines[i];
             if (TryMatchBlockTag(lineText, StartPrefix, out var startTag, out _))
             {
-                if (!string.IsNullOrEmpty(startTag) && !openTags.ContainsKey(startTag))
+                if (!string.IsNullOrEmpty(startTag))
                 {
-                    openTags[startTag] = i;
+                    activeTag = startTag;
+                    activeStartLine = i;
                 }
             }
             else if (TryMatchBlockTag(lineText, EndPrefix, out var endTag, out _))
             {
-                if (!string.IsNullOrEmpty(endTag) && openTags.TryGetValue(endTag, out var startLine))
+                if (!string.IsNullOrEmpty(endTag) &&
+                    activeTag is not null &&
+                    string.Equals(activeTag, endTag, StringComparison.OrdinalIgnoreCase))
                 {
-                    openTags.Remove(endTag);
-                    for (var j = startLine + 1; j < i; j++)
+                    for (var j = activeStartLine + 1; j < i; j++)
                     {
                         if (!string.IsNullOrWhiteSpace(lines[j]))
                         {
@@ -267,6 +270,9 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                             break;
                         }
                     }
+
+                    activeTag = null;
+                    activeStartLine = -1;
                 }
             }
         }
@@ -299,6 +305,7 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         var blocksByTag = new Dictionary<string, MutableBlockInfo>(StringComparer.OrdinalIgnoreCase);
         var tagOrder = new List<string>();
         var diagnostics = ImmutableArray.CreateBuilder<SqlDiagnosticRecord>();
+        string? activeOpenTag = null;
 
         for (var i = 0; i < lines.Length; i++)
         {
@@ -329,6 +336,19 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                     continue;
                 }
 
+                if (activeOpenTag is not null)
+                {
+                    diagnostics.Add(new SqlDiagnosticRecord(
+                        "SPSQL001",
+                        $"Nested or overlapping start tag '{tag}' found while block '{activeOpenTag}' is still open.",
+                        filePath,
+                        i,
+                        col,
+                        lineText.Length));
+                    blocksByTag.Remove(activeOpenTag);
+                    tagOrder.Remove(activeOpenTag);
+                }
+
                 blocksByTag[tag] = new MutableBlockInfo
                 {
                     StartLineIndex = i,
@@ -337,6 +357,7 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                     EndFound = false
                 };
                 tagOrder.Add(tag);
+                activeOpenTag = tag;
             }
             else if (TryMatchBlockTag(lineText, EndPrefix, out tag, out col))
             {
@@ -368,6 +389,10 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                     {
                         block.EndLineIndex = i;
                         block.EndFound = true;
+                        if (string.Equals(activeOpenTag, tag, StringComparison.OrdinalIgnoreCase))
+                        {
+                            activeOpenTag = null;
+                        }
                     }
                 }
                 else

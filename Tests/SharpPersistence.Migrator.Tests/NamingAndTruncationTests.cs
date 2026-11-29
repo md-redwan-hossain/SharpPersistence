@@ -74,7 +74,7 @@ public sealed class NamingAndTruncationTests
     public void UseNamingConvention_And_PluralizeTableNames_ApplyGloballyWithoutOverridingExplicitToTable()
     {
         var builder = new DbMigratorOptionsBuilder();
-        builder.UsePostgreSql("Host=localhost;Database=test");
+        builder.UsePostgreSql();
         builder.UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames();
 

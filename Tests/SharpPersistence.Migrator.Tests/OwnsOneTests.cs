@@ -6,6 +6,7 @@ using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.EfCore;
+using SharpPersistence.Migrator.EfCore.PostgreSql;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
 
@@ -70,7 +71,7 @@ public sealed class OwnsOneTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .ConfigureProperties<string>(c => c.HasMaxLength(200))
             .AddRegistry<OrderRegistry>();
@@ -172,7 +173,7 @@ public sealed class OwnsOneTests
 
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .AddRegistry<InvalidOptionalOwnedRegistry>();
         var options = optionsBuilder.Build();
         var dialect = MigrationDialectRegistry.Get(options);
@@ -207,7 +208,7 @@ public sealed class OwnsOneTests
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            modelBuilder.ApplySchemaToEfCore(model);
+            modelBuilder.ApplyDatabaseModelForPostgreSql(model);
         }
     }
 

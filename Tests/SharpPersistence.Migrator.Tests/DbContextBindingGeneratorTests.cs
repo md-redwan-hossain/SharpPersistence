@@ -8,6 +8,7 @@ using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.EfCore;
 using SharpPersistence.Migrator.EfCore.Attributes;
+using SharpPersistence.Migrator.EfCore.PostgreSql;
 using SharpPersistence.Migrator.Generators;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
@@ -42,13 +43,26 @@ public sealed class DbContextBindingGeneratorTests
         return [.. refs];
     }
 
+    private static readonly MetadataReference PostgresBridgeReference =
+        MetadataReference.CreateFromFile(typeof(PostgresEfCoreModelBridgeExtensions).Assembly.Location);
+
     private static (CSharpCompilation OutputCompilation, ImmutableArray<Diagnostic> Diagnostics, GeneratorDriverRunResult RunResult)
-        RunGenerators(string assemblyName, string source, IEnumerable<MetadataReference>? extraRefs = null)
+        RunGenerators(
+            string assemblyName,
+            string source,
+            IEnumerable<MetadataReference>? extraRefs = null,
+            bool includePostgresBridge = true)
     {
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var implicitUsings = CSharpSyntaxTree.ParseText("global using System;", parseOptions);
         var tree = CSharpSyntaxTree.ParseText(source, parseOptions);
-        var refs = extraRefs is null ? BaseReferences : BaseReferences.Concat(extraRefs);
+        IEnumerable<MetadataReference> refs = includePostgresBridge
+            ? BaseReferences.Append(PostgresBridgeReference)
+            : BaseReferences;
+        if (extraRefs is not null)
+        {
+            refs = refs.Concat(extraRefs);
+        }
 
         var compilation = CSharpCompilation.Create(
             assemblyName,
@@ -147,7 +161,8 @@ public sealed class DbContextBindingGeneratorTests
 
         // Generated constructor + scoped OnModelCreating + OnModelCreatingPartial
         Assert.Contains("public BillingDbContext(", generated);
-        Assert.Contains("modelBuilder.ApplySchemaToEfCore(_sharpPersistenceSchema, _sharpPersistenceBoundEntityTypes);", generated);
+        Assert.Contains("using SharpPersistence.Migrator.EfCore.PostgreSql;", generated);
+        Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(_sharpPersistenceSchema, _sharpPersistenceBoundEntityTypes);", generated);
         Assert.Contains("partial void OnModelCreatingPartial(ModelBuilder modelBuilder);", generated);
 
         // DbSet vs IQueryable precedence
@@ -213,7 +228,7 @@ public sealed class DbContextBindingGeneratorTests
         var generated = bindingTree.GetText(TestContext.Current.CancellationToken).ToString();
 
         Assert.DoesNotContain("public AppDbContext(", generated);
-        Assert.Contains("modelBuilder.ApplySchemaToEfCore(_mySchema, _sharpPersistenceBoundEntityTypes);", generated);
+        Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(_mySchema, _sharpPersistenceBoundEntityTypes);", generated);
         Assert.Contains("public DbSet<global::CustomCtorDemo.Order> Orders => Set<global::CustomCtorDemo.Order>();", generated);
     }
 
@@ -318,6 +333,7 @@ public sealed class DbContextBindingGeneratorTests
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore;
             using SharpPersistence.Migrator.EfCore.Attributes;
+            using SharpPersistence.Migrator.EfCore.PostgreSql;
             using SharpPersistence.Migrator.Models;
 
             namespace BaseCtxDemo;
@@ -337,7 +353,7 @@ public sealed class DbContextBindingGeneratorTests
                 protected override void OnModelCreating(ModelBuilder modelBuilder)
                 {
                     base.OnModelCreating(modelBuilder);
-                    modelBuilder.ApplySchemaToEfCore(schema);
+                    modelBuilder.ApplyDatabaseModelForPostgreSql(schema);
                 }
             }
 
@@ -351,5 +367,128 @@ public sealed class DbContextBindingGeneratorTests
         Assert.Empty(diags);
         Assert.Empty(outputComp.GetDiagnostics(TestContext.Current.CancellationToken)
             .Where(d => d.Severity == DiagnosticSeverity.Error));
+    }
+
+    [Fact]
+    public void MissingProviderBridge_ReportsSpm017()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            namespace MissingBridgeDemo;
+
+            [Entity]
+            public sealed class Order { public Guid Id { get; set; } }
+
+            [EntityRegistry]
+            public sealed partial class AppRegistry : IEntityRegistry
+            {
+                public void Configure(IEntityRegistryBuilder registry) { }
+            }
+
+            [BindEntityRegistry<AppRegistry>]
+            public sealed partial class AppDbContext : DbContext;
+            """;
+
+        var (_, diags, _) = RunGenerators("MissingBridgeDemo", source, includePostgresBridge: false);
+        Assert.Contains(diags, d => d.Id == "SPM017");
+    }
+
+    [Fact]
+    public void OracleProviderBridgeReferenced_GeneratesApplyDatabaseModelForOracle()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+            using SharpPersistence.Migrator.Models;
+
+            namespace SharpPersistence.Migrator.EfCore.Oracle
+            {
+                public static class OracleEfCoreModelBridgeExtensions
+                {
+                    public static void ApplyDatabaseModelForOracle(
+                        this ModelBuilder modelBuilder,
+                        DatabaseModel schema,
+                        System.Collections.Generic.IEnumerable<System.Type>? includedEntityTypes = null) { }
+                }
+            }
+
+            namespace OracleBridgeDemo
+            {
+                [Entity]
+                public sealed class Order { public Guid Id { get; set; } }
+
+                [EntityRegistry]
+                public sealed partial class AppRegistry : IEntityRegistry
+                {
+                    public void Configure(IEntityRegistryBuilder registry) { }
+                }
+
+                [BindEntityRegistry<AppRegistry>]
+                public sealed partial class AppDbContext : DbContext;
+            }
+            """;
+
+        var (outputComp, diags, runResult) = RunGenerators("OracleBridgeDemo", source, includePostgresBridge: false);
+
+        Assert.Empty(diags);
+        Assert.Empty(outputComp.GetDiagnostics(TestContext.Current.CancellationToken)
+            .Where(d => d.Severity == DiagnosticSeverity.Error));
+
+        var bindingTree = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("OracleBridgeDemo_AppDbContext.DbContextBinding.g.cs", StringComparison.Ordinal));
+        var generated = bindingTree.GetText(TestContext.Current.CancellationToken).ToString();
+
+        Assert.Contains("using SharpPersistence.Migrator.EfCore.Oracle;", generated);
+        Assert.Contains("modelBuilder.ApplyDatabaseModelForOracle(_sharpPersistenceSchema, _sharpPersistenceBoundEntityTypes);", generated);
+    }
+
+    [Fact]
+    public void BothProviderBridgesReferenced_ReportsSpm017()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+            using SharpPersistence.Migrator.Models;
+
+            namespace SharpPersistence.Migrator.EfCore.Oracle
+            {
+                public static class OracleEfCoreModelBridgeExtensions
+                {
+                    public static void ApplyDatabaseModelForOracle(
+                        this ModelBuilder modelBuilder,
+                        DatabaseModel schema,
+                        System.Collections.Generic.IEnumerable<System.Type>? includedEntityTypes = null) { }
+                }
+            }
+
+            namespace BothBridgesDemo
+            {
+                [Entity]
+                public sealed class Order { public Guid Id { get; set; } }
+
+                [EntityRegistry]
+                public sealed partial class AppRegistry : IEntityRegistry
+                {
+                    public void Configure(IEntityRegistryBuilder registry) { }
+                }
+
+                [BindEntityRegistry<AppRegistry>]
+                public sealed partial class AppDbContext : DbContext;
+            }
+            """;
+
+        var (_, diags, _) = RunGenerators("BothBridgesDemo", source, includePostgresBridge: true);
+        Assert.Contains(diags, d => d.Id == "SPM017");
     }
 }

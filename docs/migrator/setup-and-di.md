@@ -15,13 +15,15 @@
 ::: code-group
 
 ```csharp [PostgreSQL]
+using Npgsql;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Generated;
 
 builder.Services.AddDbMigrator(opt =>
 {
-    opt.UsePostgreSql(builder.Configuration.GetConnectionString("Default")!)
+    var connectionString = builder.Configuration.GetConnectionString("Default")!;
+    opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
         .HasPostgresExtension("pg_trgm")
         .HasPostgresEnum<OrderStatus>("order_status");
 
@@ -31,6 +33,7 @@ builder.Services.AddDbMigrator(opt =>
 ```
 
 ```csharp [Oracle]
+using Oracle.ManagedDataAccess.Client;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Enums;
@@ -38,7 +41,8 @@ using SharpPersistence.Migrator.Generated;
 
 builder.Services.AddDbMigrator(opt =>
 {
-    opt.UseOracle(builder.Configuration.GetConnectionString("Oracle")!)
+    var connectionString = builder.Configuration.GetConnectionString("Oracle")!;
+    opt.UseOracle(() => new OracleConnection(connectionString))
         .UseSqlCompatibility(OracleDbCompatibility.Oracle23);
 
     opt.UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
@@ -53,8 +57,8 @@ builder.Services.AddDbMigrator(opt =>
 
 | Method | Default | Purpose |
 | --- | --- | --- |
-| `UsePostgreSql(connStr / factory)` | — | Sets dialect to `PostgreSql` and identifier case to `LowerSnakeCase` |
-| `UseOracle(connStr / factory)` | — | Sets dialect to `Oracle` and identifier case to `UpperSnakeCase` |
+| `UsePostgreSql(factory)` | — | Sets dialect to `PostgreSql` and identifier case to `LowerSnakeCase` (`Func<DbConnection>` or `Func<IServiceProvider, DbConnection>`) |
+| `UseOracle(factory)` | — | Sets dialect to `Oracle` and identifier case to `UpperSnakeCase` (`Func<DbConnection>` or `Func<IServiceProvider, DbConnection>`) |
 | `UseNamingConvention(case)` | Dialect default | `LowerSnakeCase`, `UpperSnakeCase`, `PascalCase`, `CamelCase`, `LowerCase`, or `UpperCase` |
 | `PluralizeTableNames(bool)` | `false` | Pluralizes convention-derived table names (`Order` → `orders`, `OrderCategory` → `order_categories`) |
 | `UseHistorySchema(schema)` | `public` (PG) / current user (Oracle) | Customizes the schema for the fixed `__db_migrator_logs` tracking table |
@@ -65,7 +69,7 @@ builder.Services.AddDbMigrator(opt =>
 | `ConfigureEntities(phase, action)` | — | Global entity/interface conventions (e.g. shared audit FKs, keys, schemas) |
 | `ReplaceEntityTypes(cfg)` | — | Replaces cross-module `Ref*` types with their owning entity (`r.Replace<RefUser, User>()`) |
 | `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, and `HasComputedColumnSql` |
-| `AddRegistry<T>()` / `AddRegistry(reg)` | — | Manually register an `IEntityRegistry` (prefer `AddGeneratedEntityRegistries()`) |
+| `AddRegistry<T>()` | — | Manually register an `IEntityRegistry` (prefer `AddGeneratedEntityRegistries()`) |
 
 ## Global Property Conventions
 
@@ -118,6 +122,7 @@ builder.Services.AddDbMigrator((sp, opt) =>
 If your migrations live in a class library without `Program.cs`, implement `IDesignTimeDbMigratorFactory`:
 
 ```csharp
+using Npgsql;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 
@@ -125,7 +130,7 @@ public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory
 {
     public void Configure(DbMigratorOptionsBuilder options, string[] args)
     {
-        options.UsePostgreSql("Host=localhost;Database=app_dev;Username=postgres;Password=postgres")
+        options.UsePostgreSql(() => new NpgsqlConnection("Host=localhost;Database=app_dev;Username=postgres;Password=postgres"))
             .AddRegistry<AppEntityRegistry>();
     }
 }
@@ -177,7 +182,14 @@ if (await migrator.HasPendingMigrationAsync(cancellationToken))
 
 ## EF Core `DbContext` Binding (`[BindEntityRegistry<TRegistry>]`)
 
-With `SharpPersistence.Migrator.EfCore`, bind one or more `[EntityRegistry]` classes directly to a `sealed partial` `DbContext` to auto-generate `DbSet<T>` / `IQueryable<T>` (`AsNoTracking`) properties, constructor, and scoped `OnModelCreating`:
+Install the provider-specific EF Core bridge package for your database:
+
+- **PostgreSQL:** `SharpPersistence.Migrator.EfCore.PostgreSql` (exposes `modelBuilder.ApplyDatabaseModelForPostgreSql(schema, includedEntityTypes)`)
+- **Oracle:** `SharpPersistence.Migrator.EfCore.Oracle` (exposes `modelBuilder.ApplyDatabaseModelForOracle(schema, includedEntityTypes)`)
+
+Both packages transitively reference `SharpPersistence.Migrator.EfCore` (which provides `[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and EF Core `ValueConverter` extensions) and configure provider-native identity columns (`UseIdentityByDefaultColumn` / `UseIdentityAlwaysColumn` / `HasIdentityOptions` on PostgreSQL; `UseIdentityColumn` on Oracle).
+
+Bind one or more `[EntityRegistry]` classes directly to a `sealed partial` `DbContext` to auto-generate `DbSet<T>` / `IQueryable<T>` (`AsNoTracking`) properties, constructor, and scoped `OnModelCreating`:
 
 ```csharp
 using Microsoft.EntityFrameworkCore;
@@ -202,5 +214,6 @@ public sealed partial class BillingDbContext : DbContext
 ```
 
 - Entities decorated with `[Entity(ReadOnly = true)]` or `[Entity<TGroup>(ReadOnly = true)]` automatically get `ExcludeFromMigrations = true` in `SchemaScanner` and generate `IQueryable<T> => Set<T>().AsNoTracking();` on bound `DbContext` classes.
-- If you declare your own constructor or `OnModelCreating`, the generator automatically skips emitting its own (and emits `SPM013` if `DatabaseModel` / `ApplySchemaToEfCore` does not appear wired).
-- Compile-time rules `SPM008`–`SPM013` validate `sealed partial DbContext`, mutually exclusive `Exclude = true` with `ReadOnly`/`Pluralize`, duplicates, unmatched `[EntityRegistryItem<T>]`, property name collisions, and `ApplySchemaToEfCore` wiring.
+- The source generator automatically detects whether `SharpPersistence.Migrator.EfCore.PostgreSql` or `SharpPersistence.Migrator.EfCore.Oracle` is referenced and emits `modelBuilder.ApplyDatabaseModelForPostgreSql(...)` or `modelBuilder.ApplyDatabaseModelForOracle(...)`. If neither (or both) are referenced, it reports compile-time error `SPM017`.
+- If you declare your own constructor or `OnModelCreating`, the generator automatically skips emitting its own (and emits `SPM013` if `DatabaseModel` / `ApplyDatabaseModelForPostgreSql` or `ApplyDatabaseModelForOracle` does not appear wired).
+- Compile-time rules `SPM008`–`SPM013` and `SPM017` validate `sealed partial DbContext`, mutually exclusive `Exclude = true` with `ReadOnly`/`Pluralize`, duplicates, unmatched `[EntityRegistryItem<T>]`, property name collisions, provider bridge package presence, and schema wiring.

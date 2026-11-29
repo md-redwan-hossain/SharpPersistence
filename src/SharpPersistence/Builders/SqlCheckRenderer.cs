@@ -164,11 +164,19 @@ internal static class SqlCheckRenderer
         Enum e => FormatEnumNumeric(e),
         char c => $"'{(c == '\'' ? "''" : c.ToString())}'",
         string s => $"'{s.Replace("'", "''")}'",
-        Guid g => $"'{g}'",
-        DateOnly d => $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
+        Guid g => dialect == SqlDialect.Oracle
+            ? $"HEXTORAW('{Convert.ToHexString(g.ToByteArray())}')"
+            : $"'{g}'",
+        DateOnly d => dialect == SqlDialect.Oracle
+            ? $"DATE '{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'"
+            : $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
         TimeOnly t => $"'{t.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}'",
-        DateTime dt => $"'{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'",
-        DateTimeOffset dto => $"'{dto.ToString("yyyy-MM-dd HH:mm:sszzz", CultureInfo.InvariantCulture)}'",
+        DateTime dt => dialect == SqlDialect.Oracle
+            ? $"TIMESTAMP '{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'"
+            : $"'{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'",
+        DateTimeOffset dto => dialect == SqlDialect.Oracle
+            ? $"TIMESTAMP '{dto.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture)}'"
+            : $"'{dto.ToString("yyyy-MM-dd HH:mm:sszzz", CultureInfo.InvariantCulture)}'",
         IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString() ?? SqlOperators.Null
     };

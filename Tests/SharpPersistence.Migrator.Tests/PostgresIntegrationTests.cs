@@ -145,7 +145,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
         var services = new ServiceCollection();
         services.AddDbMigrator(opt =>
         {
-            opt.UsePostgreSql(connectionString)
+            opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
                 .HasPostgresExtension("btree_gist")
                 .HasPostgresEnum<BookingStatus>("booking_status");
             opt.UseRootPath(tempRoot)

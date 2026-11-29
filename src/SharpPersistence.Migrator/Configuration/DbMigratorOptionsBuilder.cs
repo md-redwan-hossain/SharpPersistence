@@ -36,33 +36,43 @@ public class DbMigratorOptionsBuilder
         State = state;
     }
 
-    public PostgreSqlOptionsBuilder UsePostgreSql(
-        string connectionString,
-        DbProviderFactory? providerFactory = null)
+    public PostgreSqlOptionsBuilder UsePostgreSql(Func<DbConnection> connectionFactory)
     {
-        State.Options.ConnectionString = connectionString;
-        State.Options.ProviderFactory = providerFactory;
+        ArgumentNullException.ThrowIfNull(connectionFactory);
+        State.Options.ConnectionFactory = _ => connectionFactory();
         return ConfigurePostgreSqlDefaults();
     }
 
     public PostgreSqlOptionsBuilder UsePostgreSql(Func<IServiceProvider, DbConnection> connectionFactory)
     {
+        ArgumentNullException.ThrowIfNull(connectionFactory);
         State.Options.ConnectionFactory = connectionFactory;
         return ConfigurePostgreSqlDefaults();
     }
 
-    public OracleOptionsBuilder UseOracle(
-        string connectionString,
-        DbProviderFactory? providerFactory = null)
+    internal PostgreSqlOptionsBuilder UsePostgreSql()
     {
-        State.Options.ConnectionString = connectionString;
-        State.Options.ProviderFactory = providerFactory;
+        State.Options.ConnectionFactory = null;
+        return ConfigurePostgreSqlDefaults();
+    }
+
+    public OracleOptionsBuilder UseOracle(Func<DbConnection> connectionFactory)
+    {
+        ArgumentNullException.ThrowIfNull(connectionFactory);
+        State.Options.ConnectionFactory = _ => connectionFactory();
         return ConfigureOracleDefaults();
     }
 
     public OracleOptionsBuilder UseOracle(Func<IServiceProvider, DbConnection> connectionFactory)
     {
+        ArgumentNullException.ThrowIfNull(connectionFactory);
         State.Options.ConnectionFactory = connectionFactory;
+        return ConfigureOracleDefaults();
+    }
+
+    internal OracleOptionsBuilder UseOracle()
+    {
+        State.Options.ConnectionFactory = null;
         return ConfigureOracleDefaults();
     }
 

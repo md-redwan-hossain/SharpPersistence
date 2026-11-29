@@ -138,7 +138,7 @@ public sealed class CheckConstraintBuilderIntegrationTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .ConfigureSqlExpressionBuilder(cc => cc
                 .UseDelimitedIdentifiers(false)
                 .UseNestedColumnSeparator("__"));

@@ -9,7 +9,7 @@ Compile-time code generation is split into two independent Roslyn generator asse
 | Generator Assembly | Packed In | Runs In | Responsibility |
 | --- | --- | --- | --- |
 | `SharpPersistence.Abstractions.Generators.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Runs `EntityIndexGenerator` (`SPM006`) to index `[Entity]` / `[Entity<TGroup>]` types |
-| `SharpPersistence.Migrator.Generators.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Runs `EntityRegistryGenerator`, `DbContextBindingGenerator`, and `MigratorUsageAnalyzer` (`SPM001`–`SPM016`) |
+| `SharpPersistence.Migrator.Generators.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Runs `EntityRegistryGenerator`, `DbContextBindingGenerator`, and `MigratorUsageAnalyzer` (`SPM001`–`SPM017`) |
 | `SharpPersistence.Migrator.CodeFixes.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Provides IDE quick-fixes for `SPM` diagnostics |
 
 ## O(1) Cross-Assembly Compile-Time Indexing

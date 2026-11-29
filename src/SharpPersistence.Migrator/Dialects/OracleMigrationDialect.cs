@@ -16,21 +16,13 @@ namespace SharpPersistence.Migrator.Dialects;
 internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility = OracleDbCompatibility.Oracle19)
     : IMigrationDialect
 {
-    private static DbProviderFactory? _cachedFactory;
-
     public SqlDialect Dialect => SqlDialect.Oracle;
     public string PingSql => "SELECT 1 FROM DUAL";
     public bool SupportsGlobalExtensionsAndEnums => false;
     public bool SupportsComputedStorageMode => false;
     public bool SupportsTransactionalDdl => false;
-    public string ProviderPackageHint => "Install Oracle.ManagedDataAccess.Core or pass a DbProviderFactory / connection factory.";
 
     public ISqlDialectGenerator CreateDdlGenerator() => new OracleDialectGenerator(compatibility);
-
-    public DbProviderFactory? ResolveDefaultProviderFactory() =>
-        _cachedFactory ??= MigrationDialectRegistry.ResolveProviderFactory(
-            "Oracle.ManagedDataAccess.Client.OracleClientFactory",
-            "Oracle.ManagedDataAccess");
 
     public string NormalizeSchemaName(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? string.Empty : schema.Trim();
@@ -78,11 +70,12 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         using var reader = new StringReader(sql);
         var current = new StringBuilder();
         var inPlSqlBlock = false;
+        var inSingleQuote = false;
 
         while (reader.ReadLine() is { } rawLine)
         {
             var trimmed = rawLine.Trim();
-            if (trimmed.StartsWith("--", StringComparison.Ordinal) || string.IsNullOrEmpty(trimmed))
+            if (!inSingleQuote && (trimmed.StartsWith("--", StringComparison.Ordinal) || string.IsNullOrEmpty(trimmed)))
             {
                 if (inPlSqlBlock)
                 {
@@ -92,7 +85,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 continue;
             }
 
-            if (!inPlSqlBlock && current.Length == 0 && IsPlSqlBlockStart(trimmed))
+            if (!inPlSqlBlock && !inSingleQuote && current.Length == 0 && IsPlSqlBlockStart(trimmed))
             {
                 inPlSqlBlock = true;
             }
@@ -116,9 +109,10 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             }
             else
             {
-                var lineNoComment = StripTrailingLineComment(rawLine).TrimEnd();
-                current.AppendLine(lineNoComment);
-                if (lineNoComment.EndsWith(';'))
+                var lineNoComment = StripTrailingLineComment(rawLine, ref inSingleQuote);
+                var trimmedEnd = inSingleQuote ? lineNoComment : lineNoComment.TrimEnd();
+                current.AppendLine(trimmedEnd);
+                if (!inSingleQuote && trimmedEnd.EndsWith(';'))
                 {
                     var stmt = current.ToString().Trim().TrimEnd(';').Trim();
                     current.Clear();
@@ -166,16 +160,22 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                rest.StartsWith("PACKAGE", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string StripTrailingLineComment(string line)
+    private static string StripTrailingLineComment(string line, ref bool inSingleQuote)
     {
-        var inSingleQuote = false;
-        for (var i = 0; i < line.Length - 1; i++)
+        for (var i = 0; i < line.Length; i++)
         {
             if (line[i] == '\'')
             {
-                inSingleQuote = !inSingleQuote;
+                if (inSingleQuote && i + 1 < line.Length && line[i + 1] == '\'')
+                {
+                    i++;
+                }
+                else
+                {
+                    inSingleQuote = !inSingleQuote;
+                }
             }
-            else if (!inSingleQuote && line[i] == '-' && line[i + 1] == '-')
+            else if (!inSingleQuote && i + 1 < line.Length && line[i] == '-' && line[i + 1] == '-')
             {
                 return line[..i];
             }

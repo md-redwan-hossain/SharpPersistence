@@ -13,6 +13,8 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.EfCore.PostgreSql" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.EfCore.Oracle" />
         <InternalsVisibleTo Include="SharpPersistence.Migrator.Tests" />
     </ItemGroup>
 

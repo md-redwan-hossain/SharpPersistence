@@ -9,7 +9,7 @@ description: >-
 
 # SharpPersistence.Migrator
 
-Use `SharpPersistence.Migrator` (plus `SharpPersistence.Migrator.EfCore` when bridging to `DbContext`) for C#-first schema definitions, idempotent SQL migration scripts, and compile-time entity discovery across PostgreSQL and Oracle.
+Use `SharpPersistence.Migrator` (plus `SharpPersistence.Migrator.EfCore.PostgreSql` or `SharpPersistence.Migrator.EfCore.Oracle` when bridging to `DbContext`) for C#-first schema definitions, idempotent SQL migration scripts, and compile-time entity discovery across PostgreSQL and Oracle.
 
 ## Dedicated Migrator Project Architecture
 
@@ -25,6 +25,7 @@ using SharpPersistence.Migrator.Attributes;
 [assembly: EntityRegistryRoot]
 
 // Program.cs
+using Npgsql;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Enums;
@@ -33,12 +34,12 @@ using SharpPersistence.Migrator.Generated;
 builder.Services.AddDbMigrator(opt =>
 {
     // PostgreSQL (defaults: LowerSnakeCase, history table __db_migrator_logs in public)
-    opt.UsePostgreSql(connectionString)
+    opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
         .HasPostgresExtension("btree_gist")
         .HasPostgresEnum<BookingStatus>("booking_status");
 
     // Or Oracle (defaults: UpperSnakeCase, Oracle19)
-    // opt.UseOracle(connectionString).UseSqlCompatibility(OracleDbCompatibility.Oracle23);
+    // opt.UseOracle(() => new OracleConnection(connectionString)).UseSqlCompatibility(OracleDbCompatibility.Oracle23);
 
     opt.UseHistorySchema("public")
         .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -135,15 +136,17 @@ public sealed partial class SalesRegistry : IEntityRegistry
 - **Migrator (`SharpPersistence.Migrator`):** `[EntityRegistry]`, `[EntityRegistry<TGroup>]` (`Configure(IEntityRegistryBuilder)` is optional—empty registries can be a single line `public sealed partial class SalesRegistry : IEntityRegistry;`), `[EntityConfiguration<TEntity>]`, `[assembly: EntityRegistryRoot]` (or `<EntityRegistryRoot>true</EntityRegistryRoot>`).
 - **Diagnostics:**
   - `SPM001`-`SPM007`: registry/configuration declaration, duplicate config, duplicate entity across registries, non-public entity/marker, orphan config warning (`SPM006` ships in `SharpPersistence.Abstractions`).
-  - `SPM008`-`SPM013`: `[BindEntityRegistry<TRegistry>]` / `[EntityRegistryItem<TEntity>]` validation (`sealed partial DbContext`, valid registry type, duplicate bindings/items, unknown item, property collision, `DatabaseModel`/`ApplySchemaToEfCore` wiring). Most `SPM` diagnostics include bundled IDE Roslyn CodeFixes.
+  - `SPM008`-`SPM013`: `[BindEntityRegistry<TRegistry>]` / `[EntityRegistryItem<TEntity>]` validation (`sealed partial DbContext`, valid registry type, duplicate bindings/items, unknown item, property collision, `DatabaseModel`/`ApplyDatabaseModelForPostgreSql`/`ApplyDatabaseModelForOracle` wiring). Most `SPM` diagnostics include bundled IDE Roslyn CodeFixes.
   - `SPM014`: `.IsRequired()` inside an optional `OwnsOne(...)`.
   - `SPM015`: self-replaced or `ReadOnly = true` target in `ReplaceEntityTypes(...)`.
   - `SPM016`: concrete entity type referenced in `[EntityRegistry]` `Configure(...)` (`registry.Map<T>()` or `m.Entity<T>(...)` inside `registry.ConfigureEntities(...)`) does not belong to that registry.
+  - `SPM017`: `[BindEntityRegistry<TRegistry>]` cannot auto-generate `OnModelCreating` because neither (or both) `SharpPersistence.Migrator.EfCore.PostgreSql` and `SharpPersistence.Migrator.EfCore.Oracle` are referenced.
 
-## EF Core Bridge & `DbContext` Registry Binding (`SharpPersistence.Migrator.EfCore`)
+## EF Core Bridge & `DbContext` Registry Binding (`SharpPersistence.Migrator.EfCore.PostgreSql` / `.Oracle`)
 
-- Inject `DatabaseModel` into `DbContext` and call `modelBuilder.ApplySchemaToEfCore(model);` in `OnModelCreating` (or use `[BindEntityRegistry<TRegistry>]` below).
-- Decorate a `sealed partial` `DbContext` with `[BindEntityRegistry<TRegistry>]` to generate `DbSet<T>` / `IQueryable<T>` properties, a `(DbContextOptions<TContext>, DatabaseModel)` constructor (unless you declare your own), and `OnModelCreating` calling `modelBuilder.ApplySchemaToEfCore(...)` + `partial void OnModelCreatingPartial(ModelBuilder modelBuilder)`:
+- Install `SharpPersistence.Migrator.EfCore.PostgreSql` (PostgreSQL) or `SharpPersistence.Migrator.EfCore.Oracle` (Oracle); both transitively reference `SharpPersistence.Migrator.EfCore` and configure provider-native identity columns (`UseIdentityByDefaultColumn`/`UseIdentityAlwaysColumn`/`HasIdentityOptions` on PostgreSQL; `UseIdentityColumn` on Oracle).
+- Manual wiring: inject `DatabaseModel` into `DbContext` and call `modelBuilder.ApplyDatabaseModelForPostgreSql(model);` or `modelBuilder.ApplyDatabaseModelForOracle(model);` in `OnModelCreating`.
+- Source-generated wiring: decorate a `sealed partial` `DbContext` with `[BindEntityRegistry<TRegistry>]` to generate `DbSet<T>` / `IQueryable<T>` properties, a `(DbContextOptions<TContext>, DatabaseModel)` constructor (unless you declare your own), and `OnModelCreating` calling `modelBuilder.ApplyDatabaseModelForPostgreSql(...)` or `modelBuilder.ApplyDatabaseModelForOracle(...)` (auto-detected from the referenced provider package) + `partial void OnModelCreatingPartial(ModelBuilder modelBuilder)`:
 
 ```csharp
 [BindEntityRegistry<SalesRegistry>]
@@ -151,7 +154,7 @@ public sealed partial class SalesRegistry : IEntityRegistry
 [EntityRegistryItem<AuditLog>(Exclude = true)]
 public sealed partial class SalesDbContext : DbContext
 {
-    // Optional hook that runs right after modelBuilder.ApplySchemaToEfCore(...)
+    // Optional hook that runs right after modelBuilder.ApplyDatabaseModelForPostgreSql(...) / ApplyDatabaseModelForOracle(...)
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
     }

@@ -90,7 +90,7 @@ public sealed class EntityTypeReplacementTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()
             .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
@@ -149,7 +149,7 @@ public sealed class EntityTypeReplacementTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()
             .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
@@ -190,7 +190,7 @@ public sealed class EntityTypeReplacementTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .ReplaceEntityTypes(r => r
                 .Replace<RefUserAlias, RefUser>()
                 .Replace<RefUser, UnregisteredOwner>())
@@ -237,7 +237,7 @@ public sealed class EntityTypeReplacementTests
 
             var optionsBuilder = new DbMigratorOptionsBuilder();
             optionsBuilder
-                .UsePostgreSql("Host=localhost;Database=test")
+                .UsePostgreSql()
                 .UseRootPath(tempRoot)
                 .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
                 .PluralizeTableNames()

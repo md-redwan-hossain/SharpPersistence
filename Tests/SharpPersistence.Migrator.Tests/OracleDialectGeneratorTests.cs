@@ -157,7 +157,7 @@ public sealed class OracleDialectGeneratorTests
     public void UseOracle_FluentChain_ConfiguresCompatibilityAndNamingConvention()
     {
         var options = new DbMigratorOptionsBuilder()
-            .UseOracle("Data Source=localhost/XEPDB1")
+            .UseOracle()
             .UseSqlCompatibility(OracleDbCompatibility.Oracle23)
             .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
             .Build();

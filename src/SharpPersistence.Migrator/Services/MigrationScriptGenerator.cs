@@ -107,7 +107,10 @@ internal sealed class MigrationScriptGenerator(
             if (globalItem is { } g)
             {
                 generated.Add(g.Item);
-                generatedScriptIds.Add(g.ScriptId);
+                if (g.ScriptId != Guid.Empty)
+                {
+                    generatedScriptIds.Add(g.ScriptId);
+                }
             }
         }
 

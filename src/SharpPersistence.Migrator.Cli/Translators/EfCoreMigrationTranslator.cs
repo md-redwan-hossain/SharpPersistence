@@ -706,10 +706,18 @@ internal static partial class EfCoreMigrationTranslator
                 : (b ? "true" : "false"),
             byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal
                 => Convert.ToString(value, CultureInfo.InvariantCulture) ?? "0",
-            Guid g => $"'{g:D}'",
-            DateTimeOffset dto => $"'{dto.ToUniversalTime():yyyy-MM-dd HH:mm:ss.ffffff+00:00}'",
-            DateTime dt => $"'{dt:yyyy-MM-dd HH:mm:ss.ffffff}'",
-            DateOnly d => $"'{d:yyyy-MM-dd}'",
+            Guid g => sqlDialect == SqlDialect.Oracle
+                ? $"HEXTORAW('{Convert.ToHexString(g.ToByteArray())}')"
+                : $"'{g:D}'",
+            DateTimeOffset dto => sqlDialect == SqlDialect.Oracle
+                ? $"TIMESTAMP '{dto.ToUniversalTime():yyyy-MM-dd HH:mm:ss.ffffff} +00:00'"
+                : $"'{dto.ToUniversalTime():yyyy-MM-dd HH:mm:ss.ffffff+00:00}'",
+            DateTime dt => sqlDialect == SqlDialect.Oracle
+                ? $"TIMESTAMP '{dt:yyyy-MM-dd HH:mm:ss.ffffff}'"
+                : $"'{dt:yyyy-MM-dd HH:mm:ss.ffffff}'",
+            DateOnly d => sqlDialect == SqlDialect.Oracle
+                ? $"DATE '{d:yyyy-MM-dd}'"
+                : $"'{d:yyyy-MM-dd}'",
             TimeOnly t => $"'{t:HH:mm:ss.ffffff}'",
             byte[] bytes => sqlDialect == SqlDialect.Oracle
                 ? $"HEXTORAW('{Convert.ToHexString(bytes)}')"

@@ -27,7 +27,7 @@ internal sealed class MigrationDoctor
     {
         _options = options;
         _scriptStore = scriptStore;
-        _wiringValidator = new DoctorWiringValidator(options, dialect, connectionOpener);
+        _wiringValidator = new DoctorWiringValidator(options);
         _entityValidator = new DoctorEntityValidator(options, dialect);
         _crossRegistryValidator = new DoctorCrossRegistryValidator(options, dialect);
         _databaseValidator = new DoctorDatabaseValidator(

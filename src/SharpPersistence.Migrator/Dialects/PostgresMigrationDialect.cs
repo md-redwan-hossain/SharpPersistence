@@ -11,19 +11,13 @@ namespace SharpPersistence.Migrator.Dialects;
 
 internal sealed class PostgresMigrationDialect : IMigrationDialect
 {
-    private static DbProviderFactory? _cachedFactory;
-
     public SqlDialect Dialect => SqlDialect.PostgreSql;
     public string PingSql => "SELECT 1";
     public bool SupportsGlobalExtensionsAndEnums => true;
     public bool SupportsComputedStorageMode => true;
     public bool SupportsTransactionalDdl => true;
-    public string ProviderPackageHint => "Install the Npgsql NuGet package or pass a DbProviderFactory / connection factory.";
 
     public ISqlDialectGenerator CreateDdlGenerator() => new PostgresDialectGenerator();
-
-    public DbProviderFactory? ResolveDefaultProviderFactory() =>
-        _cachedFactory ??= MigrationDialectRegistry.ResolveProviderFactory("Npgsql.NpgsqlFactory", "Npgsql");
 
     public string NormalizeSchemaName(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
@@ -128,11 +122,39 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                 body = body[..^1];
             }
 
+            if (ContainsInnerTransactionBoundary(body))
+            {
+                innerSql = sql;
+                return false;
+            }
+
             innerSql = body.ToString();
             return true;
         }
 
         innerSql = sql;
+        return false;
+    }
+
+    private static bool ContainsInnerTransactionBoundary(ReadOnlySpan<char> body)
+    {
+        var pos = 0;
+        while (pos < body.Length)
+        {
+            var nlRel = body[pos..].IndexOfAny('\r', '\n');
+            var lineEnd = nlRel < 0 ? body.Length : pos + nlRel;
+            var trimmed = body[pos..lineEnd].Trim();
+            if (trimmed.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            pos = lineEnd;
+            if (pos < body.Length && body[pos] == '\r') pos++;
+            if (pos < body.Length && body[pos] == '\n') pos++;
+        }
+
         return false;
     }
 
@@ -144,6 +166,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         var lockId = ComputeLockId(options);
         await using (var cmd = conn.CreateCommand())
         {
+            cmd.CommandTimeout = options.CommandTimeoutSeconds;
             cmd.CommandText = "SELECT pg_advisory_lock(@lockId);";
             var p = cmd.CreateParameter();
             p.ParameterName = "@lockId";

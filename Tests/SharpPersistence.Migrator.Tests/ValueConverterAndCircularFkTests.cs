@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.EfCore;
 using SharpPersistence.Migrator.Services;
@@ -104,5 +105,49 @@ public sealed class ValueConverterAndCircularFkTests
         Assert.StartsWith("DECLARE", statements[0]);
         Assert.EndsWith("END;", statements[0]);
         Assert.Equal("COMMENT ON TABLE \"USERS\" IS 'User accounts'", statements[1]);
+    }
+
+    [Fact]
+    public void SplitOracleStatements_PreservesMultiLineStringsContainingDashesAndSemicolons()
+    {
+        const string script = """
+            COMMENT ON TABLE "USERS" IS 'Line 1;
+            -- keep this dash line;
+            It''s Line 3';
+            COMMENT ON COLUMN "USERS"."ID" IS 'Primary key';
+            """;
+
+        var statements = DbMigrator.SplitOracleStatements(script).ToList();
+
+        Assert.Equal(2, statements.Count);
+        Assert.Contains("-- keep this dash line;", statements[0]);
+        Assert.Contains("It''s Line 3'", statements[0]);
+        Assert.Equal("COMMENT ON COLUMN \"USERS\".\"ID\" IS 'Primary key'", statements[1]);
+    }
+
+    [Fact]
+    public void PostgresTryStripOuterTransaction_RejectsMultipleTransactionBlocks()
+    {
+        var dialect = new PostgresMigrationDialect();
+        const string singleTx = """
+            BEGIN;
+            CREATE TABLE "a" ("id" int);
+            COMMIT;
+            """;
+        const string multiTx = """
+            BEGIN;
+            CREATE TABLE "a" ("id" int);
+            COMMIT;
+
+            BEGIN;
+            CREATE TABLE "b" ("id" int);
+            COMMIT;
+            """;
+
+        Assert.True(dialect.TryStripOuterTransaction(singleTx, out var singleInner));
+        Assert.Equal("CREATE TABLE \"a\" (\"id\" int);", singleInner);
+
+        Assert.False(dialect.TryStripOuterTransaction(multiTx, out var multiInner));
+        Assert.Equal(multiTx, multiInner);
     }
 }

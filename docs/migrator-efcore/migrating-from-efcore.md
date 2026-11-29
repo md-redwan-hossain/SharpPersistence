@@ -30,6 +30,7 @@ db-migrator translate-ef-configs --source-path src/Infrastructure/Configurations
 * Flattens `builder.ToTable("orders", t => { t.HasCheckConstraint(...); t.ExcludeFromMigrations(); })`
 * Rewrites `HasOne<TPrincipal>().WithMany()/WithOne().HasForeignKey(...).HasConstraintName(...).OnDelete(DeleteBehavior.X)` → `HasForeignKey(...).References<TPrincipal>(...).IsOneToOne().HasConstraintName(...).OnDelete(DbReferentialAction.X)`
 * Rewrites `HasMethod("gin")` → `HasMethod(PostgresIndexMethod.Gin)`
+* Rewrites `HasIdentityOptions(...)` → `HasIdentityOptions(new IdentityColumnOptions { ... })`
 * Updates `using` directives and flags EF-only calls (`OwnsOne`, `HasData`, `HasTrigger`, etc.) with `// TODO(SharpPersistence.Migrator): ...` comments
 
 ## Step 2: Translate Existing EF Core Migrations to SQL

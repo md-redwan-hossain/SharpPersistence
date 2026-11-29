@@ -276,7 +276,7 @@ public sealed class PostgresDialectGeneratorTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .HasPostgresExtension("btree_gist")
             .HasPostgresEnum<BookingStatus>();
 
@@ -366,7 +366,7 @@ public sealed class PostgresDialectGeneratorTests
     public void UsePostgreSql_FluentChain_ConfiguresOptionsAndNamingConvention()
     {
         var options = new DbMigratorOptionsBuilder()
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .HasPostgresExtension("btree_gist")
             .HasPostgresEnum<BookingStatus>()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)

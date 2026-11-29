@@ -44,7 +44,7 @@ public sealed class UiSnapshotBuilderTests
     {
         var services = new ServiceCollection();
         services.AddDbMigrator(opt => opt
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .AddRegistry<UiBillingRegistry>());
 
@@ -146,7 +146,7 @@ public sealed class UiSnapshotBuilderTests
         {
             var services = new ServiceCollection();
             services.AddDbMigrator(opt => opt
-                .UsePostgreSql("Host=localhost;Database=test")
+                .UsePostgreSql()
                 .UseRootPath(tempRoot)
                 .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
                 .ReplaceEntityTypes(r => r.Replace<UiRefUser, UiUser>())

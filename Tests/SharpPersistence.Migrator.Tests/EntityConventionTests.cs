@@ -112,7 +112,7 @@ public sealed class EntityConventionTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()
             .MapTableNames((entityType, defaultName) =>
@@ -194,7 +194,7 @@ public sealed class EntityConventionTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .HasPostgresEnum<PaymentMethod>();
         optionsBuilder.UseNamingConvention(SqlIdentifierCase.PascalCase);
 
@@ -233,7 +233,7 @@ public sealed class EntityConventionTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .AddRegistry<DoctorTestRegistry>();
 
         var options = optionsBuilder.Build();
@@ -314,7 +314,7 @@ public sealed class EntityConventionTests
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
-            .UsePostgreSql("Host=localhost;Database=test")
+            .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .ConfigureProperties<string>(c => c.HasMaxLength(200))
             .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
