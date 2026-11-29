@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Reflection;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
@@ -193,39 +194,11 @@ internal sealed class DbMigrator : IDbMigrator
 
                 if (_dialect.TryStripOuterTransaction(sql, out var innerSql))
                 {
-                    await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-                    try
-                    {
-                        foreach (var stmt in _dialect.SplitScriptStatements(innerSql))
-                        {
-                            if (string.IsNullOrWhiteSpace(stmt))
-                            {
-                                continue;
-                            }
-
-                            await using var execCmd = conn.CreateCommand();
-                            execCmd.Transaction = tx;
-                            execCmd.CommandTimeout = _options.CommandTimeoutSeconds;
-                            execCmd.CommandText = stmt;
-                            await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                        }
-
-                        await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, cancellationToken, tx).ConfigureAwait(false);
-                        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        try
-                        {
-                            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-                        }
-                        catch
-                        {
-                            // Preserve the original migration exception if rollback fails (e.g. dropped connection).
-                        }
-
-                        throw;
-                    }
+                    await ExecuteInTransactionAsync(conn, innerSql, scriptId, relativeScriptName, checksum, cancellationToken).ConfigureAwait(false);
+                }
+                else if (_dialect.SupportsTransactionalDdl && !ContainsNonOuterTransactionalControl(sql))
+                {
+                    await ExecuteInTransactionAsync(conn, sql, scriptId, relativeScriptName, checksum, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
@@ -242,7 +215,16 @@ internal sealed class DbMigrator : IDbMigrator
                         await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                     }
 
-                    await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException(
+                            $"Migration '{relativeScriptName}' executed on the database, but recording it in the migration history table failed: {ex.Message}",
+                            ex);
+                    }
                 }
 
                 executed.Add(relativeScriptName);
@@ -257,6 +239,66 @@ internal sealed class DbMigrator : IDbMigrator
                 await migrationLock.DisposeAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    private async Task ExecuteInTransactionAsync(
+        DbConnection conn,
+        string sqlToExecute,
+        Guid scriptId,
+        string relativeScriptName,
+        string checksum,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            foreach (var stmt in _dialect.SplitScriptStatements(sqlToExecute))
+            {
+                if (string.IsNullOrWhiteSpace(stmt))
+                {
+                    continue;
+                }
+
+                await using var execCmd = conn.CreateCommand();
+                execCmd.Transaction = tx;
+                execCmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                execCmd.CommandText = stmt;
+                await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, cancellationToken, tx).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            try
+            {
+                await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Preserve the original migration exception if rollback fails (e.g. dropped connection).
+            }
+
+            throw;
+        }
+    }
+
+    private static bool ContainsNonOuterTransactionalControl(string sql)
+    {
+        foreach (var line in sql.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("ROLLBACK;", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("START TRANSACTION", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return sql.Contains(" CONCURRENTLY", StringComparison.OrdinalIgnoreCase);
     }
 
     public async Task<IReadOnlyList<string>> SyncEfCoreHistoryAsync(

@@ -188,7 +188,12 @@ internal static class DbContextBindingAnalyzer
     {
         var isPartial = RoslynSymbolHelper.IsDeclaredPartial(dbContextSymbol);
         var inheritsDbContext = RoslynSymbolHelper.InheritsFrom(dbContextSymbol, dbContextBase);
-        if (dbContextSymbol.IsSealed && isPartial && inheritsDbContext && !dbContextSymbol.IsAbstract)
+        if (dbContextSymbol.IsSealed &&
+            isPartial &&
+            inheritsDbContext &&
+            !dbContextSymbol.IsAbstract &&
+            !dbContextSymbol.IsGenericType &&
+            !dbContextSymbol.IsRecord)
         {
             return true;
         }
@@ -873,13 +878,18 @@ internal static class DbContextBindingAnalyzer
         var current = symbol.ContainingType;
         while (current is not null)
         {
-            var kind = current.TypeKind switch
-            {
-                TypeKind.Struct => "partial struct",
-                TypeKind.Interface => "partial interface",
-                _ => "partial class"
-            };
-            stack.Push($"{kind} {current.Name}");
+            var kind = current.IsRecord
+                ? (current.TypeKind == TypeKind.Struct ? "partial record struct" : "partial record")
+                : current.TypeKind switch
+                {
+                    TypeKind.Struct => "partial struct",
+                    TypeKind.Interface => "partial interface",
+                    _ => "partial class"
+                };
+            var typeParams = current.TypeParameters.Length > 0
+                ? $"<{string.Join(", ", current.TypeParameters.Select(tp => tp.Name))}>"
+                : string.Empty;
+            stack.Push($"{kind} {current.Name}{typeParams}");
             current = current.ContainingType;
         }
 

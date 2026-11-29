@@ -71,7 +71,7 @@ internal static class SqlCheckRenderer
 
     private static bool ShouldWrapOperand(string parentOp, SqlExpression operand, bool isRightOperand)
     {
-        if (operand is SqlCaseExpression)
+        if (operand is SqlCaseExpression or SqlNotExpression or SqlNullCheckExpression or SqlBetweenExpression or SqlInExpression)
         {
             return true;
         }
@@ -84,7 +84,12 @@ internal static class SqlCheckRenderer
         var parentPrec = GetArithmeticPrecedence(parentOp);
         var childPrec = GetArithmeticPrecedence(child.Operator);
 
-        if (parentPrec == 0 || childPrec == 0)
+        if (childPrec == 0)
+        {
+            return true;
+        }
+
+        if (parentPrec == 0)
         {
             return false;
         }
@@ -162,8 +167,8 @@ internal static class SqlCheckRenderer
             ? b ? "1" : "0"
             : b ? "TRUE" : "FALSE",
         Enum e => FormatEnumNumeric(e),
-        char c => $"'{(c == '\'' ? "''" : c.ToString())}'",
-        string s => $"'{s.Replace("'", "''")}'",
+        char c => FormatStringLiteral(c.ToString(), dialect),
+        string s => FormatStringLiteral(s, dialect),
         Guid g => dialect == SqlDialect.Oracle
             ? $"HEXTORAW('{Convert.ToHexString(g.ToByteArray())}')"
             : $"'{g}'",
@@ -171,15 +176,30 @@ internal static class SqlCheckRenderer
             ? $"DATE '{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'"
             : $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
         TimeOnly t => $"'{t.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}'",
+        TimeSpan ts => $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'",
         DateTime dt => dialect == SqlDialect.Oracle
             ? $"TIMESTAMP '{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'"
             : $"'{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'",
         DateTimeOffset dto => dialect == SqlDialect.Oracle
             ? $"TIMESTAMP '{dto.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture)}'"
             : $"'{dto.ToString("yyyy-MM-dd HH:mm:sszzz", CultureInfo.InvariantCulture)}'",
+        double d => double.IsFinite(d)
+            ? d.ToString(CultureInfo.InvariantCulture)
+            : throw new ArgumentOutOfRangeException(nameof(value), d, "Non-finite double values cannot be rendered as SQL literals."),
+        float f => float.IsFinite(f)
+            ? f.ToString(CultureInfo.InvariantCulture)
+            : throw new ArgumentOutOfRangeException(nameof(value), f, "Non-finite float values cannot be rendered as SQL literals."),
         IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
-        _ => value.ToString() ?? SqlOperators.Null
+        _ => value.ToString() is { } text ? FormatStringLiteral(text, dialect) : SqlOperators.Null
     };
+
+    private static string FormatStringLiteral(string value, SqlDialect dialect)
+    {
+        var escaped = dialect == SqlDialect.MySql
+            ? value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal)
+            : value.Replace("'", "''", StringComparison.Ordinal);
+        return $"'{escaped}'";
+    }
 
     private static string FormatEnumNumeric(Enum value) =>
         Enum.GetUnderlyingType(value.GetType()) == typeof(ulong)

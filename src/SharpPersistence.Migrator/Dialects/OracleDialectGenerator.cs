@@ -202,18 +202,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case DropColumnOp dc:
-                    if (SupportsIfExists)
-                    {
-                        sb.AppendLine($"ALTER TABLE {Qualify(dc.Schema, dc.TableName)} DROP COLUMN IF EXISTS {Quote(dc.ColumnName)};");
-                    }
-                    else
-                    {
-                        AppendCatalogGuardedDdl(
-                            sb,
-                            BuildColumnExistsQuery(dc.Schema, dc.TableName, dc.ColumnName),
-                            executeWhenExists: true,
-                            $"ALTER TABLE {Qualify(dc.Schema, dc.TableName)} DROP COLUMN {Quote(dc.ColumnName)}");
-                    }
+                    AppendCatalogGuardedDdl(
+                        sb,
+                        BuildColumnExistsQuery(dc.Schema, dc.TableName, dc.ColumnName),
+                        executeWhenExists: true,
+                        $"ALTER TABLE {Qualify(dc.Schema, dc.TableName)} DROP COLUMN {Quote(dc.ColumnName)}");
                     sb.AppendLine();
                     break;
 
@@ -353,20 +346,16 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         var table = Qualify(alc.Schema, alc.TableName);
         var col = Quote(alc.NewCol.ColumnName);
 
-        if (!string.Equals(alc.OldCol.ComputedColumnSql, alc.NewCol.ComputedColumnSql, StringComparison.Ordinal))
+        var oldComputed = string.IsNullOrWhiteSpace(alc.OldCol.ComputedColumnSql) ? null : alc.OldCol.ComputedColumnSql;
+        var newComputed = string.IsNullOrWhiteSpace(alc.NewCol.ComputedColumnSql) ? null : alc.NewCol.ComputedColumnSql;
+
+        if (!string.Equals(oldComputed, newComputed, StringComparison.Ordinal))
         {
-            if (SupportsIfExists)
-            {
-                sb.AppendLine($"ALTER TABLE {table} DROP COLUMN IF EXISTS {col};");
-            }
-            else
-            {
-                AppendCatalogGuardedDdl(
-                    sb,
-                    BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
-                    executeWhenExists: true,
-                    $"ALTER TABLE {table} DROP COLUMN {col}");
-            }
+            AppendCatalogGuardedDdl(
+                sb,
+                BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
+                executeWhenExists: true,
+                $"ALTER TABLE {table} DROP COLUMN {col}");
 
             AppendCatalogGuardedDdl(
                 sb,
@@ -406,7 +395,8 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
             parts.Add(alc.NewCol.SqlType);
         }
 
-        if (!addIdentity && !string.Equals(alc.OldCol.DefaultValueSql, alc.NewCol.DefaultValueSql, StringComparison.Ordinal))
+        if (!alc.NewCol.IsIdentity && !addIdentity &&
+            !string.Equals(alc.OldCol.DefaultValueSql, alc.NewCol.DefaultValueSql, StringComparison.Ordinal))
         {
             parts.Add(string.IsNullOrWhiteSpace(alc.NewCol.DefaultValueSql)
                 ? "DEFAULT NULL"

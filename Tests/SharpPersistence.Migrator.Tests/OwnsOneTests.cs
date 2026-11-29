@@ -247,5 +247,71 @@ public sealed class OwnsOneTests
         Assert.Equal(
             "shipping_address_coordinates_latitude",
             geoNav.TargetEntityType.FindProperty(nameof(GeoPoint.Latitude))?.GetColumnName());
+        Assert.False(geoNav.ForeignKey.IsRequiredDependent);
+    }
+
+    private sealed class LedgerAccount
+    {
+        public Guid Id { get; set; }
+    }
+
+    private sealed class LedgerTransfer
+    {
+        public Guid Id { get; set; }
+        public Guid FromAccountId { get; set; }
+        public Guid ToAccountId { get; set; }
+    }
+
+    private sealed class LedgerRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Entity<LedgerAccount>(b => b.ToTable("ledger_accounts"));
+            registry.Entity<LedgerTransfer>(b =>
+            {
+                b.ToTable("ledger_transfers");
+                b.HasForeignKey(x => x.FromAccountId)
+                    .References<LedgerAccount>(a => a.Id)
+                    .HasConstraintName("fk_transfer_from");
+                b.HasForeignKey(x => x.ToAccountId)
+                    .References<LedgerAccount>(a => a.Id)
+                    .HasConstraintName("fk_transfer_to");
+            });
+        }
+    }
+
+    private sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options, DatabaseModel model)
+        : DbContext(options)
+    {
+        public DbSet<LedgerAccount> Accounts => Set<LedgerAccount>();
+        public DbSet<LedgerTransfer> Transfers => Set<LedgerTransfer>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyDatabaseModelForPostgreSql(model);
+        }
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_MultipleForeignKeysToSamePrincipal_BothPreserved()
+    {
+        var model = SchemaScanner.ScanRegistries(
+            SqlDialect.PostgreSql,
+            SqlIdentifierCase.LowerSnakeCase,
+            null,
+            null,
+            null,
+            new LedgerRegistry());
+
+        var dbOptions = new DbContextOptionsBuilder<LedgerDbContext>()
+            .UseSqlite("DataSource=:memory:")
+            .Options;
+
+        using var db = new LedgerDbContext(dbOptions, model);
+        var transferEntity = db.Model.FindEntityType(typeof(LedgerTransfer));
+        Assert.NotNull(transferEntity);
+
+        var fkNames = transferEntity.GetForeignKeys().Select(fk => fk.GetConstraintName()).OrderBy(x => x).ToList();
+        Assert.Equal(["fk_transfer_from", "fk_transfer_to"], fkNames);
     }
 }

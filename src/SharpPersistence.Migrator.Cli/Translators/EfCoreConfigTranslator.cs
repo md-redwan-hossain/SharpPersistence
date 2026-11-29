@@ -23,7 +23,6 @@ internal static class EfCoreConfigTranslator
     public const string DefaultOutputDirectoryName = "TranslatedEfConfigs";
     private static readonly HashSet<string> EfOnlyMethods = new(StringComparer.Ordinal)
     {
-        "OwnsOne",
         "OwnsMany",
         "HasDiscriminator",
         "UsePropertyAccessMode",
@@ -820,13 +819,13 @@ internal static class EfCoreConfigTranslator
                         {
                             foreach (var init in anon.Initializers)
                             {
-                                if (init.Expression is MemberAccessExpressionSyntax propMa)
-                                {
-                                    propertyNames.Add(propMa.Name.Identifier.ValueText);
-                                }
-                                else if (init.NameEquals is not null)
+                                if (init.NameEquals is not null)
                                 {
                                     propertyNames.Add(init.NameEquals.Name.Identifier.ValueText);
+                                }
+                                else if (init.Expression is MemberAccessExpressionSyntax propMa)
+                                {
+                                    propertyNames.Add(propMa.Name.Identifier.ValueText);
                                 }
                             }
 
@@ -1018,12 +1017,12 @@ internal static class EfCoreConfigTranslator
 
             var indent = GetIndentationString(stmt);
             var sb = new StringBuilder();
+            string? todoComment = null;
             if (string.IsNullOrWhiteSpace(principalType))
             {
                 const string warning = "HasOne(...) did not specify an explicit generic type; update References<TPrincipal>(...) manually.";
                 Warnings.Add(warning);
-                sb.AppendLine($"// TODO(SharpPersistence.Migrator): {warning}");
-                sb.Append(indent);
+                todoComment = $"// TODO(SharpPersistence.Migrator): {warning}";
                 principalType = "/* TPrincipal */ object";
             }
 
@@ -1050,8 +1049,19 @@ internal static class EfCoreConfigTranslator
             }
 
             sb.AppendLine(";");
+            var leadingTrivia = stmt.GetLeadingTrivia();
+            if (todoComment is not null)
+            {
+                leadingTrivia = leadingTrivia.AddRange(
+                [
+                    SyntaxFactory.Comment(todoComment),
+                    SyntaxFactory.EndOfLine(Environment.NewLine),
+                    SyntaxFactory.Whitespace(indent)
+                ]);
+            }
+
             rewritten = SyntaxFactory.ParseStatement(sb.ToString())
-                .WithLeadingTrivia(stmt.GetLeadingTrivia());
+                .WithLeadingTrivia(leadingTrivia);
             return true;
         }
 

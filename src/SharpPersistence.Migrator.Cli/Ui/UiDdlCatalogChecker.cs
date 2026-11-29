@@ -128,7 +128,7 @@ internal static partial class UiDdlCatalogChecker
 
         if ((m = CreateIndexRx().Match(clean)).Success)
         {
-            var idx = Unquote(m.Groups[1].Value);
+            var (_, idx) = SplitQualified(m.Groups[1].Value);
             var (schema, table) = SplitQualified(m.Groups[2].Value);
             dto = new UiDdlStatementDto(index, "CREATE", "Index", schema, table, idx, idx, originalSql);
             return true;
@@ -436,38 +436,76 @@ internal static partial class UiDdlCatalogChecker
             yield break;
         }
 
-        // PostgreSQL: split on ';' outside single/double quotes, comments, and $$ dollar-quoted DO blocks
+        // PostgreSQL: split on ';' outside single/double quotes, comments, and $tag$ dollar-quoted blocks
         var sb = new StringBuilder();
         var inSingle = false;
         var inDouble = false;
-        var inDollar = false;
+        var inBlockComment = false;
+        string? dollarTag = null;
 
         for (var i = 0; i < sql.Length; i++)
         {
             var c = sql[i];
-            if (!inSingle && !inDouble && c == '$' && i + 1 < sql.Length && sql[i + 1] == '$')
+
+            if (inBlockComment)
             {
-                inDollar = !inDollar;
-                sb.Append("$$");
-                i++;
+                sb.Append(c);
+                if (c == '*' && i + 1 < sql.Length && sql[i + 1] == '/')
+                {
+                    sb.Append('/');
+                    inBlockComment = false;
+                    i++;
+                }
+
                 continue;
             }
 
-            if (!inDollar && !inDouble && c == '\'')
+            if (dollarTag is not null)
+            {
+                if (c == '$' && sql.AsSpan(i).StartsWith(dollarTag, StringComparison.Ordinal))
+                {
+                    sb.Append(dollarTag);
+                    i += dollarTag.Length - 1;
+                    dollarTag = null;
+                    continue;
+                }
+
+                sb.Append(c);
+                continue;
+            }
+
+            if (!inSingle && !inDouble && c == '$')
+            {
+                var tagEnd = i + 1;
+                while (tagEnd < sql.Length && (char.IsLetterOrDigit(sql[tagEnd]) || sql[tagEnd] == '_'))
+                {
+                    tagEnd++;
+                }
+
+                if (tagEnd < sql.Length && sql[tagEnd] == '$')
+                {
+                    dollarTag = sql[i..(tagEnd + 1)];
+                    sb.Append(dollarTag);
+                    i = tagEnd;
+                    continue;
+                }
+            }
+
+            if (!inDouble && c == '\'')
             {
                 inSingle = !inSingle;
                 sb.Append(c);
                 continue;
             }
 
-            if (!inDollar && !inSingle && c == '"')
+            if (!inSingle && c == '"')
             {
                 inDouble = !inDouble;
                 sb.Append(c);
                 continue;
             }
 
-            if (!inSingle && !inDouble && !inDollar && c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+            if (!inSingle && !inDouble && c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
             {
                 while (i < sql.Length && sql[i] != '\n')
                     sb.Append(sql[i++]);
@@ -475,8 +513,16 @@ internal static partial class UiDdlCatalogChecker
                 continue;
             }
 
+            if (!inSingle && !inDouble && c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            {
+                inBlockComment = true;
+                sb.Append("/*");
+                i++;
+                continue;
+            }
+
             sb.Append(c);
-            if (!inSingle && !inDouble && !inDollar && c == ';')
+            if (!inSingle && !inDouble && c == ';')
             {
                 yield return sb.ToString();
                 sb.Clear();
@@ -655,7 +701,7 @@ internal static partial class UiDdlCatalogChecker
     [GeneratedRegex(@"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex DropTableRx();
 
-    [GeneratedRegex(@"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:\(\s*)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex AddColumnRx();
 
     [GeneratedRegex(@"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
@@ -667,7 +713,7 @@ internal static partial class UiDdlCatalogChecker
     [GeneratedRegex(@"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex DropConstraintRx();
 
-    [GeneratedRegex(@"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(""[^""]+""|\w+)\s+ON\s+((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+ON\s+((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex CreateIndexRx();
 
     [GeneratedRegex(@"DROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]

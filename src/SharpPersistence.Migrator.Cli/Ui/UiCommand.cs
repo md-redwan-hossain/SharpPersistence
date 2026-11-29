@@ -55,6 +55,21 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             var app = builder.Build();
             app.UseResponseCompression();
 
+            var allowedHost1 = $"127.0.0.1:{settings.Port}";
+            var allowedHost2 = $"localhost:{settings.Port}";
+            app.Use(async (ctx, next) =>
+            {
+                var host = ctx.Request.Headers.Host.ToString();
+                if (!string.Equals(host, allowedHost1, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(host, allowedHost2, StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
+
+                await next(ctx).ConfigureAwait(false);
+            });
+
             app.MapGet("/", () => Results.Content(htmlTemplate, "text/html; charset=utf-8"));
 
             app.MapGet("/api/overview", () =>

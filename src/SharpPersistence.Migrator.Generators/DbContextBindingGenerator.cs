@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using SharpPersistence.Migrator.Constants;
@@ -15,7 +16,22 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
                 static (node, _) => node is ClassDeclarationSyntax,
                 static (ctx, ct) => DbContextBindingAnalyzer.AnalyzeBoundDbContext(ctx, ct))
             .Where(static x => x is not null)
-            .Select(static (x, _) => x!);
+            .Select(static (x, _) => x!)
+            .Collect()
+            .SelectMany(static (arr, _) =>
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var unique = ImmutableArray.CreateBuilder<BoundDbContextSnapshot>(arr.Length);
+                foreach (var item in arr)
+                {
+                    if (seen.Add(item.HintName))
+                    {
+                        unique.Add(item);
+                    }
+                }
+
+                return unique.ToImmutable();
+            });
 
         var localDefaultEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(

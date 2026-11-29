@@ -86,6 +86,7 @@ public sealed class EntityBuilder<TEntity> where TEntity : class
 
     public EntityBuilder<TEntity> HasQueryFilter(string filterKey, Expression<Func<TEntity, bool>>? filter)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filterKey);
         Definition.NamedQueryFilters[filterKey] = filter;
         return this;
     }

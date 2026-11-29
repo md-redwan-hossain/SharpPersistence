@@ -71,11 +71,12 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         var current = new StringBuilder();
         var inPlSqlBlock = false;
         var inSingleQuote = false;
+        var inBlockComment = false;
 
         while (reader.ReadLine() is { } rawLine)
         {
             var trimmed = rawLine.Trim();
-            if (!inSingleQuote && (trimmed.StartsWith("--", StringComparison.Ordinal) || string.IsNullOrEmpty(trimmed)))
+            if (!inSingleQuote && !inBlockComment && (trimmed.StartsWith("--", StringComparison.Ordinal) || string.IsNullOrEmpty(trimmed)))
             {
                 if (inPlSqlBlock)
                 {
@@ -85,14 +86,14 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 continue;
             }
 
-            if (!inPlSqlBlock && !inSingleQuote && current.Length == 0 && IsPlSqlBlockStart(trimmed))
+            if (!inPlSqlBlock && !inSingleQuote && !inBlockComment && IsPlSqlBlockStart(current, trimmed))
             {
                 inPlSqlBlock = true;
             }
 
             if (inPlSqlBlock)
             {
-                if (trimmed == "/")
+                if (!inSingleQuote && !inBlockComment && trimmed == "/")
                 {
                     var block = current.ToString().Trim();
                     current.Clear();
@@ -104,22 +105,15 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 }
                 else
                 {
+                    UpdateQuoteAndCommentState(rawLine, ref inSingleQuote, ref inBlockComment);
                     current.AppendLine(rawLine);
                 }
             }
             else
             {
-                var lineNoComment = StripTrailingLineComment(rawLine, ref inSingleQuote);
-                var trimmedEnd = inSingleQuote ? lineNoComment : lineNoComment.TrimEnd();
-                current.AppendLine(trimmedEnd);
-                if (!inSingleQuote && trimmedEnd.EndsWith(';'))
+                foreach (var completed in ConsumeNonPlSqlLine(rawLine, current, ref inSingleQuote, ref inBlockComment))
                 {
-                    var stmt = current.ToString().Trim().TrimEnd(';').Trim();
-                    current.Clear();
-                    if (!string.IsNullOrWhiteSpace(stmt))
-                    {
-                        yield return stmt;
-                    }
+                    yield return completed;
                 }
             }
         }
@@ -131,58 +125,188 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         }
     }
 
-    private static bool IsPlSqlBlockStart(string trimmed)
+    private static IEnumerable<string> ConsumeNonPlSqlLine(
+        string line,
+        StringBuilder current,
+        ref bool inSingleQuote,
+        ref bool inBlockComment)
     {
-        if (trimmed.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase))
+        var completed = new List<string>();
+        var segmentStart = 0;
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+
+            if (inBlockComment)
+            {
+                if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
+                {
+                    inBlockComment = false;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                if (c == '\'')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '\'')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+            }
+            else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
+            {
+                current.Append(line, segmentStart, i - segmentStart);
+                segmentStart = line.Length;
+                break;
+            }
+            else if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i++;
+            }
+            else if (c == ';')
+            {
+                current.Append(line, segmentStart, i - segmentStart);
+                var stmt = current.ToString().Trim();
+                current.Clear();
+                if (!string.IsNullOrWhiteSpace(stmt))
+                {
+                    completed.Add(stmt);
+                }
+
+                segmentStart = i + 1;
+            }
+        }
+
+        if (segmentStart < line.Length)
+        {
+            current.Append(line, segmentStart, line.Length - segmentStart);
+        }
+
+        if (!inSingleQuote && !inBlockComment && string.IsNullOrWhiteSpace(current.ToString()))
+        {
+            current.Clear();
+        }
+        else if (current.Length > 0)
+        {
+            current.AppendLine();
+        }
+
+        return completed;
+    }
+
+    private static void UpdateQuoteAndCommentState(string line, ref bool inSingleQuote, ref bool inBlockComment)
+    {
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+
+            if (inBlockComment)
+            {
+                if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
+                {
+                    inBlockComment = false;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                if (c == '\'')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '\'')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+            }
+            else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
+            {
+                break;
+            }
+            else if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i++;
+            }
+        }
+    }
+
+    private static bool IsPlSqlBlockStart(StringBuilder current, string trimmedLine)
+    {
+        var combined = current.Length == 0
+            ? trimmedLine
+            : $"{current} {trimmedLine}".Trim();
+
+        if (StartsWithKeyword(combined, "BEGIN") || StartsWithKeyword(combined, "DECLARE"))
         {
             return true;
         }
 
-        if (!trimmed.StartsWith("CREATE", StringComparison.OrdinalIgnoreCase))
+        if (!TryConsumeKeyword(combined, "CREATE", out var rest))
         {
             return false;
         }
 
-        var rest = trimmed["CREATE".Length..].TrimStart();
-        if (rest.StartsWith("OR", StringComparison.OrdinalIgnoreCase))
+        if (TryConsumeKeyword(rest, "OR", out var afterOr) &&
+            TryConsumeKeyword(afterOr, "REPLACE", out var afterReplace))
         {
-            rest = rest["OR".Length..].TrimStart();
-            if (rest.StartsWith("REPLACE", StringComparison.OrdinalIgnoreCase))
-            {
-                rest = rest["REPLACE".Length..].TrimStart();
-            }
+            rest = afterReplace;
         }
 
-        return rest.StartsWith("PROCEDURE", StringComparison.OrdinalIgnoreCase) ||
-               rest.StartsWith("FUNCTION", StringComparison.OrdinalIgnoreCase) ||
-               rest.StartsWith("TRIGGER", StringComparison.OrdinalIgnoreCase) ||
-               rest.StartsWith("PACKAGE", StringComparison.OrdinalIgnoreCase);
+        return StartsWithKeyword(rest, "PROCEDURE") ||
+               StartsWithKeyword(rest, "FUNCTION") ||
+               StartsWithKeyword(rest, "TRIGGER") ||
+               StartsWithKeyword(rest, "PACKAGE");
     }
 
-    private static string StripTrailingLineComment(string line, ref bool inSingleQuote)
+    private static bool StartsWithKeyword(string text, string keyword) =>
+        TryConsumeKeyword(text, keyword, out _);
+
+    private static bool TryConsumeKeyword(string text, string keyword, out string rest)
     {
-        for (var i = 0; i < line.Length; i++)
+        if (text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase) &&
+            (text.Length == keyword.Length || !IsIdentifierChar(text[keyword.Length])))
         {
-            if (line[i] == '\'')
-            {
-                if (inSingleQuote && i + 1 < line.Length && line[i + 1] == '\'')
-                {
-                    i++;
-                }
-                else
-                {
-                    inSingleQuote = !inSingleQuote;
-                }
-            }
-            else if (!inSingleQuote && i + 1 < line.Length && line[i] == '-' && line[i + 1] == '-')
-            {
-                return line[..i];
-            }
+            rest = text[keyword.Length..].TrimStart();
+            return true;
         }
 
-        return line;
+        rest = text;
+        return false;
     }
+
+    private static bool IsIdentifierChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '$';
 
     public async Task<IAsyncDisposable?> AcquireLockAsync(
         DbConnection conn,

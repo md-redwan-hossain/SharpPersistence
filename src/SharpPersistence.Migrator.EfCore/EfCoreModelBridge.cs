@@ -61,9 +61,10 @@ internal static class EfCoreModelBridge
                 .Select(t => (t, schema.ByClrType[t]))
             : schema.ByClrType.Select(kvp => (kvp.Key, kvp.Value));
 
-        foreach (var (clrType, table) in targetEntries)
-        {
+        var targetList = targetEntries.ToList();
 
+        foreach (var (clrType, table) in targetList)
+        {
             modelBuilder.Entity(clrType, entity =>
             {
                 entity.ToTable(table.TableName, table.Schema, tb =>
@@ -127,64 +128,71 @@ internal static class EfCoreModelBridge
                         entity.OwnsOne(owned.OwnedClrType, owned.NavigationName, ob =>
                             ApplyOwnedNavigation(ob, owned, table, providerBridge, owned.IsOptional));
 
-                        if (!owned.IsOptional)
-                        {
-                            entity.Navigation(owned.NavigationName).IsRequired();
-                        }
+                        entity.Navigation(owned.NavigationName).IsRequired(!owned.IsOptional);
                     }
                 }
 
                 foreach (var ix in table.Indexes)
                 {
-                    if (ix.PropertyNames.Any(p => p.Contains('.', StringComparison.Ordinal)))
+                    if (ix.PropertyNames.Count == 0 ||
+                        ix.PropertyNames.Any(p => p.Contains('.', StringComparison.Ordinal)))
                     {
                         continue;
                     }
 
                     ApplyIndexFacets(entity.HasIndex([.. ix.PropertyNames]), ix);
                 }
+            });
+        }
 
+        // Configure FKs in a second pass so all principal entity types and primary keys exist,
+        // and use IMutableEntityType.AddForeignKey so multiple FKs to the same principal do not overwrite each other.
+        foreach (var (clrType, table) in targetList)
+        {
+            if (table.ForeignKeys.Count == 0)
+            {
+                continue;
+            }
+
+            modelBuilder.Entity(clrType, entity =>
+            {
+                var mutableEntity = entity.Metadata;
                 foreach (var fk in table.ForeignKeys)
                 {
-                    if (!string.IsNullOrWhiteSpace(fk.PrincipalEntityName) &&
-                        clrTypeByEntityName.TryGetValue(fk.PrincipalEntityName, out var principalClrType) &&
-                        (includedSet is null || includedSet.Contains(principalClrType)))
+                    if (string.IsNullOrWhiteSpace(fk.PrincipalEntityName) ||
+                        !clrTypeByEntityName.TryGetValue(fk.PrincipalEntityName, out var principalClrType) ||
+                        (includedSet is not null && !includedSet.Contains(principalClrType)))
                     {
-                        var isOneToOne =
-                            (table.PrimaryKey is not null &&
-                             table.PrimaryKey.PropertyNames.SequenceEqual(fk.DependentProperties, StringComparer.Ordinal))
-                            || table.Indexes.Any(ix =>
-                                ix.IsUnique &&
-                                string.IsNullOrWhiteSpace(ix.FilterSql) &&
-                                ix.PropertyNames.SequenceEqual(fk.DependentProperties, StringComparer.Ordinal));
-
-                        if (isOneToOne)
-                        {
-                            var rel = entity.HasOne(principalClrType)
-                                .WithOne()
-                                .HasForeignKey(clrType, [.. fk.DependentProperties])
-                                .HasConstraintName(fk.Name)
-                                .OnDelete(MapDeleteBehavior(fk.OnDelete));
-
-                            if (fk.PrincipalProperties.Count > 0)
-                            {
-                                rel.HasPrincipalKey(principalClrType, [.. fk.PrincipalProperties]);
-                            }
-                        }
-                        else
-                        {
-                            var rel = entity.HasOne(principalClrType)
-                                .WithMany()
-                                .HasForeignKey([.. fk.DependentProperties])
-                                .HasConstraintName(fk.Name)
-                                .OnDelete(MapDeleteBehavior(fk.OnDelete));
-
-                            if (fk.PrincipalProperties.Count > 0)
-                            {
-                                rel.HasPrincipalKey([.. fk.PrincipalProperties]);
-                            }
-                        }
+                        continue;
                     }
+
+                    var principalEntityBuilder = modelBuilder.Entity(principalClrType);
+                    var principalEntity = principalEntityBuilder.Metadata;
+
+                    var depProps = fk.DependentProperties
+                        .Select(p => entity.Property(p).Metadata)
+                        .ToList();
+
+                    var principalKey = fk.PrincipalProperties.Count > 0
+                        ? principalEntity.FindKey(fk.PrincipalProperties.Select(p => principalEntityBuilder.Property(p).Metadata).ToList())
+                          ?? principalEntity.AddKey(fk.PrincipalProperties.Select(p => principalEntityBuilder.Property(p).Metadata).ToList())
+                        : principalEntity.FindPrimaryKey()
+                          ?? throw new InvalidOperationException(
+                              $"Principal entity '{principalClrType.Name}' has no primary key for foreign key '{fk.Name}'.");
+
+                    var isOneToOne =
+                        (table.PrimaryKey is not null &&
+                         table.PrimaryKey.PropertyNames.SequenceEqual(fk.DependentProperties, StringComparer.Ordinal))
+                        || table.Indexes.Any(ix =>
+                            ix.IsUnique &&
+                            string.IsNullOrWhiteSpace(ix.FilterSql) &&
+                            ix.PropertyNames.SequenceEqual(fk.DependentProperties, StringComparer.Ordinal));
+
+                    var existingFk = mutableEntity.FindForeignKey(depProps, principalKey, principalEntity);
+                    var mutableFk = existingFk ?? mutableEntity.AddForeignKey(depProps, principalKey, principalEntity);
+                    mutableFk.IsUnique = isOneToOne;
+                    mutableFk.DeleteBehavior = MapDeleteBehavior(fk.OnDelete);
+                    mutableFk.SetConstraintName(fk.Name);
                 }
             });
         }
@@ -218,7 +226,11 @@ internal static class EfCoreModelBridge
             }
 
             mappedLocalProps.Add(localPropName);
-            ApplyColumnFacets(ownedBuilder.Property(localPropName), col, providerBridge, insideOptionalOwned);
+            ApplyColumnFacets(
+                ownedBuilder.Property(localPropName),
+                col,
+                providerBridge,
+                skipNullableOverride: insideOptionalOwned && owned.NestedNavigations.Count > 0);
         }
 
         var nestedNavNames = new HashSet<string>(
@@ -258,10 +270,7 @@ internal static class EfCoreModelBridge
             ownedBuilder.OwnsOne(nested.OwnedClrType, nested.NavigationName, nb =>
                 ApplyOwnedNavigation(nb, nested, table, providerBridge, nestedOptional));
 
-            if (!nested.IsOptional)
-            {
-                ownedBuilder.Navigation(nested.NavigationName).IsRequired();
-            }
+            ownedBuilder.Navigation(nested.NavigationName).IsRequired(!nestedOptional);
         }
     }
 
@@ -269,12 +278,12 @@ internal static class EfCoreModelBridge
         PropertyBuilder prop,
         ColumnSchema col,
         IEfCoreProviderBridge providerBridge,
-        bool insideOptionalOwned = false)
+        bool skipNullableOverride = false)
     {
         prop.HasColumnName(col.ColumnName)
             .HasColumnType(col.SqlType);
 
-        if (!insideOptionalOwned)
+        if (!skipNullableOverride)
         {
             var clrType = prop.Metadata.ClrType;
             var isNonNullableValueType = clrType.IsValueType && Nullable.GetUnderlyingType(clrType) is null;

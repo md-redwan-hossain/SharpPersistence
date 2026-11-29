@@ -442,4 +442,75 @@ public sealed class StandaloneSchemaDifferTests
             })
         ]));
     }
+
+    [Fact]
+    public void GenerateDiff_NormalizesNullAndPublicSchema_PreservesPkOnPropertyRename_AndDropsComputedBeforeBaseTypeChange()
+    {
+        var oldModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "User",
+                    TableName = "users",
+                    Schema = "public",
+                    PrimaryKey = new PrimaryKeySchema { Name = "pk_users", ColumnNames = ["id"], PropertyNames = ["Id"] },
+                    Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }]
+                },
+                new TableSchema
+                {
+                    EntityName = "Line",
+                    TableName = "lines",
+                    Schema = null,
+                    Columns =
+                    [
+                        new ColumnSchema { PropertyName = "Price", ColumnName = "price", SqlType = "integer", IsNullable = false },
+                        new ColumnSchema { PropertyName = "Total", ColumnName = "total", SqlType = "integer", IsNullable = false, ComputedColumnSql = "\"price\" * 2", IsComputedStored = true, Comment = "Computed total" }
+                    ]
+                }
+            ]
+        };
+
+        var newModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "User",
+                    TableName = "users",
+                    Schema = null,
+                    PrimaryKey = new PrimaryKeySchema { Name = "pk_users", ColumnNames = ["id"], PropertyNames = ["UserId"] },
+                    Columns = [new ColumnSchema { PropertyName = "UserId", ColumnName = "id", SqlType = "bigint", IsNullable = false }]
+                },
+                new TableSchema
+                {
+                    EntityName = "Line",
+                    TableName = "lines",
+                    Schema = "public",
+                    Columns =
+                    [
+                        new ColumnSchema { PropertyName = "Price", ColumnName = "price", SqlType = "numeric(18,2)", IsNullable = false },
+                        new ColumnSchema { PropertyName = "Total", ColumnName = "total", SqlType = "numeric(18,2)", IsNullable = false, ComputedColumnSql = "\"price\" * 2", IsComputedStored = true, Comment = "Computed total" }
+                    ]
+                }
+            ]
+        };
+
+        var diff = StandaloneSchemaDiffer.GenerateDiff(
+            newModel,
+            StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false).UpdatedSnapshotJson,
+            SqlDialect.PostgreSql,
+            interactiveRenamePrompt: false);
+
+        Assert.DoesNotContain("RENAME TO", diff.SqlScript);
+        Assert.DoesNotContain("DROP CONSTRAINT IF EXISTS \"pk_users\"", diff.SqlScript);
+
+        var dropTotalIdx = diff.SqlScript.IndexOf("DROP COLUMN IF EXISTS \"total\"", StringComparison.Ordinal);
+        var alterPriceIdx = diff.SqlScript.IndexOf("ALTER COLUMN \"price\" TYPE numeric(18,2)", StringComparison.Ordinal);
+        var addTotalIdx = diff.SqlScript.IndexOf("ADD COLUMN IF NOT EXISTS \"total\"", StringComparison.Ordinal);
+        var commentTotalIdx = diff.SqlScript.IndexOf("COMMENT ON COLUMN \"public\".\"lines\".\"total\" IS 'Computed total';", StringComparison.Ordinal);
+        Assert.True(dropTotalIdx >= 0 && alterPriceIdx > dropTotalIdx && addTotalIdx > alterPriceIdx && commentTotalIdx > addTotalIdx);
+    }
 }

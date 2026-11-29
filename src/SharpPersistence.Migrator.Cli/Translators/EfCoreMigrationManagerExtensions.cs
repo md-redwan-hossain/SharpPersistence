@@ -37,6 +37,7 @@ internal static class EfCoreMigrationManagerExtensions
         var legacyDir = Path.Combine(concrete.ResolveMigrationsDirectory(), "_translated");
         if (!dryRun)
         {
+            concrete.CreateRunlistManager().EnsureReadyForAppend();
             Directory.CreateDirectory(legacyDir);
         }
 

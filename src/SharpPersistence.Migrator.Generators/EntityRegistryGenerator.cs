@@ -370,13 +370,18 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var containingDecls = ImmutableArray.CreateBuilder<string>();
         for (var outer = symbol.ContainingType; outer is not null; outer = outer.ContainingType)
         {
-            var kind = outer.TypeKind switch
-            {
-                TypeKind.Struct => "partial struct",
-                TypeKind.Interface => "partial interface",
-                _ => "partial class"
-            };
-            containingDecls.Insert(0, $"{kind} {outer.Name}");
+            var kind = outer.IsRecord
+                ? (outer.TypeKind == TypeKind.Struct ? "partial record struct" : "partial record")
+                : outer.TypeKind switch
+                {
+                    TypeKind.Struct => "partial struct",
+                    TypeKind.Interface => "partial interface",
+                    _ => "partial class"
+                };
+            var typeParams = outer.TypeParameters.Length > 0
+                ? $"<{string.Join(", ", outer.TypeParameters.Select(tp => tp.Name))}>"
+                : string.Empty;
+            containingDecls.Insert(0, $"{kind} {outer.Name}{typeParams}");
         }
 
         return new RegistryCandidate
@@ -386,7 +391,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             Namespace = symbol.ContainingNamespace.IsGlobalNamespace ? null : symbol.ContainingNamespace.ToDisplayString(),
             ContainingTypeDeclarations = new EquatableArray<string>(containingDecls.ToImmutable()),
             GroupFullName = groupFullName,
-            IsSealed = symbol.IsSealed && !symbol.IsAbstract,
+            IsSealed = symbol.IsSealed && !symbol.IsAbstract && !symbol.IsGenericType && !symbol.IsRecord,
             IsPartial = RoslynSymbolHelper.IsDeclaredPartial(symbol),
             ImplementsInterface = implementsInterface,
             HasPublicConfigure = hasPublicConfigure,
@@ -486,8 +491,14 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         }
 
         var validRegistries = new List<RegistryCandidate>();
+        var seenRegistryTypes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var reg in defaultRegs.Concat(genericRegs))
         {
+            if (!seenRegistryTypes.Add(reg.FullTypeName))
+            {
+                continue;
+            }
+
             if (!reg.IsSealed || !reg.IsPartial || !reg.ImplementsInterface)
             {
                 spc.ReportDiagnostic(Diagnostic.Create(

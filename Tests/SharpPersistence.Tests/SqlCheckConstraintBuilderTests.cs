@@ -579,6 +579,27 @@ public class SqlCheckConstraintBuilderTests
         cc.RawColumn<UnsignedLargeStatus>("u_status").EqualTo(UnsignedLargeStatus.Maxed)
             .ShouldRender("u_status = 10000000000");
     }
+
+    [Fact]
+    public void EdgeCases_MySqlBackslash_TimeSpan_EnumRange_NestedPredicates_AndNonFiniteFloats()
+    {
+        var mysql = CreateBuilder(SqlDialect.MySql, delimitIdentifiers: false);
+        mysql.RawColumn<string>("path").EqualTo(@"C:\temp\'x")
+            .ShouldRender(@"path = 'C:\\temp\\''x'");
+
+        var pg = CreateBuilder(SqlDialect.PostgreSql, delimitIdentifiers: false);
+        pg.RawColumn<TimeSpan>("timeout").GreaterThan(TimeSpan.FromMinutes(5))
+            .ShouldRender("timeout > '00:05:00'");
+
+        pg.RawColumn<TestStatus>("status").EnumAsString().Between(TestStatus.Draft, TestStatus.Active)
+            .ShouldRender("status BETWEEN 'Draft' AND 'Active'");
+
+        pg.RawColumn<bool>("flag").IsNull().EqualTo(false)
+            .ShouldRender("(flag IS NULL) = FALSE");
+
+        Should.Throw<ArgumentOutOfRangeException>(() =>
+            ((string)pg.RawColumn<double>("score").GreaterThan(double.NaN)));
+    }
 }
 
 internal static class SqlBuiltExpressionTestExtensions

@@ -377,4 +377,30 @@ public sealed class PostgresDialectGeneratorTests
         Assert.Single(options.PostgreSql.Extensions, e => e.Name == "btree_gist");
         Assert.Single(options.PostgreSql.Enums, e => e.Name == "booking_status");
     }
+
+    [Fact]
+    public void GenerateSql_EscapesDollarTagOnCollision_CommitsEnumAddBeforeUse_AndSkipsDefaultOnIdentity()
+    {
+        var sql = _generator.GenerateSql([
+            new AddEnumValueOp("public", "status", "pending"),
+            new CreateTableOp(new TableSchema
+            {
+                EntityName = "Job",
+                TableName = "jobs",
+                Schema = "public",
+                Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }]
+            }),
+            new AlterColumnOp("public", "jobs",
+                new ColumnSchema { ColumnName = "tag", SqlType = "text", IsNullable = true },
+                new ColumnSchema { ColumnName = "tag", SqlType = "text", IsNullable = true, DefaultValueSql = "$$raw$$" }),
+            new AlterColumnOp("public", "jobs",
+                new ColumnSchema { ColumnName = "id", SqlType = "integer", IsNullable = false, IsIdentity = false, DefaultValueSql = "1" },
+                new ColumnSchema { ColumnName = "id", SqlType = "bigint", IsNullable = false, IsIdentity = true, DefaultValueSql = "1" })
+        ]);
+
+        Assert.Contains("COMMIT;\r\n\r\nBEGIN;", sql.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+        Assert.Contains("DO $__sp_do__$", sql);
+        Assert.Contains("END $__sp_do__$;", sql);
+        Assert.DoesNotContain("SET DEFAULT (1);", sql);
+    }
 }

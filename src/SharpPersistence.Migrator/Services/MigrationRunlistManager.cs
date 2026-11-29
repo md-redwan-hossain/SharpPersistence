@@ -96,6 +96,7 @@ internal sealed class MigrationRunlistManager
     {
         if (File.Exists(RunlistPath))
         {
+            _ = ReadRunlistIds(RunlistPath);
             return;
         }
 
@@ -137,7 +138,21 @@ internal sealed class MigrationRunlistManager
         }
 
         var json = JsonSerializer.Serialize(updated.Select(id => id.ToString("N")).ToList(), WriteJsonOptions);
-        await File.WriteAllTextAsync(RunlistPath, json, ct).ConfigureAwait(false);
+        var tempPath = $"{RunlistPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, json, ct).ConfigureAwait(false);
+            File.Move(tempPath, RunlistPath, overwrite: true);
+        }
+        catch
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+
+            throw;
+        }
     }
 
     public async Task<RunlistSyncResult> SyncAsync(

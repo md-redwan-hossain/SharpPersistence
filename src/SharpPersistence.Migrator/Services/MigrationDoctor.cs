@@ -116,12 +116,14 @@ internal sealed class MigrationDoctor
                 items));
         }
 
+        var anyEvaluatedErrors = evaluatedRegistries.Any(r => r.Items.Any(i => i.Severity == DoctorSeverity.Error));
+
         _crossRegistryValidator.Validate(
             allTableDefinitions,
             crossRegistryChecks,
-            registryReports.Any(r => r.HasErrors));
+            anyEvaluatedErrors);
 
-        var hasSchemaErrors = registryReports.Any(r => r.HasErrors) ||
+        var hasSchemaErrors = anyEvaluatedErrors ||
                               crossRegistryChecks.Any(c => c.Severity == DoctorSeverity.Error);
 
         if (!hasSchemaErrors && targetRegistries.Count > 0)

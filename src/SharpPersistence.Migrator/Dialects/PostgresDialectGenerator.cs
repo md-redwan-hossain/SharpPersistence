@@ -21,8 +21,9 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         sb.AppendLine("BEGIN;");
         sb.AppendLine();
 
-        foreach (var op in ops)
+        for (var i = 0; i < ops.Count; i++)
         {
+            var op = ops[i];
             switch (op)
             {
                 case EnsureExtensionOp ext:
@@ -47,6 +48,14 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     sb.AppendLine(
                         $"ALTER TYPE {Qualify(aev.Schema, aev.EnumName)} ADD VALUE IF NOT EXISTS '{EscapeLiteral(aev.Value)}';");
                     sb.AppendLine();
+                    if (i + 1 < ops.Count && ops[i + 1] is not AddEnumValueOp)
+                    {
+                        // PostgreSQL requires newly added enum values to be committed before they can be used in defaults, constraints, or indexes.
+                        sb.AppendLine("COMMIT;");
+                        sb.AppendLine();
+                        sb.AppendLine("BEGIN;");
+                        sb.AppendLine();
+                    }
                     break;
 
                 case DropEnumOp de:
@@ -305,22 +314,45 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         return sb.ToString().TrimEnd();
     }
 
+    private static void AppendDoBlock(StringBuilder sb, string innerBody)
+    {
+        var tag = "$$";
+        if (innerBody.Contains(tag, StringComparison.Ordinal))
+        {
+            var suffix = 0;
+            do
+            {
+                tag = suffix == 0 ? "$__sp_do__$" : $"$__sp_do_{suffix}__$";
+                suffix++;
+            }
+            while (innerBody.Contains(tag, StringComparison.Ordinal));
+        }
+
+        sb.AppendLine($"DO {tag}");
+        sb.AppendLine("BEGIN");
+        sb.Append(innerBody);
+        if (!innerBody.EndsWith('\n'))
+        {
+            sb.AppendLine();
+        }
+        sb.AppendLine($"END {tag};");
+    }
+
     private static void AppendCreateEnum(StringBuilder sb, PostgresEnumSchema pgEnum)
     {
         var ns = EscapeLiteral(string.IsNullOrWhiteSpace(pgEnum.Schema) ? "public" : pgEnum.Schema);
         var typ = EscapeLiteral(pgEnum.Name);
         var labels = string.Join(", ", pgEnum.Labels.Select(l => $"'{EscapeLiteral(l)}'"));
 
-        sb.AppendLine("DO $$");
-        sb.AppendLine("BEGIN");
-        sb.AppendLine("    IF NOT EXISTS (");
-        sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_type t");
-        sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace");
-        sb.AppendLine($"        WHERE n.nspname = '{ns}' AND t.typname = '{typ}'");
-        sb.AppendLine("    ) THEN");
-        sb.AppendLine($"        CREATE TYPE {Qualify(pgEnum.Schema, pgEnum.Name)} AS ENUM ({labels});");
-        sb.AppendLine("    END IF;");
-        sb.AppendLine("END $$;");
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_type t");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.typname = '{typ}'");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine($"        CREATE TYPE {Qualify(pgEnum.Schema, pgEnum.Name)} AS ENUM ({labels});");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
     }
 
     private static void AppendCreateSequence(StringBuilder sb, SequenceSchema seq)
@@ -426,17 +458,16 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var rel = EscapeLiteral(tableName);
         var con = EscapeLiteral(constraintName);
 
-        sb.AppendLine("DO $$");
-        sb.AppendLine("BEGIN");
-        sb.AppendLine("    IF NOT EXISTS (");
-        sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
-        sb.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
-        sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        sb.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{con}'");
-        sb.AppendLine("    ) THEN");
-        sb.AppendLine($"        ALTER TABLE {Qualify(schema, tableName)} ADD {constraintDefinitionSql};");
-        sb.AppendLine("    END IF;");
-        sb.AppendLine("END $$;");
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{con}'");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine($"        ALTER TABLE {Qualify(schema, tableName)} ADD {constraintDefinitionSql};");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
     }
 
     private static void AppendRenameTable(StringBuilder sb, RenameTableOp rt)
@@ -452,22 +483,21 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                 sb.AppendLine($"CREATE SCHEMA IF NOT EXISTS {Quote(rt.NewSchema)};");
             }
 
-            sb.AppendLine("DO $$");
-            sb.AppendLine("BEGIN");
-            sb.AppendLine("    IF EXISTS (");
-            sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
-            sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            sb.AppendLine(
+            var innerMove = new StringBuilder();
+            innerMove.AppendLine("    IF EXISTS (");
+            innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            innerMove.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            innerMove.AppendLine(
                 $"        WHERE n.nspname = '{EscapeLiteral(oldNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind = 'r'");
-            sb.AppendLine("    ) AND NOT EXISTS (");
-            sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
-            sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            sb.AppendLine(
+            innerMove.AppendLine("    ) AND NOT EXISTS (");
+            innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            innerMove.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            innerMove.AppendLine(
                 $"        WHERE n.nspname = '{EscapeLiteral(newNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind = 'r'");
-            sb.AppendLine("    ) THEN");
-            sb.AppendLine($"        ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} SET SCHEMA {Quote(newNs)};");
-            sb.AppendLine("    END IF;");
-            sb.AppendLine("END $$;");
+            innerMove.AppendLine("    ) THEN");
+            innerMove.AppendLine($"        ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} SET SCHEMA {Quote(newNs)};");
+            innerMove.AppendLine("    END IF;");
+            AppendDoBlock(sb, innerMove.ToString());
 
             currentSchema = rt.NewSchema;
         }
@@ -475,23 +505,22 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         if (!string.Equals(rt.OldTableName, rt.NewTableName, StringComparison.Ordinal))
         {
             var targetNs = string.IsNullOrWhiteSpace(currentSchema) ? "public" : currentSchema;
-            sb.AppendLine("DO $$");
-            sb.AppendLine("BEGIN");
-            sb.AppendLine("    IF EXISTS (");
-            sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
-            sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            sb.AppendLine(
+            var innerRename = new StringBuilder();
+            innerRename.AppendLine("    IF EXISTS (");
+            innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            innerRename.AppendLine(
                 $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind = 'r'");
-            sb.AppendLine("    ) AND NOT EXISTS (");
-            sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
-            sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            sb.AppendLine(
+            innerRename.AppendLine("    ) AND NOT EXISTS (");
+            innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            innerRename.AppendLine(
                 $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind = 'r'");
-            sb.AppendLine("    ) THEN");
-            sb.AppendLine(
+            innerRename.AppendLine("    ) THEN");
+            innerRename.AppendLine(
                 $"        ALTER TABLE {Qualify(currentSchema, rt.OldTableName)} RENAME TO {Quote(rt.NewTableName)};");
-            sb.AppendLine("    END IF;");
-            sb.AppendLine("END $$;");
+            innerRename.AppendLine("    END IF;");
+            AppendDoBlock(sb, innerRename.ToString());
         }
     }
 
@@ -502,23 +531,22 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var oldCon = EscapeLiteral(rc.OldName);
         var newCon = EscapeLiteral(rc.NewName);
 
-        sb.AppendLine("DO $$");
-        sb.AppendLine("BEGIN");
-        sb.AppendLine("    IF EXISTS (");
-        sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
-        sb.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
-        sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        sb.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{oldCon}'");
-        sb.AppendLine("    ) AND NOT EXISTS (");
-        sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
-        sb.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
-        sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        sb.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{newCon}'");
-        sb.AppendLine("    ) THEN");
-        sb.AppendLine(
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{oldCon}'");
+        inner.AppendLine("    ) AND NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{newCon}'");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine(
             $"        ALTER TABLE {Qualify(rc.Schema, rc.TableName)} RENAME CONSTRAINT {Quote(rc.OldName)} TO {Quote(rc.NewName)};");
-        sb.AppendLine("    END IF;");
-        sb.AppendLine("END $$;");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
     }
 
     private static void AppendRenameColumn(StringBuilder sb, RenameColumnOp rc)
@@ -528,25 +556,24 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var oldCol = EscapeLiteral(rc.OldName);
         var newCol = EscapeLiteral(rc.NewName);
 
-        sb.AppendLine("DO $$");
-        sb.AppendLine("BEGIN");
-        sb.AppendLine("    IF EXISTS (");
-        sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
-        sb.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
-        sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        sb.AppendLine(
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine(
             $"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{oldCol}' AND NOT a.attisdropped");
-        sb.AppendLine("    ) AND NOT EXISTS (");
-        sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
-        sb.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
-        sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        sb.AppendLine(
+        inner.AppendLine("    ) AND NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine(
             $"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{newCol}' AND NOT a.attisdropped");
-        sb.AppendLine("    ) THEN");
-        sb.AppendLine(
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine(
             $"        ALTER TABLE {Qualify(rc.Schema, rc.TableName)} RENAME COLUMN {Quote(rc.OldName)} TO {Quote(rc.NewName)};");
-        sb.AppendLine("    END IF;");
-        sb.AppendLine("END $$;");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
     }
 
     private static void AppendRenameIndex(StringBuilder sb, RenameIndexOp ri)
@@ -558,20 +585,19 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             ? Quote(ri.OldName)
             : $"{Quote(ri.Schema)}.{Quote(ri.OldName)}";
 
-        sb.AppendLine("DO $$");
-        sb.AppendLine("BEGIN");
-        sb.AppendLine("    IF EXISTS (");
-        sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
-        sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
-        sb.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{oldIx}' AND i.relkind = 'i'");
-        sb.AppendLine("    ) AND NOT EXISTS (");
-        sb.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
-        sb.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
-        sb.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{newIx}' AND i.relkind = 'i'");
-        sb.AppendLine("    ) THEN");
-        sb.AppendLine($"        ALTER INDEX {qualifiedOld} RENAME TO {Quote(ri.NewName)};");
-        sb.AppendLine("    END IF;");
-        sb.AppendLine("END $$;");
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{oldIx}' AND i.relkind = 'i'");
+        inner.AppendLine("    ) AND NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{newIx}' AND i.relkind = 'i'");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine($"        ALTER INDEX {qualifiedOld} RENAME TO {Quote(ri.NewName)};");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
     }
 
     private static void AppendAlterColumn(StringBuilder sb, AlterColumnOp alt)
@@ -582,7 +608,9 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var table = Qualify(alt.Schema, alt.TableName);
         var col = Quote(alt.NewCol.ColumnName);
 
-        var computedChanged = !string.Equals(alt.OldCol.ComputedColumnSql, alt.NewCol.ComputedColumnSql, StringComparison.Ordinal)
+        var oldComputed = string.IsNullOrWhiteSpace(alt.OldCol.ComputedColumnSql) ? null : alt.OldCol.ComputedColumnSql;
+        var newComputed = string.IsNullOrWhiteSpace(alt.NewCol.ComputedColumnSql) ? null : alt.NewCol.ComputedColumnSql;
+        var computedChanged = !string.Equals(oldComputed, newComputed, StringComparison.Ordinal)
                               || alt.OldCol.IsComputedStored != alt.NewCol.IsComputedStored;
 
         if (computedChanged && !string.IsNullOrWhiteSpace(alt.NewCol.ComputedColumnSql))
@@ -718,7 +746,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         }
 
         // 6. SET DEFAULT (after TYPE change and DROP IDENTITY)
-        if (hasNewDefault && (defaultChanged || typeChanged))
+        if (!alt.NewCol.IsIdentity && hasNewDefault && (defaultChanged || typeChanged))
         {
             inner.AppendLine(
                 $"    ALTER TABLE {table} ALTER COLUMN {col} SET DEFAULT ({alt.NewCol.DefaultValueSql});");
@@ -726,10 +754,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
         if (inner.Length > 0)
         {
-            sb.AppendLine("DO $$");
-            sb.AppendLine("BEGIN");
-            sb.Append(inner);
-            sb.AppendLine("END $$;");
+            AppendDoBlock(sb, inner.ToString());
         }
     }
 

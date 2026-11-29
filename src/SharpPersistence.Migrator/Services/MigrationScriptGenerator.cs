@@ -101,6 +101,9 @@ internal sealed class MigrationScriptGenerator(
 
         DetectCrossRegistryTableMoves(planned);
 
+        var pendingSnapshotWrites = new List<(string SnapshotPath, string Json, string? RenamedFromPath)>();
+        var pendingSnapshotMoves = new List<(string FromPath, string ToPath)>();
+
         if (dialect.SupportsGlobalExtensionsAndEnums && string.IsNullOrWhiteSpace(registryFilter))
         {
             var globalItem = await GenerateGlobalObjectsAsync(migrationName, timestamp, stateDir, sqlRootDir, dryRun, ct).ConfigureAwait(false);
@@ -110,6 +113,11 @@ internal sealed class MigrationScriptGenerator(
                 if (g.ScriptId != Guid.Empty)
                 {
                     generatedScriptIds.Add(g.ScriptId);
+                }
+
+                if (!dryRun && g.SnapshotPath is not null && g.SnapshotJson is not null)
+                {
+                    pendingSnapshotWrites.Add((g.SnapshotPath, g.SnapshotJson, null));
                 }
             }
         }
@@ -122,7 +130,7 @@ internal sealed class MigrationScriptGenerator(
                 {
                     if (!dryRun)
                     {
-                        File.Move(renamedFromPath, snapshotPath, overwrite: true);
+                        pendingSnapshotMoves.Add((renamedFromPath, snapshotPath));
                     }
 
                     generated.Add(new GeneratedMigrationItem(
@@ -184,11 +192,7 @@ internal sealed class MigrationScriptGenerator(
 
             if (!dryRun)
             {
-                await File.WriteAllTextAsync(snapshotPath, result.UpdatedSnapshotJson, ct).ConfigureAwait(false);
-                if (renamedFromPath is not null && File.Exists(renamedFromPath))
-                {
-                    File.Delete(renamedFromPath);
-                }
+                pendingSnapshotWrites.Add((snapshotPath, result.UpdatedSnapshotJson, renamedFromPath));
             }
 
             generated.Add(new GeneratedMigrationItem(
@@ -202,19 +206,41 @@ internal sealed class MigrationScriptGenerator(
                 renamedFromPath));
         }
 
-        if (!dryRun && (generatedScriptIds.Count > 0 || deferredScriptIds.Count > 0))
+        if (!dryRun)
         {
-            var runlist = new MigrationRunlistManager(options, scriptStore);
-            var allNewIds = new List<Guid>(generatedScriptIds.Count + deferredScriptIds.Count);
-            allNewIds.AddRange(generatedScriptIds);
-            allNewIds.AddRange(deferredScriptIds);
-            await runlist.AppendNewScriptsAsync(allNewIds, ct).ConfigureAwait(false);
+            if (generatedScriptIds.Count > 0 || deferredScriptIds.Count > 0)
+            {
+                var runlist = new MigrationRunlistManager(options, scriptStore);
+                var allNewIds = new List<Guid>(generatedScriptIds.Count + deferredScriptIds.Count);
+                allNewIds.AddRange(generatedScriptIds);
+                allNewIds.AddRange(deferredScriptIds);
+                await runlist.AppendNewScriptsAsync(allNewIds, ct).ConfigureAwait(false);
+            }
+
+            foreach (var (fromPath, toPath) in pendingSnapshotMoves)
+            {
+                if (!string.Equals(Path.GetFullPath(fromPath), Path.GetFullPath(toPath), StringComparison.Ordinal))
+                {
+                    File.Move(fromPath, toPath, overwrite: true);
+                }
+            }
+
+            foreach (var (snapshotPath, snapshotJson, renamedFromPath) in pendingSnapshotWrites)
+            {
+                await File.WriteAllTextAsync(snapshotPath, snapshotJson, ct).ConfigureAwait(false);
+                if (renamedFromPath is not null &&
+                    !string.Equals(Path.GetFullPath(renamedFromPath), Path.GetFullPath(snapshotPath), StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(renamedFromPath))
+                {
+                    File.Delete(renamedFromPath);
+                }
+            }
         }
 
         return generated;
     }
 
-    private async Task<(GeneratedMigrationItem Item, Guid ScriptId)?> GenerateGlobalObjectsAsync(
+    private async Task<(GeneratedMigrationItem Item, Guid ScriptId, string? SnapshotPath, string? SnapshotJson)?> GenerateGlobalObjectsAsync(
         string migrationName,
         string timestamp,
         string stateDir,
@@ -266,11 +292,6 @@ internal sealed class MigrationScriptGenerator(
             }
         }
 
-        if (!dryRun)
-        {
-            await File.WriteAllTextAsync(globalSnapshotPath, globalDiff.UpdatedSnapshotJson, ct).ConfigureAwait(false);
-        }
-
         return (new GeneratedMigrationItem(
             "_global",
             globalSqlPath,
@@ -278,7 +299,7 @@ internal sealed class MigrationScriptGenerator(
             globalSql,
             string.Empty,
             false,
-            globalSnapshotPath), globalId);
+            globalSnapshotPath), globalId, globalSnapshotPath, globalDiff.UpdatedSnapshotJson);
     }
 
     private static async Task<Dictionary<string, (string FilePath, string Json, DatabaseModel Model)>> LoadOrphanedSnapshotsAsync(
@@ -292,9 +313,12 @@ internal sealed class MigrationScriptGenerator(
             return result;
         }
 
+        var activeNameComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
         var activeNames = activeRegistries
             .Select(r => r.GetType().Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(activeNameComparer);
 
         foreach (var file in Directory.EnumerateFiles(stateDir, "*.json", SearchOption.TopDirectoryOnly))
         {

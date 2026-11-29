@@ -1,3 +1,5 @@
+using System.Globalization;
+using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Enums;
@@ -130,7 +132,9 @@ internal static class SchemaFinalizer
                 Precision = cb.Precision,
                 Scale = cb.Scale,
                 IsUnicode = cb.IsUnicode,
-                DefaultValueSql = cb.DefaultValueSql,
+                DefaultValueSql = cb.HasDefaultValue
+                    ? FormatDefaultLiteral(cb.DefaultValue, tb.Dialect, enumLookup)
+                    : cb.DefaultValueSql,
                 IdentityStrategy = identityStrategy,
                 IdentityOptions = cb.IdentityOptions,
                 ValueGenerated = valueGenerated,
@@ -153,6 +157,78 @@ internal static class SchemaFinalizer
                 Annotations = new Dictionary<string, object?>(cb.Annotations, StringComparer.Ordinal)
             });
         }
+    }
+
+    internal static string FormatDefaultLiteral(
+        object? value,
+        SqlDialect dialect,
+        IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup)
+    {
+        return value switch
+        {
+            null => "NULL",
+            bool b => dialect == SqlDialect.Oracle ? (b ? "1" : "0") : (b ? "TRUE" : "FALSE"),
+            string s => $"'{s.Replace("'", "''", StringComparison.Ordinal)}'",
+            char c => $"'{c.ToString().Replace("'", "''", StringComparison.Ordinal)}'",
+            byte[] bytes => dialect == SqlDialect.Oracle
+                ? $"HEXTORAW('{Convert.ToHexString(bytes)}')"
+                : $"'\\x{Convert.ToHexStringLower(bytes)}'",
+            Enum e => FormatEnumDefaultLiteral(e, dialect, enumLookup),
+            Guid g => dialect == SqlDialect.Oracle
+                ? $"HEXTORAW('{g.ToString("N").ToUpperInvariant()}')"
+                : $"'{g}'",
+            DateTime dt => dialect == SqlDialect.Oracle
+                ? $"TIMESTAMP '{dt.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture)}'"
+                : dt.Kind == DateTimeKind.Utc
+                    ? $"'{dt.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture)}Z'"
+                    : $"'{dt.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture)}'",
+            DateTimeOffset dto => dialect == SqlDialect.Oracle
+                ? $"TIMESTAMP '{dto.ToString("yyyy-MM-dd HH:mm:ss.ffffffzzz", CultureInfo.InvariantCulture)}'"
+                : $"'{dto.ToString("yyyy-MM-dd HH:mm:ss.ffffffzzz", CultureInfo.InvariantCulture)}'",
+            DateOnly d => dialect == SqlDialect.Oracle
+                ? $"DATE '{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'"
+                : $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
+            TimeOnly t => dialect == SqlDialect.Oracle
+                ? $"INTERVAL '0 {t.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture)}' DAY(0) TO SECOND(7)"
+                : $"'{t.ToString("HH:mm:ss.ffffff", CultureInfo.InvariantCulture)}'",
+            TimeSpan ts => dialect == SqlDialect.Oracle
+                ? FormatOracleIntervalLiteral(ts)
+                : $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'",
+            IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+            _ => $"'{value.ToString()?.Replace("'", "''", StringComparison.Ordinal)}'"
+        };
+    }
+
+    private static string FormatOracleIntervalLiteral(TimeSpan ts)
+    {
+        var sign = ts < TimeSpan.Zero ? "-" : string.Empty;
+        var abs = ts.Duration();
+        return $"INTERVAL '{sign}{abs.Days.ToString(CultureInfo.InvariantCulture)} {abs.ToString(@"hh\:mm\:ss\.fffffff", CultureInfo.InvariantCulture)}' DAY(9) TO SECOND(7)";
+    }
+
+    private static string FormatEnumDefaultLiteral(
+        Enum value,
+        SqlDialect dialect,
+        IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup)
+    {
+        var enumType = value.GetType();
+        if (dialect == SqlDialect.PostgreSql)
+        {
+            var key = enumType.FullName ?? enumType.Name;
+            if (enumLookup.TryGetValue(key, out var pgEnum))
+            {
+                var rawName = value.ToString();
+                var snakeName = NamingFormatter.Format(rawName, SqlIdentifierCase.LowerSnakeCase);
+                var label = pgEnum.Labels.FirstOrDefault(l =>
+                    string.Equals(l, rawName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(l, snakeName, StringComparison.OrdinalIgnoreCase)) ?? rawName;
+                return $"'{label.Replace("'", "''", StringComparison.Ordinal)}'";
+            }
+        }
+
+        return Enum.GetUnderlyingType(enumType) == typeof(ulong)
+            ? Convert.ToUInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+            : Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
     }
 
     internal static (IdentityGenerationStrategy? Strategy, ValueGenerationMode ValueGenerated) ResolveAndValidateIdentity(

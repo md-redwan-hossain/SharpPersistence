@@ -150,4 +150,27 @@ public sealed class ValueConverterAndCircularFkTests
         Assert.False(dialect.TryStripOuterTransaction(multiTx, out var multiInner));
         Assert.Equal(multiTx, multiInner);
     }
+
+    [Fact]
+    public void SplitOracleStatements_HandlesInlineStatements_MultilinePlSqlHeaders_AndBlockComments()
+    {
+        const string script = """
+            /* don't split inside comment; */
+            CREATE SEQUENCE "S1"; CREATE SEQUENCE "S2";
+            CREATE OR REPLACE
+            PROCEDURE "P_TEST" AS
+            BEGIN
+                NULL;
+            END;
+            /
+            """;
+
+        var statements = DbMigrator.SplitOracleStatements(script).ToList();
+
+        Assert.Equal(3, statements.Count);
+        Assert.EndsWith("CREATE SEQUENCE \"S1\"", statements[0]);
+        Assert.Equal("CREATE SEQUENCE \"S2\"", statements[1]);
+        Assert.Contains("PROCEDURE \"P_TEST\"", statements[2]);
+        Assert.Contains("NULL;", statements[2]);
+    }
 }

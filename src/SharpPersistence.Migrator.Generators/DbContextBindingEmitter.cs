@@ -129,7 +129,7 @@ internal static class DbContextBindingEmitter
             }
             else
             {
-                sb.AppendLine($"{memberIndent}    modelBuilder.{applyMethodName}({schemaRef});");
+                sb.AppendLine($"{memberIndent}    modelBuilder.{applyMethodName}({schemaRef}, global::System.Array.Empty<global::System.Type>());");
             }
 
             sb.AppendLine($"{memberIndent}    OnModelCreatingPartial(modelBuilder);");

@@ -44,6 +44,7 @@ public sealed class EfCoreConfigTranslatorTests
                         .OnDelete(DeleteBehavior.Cascade);
 
                     builder.OwnsOne(x => x.ShippingAddress);
+                    builder.OwnsMany(x => x.Lines);
                 }
             }
             """;
@@ -80,8 +81,10 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.Contains(".IsOneToOne()", code);
         Assert.Contains(".OnDelete(DbReferentialAction.Cascade)", code);
 
-        Assert.Contains("// TODO(SharpPersistence.Migrator): EF Core-specific call 'OwnsOne' requires manual review.", code);
-        Assert.Single(result.Warnings, w => w.Contains("OwnsOne", StringComparison.Ordinal));
+        Assert.Contains("builder.OwnsOne(x => x.ShippingAddress);", code);
+        Assert.DoesNotContain("EF Core-specific call 'OwnsOne'", code);
+        Assert.Contains("// TODO(SharpPersistence.Migrator): EF Core-specific call 'OwnsMany' requires manual review.", code);
+        Assert.Single(result.Warnings, w => w.Contains("OwnsMany", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -395,5 +398,36 @@ public sealed class EfCoreConfigTranslatorTests
 
         // Blank line between file-scoped namespace and [EntityConfiguration<T>], with class directly below attribute
         Assert.Contains("namespace Demo.Configs;\n\n[EntityConfiguration<UserGroup>]\npublic sealed class UserGroupConfig", normalized);
+    }
+
+    [Fact]
+    public void TranslateSource_PreservesNonGenericHasOneTodo_AndRenamedAnonymousIndexKeys()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class TransferConfig : IEntityTypeConfiguration<Transfer>
+            {
+                public void Configure(EntityTypeBuilder<Transfer> builder)
+                {
+                    builder.HasIndex(x => new { PrimaryEmail = x.Email, x.Code })
+                        .HasOperators("varchar_pattern_ops", "btree");
+
+                    builder.HasOne(x => x.Account)
+                        .WithMany()
+                        .HasForeignKey(x => x.AccountId);
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.Contains(".HasOperator(k => k.PrimaryEmail, \"varchar_pattern_ops\")", result.TranslatedSource);
+        Assert.Contains("// TODO(SharpPersistence.Migrator): HasOne(...) did not specify an explicit generic type;", result.TranslatedSource);
+        Assert.Contains(".References</* TPrincipal */ object>(p => p.Id);", result.TranslatedSource);
     }
 }

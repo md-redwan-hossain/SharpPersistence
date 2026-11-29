@@ -76,25 +76,25 @@ public sealed class SqlColumnBuilder<TEntity, TProp>
     public SqlPredicate GreaterThan(TProp value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Compare(SqlOperators.GreaterThan, new SqlLiteralExpression(value));
+        return Compare(SqlOperators.GreaterThan, ToLiteral(value));
     }
 
     public SqlPredicate GreaterThanOrEqual(TProp value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Compare(SqlOperators.GreaterThanOrEqual, new SqlLiteralExpression(value));
+        return Compare(SqlOperators.GreaterThanOrEqual, ToLiteral(value));
     }
 
     public SqlPredicate LessThan(TProp value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Compare(SqlOperators.LessThan, new SqlLiteralExpression(value));
+        return Compare(SqlOperators.LessThan, ToLiteral(value));
     }
 
     public SqlPredicate LessThanOrEqual(TProp value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Compare(SqlOperators.LessThanOrEqual, new SqlLiteralExpression(value));
+        return Compare(SqlOperators.LessThanOrEqual, ToLiteral(value));
     }
 
     public SqlPredicate EqualTo<TOther>(Expression<Func<TEntity, TOther>> other)
@@ -196,7 +196,7 @@ public sealed class SqlColumnBuilder<TEntity, TProp>
         ArgumentNullException.ThrowIfNull(lower);
         ArgumentNullException.ThrowIfNull(upper);
         return new SqlPredicate(
-            new SqlBetweenExpression(Node, new SqlLiteralExpression(lower), new SqlLiteralExpression(upper),
+            new SqlBetweenExpression(Node, ToLiteral(lower), ToLiteral(upper),
                 Negated: false), Context);
     }
 
@@ -205,7 +205,7 @@ public sealed class SqlColumnBuilder<TEntity, TProp>
         ArgumentNullException.ThrowIfNull(lower);
         ArgumentNullException.ThrowIfNull(upper);
         return new SqlPredicate(
-            new SqlBetweenExpression(Node, new SqlLiteralExpression(lower), new SqlLiteralExpression(upper),
+            new SqlBetweenExpression(Node, ToLiteral(lower), ToLiteral(upper),
                 Negated: true), Context);
     }
 

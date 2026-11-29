@@ -1,4 +1,3 @@
-using System.Globalization;
 using SharpPersistence.Migrator.Enums;
 
 namespace SharpPersistence.Migrator.Builders;
@@ -68,12 +67,16 @@ public abstract class ColumnBuilderBase<TBuilder>
     public TBuilder HasDefaultValueSql(string? defaultSql)
     {
         Definition.DefaultValueSql = defaultSql;
+        Definition.DefaultValue = null;
+        Definition.HasDefaultValue = false;
         return Self;
     }
 
     public TBuilder HasDefaultValue<TValue>(TValue? value)
     {
-        Definition.DefaultValueSql = FormatDefaultLiteral(value);
+        Definition.DefaultValue = value;
+        Definition.HasDefaultValue = true;
+        Definition.DefaultValueSql = null;
         return Self;
     }
 
@@ -201,22 +204,6 @@ public abstract class ColumnBuilderBase<TBuilder>
         value = default;
         return false;
     }
-
-    private static string FormatDefaultLiteral(object? value) => value switch
-    {
-        null => "NULL",
-        bool b => b ? "TRUE" : "FALSE",
-        string s => $"'{s.Replace("'", "''")}'",
-        char c => $"'{c.ToString().Replace("'", "''")}'",
-        Enum e => Convert.ToInt64(e, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
-        Guid g => $"'{g}'",
-        DateTime dt => $"'{dt:yyyy-MM-dd HH:mm:ss.ffffff}'",
-        DateTimeOffset dto => $"'{dto:yyyy-MM-dd HH:mm:ss.ffffffzzz}'",
-        DateOnly d => $"'{d:yyyy-MM-dd}'",
-        TimeOnly t => $"'{t:HH:mm:ss.ffffff}'",
-        IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
-        _ => $"'{value.ToString()?.Replace("'", "''")}'"
-    };
 }
 
 public sealed class ColumnBuilder : ColumnBuilderBase<ColumnBuilder>

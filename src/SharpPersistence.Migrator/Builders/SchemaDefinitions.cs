@@ -190,7 +190,7 @@ internal sealed class TableDefinition
 
         foreach (var prop in ownedClrType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
-            if (!prop.CanRead || !prop.CanWrite || !SchemaScanner.IsScalarType(prop.PropertyType))
+            if (!prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length > 0 || !SchemaScanner.IsScalarType(prop.PropertyType))
             {
                 continue;
             }
@@ -437,6 +437,8 @@ internal sealed class ColumnDefinition
     public int? Scale { get; set; }
     public bool? IsUnicode { get; set; }
     public string? DefaultValueSql { get; set; }
+    public object? DefaultValue { get; set; }
+    public bool HasDefaultValue { get; set; }
     public bool IsIdentity
     {
         get => IdentityStrategy is not null;
