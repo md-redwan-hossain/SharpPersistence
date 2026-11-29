@@ -101,6 +101,7 @@ internal static class SchemaFinalizer
             Comment = tb.Comment,
             ExcludeFromMigrations = tb.ExcludeFromMigrations,
             IsUnlogged = tb.IsUnlogged,
+            UseConcurrentIndexDropStrategy = tb.UseConcurrentIndexDropStrategy,
             Tablespace = tb.Tablespace,
             StorageParameters = tb.StorageParameters is { Count: > 0 }
                 ? tb.StorageParameters
@@ -387,6 +388,7 @@ internal static class SchemaFinalizer
                 PropertyNames = [.. ib.PropertyNames],
                 IsUnique = ib.IsUnique,
                 IsCreatedConcurrently = ib.IsCreatedConcurrently,
+                IsDroppedConcurrently = ib.IsDroppedConcurrently,
                 AreNullsDistinct = ib.AreNullsDistinct,
                 FilterSql = filterSql,
                 IncludedColumnNames = incCols is { Count: > 0 } ? incCols : null,

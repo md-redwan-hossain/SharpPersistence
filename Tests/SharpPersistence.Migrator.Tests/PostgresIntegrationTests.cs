@@ -2,6 +2,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
+using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.PostgreSql;
@@ -528,5 +530,212 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public async Task MixedConcurrentIndexes_AreNullsDistinct_AndPg18NotNullNotValid_ApplyCleanly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connStr = await fixture.CreateIsolatedDatabaseAsync(ct);
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp_pg_zd_{Guid.NewGuid():N}");
+        var scriptsDir = Path.Combine(tempRoot, "DbMigrator", "Scripts", "ZeroDowntime");
+        Directory.CreateDirectory(scriptsDir);
+
+        try
+        {
+            var id1 = Guid.CreateVersion7();
+            var id2 = Guid.CreateVersion7();
+            var id3 = Guid.CreateVersion7();
+
+            var gen = new PostgresDialectGenerator();
+            var s1 = """
+                BEGIN;
+                CREATE TABLE IF NOT EXISTS "public"."zd_items" (
+                    "id" bigint NOT NULL,
+                    "code" text NULL,
+                    "region" text NULL,
+                    CONSTRAINT "pk_zd_items" PRIMARY KEY ("id")
+                );
+                CREATE INDEX IF NOT EXISTS "ix_zd_items_old_code" ON "public"."zd_items" ("code");
+                COMMIT;
+                """;
+
+            var s2 = gen.GenerateSql([
+                new DropIndexOp("public", "zd_items", "ix_zd_items_old_code", IsConcurrent: true),
+                new AddColumnOp("public", "zd_items", new ColumnSchema { ColumnName = "notes", SqlType = "text", IsNullable = true }),
+                new AlterColumnOp(
+                    "public",
+                    "zd_items",
+                    new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = true },
+                    new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = true }),
+                new CreateIndexOp("public", "zd_items", new IndexSchema
+                {
+                    Name = "ix_zd_items_new_code",
+                    ColumnNames = ["code"],
+                    IsUnique = true,
+                    AreNullsDistinct = false,
+                    IsCreatedConcurrently = true
+                })
+            ]);
+
+            var s3 = gen.GenerateSql([
+                new AlterColumnOp(
+                    "public",
+                    "zd_items",
+                    new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = true },
+                    new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = false })
+            ]);
+
+            await File.WriteAllTextAsync(Path.Combine(scriptsDir, $"{id1:N}_20260101000001_init.sql"), s1, ct);
+            await File.WriteAllTextAsync(Path.Combine(scriptsDir, $"{id2:N}_20260101000002_mixed_concurrent.sql"), s2, ct);
+            await File.WriteAllTextAsync(Path.Combine(scriptsDir, $"{id3:N}_20260101000003_validate_nn.sql"), s3, ct);
+
+            var optionsBuilder = new DbMigratorOptionsBuilder();
+            optionsBuilder.UsePostgreSql(() => new NpgsqlConnection(connStr))
+                .UseRootPath(tempRoot)
+                .ConfigureMigrationExecution(exec => exec
+                    .WithLockWaitTimeout(TimeSpan.FromSeconds(5))
+                    .WithStatementTimeout(TimeSpan.FromSeconds(30))
+                    .WithMaxLockRetries(2));
+            var options = optionsBuilder.Build();
+            await new MigrationRunlistManager(options, new MigrationScriptStore(options)).SyncAsync(ct: ct);
+
+            var migrator = new DbMigrator(options, new EmptyServiceProvider());
+            var applied = await migrator.MigrateAsync(cancellationToken: ct);
+            applied.Count.ShouldBe(3);
+
+            await using var verifyConn = new NpgsqlConnection(connStr);
+            await verifyConn.OpenAsync(ct);
+
+            await using (var cmd = verifyConn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT to_regclass('\"public\".\"ix_zd_items_old_code\"') IS NULL;";
+                (await cmd.ExecuteScalarAsync(ct)).ShouldBe(true);
+            }
+
+            await using (var cmd = verifyConn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT i.indisvalid AND i.indnullsnotdistinct
+                    FROM pg_catalog.pg_index i
+                    JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+                    WHERE c.relname = 'ix_zd_items_new_code';
+                    """;
+                (await cmd.ExecuteScalarAsync(ct)).ShouldBe(true);
+            }
+
+            await using (var cmd = verifyConn.CreateCommand())
+            {
+                cmd.CommandText = """
+                    SELECT c.convalidated
+                    FROM pg_catalog.pg_constraint c
+                    WHERE c.conname = 'nn_zd_items_region';
+                    """;
+                (await cmd.ExecuteScalarAsync(ct)).ShouldBe(true);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task LockWaitTimeout_RetriesMixedConcurrentScriptOn55P03_AndSucceedsAfterLockReleases()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connStr = await fixture.CreateIsolatedDatabaseAsync(ct);
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp_pg_retry_{Guid.NewGuid():N}");
+        var scriptsDir = Path.Combine(tempRoot, "DbMigrator", "Scripts", "RetryTest");
+        Directory.CreateDirectory(scriptsDir);
+
+        try
+        {
+            // Seed base table + old index directly
+            await using (var setupConn = new NpgsqlConnection(connStr))
+            {
+                await setupConn.OpenAsync(ct);
+                await using var cmd = setupConn.CreateCommand();
+                cmd.CommandText = """
+                    CREATE TABLE "public"."lock_retry_items" ("id" bigint PRIMARY KEY, "code" text);
+                    CREATE INDEX "ix_lock_retry_old" ON "public"."lock_retry_items" ("code");
+                    """;
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            var id1 = Guid.CreateVersion7();
+            var gen = new PostgresDialectGenerator();
+            var mixedSql = gen.GenerateSql([
+                new DropIndexOp("public", "lock_retry_items", "ix_lock_retry_old", IsConcurrent: true),
+                new AddColumnOp("public", "lock_retry_items", new ColumnSchema { ColumnName = "extra", SqlType = "text", IsNullable = true }),
+                new CreateIndexOp("public", "lock_retry_items", new IndexSchema
+                {
+                    Name = "ix_lock_retry_new",
+                    ColumnNames = ["code"],
+                    IsCreatedConcurrently = true
+                })
+            ]);
+            await File.WriteAllTextAsync(Path.Combine(scriptsDir, $"{id1:N}_20260101000001_mixed_retry.sql"), mixedSql, ct);
+
+            var optionsBuilder = new DbMigratorOptionsBuilder();
+            optionsBuilder.UsePostgreSql(() => new NpgsqlConnection(connStr))
+                .UseRootPath(tempRoot)
+                .ConfigureMigrationExecution(exec => exec
+                    .WithLockWaitTimeout(TimeSpan.FromMilliseconds(250))
+                    .WithStatementTimeout(TimeSpan.FromSeconds(10))
+                    .WithMaxLockRetries(8)
+                    .WithInitialRetryDelay(TimeSpan.FromMilliseconds(150)));
+            var options = optionsBuilder.Build();
+            await new MigrationRunlistManager(options, new MigrationScriptStore(options)).SyncAsync(ct: ct);
+
+            // Hold ACCESS SHARE lock on a second connection for 800ms so ALTER TABLE hits 55P03 and must retry cleanly
+            await using var blockerConn = new NpgsqlConnection(connStr);
+            await blockerConn.OpenAsync(ct);
+            await using var blockerTx = await blockerConn.BeginTransactionAsync(ct);
+            await using (var lockCmd = blockerConn.CreateCommand())
+            {
+                lockCmd.Transaction = blockerTx;
+                lockCmd.CommandText = """LOCK TABLE "public"."lock_retry_items" IN ACCESS SHARE MODE;""";
+                await lockCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            var releaseTask = Task.Run(async () =>
+            {
+                await Task.Delay(800, ct);
+                await blockerTx.CommitAsync(ct);
+            }, ct);
+
+            var migrator = new DbMigrator(options, new EmptyServiceProvider());
+            var applied = await migrator.MigrateAsync(cancellationToken: ct);
+            await releaseTask;
+
+            applied.Count.ShouldBe(1);
+
+            await using var verifyConn = new NpgsqlConnection(connStr);
+            await verifyConn.OpenAsync(ct);
+            await using var checkCmd = verifyConn.CreateCommand();
+            checkCmd.CommandText = """
+                SELECT EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'lock_retry_items' AND column_name = 'extra'
+                );
+                """;
+            (await checkCmd.ExecuteScalarAsync(ct)).ShouldBe(true);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private sealed class EmptyServiceProvider : IServiceProvider
+    {
+        public object? GetService(Type serviceType) => null;
     }
 }

@@ -26,6 +26,9 @@ internal sealed class TableSchema
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsUnlogged { get; set; }
 
+    [JsonIgnore]
+    public bool UseConcurrentIndexDropStrategy { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Tablespace { get; set; }
 

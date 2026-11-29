@@ -14,6 +14,15 @@ public static class PostgreSqlEntityBuilderExtensions
         return builder;
     }
 
+    public static EntityBuilder<TEntity> UseConcurrentIndexDropStrategy<TEntity>(
+        this EntityBuilder<TEntity> builder,
+        bool enabled = true)
+        where TEntity : class
+    {
+        builder.Definition.UseConcurrentIndexDropStrategy = enabled;
+        return builder;
+    }
+
     public static EntityBuilder<TEntity> UseTablespace<TEntity>(
         this EntityBuilder<TEntity> builder,
         string? tablespace)

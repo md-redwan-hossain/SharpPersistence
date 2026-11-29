@@ -202,18 +202,7 @@ internal sealed class DbMigrator : IDbMigrator
                 }
                 else
                 {
-                    foreach (var stmt in _dialect.SplitScriptStatements(sql))
-                    {
-                        if (string.IsNullOrWhiteSpace(stmt))
-                        {
-                            continue;
-                        }
-
-                        await using var execCmd = conn.CreateCommand();
-                        execCmd.CommandTimeout = _options.CommandTimeoutSeconds;
-                        execCmd.CommandText = stmt;
-                        await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                    }
+                    await ExecuteMixedOrNonTransactionalScriptAsync(conn, sql, cancellationToken).ConfigureAwait(false);
 
                     try
                     {
@@ -241,7 +230,18 @@ internal sealed class DbMigrator : IDbMigrator
         }
     }
 
-    private async Task ExecuteInTransactionAsync(
+    private Task ExecuteInTransactionAsync(
+        DbConnection conn,
+        string sqlToExecute,
+        Guid scriptId,
+        string relativeScriptName,
+        string checksum,
+        CancellationToken cancellationToken) =>
+        ExecuteWithLockRetryAsync(
+            ct => ExecuteInTransactionOnceAsync(conn, sqlToExecute, scriptId, relativeScriptName, checksum, ct),
+            cancellationToken);
+
+    private async Task ExecuteInTransactionOnceAsync(
         DbConnection conn,
         string sqlToExecute,
         Guid scriptId,
@@ -252,6 +252,8 @@ internal sealed class DbMigrator : IDbMigrator
         await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            await _dialect.ApplyTransactionTimeoutsAsync(conn, tx, _options.Execution, cancellationToken).ConfigureAwait(false);
+
             foreach (var stmt in _dialect.SplitScriptStatements(sqlToExecute))
             {
                 if (string.IsNullOrWhiteSpace(stmt))
@@ -261,7 +263,7 @@ internal sealed class DbMigrator : IDbMigrator
 
                 await using var execCmd = conn.CreateCommand();
                 execCmd.Transaction = tx;
-                execCmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: false);
                 execCmd.CommandText = stmt;
                 await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -282,6 +284,158 @@ internal sealed class DbMigrator : IDbMigrator
 
             throw;
         }
+    }
+
+    private async Task ExecuteWithLockRetryAsync(
+        Func<CancellationToken, Task> action,
+        CancellationToken cancellationToken)
+    {
+        var maxRetries = _options.Execution.MaxLockRetries;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await action(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (
+                ex is not OperationCanceledException &&
+                attempt < maxRetries &&
+                _dialect.IsLockTimeoutException(ex))
+            {
+                var delay = ComputeRetryDelay(attempt, _options.Execution.InitialRetryDelay);
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task ExecuteMixedOrNonTransactionalScriptAsync(
+        DbConnection conn,
+        string sql,
+        CancellationToken cancellationToken)
+    {
+        var statements = _dialect.SplitScriptStatements(sql)
+            .Where(static s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+
+        var i = 0;
+        while (i < statements.Count)
+        {
+            if (_dialect.SupportsTransactionalDdl && IsTransactionBeginStatement(statements[i]))
+            {
+                var commitIdx = -1;
+                for (var j = i + 1; j < statements.Count; j++)
+                {
+                    if (IsTransactionCommitStatement(statements[j]))
+                    {
+                        commitIdx = j;
+                        break;
+                    }
+                }
+
+                if (commitIdx > i)
+                {
+                    var batch = statements.GetRange(i + 1, commitIdx - i - 1);
+                    if (batch.Count > 0)
+                    {
+                        await ExecuteWithLockRetryAsync(
+                            ct => ExecuteStatementBatchInTransactionAsync(conn, batch, ct),
+                            cancellationToken).ConfigureAwait(false);
+                    }
+
+                    i = commitIdx + 1;
+                    continue;
+                }
+            }
+
+            var stmt = statements[i];
+            var isConcurrent = ContainsConcurrentlyToken(SqlDdlPatterns.StripCommentsAndLiterals(stmt));
+            await ExecuteWithLockRetryAsync(async ct =>
+            {
+                await using var sessionTimeoutScope = await _dialect
+                    .ApplySessionTimeoutsAsync(conn, _options.Execution, isConcurrent, ct)
+                    .ConfigureAwait(false);
+
+                await using var execCmd = conn.CreateCommand();
+                execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrent);
+                execCmd.CommandText = stmt;
+                await execCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
+            i++;
+        }
+    }
+
+    private async Task ExecuteStatementBatchInTransactionAsync(
+        DbConnection conn,
+        IReadOnlyList<string> statements,
+        CancellationToken cancellationToken)
+    {
+        await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _dialect.ApplyTransactionTimeoutsAsync(conn, tx, _options.Execution, cancellationToken).ConfigureAwait(false);
+
+            foreach (var stmt in statements)
+            {
+                await using var execCmd = conn.CreateCommand();
+                execCmd.Transaction = tx;
+                execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: false);
+                execCmd.CommandText = stmt;
+                await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            try
+            {
+                await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Preserve the original migration exception if rollback fails (e.g. dropped connection).
+            }
+
+            throw;
+        }
+    }
+
+    private static bool IsTransactionBeginStatement(string stmt)
+    {
+        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
+        return string.Equals(sanitized, "BEGIN", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(sanitized, "BEGIN TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(sanitized, "START TRANSACTION", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsTransactionCommitStatement(string stmt)
+    {
+        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
+        return string.Equals(sanitized, "COMMIT", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(sanitized, "COMMIT TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(sanitized, "END", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(sanitized, "END TRANSACTION", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private int ResolveCommandTimeoutSeconds(bool isConcurrentStatement)
+    {
+        if (!isConcurrentStatement && _options.Execution.StatementTimeout is { } stmtTimeout)
+        {
+            // Keep a small client-side buffer above server-side statement_timeout so PostgreSQL
+            // surfaces 55P03 / 57014 cleanly instead of racing with a client socket timeout.
+            return Math.Max(1, (int)Math.Ceiling(stmtTimeout.TotalSeconds)) + 5;
+        }
+
+        return _options.CommandTimeoutSeconds;
+    }
+
+    private static TimeSpan ComputeRetryDelay(int attempt, TimeSpan initialDelay)
+    {
+        var multiplier = Math.Pow(2, Math.Min(attempt, 10));
+        var baseMs = initialDelay.TotalMilliseconds * multiplier;
+        var jitterMs = baseMs * (Random.Shared.NextDouble() * 0.25);
+        return TimeSpan.FromMilliseconds(Math.Min(baseMs + jitterMs, 60_000));
     }
 
     internal static bool ContainsNonOuterTransactionalControl(string sql)

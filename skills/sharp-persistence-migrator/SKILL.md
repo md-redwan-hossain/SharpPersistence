@@ -123,6 +123,12 @@ public sealed partial class SalesRegistry : IEntityRegistry
 - Always use `HasForeignKey(...).References<TPrincipal>(...)` and `IsOneToOne()` (do not use `HasOne` or `IsUnique()` on FKs).
 - Use `OwnsOne(x => x.Nav, a => ...)` for inline table-split owned value objects (supports `Property`, `Ignore`, `HasIndex`, and nested `OwnsOne`; nullable navigations automatically make all owned columns nullable and reject `.IsRequired()`).
 - Use `HasDatabaseName(...)` on `IndexBuilder` and `HasName(...)` on `KeyBuilder`.
+- **Zero-downtime & PostgreSQL fluent extensions (`SharpPersistence.Migrator.PostgreSql`):**
+  - `.IsCreatedConcurrently()` on `IndexBuilder` emits PostgreSQL `CREATE INDEX CONCURRENTLY` after `COMMIT;` (ignored in snapshots); `.UseConcurrentIndexDropStrategy()` on `EntityBuilder<TEntity>` (entity-level, `[JsonIgnore]`) and `.IsDroppedConcurrently()` on `IndexBuilder` (index-level, persisted in snapshot when `true`) emit `DROP INDEX CONCURRENTLY IF EXISTS` before `BEGIN;`.
+  - `.AreNullsDistinct(false)` on unique `IndexBuilder` emits PostgreSQL 15+ `NULLS NOT DISTINCT`.
+  - `.OnAlterCastDirectly()` / `.OnAlterCastUsing(c => c.Trim().NullIfEmpty().Coalesce(...) | c.FromUnixEpoch() | c.Expression(...))` on `ColumnBuilder` emits PostgreSQL `ALTER COLUMN ... TYPE ... USING ...` during column type changes.
+  - `.ValidateExistingRows(false)` on `ForeignKeyBuilder`, `CheckConstraintBuilder`, and required `ColumnBuilder` emits two-phase `NOT VALID` / `VALIDATE CONSTRAINT` (PostgreSQL; `NOT NULL ... NOT VALID` requires PG 18+) or `ENABLE NOVALIDATE` / `ENABLE VALIDATE` (Oracle).
+  - `opt.ConfigureMigrationExecution(exec => exec.WithLockWaitTimeout(...).WithStatementTimeout(...).WithMaxLockRetries(3).WithInitialRetryDelay(...))` configures PostgreSQL `lock_timeout`/`statement_timeout` (bypassing `statement_timeout` on `CONCURRENTLY` ops) and Oracle `DDL_LOCK_TIMEOUT`, with exponential backoff + jitter retries on PG `55P03` and Oracle `ORA-00054`.
 
 ## Global Conventions & Entity Replacements
 

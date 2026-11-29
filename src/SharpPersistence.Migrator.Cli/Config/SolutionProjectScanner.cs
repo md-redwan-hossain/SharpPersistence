@@ -323,19 +323,31 @@ internal static partial class SolutionProjectScanner
 
     private static void ScanProjectSourceFiles(string dir, ref bool isMigratorRoot)
     {
-        foreach (var csFile in SourceFileEnumerator.EnumerateFiles(dir, "*.cs"))
+        var found = 0;
+        Parallel.ForEach(SourceFileEnumerator.EnumerateFiles(dir, "*.cs"), (csFile, loopState) =>
         {
-            if (isMigratorRoot)
+            if (Volatile.Read(ref found) != 0)
             {
+                loopState.Stop();
                 return;
             }
 
             try
             {
-                foreach (var rawLine in File.ReadLines(csFile))
+                var content = File.ReadAllText(csFile);
+                if (!content.Contains("EntityRegistryRoot", StringComparison.Ordinal) &&
+                    !content.Contains("AddDbMigrator", StringComparison.Ordinal) &&
+                    !content.Contains("IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
                 {
-                    if (isMigratorRoot)
+                    return;
+                }
+
+                using var reader = new StringReader(content);
+                while (reader.ReadLine() is { } rawLine)
+                {
+                    if (Volatile.Read(ref found) != 0)
                     {
+                        loopState.Stop();
                         return;
                     }
 
@@ -350,7 +362,8 @@ internal static partial class SolutionProjectScanner
                         line.Contains(": IDesignTimeDbMigratorFactory", StringComparison.Ordinal) ||
                         line.Contains(", IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
                     {
-                        isMigratorRoot = true;
+                        Interlocked.Exchange(ref found, 1);
+                        loopState.Stop();
                         return;
                     }
                 }
@@ -359,6 +372,11 @@ internal static partial class SolutionProjectScanner
             {
                 // Ignore unreadable files
             }
+        });
+
+        if (found != 0)
+        {
+            isMigratorRoot = true;
         }
     }
 

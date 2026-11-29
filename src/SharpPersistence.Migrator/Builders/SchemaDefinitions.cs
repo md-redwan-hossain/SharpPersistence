@@ -43,6 +43,7 @@ internal sealed class TableDefinition
     public string? Comment { get; set; }
     public bool ExcludeFromMigrations { get; set; }
     public bool IsUnlogged { get; set; }
+    public bool UseConcurrentIndexDropStrategy { get; set; }
     public string? Tablespace { get; set; }
     public Dictionary<string, string>? StorageParameters { get; set; }
     public Dictionary<string, object?> Annotations { get; } = new(StringComparer.Ordinal);
@@ -560,6 +561,7 @@ internal sealed class IndexDefinition
     public string? IndexName { get; set; }
     public bool IsUnique { get; set; }
     public bool IsCreatedConcurrently { get; set; }
+    public bool IsDroppedConcurrently { get; set; }
     public bool? AreNullsDistinct { get; set; }
     public string? FilterSql { get; set; }
     public SqlExpressionRenderDelegate? FilterRenderer { get; set; }

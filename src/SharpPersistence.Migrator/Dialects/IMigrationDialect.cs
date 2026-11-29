@@ -34,6 +34,9 @@ internal interface IMigrationDialect : ISqlDialectMetadata
     bool TryStripOuterTransaction(string sql, out string innerSql);
 
     Task<IAsyncDisposable?> AcquireLockAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
+    Task ApplyTransactionTimeoutsAsync(DbConnection conn, DbTransaction tx, MigrationExecutionOptions execution, CancellationToken ct) => Task.CompletedTask;
+    Task<IAsyncDisposable?> ApplySessionTimeoutsAsync(DbConnection conn, MigrationExecutionOptions execution, bool isConcurrentStatement, CancellationToken ct) => Task.FromResult<IAsyncDisposable?>(null);
+    bool IsLockTimeoutException(Exception ex) => false;
     Task EnsureHistoryTableAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
     Task<bool> HistoryTableExistsAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
     Task RecordAppliedAsync(
@@ -148,4 +151,9 @@ internal static class MigrationDialectRegistry
     {
         public async ValueTask DisposeAsync() => await release().ConfigureAwait(false);
     }
+}
+
+internal sealed class AsyncDisposableAction(Func<Task> disposeAsync) : IAsyncDisposable
+{
+    public ValueTask DisposeAsync() => new(disposeAsync());
 }

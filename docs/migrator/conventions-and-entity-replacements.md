@@ -104,7 +104,7 @@ builder.HasForeignKey(x => x.ApprovedByUserId)
 // MyApp.DbMigrator: replace Ref* types with owning entities once
 builder.Services.AddDbMigrator(opt =>
 {
-    opt.UsePostgreSql(connectionString)
+    opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
         .HasPostgresExtension("pg_trgm");
 
     opt.ReplaceEntityTypes(r =>

@@ -571,6 +571,52 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         return BitConverter.ToInt32(hash, 0) & 0x3FFFFFFF;
     }
 
+    public async Task<IAsyncDisposable?> ApplySessionTimeoutsAsync(
+        DbConnection conn,
+        MigrationExecutionOptions execution,
+        bool isConcurrentStatement,
+        CancellationToken ct)
+    {
+        if (execution.LockWaitTimeout is not { } lockTimeout)
+        {
+            return null;
+        }
+
+        var seconds = Math.Clamp((int)Math.Ceiling(lockTimeout.TotalSeconds), 1, 1_000_000);
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"ALTER SESSION SET DDL_LOCK_TIMEOUT = {seconds.ToString(CultureInfo.InvariantCulture)}";
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        return new AsyncDisposableAction(async () =>
+        {
+            try
+            {
+                await using var resetCmd = conn.CreateCommand();
+                resetCmd.CommandText = "ALTER SESSION SET DDL_LOCK_TIMEOUT = 0";
+                await resetCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Session setting clears when the connection closes.
+            }
+        });
+    }
+
+    public bool IsLockTimeoutException(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current.Message.Contains("ORA-00054", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public Task<IReadOnlyList<DoctorCheckItem>> CheckPermissionsAsync(
         DbConnection conn,
         DatabasePermissionRequirements requirements,

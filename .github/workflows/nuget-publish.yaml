@@ -13,6 +13,8 @@ on:
           - SharpPersistence.Abstractions
           - SharpPersistence.EfCore
           - SharpPersistence.Migrator
+          - SharpPersistence.Migrator.PostgreSql
+          - SharpPersistence.Migrator.Oracle
           - SharpPersistence.Migrator.EfCore
           - SharpPersistence.Migrator.EfCore.PostgreSql
           - SharpPersistence.Migrator.EfCore.Oracle

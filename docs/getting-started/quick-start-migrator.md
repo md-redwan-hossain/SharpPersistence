@@ -10,12 +10,12 @@ This article shows you how to configure `SharpPersistence.Migrator`, validate yo
 
 ## 1. Install the Packages and CLI Tool
 
-Install `SharpPersistence.Abstractions` in your domain project, `SharpPersistence.Migrator` and a database driver in your infrastructure and migrator console projects, and the `SharpPersistence.Migrator.Cli` tool:
+Install `SharpPersistence.Abstractions` in your domain project, `SharpPersistence.Migrator.PostgreSql` (or `SharpPersistence.Migrator.Oracle` for Oracle—both transitively include `SharpPersistence.Migrator`) and a database driver in your infrastructure and migrator console projects, and the `SharpPersistence.Migrator.Cli` tool:
 
 ```powershell
 dotnet add MyApp.Domain package SharpPersistence.Abstractions
-dotnet add MyApp.Infrastructure package SharpPersistence.Migrator
-dotnet add MyApp.DbMigrator package SharpPersistence.Migrator
+dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.PostgreSql
+dotnet add MyApp.DbMigrator package SharpPersistence.Migrator.PostgreSql
 dotnet add MyApp.DbMigrator package Npgsql
 dotnet tool install --global SharpPersistence.Migrator.Cli
 ```
@@ -103,6 +103,7 @@ using Microsoft.Extensions.Hosting;
 using Npgsql;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Generated;
+using SharpPersistence.Migrator.PostgreSql;
 
 var builder = Host.CreateApplicationBuilder(args);
 

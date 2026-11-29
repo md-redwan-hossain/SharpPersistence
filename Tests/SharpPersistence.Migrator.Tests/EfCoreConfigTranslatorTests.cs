@@ -640,4 +640,31 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.Contains(".HasFilter(expr => expr.Column(x => x.ProcessedAtUtc).IsNull())", result.TranslatedSource);
         Assert.DoesNotContain("var processedAtUtc", result.TranslatedSource);
     }
+
+    [Fact]
+    public void TranslateSource_AddsPostgresUsing_ForAreNullsDistinct()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class UserConfig : IEntityTypeConfiguration<User>
+            {
+                public void Configure(EntityTypeBuilder<User> builder)
+                {
+                    builder.HasIndex(x => x.Email)
+                        .IsUnique()
+                        .AreNullsDistinct(false);
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.Contains("using SharpPersistence.Migrator.PostgreSql;", result.TranslatedSource);
+        Assert.Contains(".AreNullsDistinct(false);", result.TranslatedSource);
+    }
 }

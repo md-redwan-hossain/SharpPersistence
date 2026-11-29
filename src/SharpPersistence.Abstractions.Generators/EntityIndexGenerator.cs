@@ -18,6 +18,19 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         public required SourceLocationInfo? Location { get; init; }
     }
 
+    private readonly record struct EmitEntry
+    {
+        public required string GroupFullName { get; init; }
+        public required string EntityFullName { get; init; }
+    }
+
+    private readonly record struct DiagnosticEntry
+    {
+        public required string NonPublicTypeFullName { get; init; }
+        public required string NonPublicMarkerName { get; init; }
+        public required SourceLocationInfo? Location { get; init; }
+    }
+
     private readonly record struct AssemblyIndexMeta
     {
         public required string? AssemblyName { get; init; }
@@ -43,33 +56,94 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             });
 
         // Stream 1: [Entity] (O(1) ForAttributeWithMetadataName)
-        var defaultEntities = context.SyntaxProvider
+        var rawDefaultEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 EntityIndexGeneratorConstants.DefaultEntityAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax,
                 static (ctx, _) => ExtractDefaultEntityEntry(ctx))
             .Where(static x => x.HasValue)
-            .Select(static (x, _) => x!.Value)
-            .Collect()
-            .Select(static (arr, _) => new EquatableArray<IndexEntry>(arr));
+            .Select(static (x, _) => x!.Value);
 
         // Stream 2: [Entity<TGroup>] (O(1) ForAttributeWithMetadataName)
-        var groupedEntities = context.SyntaxProvider
+        var rawGroupedEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 EntityIndexGeneratorConstants.GenericEntityAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax,
                 static (ctx, _) => ExtractGroupedEntityEntries(ctx))
             .Where(static arr => arr.Length > 0)
-            .SelectMany(static (arr, _) => arr)
-            .Collect()
-            .Select(static (arr, _) => new EquatableArray<IndexEntry>(arr));
+            .SelectMany(static (arr, _) => arr);
 
-        var pipeline = assemblyMeta
-            .Combine(defaultEntities)
-            .Combine(groupedEntities)
+        // Location-free emit pipeline (keeps incremental cache hot on edits inside entity files)
+        var defaultEmitEntries = rawDefaultEntities
+            .Where(static e => e.IsPubliclyAccessible)
+            .Select(static (e, _) => new EmitEntry
+            {
+                GroupFullName = e.GroupFullName,
+                EntityFullName = e.EntityFullName
+            })
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<EmitEntry>(arr));
+
+        var groupedEmitEntries = rawGroupedEntities
+            .Where(static e => e.IsPubliclyAccessible)
+            .Select(static (e, _) => new EmitEntry
+            {
+                GroupFullName = e.GroupFullName,
+                EntityFullName = e.EntityFullName
+            })
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<EmitEntry>(arr));
+
+        var emitPipeline = assemblyMeta
+            .Combine(defaultEmitEntries)
+            .Combine(groupedEmitEntries)
             .Combine(isDisabled);
 
-        context.RegisterSourceOutput(pipeline, static (spc, input) => EmitEntityIndex(spc, input.Left.Left.Left, input.Left.Left.Right, input.Left.Right, input.Right));
+        context.RegisterSourceOutput(
+            emitPipeline,
+            static (spc, input) => EmitEntityIndex(
+                spc,
+                input.Left.Left.Left,
+                input.Left.Left.Right,
+                input.Left.Right,
+                input.Right));
+
+        // Separate diagnostic pipeline (only carries SourceLocationInfo for non-public errors)
+        var defaultDiagEntries = rawDefaultEntities
+            .Where(static e => !e.IsPubliclyAccessible)
+            .Select(static (e, _) => new DiagnosticEntry
+            {
+                NonPublicTypeFullName = e.NonPublicTypeFullName ?? e.EntityFullName,
+                NonPublicMarkerName = e.NonPublicMarkerName ?? e.GroupFullName,
+                Location = e.Location
+            })
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<DiagnosticEntry>(arr));
+
+        var groupedDiagEntries = rawGroupedEntities
+            .Where(static e => !e.IsPubliclyAccessible)
+            .Select(static (e, _) => new DiagnosticEntry
+            {
+                NonPublicTypeFullName = e.NonPublicTypeFullName ?? e.EntityFullName,
+                NonPublicMarkerName = e.NonPublicMarkerName ?? e.GroupFullName,
+                Location = e.Location
+            })
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<DiagnosticEntry>(arr));
+
+        var diagPipeline = assemblyMeta
+            .Combine(defaultDiagEntries)
+            .Combine(groupedDiagEntries)
+            .Combine(isDisabled);
+
+        context.RegisterSourceOutput(
+            diagPipeline,
+            static (spc, input) => EmitDiagnostics(
+                spc,
+                input.Left.Left.Left,
+                input.Left.Left.Right,
+                input.Left.Right,
+                input.Right));
     }
 
     private static IndexEntry? ExtractDefaultEntityEntry(GeneratorAttributeSyntaxContext ctx)
@@ -156,8 +230,8 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
     private static void EmitEntityIndex(
         SourceProductionContext spc,
         AssemblyIndexMeta meta,
-        EquatableArray<IndexEntry> defaultEntries,
-        EquatableArray<IndexEntry> groupedEntries,
+        EquatableArray<EmitEntry> defaultEntries,
+        EquatableArray<EmitEntry> groupedEntries,
         bool isDisabled)
     {
         if (isDisabled || !meta.HasIndexAttribute || meta.HasDisableAttribute)
@@ -171,9 +245,8 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         }
 
         var entitiesByGroup = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var reportedNonPublic = new HashSet<(string TypeName, SourceLocationInfo? Location)>();
-        AddEntries(spc, defaultEntries, entitiesByGroup, reportedNonPublic);
-        AddEntries(spc, groupedEntries, entitiesByGroup, reportedNonPublic);
+        AddEmitEntries(defaultEntries, entitiesByGroup);
+        AddEmitEntries(groupedEntries, entitiesByGroup);
 
         if (entitiesByGroup.Count == 0)
         {
@@ -207,29 +280,34 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         spc.AddSource("SharpPersistence.Migrator.EntityIndex.g.cs", sb.ToString());
     }
 
-    private static void AddEntries(
+    private static void EmitDiagnostics(
         SourceProductionContext spc,
-        EquatableArray<IndexEntry> entries,
-        Dictionary<string, HashSet<string>> entitiesByGroup,
-        HashSet<(string TypeName, SourceLocationInfo? Location)> reportedNonPublic)
+        AssemblyIndexMeta meta,
+        EquatableArray<DiagnosticEntry> defaultEntries,
+        EquatableArray<DiagnosticEntry> groupedEntries,
+        bool isDisabled)
+    {
+        if (isDisabled || !meta.HasIndexAttribute || meta.HasDisableAttribute)
+        {
+            return;
+        }
+
+        if (defaultEntries.Length == 0 && groupedEntries.Length == 0)
+        {
+            return;
+        }
+
+        var reportedNonPublic = new HashSet<(string TypeName, SourceLocationInfo? Location)>();
+        ReportDiagnosticEntries(spc, defaultEntries, reportedNonPublic);
+        ReportDiagnosticEntries(spc, groupedEntries, reportedNonPublic);
+    }
+
+    private static void AddEmitEntries(
+        EquatableArray<EmitEntry> entries,
+        Dictionary<string, HashSet<string>> entitiesByGroup)
     {
         foreach (var entry in entries)
         {
-            if (!entry.IsPubliclyAccessible)
-            {
-                var nonPublicType = entry.NonPublicTypeFullName ?? entry.EntityFullName;
-                if (reportedNonPublic.Add((nonPublicType, entry.Location)))
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        EntityIndexGeneratorConstants.EntityOrMarkerMustBePublic,
-                        entry.Location?.ToLocation() ?? Location.None,
-                        EntityIndexGeneratorConstants.StripGlobalPrefix(nonPublicType),
-                        EntityIndexGeneratorConstants.StripGlobalPrefix(entry.NonPublicMarkerName ?? entry.GroupFullName)));
-                }
-
-                continue;
-            }
-
             if (!entitiesByGroup.TryGetValue(entry.GroupFullName, out var set))
             {
                 set = new HashSet<string>(StringComparer.Ordinal);
@@ -237,6 +315,24 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             }
 
             set.Add(entry.EntityFullName);
+        }
+    }
+
+    private static void ReportDiagnosticEntries(
+        SourceProductionContext spc,
+        EquatableArray<DiagnosticEntry> entries,
+        HashSet<(string TypeName, SourceLocationInfo? Location)> reportedNonPublic)
+    {
+        foreach (var entry in entries)
+        {
+            if (reportedNonPublic.Add((entry.NonPublicTypeFullName, entry.Location)))
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(
+                    EntityIndexGeneratorConstants.EntityOrMarkerMustBePublic,
+                    entry.Location?.ToLocation() ?? Location.None,
+                    EntityIndexGeneratorConstants.StripGlobalPrefix(entry.NonPublicTypeFullName),
+                    EntityIndexGeneratorConstants.StripGlobalPrefix(entry.NonPublicMarkerName)));
+            }
         }
     }
 }

@@ -39,6 +39,7 @@ public sealed class PostgreSqlOptionsBuilder : DbMigratorOptionsBuilder
         State.EnumRegistrations.Add((typeof(TEnum), name, schema));
         return this;
     }
+
 }
 
 public static class PostgreSqlMigratorOptionsExtensions

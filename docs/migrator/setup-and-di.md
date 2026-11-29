@@ -65,11 +65,30 @@ builder.Services.AddDbMigrator(opt =>
 | `MapTableNames(fn)` | — | Maps convention-derived table names (`(entityType, defaultName) => ...`) |
 | `UseRootPath(path)` | Working dir | Base directory for `DbMigrator/Scripts` and `DbMigrator/Snapshots` |
 | `UseCommandTimeout(seconds)` | `300` | Per-statement DDL execution timeout in seconds (`0` for unlimited) |
+| `ConfigureMigrationExecution(cfg)` | — | Lock wait timeout (`WithLockWaitTimeout` -> PG `lock_timeout` / Oracle `DDL_LOCK_TIMEOUT`), per-statement timeout (`WithStatementTimeout`, bypassed for `CONCURRENTLY` index ops), and lock-timeout retries (`WithMaxLockRetries`, `WithInitialRetryDelay` on PG `55P03` / Oracle `ORA-00054`) |
 | `ConfigureProperties<T>(action)` | — | Global CLR-type conventions (e.g. all `string` max length `255`, or `Enum`) |
 | `ConfigureEntities(phase, action)` | — | Global entity/interface conventions (e.g. shared audit FKs, keys, schemas) |
 | `ReplaceEntityTypes(cfg)` | — | Replaces cross-module `Ref*` types with their owning entity (`r.Replace<RefUser, User>()`) |
 | `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, and `HasComputedColumnSql` |
 | `AddRegistry<T>()` | — | Manually register an `IEntityRegistry` (prefer `AddGeneratedEntityRegistries()`) |
+
+## Migration Execution Timeouts & Lock Retries
+
+Prevent waiting `ALTER TABLE` statements from queueing live application traffic (PostgreSQL) or failing immediately on transient DML locks (Oracle `ORA-00054`) with `ConfigureMigrationExecution(...)`:
+
+```csharp
+builder.Services.AddDbMigrator(opt =>
+{
+    opt.UsePostgreSql(() => new NpgsqlConnection(connectionString));
+    // or opt.UseOracle(() => new OracleConnection(connectionString));
+
+    opt.ConfigureMigrationExecution(exec => exec
+        .WithLockWaitTimeout(TimeSpan.FromSeconds(5))     // PG: lock_timeout | Oracle: DDL_LOCK_TIMEOUT
+        .WithStatementTimeout(TimeSpan.FromMinutes(2))    // PG: statement_timeout (bypassed on CONCURRENTLY)
+        .WithMaxLockRetries(3)                            // Retries PG 55P03 / Oracle ORA-00054
+        .WithInitialRetryDelay(TimeSpan.FromSeconds(2))); // Optional (defaults to 2s, exponential backoff + jitter)
+});
+```
 
 ## Global Property Conventions
 

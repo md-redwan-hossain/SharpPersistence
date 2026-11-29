@@ -111,6 +111,10 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case DropIndexOp di:
+                    if (di.IsConcurrent)
+                    {
+                        throw new NotSupportedException("DROP INDEX CONCURRENTLY is a PostgreSQL-only feature and is not supported on Oracle.");
+                    }
                     if (SupportsIfExists)
                     {
                         sb.AppendLine($"DROP INDEX IF EXISTS {Qualify(di.Schema, di.Name)};");

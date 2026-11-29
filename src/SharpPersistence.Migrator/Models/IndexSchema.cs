@@ -16,6 +16,9 @@ internal sealed class IndexSchema
     [JsonIgnore]
     public bool IsCreatedConcurrently { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsDroppedConcurrently { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? AreNullsDistinct { get; set; }
 

@@ -42,5 +42,10 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
         {
             indexBuilder.IncludeProperties([.. index.IncludedPropertyNames]);
         }
+
+        if (index.AreNullsDistinct.HasValue)
+        {
+            indexBuilder.AreNullsDistinct(index.AreNullsDistinct.Value);
+        }
     }
 }

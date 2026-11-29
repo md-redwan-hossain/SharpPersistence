@@ -638,6 +638,108 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         return t;
     }
 
+    public async Task ApplyTransactionTimeoutsAsync(
+        DbConnection conn,
+        DbTransaction tx,
+        MigrationExecutionOptions execution,
+        CancellationToken ct)
+    {
+        if (execution.LockWaitTimeout is { } lockTimeout)
+        {
+            var ms = Math.Max(1L, (long)Math.Ceiling(lockTimeout.TotalMilliseconds));
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"SET LOCAL lock_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        if (execution.StatementTimeout is { } stmtTimeout)
+        {
+            var ms = Math.Max(1L, (long)Math.Ceiling(stmtTimeout.TotalMilliseconds));
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"SET LOCAL statement_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<IAsyncDisposable?> ApplySessionTimeoutsAsync(
+        DbConnection conn,
+        MigrationExecutionOptions execution,
+        bool isConcurrentStatement,
+        CancellationToken ct)
+    {
+        var resetLock = false;
+        var resetStmt = false;
+
+        if (execution.LockWaitTimeout is { } lockTimeout)
+        {
+            var ms = Math.Max(1L, (long)Math.Ceiling(lockTimeout.TotalMilliseconds));
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SET lock_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            resetLock = true;
+        }
+
+        if (execution.StatementTimeout is { } stmtTimeout && !isConcurrentStatement)
+        {
+            var ms = Math.Max(1L, (long)Math.Ceiling(stmtTimeout.TotalMilliseconds));
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SET statement_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            resetStmt = true;
+        }
+
+        if (!resetLock && !resetStmt)
+        {
+            return null;
+        }
+
+        return new AsyncDisposableAction(async () =>
+        {
+            try
+            {
+                if (resetLock)
+                {
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "RESET lock_timeout;";
+                    await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+
+                if (resetStmt)
+                {
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "RESET statement_timeout;";
+                    await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // Session settings automatically clear when the connection closes.
+            }
+        });
+    }
+
+    public bool IsLockTimeoutException(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is DbException dbEx &&
+                string.Equals(dbEx.SqlState, "55P03", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (current.Message.Contains("55P03", StringComparison.OrdinalIgnoreCase) ||
+                current.Message.Contains("lock timeout", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(
         string? serverVersion,
         IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models)

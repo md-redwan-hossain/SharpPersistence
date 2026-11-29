@@ -26,6 +26,7 @@ internal sealed class DbMigratorOptions
     public IReadOnlyList<EntityConventionRule> EntityConventions { get; internal set; } = [];
     public IReadOnlyDictionary<Type, Type> EntityReplacements { get; internal set; } = new Dictionary<Type, Type>();
     public SqlExpressionBuilderOptions SqlExpressionOptions { get; } = new();
+    public MigrationExecutionOptions Execution { get; } = new();
 
     public PostgresMigratorOptions PostgreSql { get; } = new();
     public OracleMigratorOptions Oracle { get; } = new();

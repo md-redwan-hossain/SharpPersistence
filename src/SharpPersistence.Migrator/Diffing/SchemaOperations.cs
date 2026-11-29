@@ -61,7 +61,7 @@ internal sealed record ValidateConstraintOp(string? Schema, string TableName, st
 internal sealed record RenameConstraintOp(string? Schema, string TableName, string OldName, string NewName)
     : SchemaOperation;
 
-internal sealed record DropIndexOp(string? Schema, string TableName, string Name) : SchemaOperation;
+internal sealed record DropIndexOp(string? Schema, string TableName, string Name, bool IsConcurrent = false) : SchemaOperation;
 
 internal sealed record RenameIndexOp(string? Schema, string TableName, string OldName, string NewName) : SchemaOperation;
 

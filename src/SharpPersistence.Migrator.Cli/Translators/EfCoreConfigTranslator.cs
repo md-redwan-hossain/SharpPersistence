@@ -794,6 +794,20 @@ internal static class EfCoreConfigTranslator
                     return visited.WithArgumentList(SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(arg)));
                 }
 
+                // Detect PostgreSQL extension methods that require using SharpPersistence.Migrator.PostgreSql;
+                if (string.Equals(methodName, "AreNullsDistinct", StringComparison.Ordinal) ||
+                    string.Equals(methodName, "IsCreatedConcurrently", StringComparison.Ordinal) ||
+                    string.Equals(methodName, "IsDroppedConcurrently", StringComparison.Ordinal) ||
+                    string.Equals(methodName, "UseConcurrentIndexDropStrategy", StringComparison.Ordinal) ||
+                    string.Equals(methodName, "HasStorageParameter", StringComparison.Ordinal) ||
+                    string.Equals(methodName, "HasExclusionConstraint", StringComparison.Ordinal) ||
+                    string.Equals(methodName, "IsUnlogged", StringComparison.Ordinal) ||
+                    string.Equals(methodName, "OnAlterCastDirectly", StringComparison.Ordinal) ||
+                    string.Equals(methodName, "OnAlterCastUsing", StringComparison.Ordinal))
+                {
+                    UsesPostgresExtensions = true;
+                }
+
                 // Rewrite Npgsql HasOperators(...) -> HasOperator(...)
                 if (string.Equals(methodName, "HasOperators", StringComparison.Ordinal) &&
                     TryRewriteHasOperators(visited, member, out var rewrittenOperators))

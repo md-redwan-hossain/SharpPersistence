@@ -13,7 +13,7 @@ Register PostgreSQL extensions and enums inside `UsePostgreSql(...)`:
 ```csharp
 builder.Services.AddDbMigrator(opt =>
 {
-    opt.UsePostgreSql(connectionString)
+    opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
         .HasPostgresExtension("btree_gist")
         .HasPostgresExtension("pg_trgm", schema: "extensions")
         .HasPostgresEnum<BookingStatus>("booking_status");
@@ -62,6 +62,18 @@ builder.HasIndex(x => x.CreatedAt)
 builder.HasIndex(x => new { x.TenantId, x.DeletedAt })
     .IsUnique()
     .AreNullsDistinct(false);
+```
+
+To drop indexes without blocking concurrent table access (`DROP INDEX CONCURRENTLY IF EXISTS ...` emitted **before** `BEGIN;`), opt in per entity with `.UseConcurrentIndexDropStrategy()` (recommended for hot tables, including dropping older indexes) or per index with `.IsDroppedConcurrently()`:
+
+```csharp
+// Entity-level: any index dropped from this table uses DROP INDEX CONCURRENTLY
+builder.UseConcurrentIndexDropStrategy();
+
+// Index-level: mark a specific index to drop concurrently when modified or removed
+builder.HasIndex(x => x.CreatedAt)
+    .IsCreatedConcurrently()
+    .IsDroppedConcurrently();
 ```
 
 `PostgresDialectGenerator` automatically emits `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...` **outside** the `BEGIN; ... COMMIT;` transaction block, and `PostgresMigrationDialect` executes each statement separately so PostgreSQL never rejects it with `25001`.

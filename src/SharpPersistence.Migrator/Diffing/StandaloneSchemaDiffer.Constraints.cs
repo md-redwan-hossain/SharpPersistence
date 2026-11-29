@@ -520,11 +520,27 @@ internal static partial class StandaloneSchemaDiffer
             }
         }
 
+        HashSet<string>? newConcurrentDropNames = null;
+        if (!newTable.UseConcurrentIndexDropStrategy)
+        {
+            foreach (var n in newList)
+            {
+                if (n.IsDroppedConcurrently)
+                {
+                    newConcurrentDropNames ??= new HashSet<string>(StringComparer.Ordinal);
+                    newConcurrentDropNames.Add(n.Name);
+                }
+            }
+        }
+
         for (var i = 0; i < oldList.Count; i++)
         {
             if (!oldMatched[i])
             {
-                ops.Add(new DropIndexOp(newTable.Schema, newTable.TableName, oldList[i].Name));
+                var isConcurrentDrop = newTable.UseConcurrentIndexDropStrategy
+                    || oldList[i].IsDroppedConcurrently
+                    || (newConcurrentDropNames is not null && newConcurrentDropNames.Contains(oldList[i].Name));
+                ops.Add(new DropIndexOp(newTable.Schema, newTable.TableName, oldList[i].Name, isConcurrentDrop));
             }
         }
 

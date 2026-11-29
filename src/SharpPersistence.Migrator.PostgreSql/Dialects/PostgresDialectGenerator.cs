@@ -19,11 +19,16 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             return string.Empty;
         }
 
+        var concurrentDropIndexOps = new List<DropIndexOp>();
         var transactionalOps = new List<SchemaOperation>(ops.Count);
         var concurrentIndexOps = new List<CreateIndexOp>();
         foreach (var op in ops)
         {
-            if (op is CreateIndexOp { Index.IsCreatedConcurrently: true } concurrentIx)
+            if (op is DropIndexOp { IsConcurrent: true } dropIx)
+            {
+                concurrentDropIndexOps.Add(dropIx);
+            }
+            else if (op is CreateIndexOp { Index.IsCreatedConcurrently: true } concurrentIx)
             {
                 concurrentIndexOps.Add(concurrentIx);
             }
@@ -34,6 +39,15 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         }
 
         var sb = new StringBuilder();
+        foreach (var dropIx in concurrentDropIndexOps)
+        {
+            var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
+                ? Quote(dropIx.Name)
+                : $"{Quote(dropIx.Schema)}.{Quote(dropIx.Name)}";
+            sb.AppendLine($"DROP INDEX CONCURRENTLY IF EXISTS {qualifiedDropIx};");
+            sb.AppendLine();
+        }
+
         if (transactionalOps.Count > 0)
         {
             sb.AppendLine("BEGIN;");

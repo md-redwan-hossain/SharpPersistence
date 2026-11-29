@@ -114,6 +114,15 @@ public static class PostgreSqlIndexBuilderExtensions
         return (TBuilder)builder;
     }
 
+    public static TBuilder IsDroppedConcurrently<TBuilder>(
+        this IndexBuilderBase<TBuilder> builder,
+        bool concurrent = true)
+        where TBuilder : IndexBuilderBase<TBuilder>
+    {
+        builder.Definition.IsDroppedConcurrently = concurrent;
+        return (TBuilder)builder;
+    }
+
     public static TBuilder AreNullsDistinct<TBuilder>(
         this IndexBuilderBase<TBuilder> builder,
         bool nullsDistinct = true)

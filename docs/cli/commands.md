@@ -64,7 +64,7 @@ Includes 5 views plus `Ctrl/Cmd + K` global search across entities, columns, ind
 
 ### `doctor`
 
-Validates DI wiring, entity registries, configs, foreign key type compatibility, cross-registry table/index/constraint collisions, entity type replacements, and migration script coverage **offline by default**. Pass `--check-db` to also verify live DB connectivity, `__db_migrator_logs`, database user permissions across all persisted scripts (applied and pending), and live table/column/nullability/SQL-type drift (read-only).
+Validates DI wiring, entity registries, configs, foreign key type compatibility, cross-registry table/index/constraint collisions, entity type replacements, and migration script coverage **offline by default**. Pass `--check-db` to also verify live DB connectivity, `__db_migrator_logs`, database user permissions across all persisted scripts (applied and pending, including Oracle `SELECT ON SYS.V_$PARAMETER`), live server feature compatibility (PostgreSQL 15+ `AreNullsDistinct(false)`, PG 18+ `NOT NULL ... NOT VALID` and `VIRTUAL` columns; Oracle `OracleDbCompatibility` 19/21/23 vs `min(serverVersion, COMPATIBLE)`, native `JSON` 21c+, native `BOOLEAN` 23ai+, `MAX_STRING_SIZE` limits, and 30/128-byte identifiers), and live table/column/nullability/SQL-type drift (read-only).
 
 ```powershell
 # Offline check (CI-safe)

@@ -697,4 +697,120 @@ public sealed class PostgresDialectGeneratorTests
         var pg18Issues = dialect.CheckServerFeatureCompatibility("18.0", [(reg, model)]);
         Assert.Empty(pg18Issues);
     }
+
+    [Fact]
+    public void DropIndexConcurrently_EmitsBeforeTransactionAndSeparatesConcurrentCreateAfterCommit()
+    {
+        var nonConcurrentDrop = new DropIndexOp("sales", "orders", "ix_orders_old_code");
+        var concurrentDrop = new DropIndexOp("sales", "orders", "ix_orders_old_code", IsConcurrent: true);
+        var addColOp = new AddColumnOp("sales", "orders", new ColumnSchema
+        {
+            ColumnName = "notes",
+            SqlType = "text",
+            IsNullable = true
+        });
+        var createOp = new CreateIndexOp("sales", "orders", new IndexSchema
+        {
+            Name = "ix_orders_new_code",
+            ColumnNames = ["code"],
+            IsCreatedConcurrently = true
+        });
+
+        var defaultSql = _generator.GenerateSql([nonConcurrentDrop, addColOp, createOp]);
+        Assert.Contains("""DROP INDEX IF EXISTS "sales"."ix_orders_old_code";""", defaultSql);
+        Assert.DoesNotContain("DROP INDEX CONCURRENTLY", defaultSql);
+
+        var concurrentSql = _generator.GenerateSql([concurrentDrop, addColOp, createOp]);
+        var dropPos = concurrentSql.IndexOf("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_old_code";""", StringComparison.Ordinal);
+        var beginPos = concurrentSql.IndexOf("BEGIN;", StringComparison.Ordinal);
+        var commitPos = concurrentSql.IndexOf("COMMIT;", StringComparison.Ordinal);
+        var createPos = concurrentSql.IndexOf("CREATE INDEX CONCURRENTLY IF NOT EXISTS", StringComparison.Ordinal);
+
+        Assert.True(dropPos >= 0, "Expected DROP INDEX CONCURRENTLY");
+        Assert.True(beginPos > dropPos, "DROP INDEX CONCURRENTLY must appear before BEGIN;");
+        Assert.True(commitPos > beginPos, "COMMIT; must follow BEGIN;");
+        Assert.True(createPos > commitPos, "CREATE INDEX CONCURRENTLY must appear after COMMIT;");
+
+        var concurrentOnlySql = _generator.GenerateSql([concurrentDrop, createOp]);
+        Assert.DoesNotContain("BEGIN;", concurrentOnlySql);
+        Assert.DoesNotContain("COMMIT;", concurrentOnlySql);
+        Assert.Contains("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_old_code";""", concurrentOnlySql);
+        Assert.Contains("CREATE INDEX CONCURRENTLY IF NOT EXISTS", concurrentOnlySql);
+
+        Assert.Throws<NotSupportedException>(() => new OracleDialectGenerator().GenerateSql([concurrentDrop]));
+    }
+
+    [Fact]
+    public void EntityUseConcurrentIndexDropStrategy_AndPerIndexIsDroppedConcurrently_EmitDropIndexConcurrently()
+    {
+        // Case 1: Entity-level UseConcurrentIndexDropStrategy drops an old unmarked index concurrently
+        var oldModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Order",
+                    TableName = "orders",
+                    Schema = "sales",
+                    Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
+                    Indexes = [new IndexSchema { Name = "ix_orders_legacy", ColumnNames = ["code"] }]
+                }
+            ]
+        };
+        var initialDiff = StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+
+        var newModelWithStrategy = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Order",
+                    TableName = "orders",
+                    Schema = "sales",
+                    UseConcurrentIndexDropStrategy = true,
+                    Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
+                    Indexes = []
+                }
+            ]
+        };
+        var strategyDropDiff = StandaloneSchemaDiffer.GenerateDiff(newModelWithStrategy, initialDiff.UpdatedSnapshotJson, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+        Assert.Contains("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_legacy";""", strategyDropDiff.SqlScript);
+
+        // Case 2: Index-level IsDroppedConcurrently persisted in snapshot emits DROP INDEX CONCURRENTLY when removed
+        var markedModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Order",
+                    TableName = "orders",
+                    Schema = "sales",
+                    Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
+                    Indexes = [new IndexSchema { Name = "ix_orders_hot", ColumnNames = ["code"], IsDroppedConcurrently = true }]
+                }
+            ]
+        };
+        var markedInit = StandaloneSchemaDiffer.GenerateDiff(markedModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+        Assert.Contains("isDroppedConcurrently", markedInit.UpdatedSnapshotJson);
+
+        var removedMarkedModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Order",
+                    TableName = "orders",
+                    Schema = "sales",
+                    Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
+                    Indexes = []
+                }
+            ]
+        };
+        var indexDropDiff = StandaloneSchemaDiffer.GenerateDiff(removedMarkedModel, markedInit.UpdatedSnapshotJson, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+        Assert.Contains("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_hot";""", indexDropDiff.SqlScript);
+    }
 }

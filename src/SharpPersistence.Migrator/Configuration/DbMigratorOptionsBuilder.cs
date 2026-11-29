@@ -110,6 +110,13 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
+    public DbMigratorOptionsBuilder ConfigureMigrationExecution(Action<MigrationExecutionOptionsBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        configure(new MigrationExecutionOptionsBuilder(State.Options.Execution));
+        return this;
+    }
+
     public DbMigratorOptionsBuilder AddRegistry<TRegistry>()
         where TRegistry : class, IEntityRegistry, new()
     {
@@ -129,6 +136,14 @@ public class DbMigratorOptionsBuilder
         {
             throw new InvalidOperationException(
                 "No database provider configured. Call a provider method such as UsePostgreSql(...) or UseOracle(...) inside AddDbMigrator.");
+        }
+
+        if (State.Options.Execution.LockWaitTimeout is { } lockTimeout &&
+            State.Options.Execution.StatementTimeout is { } stmtTimeout &&
+            lockTimeout >= stmtTimeout)
+        {
+            throw new InvalidOperationException(
+                $"LockWaitTimeout ({lockTimeout}) must be strictly less than StatementTimeout ({stmtTimeout}).");
         }
 
         var identifierCase = State.Options.IdentifierCase;

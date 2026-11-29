@@ -66,9 +66,9 @@ internal sealed class DoctorDatabaseValidator(
             var compatChecks = await dialect.CheckServerFeatureCompatibilityAsync(conn, filteredVersionModels, ct).ConfigureAwait(false);
             checks.AddRange(compatChecks);
 
-            var (historyExists, appliedIds) = await CheckHistoryTableAsync(conn, registryFilter, checks, ct).ConfigureAwait(false);
+            var (historyExists, _) = await CheckHistoryTableAsync(conn, registryFilter, checks, ct).ConfigureAwait(false);
             var beforePermCount = checks.Count;
-            await CheckPermissionsAsync(conn, registryFilter, historyExists, appliedIds, checks, ct).ConfigureAwait(false);
+            await CheckPermissionsAsync(conn, registryFilter, historyExists, checks, ct).ConfigureAwait(false);
 
             // Avoid reporting the same Oracle V$PARAMETER privilege error twice (keep the user-specific one from CheckPermissionsAsync)
             if (checks.Skip(beforePermCount).Any(c =>
@@ -173,7 +173,6 @@ internal sealed class DoctorDatabaseValidator(
         DbConnection conn,
         string? registryFilter,
         bool historyExists,
-        HashSet<Guid> appliedIds,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {
@@ -188,13 +187,8 @@ internal sealed class DoctorDatabaseValidator(
             }
 
             var requirements = SqlPermissionRequirementExtractor.Create(options, dialect, historyExists);
-            foreach (var (scriptId, _, _, fullPath) in scripts)
+            foreach (var (_, _, _, fullPath) in scripts)
             {
-                if (appliedIds.Contains(scriptId))
-                {
-                    continue;
-                }
-
                 var body = await File.ReadAllTextAsync(fullPath, ct).ConfigureAwait(false);
                 SqlPermissionRequirementExtractor.AddScript(requirements, body, dialect);
             }
