@@ -1,3 +1,5 @@
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Services;
 using System.Text;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
@@ -21,7 +23,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var concurrentIndexOps = new List<CreateIndexOp>();
         foreach (var op in ops)
         {
-            if (op is CreateIndexOp { Index.IsConcurrent: true } concurrentIx)
+            if (op is CreateIndexOp { Index.IsCreatedConcurrently: true } concurrentIx)
             {
                 concurrentIndexOps.Add(concurrentIx);
             }
@@ -224,12 +226,13 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case AddCheckConstraintOp ack:
+                    var ckNotValid = ack.Constraint.IsNotValid ? " NOT VALID" : string.Empty;
                     AppendAddConstraintIdempotent(
                         sb,
                         ack.Schema,
                         ack.TableName,
                         ack.Constraint.Name,
-                        $"CONSTRAINT {Quote(ack.Constraint.Name)} CHECK ({ack.Constraint.Sql})");
+                        $"CONSTRAINT {Quote(ack.Constraint.Name)} CHECK ({ack.Constraint.Sql}){ckNotValid}");
                     sb.AppendLine();
                     break;
 
@@ -262,6 +265,11 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                         afk.TableName,
                         afk.ForeignKey.Name,
                         FormatForeignKeyConstraint(afk.ForeignKey));
+                    sb.AppendLine();
+                    break;
+
+                case ValidateConstraintOp vcon:
+                    AppendValidateConstraint(sb, vcon);
                     sb.AppendLine();
                     break;
 
@@ -319,7 +327,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
     private static void AppendCreateIndex(StringBuilder sb, CreateIndexOp ci)
     {
         var unique = ci.Index.IsUnique ? "UNIQUE " : string.Empty;
-        var concurrent = ci.Index.IsConcurrent ? "CONCURRENTLY " : string.Empty;
+        var concurrent = ci.Index.IsCreatedConcurrently ? "CONCURRENTLY " : string.Empty;
         var usingClause = string.IsNullOrWhiteSpace(ci.Index.Method)
             ? string.Empty
             : $" USING {ci.Index.Method}";
@@ -339,8 +347,17 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                              : idx < ci.Index.IsDescending.Count && ci.Index.IsDescending[idx]);
             return isDesc ? $"{colExpr} DESC" : colExpr;
         }));
+        if (ci.Index.AreNullsDistinct == false && !ci.Index.IsUnique)
+        {
+            throw new InvalidOperationException(
+                $"Index '{ci.Index.Name}' sets AreNullsDistinct(false), which PostgreSQL only supports on UNIQUE indexes. Call .IsUnique() as well.");
+        }
+
         var includeClause = ci.Index.IncludedColumnNames is { Count: > 0 }
             ? $" INCLUDE ({string.Join(", ", ci.Index.IncludedColumnNames.Select(Quote))})"
+            : string.Empty;
+        var nullsDistinctClause = ci.Index.AreNullsDistinct == false
+            ? " NULLS NOT DISTINCT"
             : string.Empty;
         var indexWithClause = ci.Index.StorageParameters is { Count: > 0 }
             ? $" WITH ({string.Join(", ", ci.Index.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key} = {kv.Value}"))})"
@@ -352,7 +369,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             ? string.Empty
             : $" WHERE {ci.Index.FilterSql}";
         sb.AppendLine(
-            $"CREATE {unique}INDEX {concurrent}IF NOT EXISTS {Quote(ci.Index.Name)} ON {Qualify(ci.Schema, ci.TableName)}{usingClause} ({cols}){includeClause}{indexWithClause}{indexTablespace}{filter};");
+            $"CREATE {unique}INDEX {concurrent}IF NOT EXISTS {Quote(ci.Index.Name)} ON {Qualify(ci.Schema, ci.TableName)}{usingClause} ({cols}){includeClause}{nullsDistinctClause}{indexWithClause}{indexTablespace}{filter};");
     }
 
     private static void AppendDoBlock(StringBuilder sb, string innerBody)
@@ -718,7 +735,10 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine(
                 $"          AND NOT a.attisdropped AND pg_catalog.format_type(a.atttypid, a.atttypmod) <> '{targetType}'");
             inner.AppendLine("    ) THEN");
-            inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} TYPE {alt.NewCol.SqlType};");
+            var usingClause = alt.NewCol.TypeConversionUsingResolver is { } resolver
+                ? $" USING {resolver(col, alt.NewCol.SqlType)}"
+                : string.Empty;
+            inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} TYPE {alt.NewCol.SqlType}{usingClause};");
             inner.AppendLine("    END IF;");
         }
 
@@ -726,7 +746,6 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         if (alt.OldCol.IsNullable != alt.NewCol.IsNullable)
         {
             var expectedNotNull = alt.NewCol.IsNullable ? "TRUE" : "FALSE";
-            var setOrDrop = alt.NewCol.IsNullable ? "DROP NOT NULL" : "SET NOT NULL";
             inner.AppendLine("    IF EXISTS (");
             inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
             inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
@@ -734,7 +753,30 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
             inner.AppendLine($"          AND NOT a.attisdropped AND a.attnotnull = {expectedNotNull}");
             inner.AppendLine("    ) THEN");
-            inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} {setOrDrop};");
+            if (!alt.NewCol.IsNullable && alt.NewCol.IsNotValid)
+            {
+                var nnName = NamingFormatter.FormatNotNullConstraintName(alt.TableName, alt.NewCol.ColumnName, SqlDialect.PostgreSql);
+                inner.AppendLine($"        ALTER TABLE {table} ADD CONSTRAINT {Quote(nnName)} NOT NULL {col} NOT VALID;");
+            }
+            else
+            {
+                var setOrDrop = alt.NewCol.IsNullable ? "DROP NOT NULL" : "SET NOT NULL";
+                inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} {setOrDrop};");
+            }
+
+            inner.AppendLine("    END IF;");
+        }
+        else if (!alt.OldCol.IsNullable && !alt.NewCol.IsNullable && alt.OldCol.IsNotValid && !alt.NewCol.IsNotValid)
+        {
+            var nnName = NamingFormatter.FormatNotNullConstraintName(alt.TableName, alt.NewCol.ColumnName, SqlDialect.PostgreSql);
+            var nnEsc = EscapeLiteral(nnName);
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+            inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{nnEsc}' AND NOT c.convalidated");
+            inner.AppendLine("    ) THEN");
+            inner.AppendLine($"        ALTER TABLE {table} VALIDATE CONSTRAINT {Quote(nnName)};");
             inner.AppendLine("    END IF;");
         }
 
@@ -952,7 +994,26 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             _ => string.Empty
         };
 
+        var notValid = fk.IsNotValid ? " NOT VALID" : string.Empty;
         return
-            $"CONSTRAINT {Quote(fk.Name)} FOREIGN KEY ({depCols}) REFERENCES {Qualify(fk.PrincipalSchema, fk.PrincipalTable)} ({prinCols}){onDelete}";
+            $"CONSTRAINT {Quote(fk.Name)} FOREIGN KEY ({depCols}) REFERENCES {Qualify(fk.PrincipalSchema, fk.PrincipalTable)} ({prinCols}){onDelete}{notValid}";
+    }
+
+    private static void AppendValidateConstraint(StringBuilder sb, ValidateConstraintOp vc)
+    {
+        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(vc.Schema) ? "public" : vc.Schema);
+        var rel = EscapeLiteral(vc.TableName);
+        var con = EscapeLiteral(vc.ConstraintName);
+
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{con}' AND NOT c.convalidated");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine($"        ALTER TABLE {Qualify(vc.Schema, vc.TableName)} VALIDATE CONSTRAINT {Quote(vc.ConstraintName)};");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
     }
 }

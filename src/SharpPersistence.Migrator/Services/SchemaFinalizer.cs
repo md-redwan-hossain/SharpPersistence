@@ -149,7 +149,9 @@ internal static class SchemaFinalizer
                 PreviousColumnName = cb.PreviousColumnName,
                 ClrTypeName = FormatCleanClrTypeName(cb.ClrType),
                 SqlType = tb.ResolveColumnSqlType(cb, enumLookup),
+                TypeConversionUsingResolver = cb.TypeConversionUsingResolver,
                 IsNullable = !isPgXmin && cb.IsNullable,
+                IsNotValid = !isPgXmin && !cb.IsNullable && cb.IsNotValid,
                 MaxLength = cb.MaxLength,
                 Precision = cb.Precision,
                 Scale = cb.Scale,
@@ -384,7 +386,8 @@ internal static class SchemaFinalizer
                 ColumnNames = ixCols,
                 PropertyNames = [.. ib.PropertyNames],
                 IsUnique = ib.IsUnique,
-                IsConcurrent = ib.IsConcurrent,
+                IsCreatedConcurrently = ib.IsCreatedConcurrently,
+                AreNullsDistinct = ib.AreNullsDistinct,
                 FilterSql = filterSql,
                 IncludedColumnNames = incCols is { Count: > 0 } ? incCols : null,
                 IncludedPropertyNames = ib.IncludedPropertyNames is { Count: > 0 } ? [.. ib.IncludedPropertyNames] : null,
@@ -562,7 +565,8 @@ internal static class SchemaFinalizer
                 PrincipalColumns = prinCols,
                 PrincipalProperties = [.. fk.PrincipalProps],
                 OnDelete = fk.OnDelete,
-                IsCircular = fk.IsCircular
+                IsCircular = fk.IsCircular,
+                IsNotValid = fk.IsNotValid
             });
 
             var autoIxName = tb.TryResolveAutoForeignKeyIndexName(fk, depCols);

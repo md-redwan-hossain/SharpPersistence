@@ -153,6 +153,7 @@ internal static partial class StandaloneSchemaDiffer
                     Name = i.Name,
                     ColumnNames = [.. i.ColumnNames],
                     IsUnique = i.IsUnique,
+                    AreNullsDistinct = i.AreNullsDistinct,
                     FilterSql = i.FilterSql,
                     IncludedColumnNames = i.IncludedColumnNames is { Count: > 0 } ? [.. i.IncludedColumnNames] : null,
                     IsDescending = i.IsDescending is { Count: > 0 } ? [.. i.IsDescending] : null,

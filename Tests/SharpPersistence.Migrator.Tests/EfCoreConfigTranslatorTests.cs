@@ -430,4 +430,214 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.Contains("// TODO(SharpPersistence.Migrator): HasOne(...) did not specify an explicit generic type;", result.TranslatedSource);
         Assert.Contains(".References</* TPrincipal */ object>(p => p.Id);", result.TranslatedSource);
     }
+
+    [Fact]
+    public void TranslateSource_RewritesInterpolatedHasFilterAndRemovesUnusedNameofLocal()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class AccessControlOutboxMessageConfig : IEntityTypeConfiguration<AccessControlOutboxMessage>
+            {
+                public void Configure(EntityTypeBuilder<AccessControlOutboxMessage> builder)
+                {
+                    var processedAtUtc = nameof(AccessControlOutboxMessage.ProcessedAtUtc).Underscore().ToLowerInvariant();
+
+                    builder.HasIndex(x => new { x.NextAttemptAtUtc, x.CreatedAtUtc })
+                        .HasFilter($"{processedAtUtc} IS NULL")
+                        .HasDatabaseName("ix_access_control_outbox_message_dispatch");
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.Contains(".HasFilter(expr => expr.Column(x => x.ProcessedAtUtc).IsNull())", result.TranslatedSource);
+        Assert.DoesNotContain("var processedAtUtc", result.TranslatedSource);
+    }
+
+    [Fact]
+    public void TranslateSource_RewritesCompoundHasFilter_AndRetainsLocalStillReferencedElsewhere()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class OrderConfig : IEntityTypeConfiguration<Order>
+            {
+                public void Configure(EntityTypeBuilder<Order> builder)
+                {
+                    var deletedAt = nameof(Order.DeletedAt).Underscore().ToLowerInvariant();
+                    var status = nameof(Order.Status).Underscore().ToLowerInvariant();
+                    var retryCount = nameof(Order.RetryCount).Underscore().ToLowerInvariant();
+
+                    builder.HasIndex(x => x.Code)
+                        .HasFilter($"{deletedAt} IS NULL AND ({status} IN ('Pending', 'Active') OR {retryCount} < 3)");
+
+                    builder.Property(x => x.DeletedAt).HasColumnName(deletedAt);
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.Contains(
+            """HasFilter(expr => expr.And(expr.Column(x => x.DeletedAt).IsNull(), expr.Or(expr.Column(x => x.Status).In("Pending", "Active"), expr.Column(x => x.RetryCount).LessThan(3))))""",
+            result.TranslatedSource);
+        Assert.Contains("var deletedAt =", result.TranslatedSource);
+        Assert.DoesNotContain("var status =", result.TranslatedSource);
+        Assert.DoesNotContain("var retryCount =", result.TranslatedSource);
+    }
+
+    [Fact]
+    public void TranslateSource_RewritesSqlCheckConstraintGeneratorInToTable_AndRemovesUnusedGeneratorLocal()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class AccountClosingItemConfig : IEntityTypeConfiguration<AccountClosingItem>
+            {
+                public void Configure(EntityTypeBuilder<AccountClosingItem> builder)
+                {
+                    var cc = new SqlCheckConstraintGenerator(CommonInfrastructureConstants.DatabaseInUse,
+                        SqlNamingConvention.LowerSnakeCase, false);
+
+                    builder.ToTable(x => x.HasCheckConstraint(
+                        "valid_acc_closing_item_debit_credit_entry",
+                        cc.Or(
+                            cc.And(
+                                cc.GreaterThanOrEqual(nameof(AccountClosingItem.CreditAmount),
+                                    0, SqlDataType.Decimal),
+                                cc.EqualTo(nameof(AccountClosingItem.DebitAmount),
+                                    0, SqlDataType.Decimal)
+                            ),
+                            cc.And(
+                                cc.GreaterThanOrEqual(nameof(AccountClosingItem.DebitAmount),
+                                    0, SqlDataType.Decimal),
+                                cc.EqualTo(nameof(AccountClosingItem.CreditAmount),
+                                    0, SqlDataType.Decimal)
+                            )
+                        )
+                    ));
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.DoesNotContain("new SqlCheckConstraintGenerator", result.TranslatedSource);
+        Assert.Contains("""builder.HasCheckConstraint(""", result.TranslatedSource);
+        Assert.Contains("expr => expr.Or(", result.TranslatedSource);
+        Assert.Contains("expr.Column(x => x.CreditAmount).GreaterThanOrEqual(0)", result.TranslatedSource);
+        Assert.Contains("expr.Column(x => x.DebitAmount).EqualTo(0)", result.TranslatedSource);
+        Assert.Contains("expr.Column(x => x.DebitAmount).GreaterThanOrEqual(0)", result.TranslatedSource);
+        Assert.Contains("expr.Column(x => x.CreditAmount).EqualTo(0)", result.TranslatedSource);
+    }
+
+    [Fact]
+    public void TranslateSource_RewritesSqlCheckConstraintGenerator_LengthAndColumnComparison()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class VoucherConfig : IEntityTypeConfiguration<Voucher>
+            {
+                public void Configure(EntityTypeBuilder<Voucher> builder)
+                {
+                    var cc = new SqlCheckConstraintGenerator(DatabaseType.PostgreSql, SqlNamingConvention.LowerSnakeCase, false);
+
+                    builder.ToTable(t =>
+                    {
+                        t.HasCheckConstraint("ck_code_len", cc.GreaterThan(nameof(Voucher.Code), 3, SqlDataType.VarChar));
+                        t.HasCheckConstraint("ck_dates", cc.GreaterThanOrEqual(nameof(Voucher.EndDate), nameof(Voucher.StartDate), SqlOperandType.Column));
+                        t.HasCheckConstraint("ck_discount", cc.Between(nameof(Voucher.DiscountRate), 0, 100));
+                    });
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.Contains("using SharpPersistence.Extensions;", result.TranslatedSource);
+        Assert.DoesNotContain("new SqlCheckConstraintGenerator", result.TranslatedSource);
+        Assert.Contains("""builder.HasCheckConstraint("ck_code_len", expr => expr.Column(x => x.Code).Length().GreaterThan(3));""", result.TranslatedSource);
+        Assert.Contains("""builder.HasCheckConstraint("ck_dates", expr => expr.Column(x => x.EndDate).GreaterThanOrEqual(x => x.StartDate));""", result.TranslatedSource);
+        Assert.Contains("""builder.HasCheckConstraint("ck_discount", expr => expr.Column(x => x.DiscountRate).Between(0, 100));""", result.TranslatedSource);
+    }
+
+    [Fact]
+    public void TranslateSource_FallsBackSafely_WhenFilterOrCheckConstraintUsesUnsupportedSyntax()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class AuditLogConfig : IEntityTypeConfiguration<AuditLog>
+            {
+                public void Configure(EntityTypeBuilder<AuditLog> builder)
+                {
+                    var payload = nameof(AuditLog.Payload).Underscore().ToLowerInvariant();
+                    var cc = new SqlCheckConstraintGenerator(DatabaseType.PostgreSql, SqlNamingConvention.LowerSnakeCase, false);
+
+                    builder.HasIndex(x => x.CreatedAt)
+                        .HasFilter($"{payload}->>'kind' = 'login'");
+
+                    builder.ToTable(t => t.HasCheckConstraint("ck_custom", cc.Math([(nameof(AuditLog.Amount), null)], 0, SqlMathComparison.GreaterThan)));
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.Contains("var payload =", result.TranslatedSource);
+        Assert.Contains(""".HasFilter($"{payload}->>'kind' = 'login'")""", result.TranslatedSource);
+        Assert.Contains("var cc = new SqlCheckConstraintGenerator", result.TranslatedSource);
+        Assert.Contains("cc.Math(", result.TranslatedSource);
+    }
+
+    [Fact]
+    public void TranslateSource_RewritesConcatenatedHasFilterAndRemovesUnusedLocal()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class OutboxConfig : IEntityTypeConfiguration<Outbox>
+            {
+                public void Configure(EntityTypeBuilder<Outbox> builder)
+                {
+                    var processedAtUtc = nameof(Outbox.ProcessedAtUtc).Underscore().ToLowerInvariant();
+
+                    builder.HasIndex(x => x.CreatedAtUtc)
+                        .HasFilter(processedAtUtc + " IS NULL");
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.Contains(".HasFilter(expr => expr.Column(x => x.ProcessedAtUtc).IsNull())", result.TranslatedSource);
+        Assert.DoesNotContain("var processedAtUtc", result.TranslatedSource);
+    }
 }

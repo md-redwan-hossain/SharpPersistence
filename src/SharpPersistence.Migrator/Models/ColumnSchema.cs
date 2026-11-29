@@ -15,7 +15,13 @@ internal sealed class ColumnSchema
     [JsonIgnore]
     public string ClrTypeName { get; set; } = string.Empty;
     public string SqlType { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    internal Func<string, string, string>? TypeConversionUsingResolver { get; set; }
     public bool IsNullable { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsNotValid { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? MaxLength { get; set; }

@@ -5,6 +5,7 @@ using System.Diagnostics.CodeAnalysis;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
 
@@ -182,13 +183,222 @@ public sealed class DatabasePermissionCheckerTests
         Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("direct REFERENCES privilege on 'CORE.USERS'"));
     }
 
-    private sealed class FakeOracleConnection(Func<string, List<object[]>> queryHandler) : DbConnection
+    [Fact]
+    public async Task OraclePermissionChecker_FlagsMissingVParameterPrivilege()
+    {
+        var req = new DatabasePermissionRequirements { HistoryTableName = "__db_migrator_logs" };
+        req.TableCreateSchemas.Add("");
+
+        await using var conn = new FakeOracleConnection(sql =>
+        {
+            if (sql.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase))
+                return [["APP_USER", "USERS"]];
+            if (sql.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase))
+                return [["CREATE TABLE"], ["UNLIMITED TABLESPACE"]];
+            if (sql.Contains("FROM V$PARAMETER", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("ORA-00942: table or view does not exist");
+            return [];
+        });
+
+        var checks = await OraclePermissionChecker.CheckAsync(conn, req, TestContext.Current.CancellationToken);
+
+        Assert.Contains(checks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("SYS.V_$PARAMETER", StringComparison.Ordinal) &&
+            c.Hint is not null &&
+            c.Hint.Contains("""GRANT SELECT ON SYS.V_$PARAMETER TO "APP_USER";""", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OracleServerFeatureCompatibility_FlagsCompatibilityMismatchTypesAndStandardStringSize()
+    {
+        var model = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    TableName = "ORDERS",
+                    Columns =
+                    [
+                        new ColumnSchema { ColumnName = "PAYLOAD", SqlType = "JSON" },
+                        new ColumnSchema { ColumnName = "IS_ACTIVE", SqlType = "BOOLEAN" },
+                        new ColumnSchema { ColumnName = "NOTES", SqlType = "VARCHAR2(8000 CHAR)" },
+                        new ColumnSchema { ColumnName = "TOKEN", SqlType = "RAW(3000)" }
+                    ]
+                }
+            ]
+        };
+
+        var registry = new DummyRegistry();
+        var dialect = new OracleMigrationDialect(OracleDbCompatibility.Oracle23);
+
+        // Server binary is 23.5, but COMPATIBLE is pinned to 19.0.0 and MAX_STRING_SIZE is STANDARD
+        await using var conn = new FakeOracleConnection(
+            sql => sql.Contains("FROM V$PARAMETER", StringComparison.OrdinalIgnoreCase)
+                ? [["compatible", "19.0.0"], ["max_string_size", "STANDARD"]]
+                : [],
+            serverVersion: "23.5.0.24.07");
+
+        var checks = await dialect.CheckServerFeatureCompatibilityAsync(
+            conn,
+            [(registry, model)],
+            TestContext.Current.CancellationToken);
+
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("Oracle23") && c.Message.Contains("19.0"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("native Oracle JSON type"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("native Oracle BOOLEAN type"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("VARCHAR2(8000 CHAR)") && c.Message.Contains("MAX_STRING_SIZE = STANDARD"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("RAW(3000)") && c.Message.Contains("MAX_STRING_SIZE = STANDARD"));
+    }
+
+    [Fact]
+    public async Task OracleServerFeatureCompatibility_PassesOnOracle23Extended_AndFlagsMissingVParameter()
+    {
+        var model = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    TableName = "ORDERS",
+                    Columns =
+                    [
+                        new ColumnSchema { ColumnName = "PAYLOAD", SqlType = "JSON" },
+                        new ColumnSchema { ColumnName = "IS_ACTIVE", SqlType = "BOOLEAN" },
+                        new ColumnSchema { ColumnName = "NOTES", SqlType = "VARCHAR2(8000 CHAR)" }
+                    ]
+                }
+            ]
+        };
+
+        var registry = new DummyRegistry();
+        var dialect = new OracleMigrationDialect(OracleDbCompatibility.Oracle23);
+
+        await using var okConn = new FakeOracleConnection(
+            sql => sql.Contains("FROM V$PARAMETER", StringComparison.OrdinalIgnoreCase)
+                ? [["compatible", "23.0.0"], ["max_string_size", "EXTENDED"]]
+                : [],
+            serverVersion: "23.5.0.24.07");
+
+        var okChecks = await dialect.CheckServerFeatureCompatibilityAsync(
+            okConn,
+            [(registry, model)],
+            TestContext.Current.CancellationToken);
+
+        Assert.Empty(okChecks);
+
+        await using var deniedConn = new FakeOracleConnection(
+            sql => sql.Contains("FROM V$PARAMETER", StringComparison.OrdinalIgnoreCase)
+                ? throw new InvalidOperationException("ORA-00942: table or view does not exist")
+                : [],
+            serverVersion: "23.5.0.24.07");
+
+        var deniedChecks = await dialect.CheckServerFeatureCompatibilityAsync(
+            deniedConn,
+            [(registry, model)],
+            TestContext.Current.CancellationToken);
+
+        Assert.Contains(deniedChecks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("V$PARAMETER", StringComparison.Ordinal) &&
+            c.Hint is not null &&
+            c.Hint.Contains("GRANT SELECT ON SYS.V_$PARAMETER", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OraclePermissionChecker_ChecksVParameterEvenWithoutDdl_AndDistinguishesNonPermissionErrors()
+    {
+        var emptyReq = new DatabasePermissionRequirements { HistoryTableName = "__db_migrator_logs" };
+
+        await using var deniedConn = new FakeOracleConnection(sql =>
+        {
+            if (sql.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase))
+                return [["APP_USER", "USERS"]];
+            if (sql.Contains("FROM V$PARAMETER", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("ORA-00942: table or view does not exist");
+            return [];
+        });
+
+        var deniedChecks = await OraclePermissionChecker.CheckAsync(deniedConn, emptyReq, TestContext.Current.CancellationToken);
+        Assert.Contains(deniedChecks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Hint is not null &&
+            c.Hint.Contains("""GRANT SELECT ON SYS.V_$PARAMETER TO "APP_USER";""", StringComparison.Ordinal));
+
+        await using var netErrConn = new FakeOracleConnection(sql =>
+        {
+            if (sql.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase))
+                return [["APP_USER", "USERS"]];
+            if (sql.Contains("FROM V$PARAMETER", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("ORA-03113: end-of-file on communication channel");
+            return [];
+        });
+
+        var netChecks = await OraclePermissionChecker.CheckAsync(netErrConn, emptyReq, TestContext.Current.CancellationToken);
+        Assert.Contains(netChecks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("ORA-03113", StringComparison.Ordinal) &&
+            c.Hint is null);
+    }
+
+    [Fact]
+    public async Task OracleServerFeatureCompatibility_ChecksNvarchar2Limit_AndPrimaryKeyAndSequenceIdentifierLengths()
+    {
+        var model = new DatabaseModel
+        {
+            Sequences =
+            [
+                new SequenceSchema { Name = "SEQ_VERY_LONG_SEQUENCE_NAME_OVER_30_BYTES" }
+            ],
+            Tables =
+            [
+                new TableSchema
+                {
+                    TableName = "ORDERS",
+                    PrimaryKey = new PrimaryKeySchema { Name = "PK_VERY_LONG_PRIMARY_KEY_NAME_OVER_30_BYTES" },
+                    Columns =
+                    [
+                        new ColumnSchema { ColumnName = "SUMMARY", SqlType = "NVARCHAR2(2000)" },
+                        new ColumnSchema { ColumnName = "DETAILS", SqlType = "NVARCHAR2(3000)" }
+                    ]
+                }
+            ]
+        };
+
+        var registry = new DummyRegistry();
+        var dialect = new OracleMigrationDialect(OracleDbCompatibility.Oracle19);
+
+        await using var conn = new FakeOracleConnection(
+            sql => sql.Contains("FROM V$PARAMETER", StringComparison.OrdinalIgnoreCase)
+                ? [["compatible", "12.1.0"], ["max_string_size", "STANDARD"]]
+                : [],
+            serverVersion: "19.24.0.0.0");
+
+        var checks = await dialect.CheckServerFeatureCompatibilityAsync(
+            conn,
+            [(registry, model)],
+            TestContext.Current.CancellationToken);
+
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("NVARCHAR2(3000)") && c.Message.Contains("2000-character"));
+        Assert.DoesNotContain(checks, c => c.Message.Contains("NVARCHAR2(2000)"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("Primary key") && c.Message.Contains("30-byte"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("Sequence") && c.Message.Contains("30-byte"));
+    }
+
+    private sealed class DummyRegistry : SharpPersistence.Migrator.Abstractions.IEntityRegistry
+    {
+        public string Name => "Dummy";
+        public void Configure(SharpPersistence.Migrator.Abstractions.IEntityRegistryBuilder builder) { }
+    }
+
+    private sealed class FakeOracleConnection(Func<string, List<object[]>> queryHandler, string serverVersion = "19.0") : DbConnection
     {
         [AllowNull]
         public override string ConnectionString { get; set; } = string.Empty;
         public override string Database => "ORCL";
         public override string DataSource => "fake";
-        public override string ServerVersion => "19.0";
+        public override string ServerVersion => serverVersion;
         public override ConnectionState State => ConnectionState.Open;
         public override void ChangeDatabase(string databaseName) { }
         public override void Close() { }

@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
@@ -437,7 +438,7 @@ public sealed class PostgresDialectGeneratorTests
         {
             Name = "ix_orders_created_at",
             ColumnNames = ["created_at"],
-            IsConcurrent = true
+            IsCreatedConcurrently = true
         });
 
         // Mixed transactional + concurrent index
@@ -528,5 +529,172 @@ public sealed class PostgresDialectGeneratorTests
         {
             registry.Map<PendingModelCheckEntity>();
         }
+    }
+
+    [Fact]
+    public void GenerateSql_OnAlterCastDirectlyAndUsing_EmitsUsingClauseOnAlterOnly()
+    {
+        var options = new DbMigratorOptionsBuilder()
+            .UsePostgreSql()
+            .AddRegistry<TypeConversionTestRegistry>()
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistry(options.Registries[0], options);
+        var table = Assert.Single(schema.Tables);
+
+        // CREATE TABLE must completely ignore OnAlterCastDirectly / OnAlterCastUsing
+        var createSql = _generator.GenerateSql([new CreateTableOp(table)]);
+        Assert.DoesNotContain("USING", createSql);
+
+        // ALTER COLUMN TYPE must emit the configured USING clauses
+        var payloadNew = table.Columns.Single(c => c.ColumnName == "payload");
+        var statusNew = table.Columns.Single(c => c.ColumnName == "status");
+        var createdAtNew = table.Columns.Single(c => c.ColumnName == "created_at");
+        var flagNew = table.Columns.Single(c => c.ColumnName == "is_active");
+
+        var alterSql = _generator.GenerateSql([
+            new AlterColumnOp("public", table.TableName, new ColumnSchema { ColumnName = "payload", SqlType = "text", IsNullable = false }, payloadNew),
+            new AlterColumnOp("public", table.TableName, new ColumnSchema { ColumnName = "status", SqlType = "text", IsNullable = false }, statusNew),
+            new AlterColumnOp("public", table.TableName, new ColumnSchema { ColumnName = "created_at", SqlType = "bigint", IsNullable = false }, createdAtNew),
+            new AlterColumnOp("public", table.TableName, new ColumnSchema { ColumnName = "is_active", SqlType = "text", IsNullable = false }, flagNew)
+        ]);
+
+        Assert.Contains("ALTER COLUMN \"payload\" TYPE jsonb USING \"payload\"::jsonb;", alterSql);
+        Assert.Contains("ALTER COLUMN \"status\" TYPE integer USING COALESCE(NULLIF(TRIM(\"status\"), ''), '0')::integer;", alterSql);
+        Assert.Contains("ALTER COLUMN \"created_at\" TYPE timestamp with time zone USING to_timestamp(\"created_at\");", alterSql);
+        Assert.Contains("ALTER COLUMN \"is_active\" TYPE boolean USING CASE WHEN \"is_active\" = 'Y' THEN TRUE ELSE FALSE END;", alterSql);
+    }
+
+    private sealed class TypeConversionTestEntity
+    {
+        public int Id { get; set; }
+        public string Payload { get; set; } = "{}";
+        public int Status { get; set; }
+        public DateTimeOffset CreatedAt { get; set; }
+        public bool IsActive { get; set; }
+    }
+
+    private sealed class TypeConversionTestConfig : IEntityConfiguration<TypeConversionTestEntity>
+    {
+        public void Configure(EntityBuilder<TypeConversionTestEntity> e)
+        {
+            e.Property(x => x.Payload).HasColumnType("jsonb").OnAlterCastDirectly();
+            e.Property(x => x.Status).OnAlterCastUsing(c => c.Trim().NullIfEmpty().Coalesce("0"));
+            e.Property(x => x.CreatedAt).OnAlterCastUsing(c => c.FromUnixEpoch());
+            e.Property(x => x.IsActive).OnAlterCastUsing(c => c.Expression(col => $"CASE WHEN {col} = 'Y' THEN TRUE ELSE FALSE END"));
+        }
+    }
+
+    private sealed class TypeConversionTestRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Map<TypeConversionTestEntity, TypeConversionTestConfig>();
+        }
+    }
+
+    [Fact]
+    public void GenerateSql_AreNullsDistinctFalse_EmitsNullsNotDistinct_AndTriggersDiff()
+    {
+        var uniqueNullsNotDistinct = new CreateIndexOp("public", "users", new IndexSchema
+        {
+            Name = "ix_users_tenant_deleted",
+            ColumnNames = ["tenant_id", "deleted_at"],
+            IsUnique = true,
+            AreNullsDistinct = false
+        });
+
+        var sql = _generator.GenerateSql([uniqueNullsNotDistinct]);
+        Assert.Contains("CREATE UNIQUE INDEX IF NOT EXISTS \"ix_users_tenant_deleted\" ON \"public\".\"users\" (\"tenant_id\", \"deleted_at\") NULLS NOT DISTINCT;", sql);
+
+        // Non-unique index with AreNullsDistinct(false) must fail fast
+        var nonUnique = new CreateIndexOp("public", "users", new IndexSchema
+        {
+            Name = "ix_users_bad",
+            ColumnNames = ["deleted_at"],
+            IsUnique = false,
+            AreNullsDistinct = false
+        });
+        Assert.Throws<InvalidOperationException>(() => _generator.GenerateSql([nonUnique]));
+    }
+
+    [Fact]
+    public void GenerateSql_ValidateExistingRowsFalseAndThenTrue_EmitsNotValidAndValidateConstraint()
+    {
+        var addCheck = new AddCheckConstraintOp("public", "orders", new CheckConstraintSchema
+        {
+            Name = "ck_orders_amount",
+            Sql = "\"amount\" > 0",
+            IsNotValid = true
+        });
+        var addFk = new AddForeignKeyOp("public", "orders", new ForeignKeySchema
+        {
+            Name = "fk_orders_customer",
+            DependentColumns = ["customer_id"],
+            PrincipalSchema = "public",
+            PrincipalTable = "customers",
+            PrincipalColumns = ["id"],
+            IsNotValid = true
+        });
+        var addNotNull = new AlterColumnOp(
+            "public",
+            "orders",
+            new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = true },
+            new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = true });
+
+        var phase1Sql = _generator.GenerateSql([addCheck, addFk, addNotNull]);
+        Assert.Contains("CHECK (\"amount\" > 0) NOT VALID;", phase1Sql);
+        Assert.Contains("REFERENCES \"public\".\"customers\" (\"id\") NOT VALID;", phase1Sql);
+        Assert.Contains("ADD CONSTRAINT \"nn_orders_region\" NOT NULL \"region\" NOT VALID;", phase1Sql);
+
+        var validateCheck = new ValidateConstraintOp("public", "orders", "ck_orders_amount");
+        var validateNotNull = new AlterColumnOp(
+            "public",
+            "orders",
+            new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = true },
+            new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = false });
+
+        var phase2Sql = _generator.GenerateSql([validateCheck, validateNotNull]);
+        Assert.Contains("VALIDATE CONSTRAINT \"ck_orders_amount\";", phase2Sql);
+        Assert.Contains("VALIDATE CONSTRAINT \"nn_orders_region\";", phase2Sql);
+    }
+
+    [Fact]
+    public void PostgresMigrationDialect_CheckServerFeatureCompatibility_FlagsPg17ForNotNullNotValidAndPg14ForNullsNotDistinct()
+    {
+        var model = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Order",
+                    TableName = "orders",
+                    Schema = "public",
+                    Columns =
+                    [
+                        new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = true }
+                    ],
+                    Indexes =
+                    [
+                        new IndexSchema { Name = "ix_orders_code", ColumnNames = ["code"], IsUnique = true, AreNullsDistinct = false }
+                    ]
+                }
+            ]
+        };
+
+        var dialect = new PostgresMigrationDialect();
+        var reg = new PendingModelCheckRegistry();
+
+        var pg14Issues = dialect.CheckServerFeatureCompatibility("14.11", [(reg, model)]);
+        Assert.Equal(2, pg14Issues.Count);
+        Assert.All(pg14Issues, i => Assert.Equal(DoctorSeverity.Error, i.Severity));
+
+        var pg17Issues = dialect.CheckServerFeatureCompatibility("17.2", [(reg, model)]);
+        Assert.Single(pg17Issues);
+        Assert.Contains("PostgreSQL 18+", pg17Issues[0].Message);
+
+        var pg18Issues = dialect.CheckServerFeatureCompatibility("18.0", [(reg, model)]);
+        Assert.Empty(pg18Issues);
     }
 }

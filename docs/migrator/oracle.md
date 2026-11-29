@@ -37,6 +37,7 @@ builder.Property(x => x.IsoCode).HasMaxLength(50).IsUnicode(false);
 
 ## Concurrency & Execution
 
-* **Distributed Lock:** `MigrateAsync` acquires an Oracle `DBMS_LOCK` (`lockmode => 6`, `release_on_commit => FALSE`) so concurrent instances wait safely.
+* **Distributed Lock:** `MigrateAsync` acquires an Oracle `DBMS_LOCK` (`lockmode => 6`, `release_on_commit => FALSE`) so concurrent instances wait safely (`GRANT EXECUTE ON SYS.DBMS_LOCK TO "<user>";`).
+* **Live Compatibility & Permission Preflight (`V$PARAMETER`):** The migration user must also have `GRANT SELECT ON SYS.V_$PARAMETER TO "<user>";`. Both `migrate` (permission preflight) and `db-migrator doctor --check-db` verify `V$PARAMETER` access (`compatible`, `max_string_size`) and report incompatibilities before DDL runs—including `OracleDbCompatibility` mismatches (`Oracle19` / `Oracle21` / `Oracle23` vs effective `min(serverVersion, COMPATIBLE)`), native `JSON` on `< 21c`, native `BOOLEAN` on `< 23ai`, `VARCHAR2`/`NVARCHAR2 > 4000` or `RAW > 2000` when `MAX_STRING_SIZE = STANDARD`, and identifier byte-length limits (`30` bytes when `COMPATIBLE < 12.2`, `128` bytes on `12.2+`).
 * **Statement Splitting:** `OracleMigrationDialect` splits SQL statements and PL/SQL `/` blocks automatically during `MigrateAsync`—including `BEGIN ... END; /` blocks.
 * **Unsupported PostgreSQL Features:** Features without an Oracle equivalent (like `HasExclusionConstraint`) fail fast with a clear error during `db-migrator doctor` and `generate`.

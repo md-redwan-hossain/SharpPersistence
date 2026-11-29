@@ -27,4 +27,7 @@ internal sealed class ForeignKeySchema
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsCircular { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsNotValid { get; set; }
 }

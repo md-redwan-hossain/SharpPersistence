@@ -58,6 +58,12 @@ public abstract class ColumnBuilderBase<TBuilder>
         return Self;
     }
 
+    public TBuilder ValidateExistingRows(bool validate = true)
+    {
+        Definition.IsNotValid = !validate;
+        return Self;
+    }
+
     public TBuilder IsUnicode(bool unicode = true)
     {
         Definition.IsUnicode = unicode;

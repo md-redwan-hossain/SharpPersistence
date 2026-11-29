@@ -74,4 +74,13 @@ internal static class NamingFormatter
 
         return sb.ToString().TrimEnd('_') + suffix;
     }
+
+    private const string PostgresNotNullPrefix = "nn";
+    private const string OracleNotNullPrefix = "NN";
+
+    public static string FormatNotNullConstraintName(string tableName, string columnName, SqlDialect dialect)
+    {
+        var prefix = dialect == SqlDialect.Oracle ? OracleNotNullPrefix : PostgresNotNullPrefix;
+        return TruncateIdentifier($"{prefix}_{tableName}_{columnName}", dialect);
+    }
 }

@@ -675,6 +675,7 @@ internal static partial class StandaloneSchemaDiffer
         var aOperators = MapOperatorKeys(a.OperatorsByColumn, colRenameMap);
 
         return a.IsUnique == b.IsUnique
+               && (a.AreNullsDistinct ?? true) == (b.AreNullsDistinct ?? true)
                && string.Equals(a.FilterSql, b.FilterSql, StringComparison.Ordinal)
                && string.Equals(a.Method, b.Method, StringComparison.OrdinalIgnoreCase)
                && aCols.SequenceEqual(b.ColumnNames, StringComparer.Ordinal)

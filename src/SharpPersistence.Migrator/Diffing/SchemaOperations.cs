@@ -56,6 +56,8 @@ internal sealed record DropForeignKeyOp(string? Schema, string TableName, string
 
 internal sealed record AddForeignKeyOp(string? Schema, string TableName, ForeignKeySchema ForeignKey) : SchemaOperation;
 
+internal sealed record ValidateConstraintOp(string? Schema, string TableName, string ConstraintName) : SchemaOperation;
+
 internal sealed record RenameConstraintOp(string? Schema, string TableName, string OldName, string NewName)
     : SchemaOperation;
 

@@ -256,6 +256,7 @@ internal static partial class StandaloneSchemaDiffer
 
         return !string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase)
                || o.IsNullable != n.IsNullable
+               || (!o.IsNullable && !n.IsNullable && o.IsNotValid && !n.IsNotValid)
                || o.IsIdentity != n.IsIdentity
                || o.IdentityStrategy != n.IdentityStrategy
                || !Equals(o.IdentityOptions, n.IdentityOptions)

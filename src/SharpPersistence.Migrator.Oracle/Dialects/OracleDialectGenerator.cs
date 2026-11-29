@@ -1,3 +1,5 @@
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Services;
 using System.Globalization;
 using System.Text;
 using SharpPersistence.Migrator.Abstractions;
@@ -169,11 +171,12 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case AddCheckConstraintOp ack:
+                    var ckNoValidate = ack.Constraint.IsNotValid ? " ENABLE NOVALIDATE" : string.Empty;
                     AppendCatalogGuardedDdl(
                         sb,
                         BuildConstraintExistsQuery(ack.Schema, ack.TableName, ack.Constraint.Name),
                         executeWhenExists: false,
-                        $"ALTER TABLE {Qualify(ack.Schema, ack.TableName)} ADD CONSTRAINT {Quote(ack.Constraint.Name)} CHECK ({ack.Constraint.Sql})");
+                        $"ALTER TABLE {Qualify(ack.Schema, ack.TableName)} ADD CONSTRAINT {Quote(ack.Constraint.Name)} CHECK ({ack.Constraint.Sql}){ckNoValidate}");
                     sb.AppendLine();
                     break;
 
@@ -184,6 +187,15 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
                 case AddForeignKeyOp afk:
                     AppendAddForeignKey(sb, afk);
+                    sb.AppendLine();
+                    break;
+
+                case ValidateConstraintOp vc:
+                    AppendCatalogGuardedDdl(
+                        sb,
+                        BuildUnvalidatedConstraintExistsQuery(vc.Schema, vc.TableName, vc.ConstraintName),
+                        executeWhenExists: true,
+                        $"ALTER TABLE {Qualify(vc.Schema, vc.TableName)} MODIFY CONSTRAINT {Quote(vc.ConstraintName)} ENABLE VALIDATE");
                     sb.AppendLine();
                     break;
 
@@ -417,12 +429,32 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         if (alc.OldCol.IsNullable != alc.NewCol.IsNullable)
         {
             var expectedCurrentNullable = alc.NewCol.IsNullable ? "N" : "Y";
-            var nullClause = alc.NewCol.IsNullable ? "NULL" : "NOT NULL";
+            string nullStmt;
+            if (!alc.NewCol.IsNullable && alc.NewCol.IsNotValid)
+            {
+                var nnName = NamingFormatter.FormatNotNullConstraintName(alc.TableName, alc.NewCol.ColumnName, SqlDialect.Oracle);
+                nullStmt = $"ALTER TABLE {table} MODIFY ({col} CONSTRAINT {Quote(nnName)} NOT NULL ENABLE NOVALIDATE)";
+            }
+            else
+            {
+                var nullClause = alc.NewCol.IsNullable ? "NULL" : "NOT NULL";
+                nullStmt = $"ALTER TABLE {table} MODIFY ({col} {nullClause})";
+            }
+
             AppendCatalogGuardedDdl(
                 sb,
                 BuildColumnNullabilityQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, expectedCurrentNullable),
                 executeWhenExists: true,
-                $"ALTER TABLE {table} MODIFY ({col} {nullClause})");
+                nullStmt);
+        }
+        else if (!alc.OldCol.IsNullable && !alc.NewCol.IsNullable && alc.OldCol.IsNotValid && !alc.NewCol.IsNotValid)
+        {
+            var nnName = NamingFormatter.FormatNotNullConstraintName(alc.TableName, alc.NewCol.ColumnName, SqlDialect.Oracle);
+            AppendCatalogGuardedDdl(
+                sb,
+                BuildUnvalidatedConstraintExistsQuery(alc.Schema, alc.TableName, nnName),
+                executeWhenExists: true,
+                $"ALTER TABLE {table} MODIFY CONSTRAINT {Quote(nnName)} ENABLE VALIDATE");
         }
     }
 
@@ -438,9 +470,14 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
     private void AppendCreateIndex(StringBuilder sb, CreateIndexOp ci)
     {
-        if (ci.Index.IsConcurrent)
+        if (ci.Index.IsCreatedConcurrently)
         {
             throw new NotSupportedException($"CREATE INDEX CONCURRENTLY on index '{ci.Index.Name}' is PostgreSQL-specific and not supported on Oracle.");
+        }
+
+        if (ci.Index.AreNullsDistinct == false)
+        {
+            throw new NotSupportedException($"NULLS NOT DISTINCT on index '{ci.Index.Name}' is PostgreSQL-specific and not supported on Oracle.");
         }
 
         var unique = ci.Index.IsUnique ? "UNIQUE " : string.Empty;
@@ -489,6 +526,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         string.IsNullOrWhiteSpace(schema)
             ? $"SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLUMNS WHERE TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}';"
             : $"SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_COLUMNS WHERE OWNER = '{EscapeLiteral(schema)}' AND TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}';";
+
+    private static string BuildUnvalidatedConstraintExistsQuery(string? schema, string tableName, string constraintName) =>
+        string.IsNullOrWhiteSpace(schema)
+            ? $"SELECT COUNT(*) INTO v_cnt FROM USER_CONSTRAINTS WHERE TABLE_NAME = '{EscapeLiteral(tableName)}' AND CONSTRAINT_NAME = '{EscapeLiteral(constraintName)}' AND VALIDATED <> 'VALIDATED';"
+            : $"SELECT COUNT(*) INTO v_cnt FROM ALL_CONSTRAINTS WHERE OWNER = '{EscapeLiteral(schema)}' AND TABLE_NAME = '{EscapeLiteral(tableName)}' AND CONSTRAINT_NAME = '{EscapeLiteral(constraintName)}' AND VALIDATED <> 'VALIDATED';";
 
     private static string BuildConstraintExistsQuery(string? schema, string tableName, string constraintName) =>
         string.IsNullOrWhiteSpace(schema)
@@ -634,7 +676,8 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
             _ => string.Empty
         };
 
+        var noValidate = fk.IsNotValid ? " ENABLE NOVALIDATE" : string.Empty;
         return $"CONSTRAINT {Quote(fk.Name)} FOREIGN KEY ({depCols}) " +
-               $"REFERENCES {Qualify(fk.PrincipalSchema, fk.PrincipalTable)} ({prinCols}){onDelete}";
+               $"REFERENCES {Qualify(fk.PrincipalSchema, fk.PrincipalTable)} ({prinCols}){onDelete}{noValidate}";
     }
 }

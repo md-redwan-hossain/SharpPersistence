@@ -51,12 +51,17 @@ Available `PostgresIndexMethod` values: `BTree`, `Hash`, `Gist`, `SpGist`, `Gin`
 
 ## Concurrent Indexes (`CREATE INDEX CONCURRENTLY`)
 
-Mark an index with `.IsConcurrent()` so PostgreSQL builds it without write-locking the table:
+Mark an index with `.IsCreatedConcurrently()` so PostgreSQL builds it without write-locking the table:
 
 ```csharp
 builder.HasIndex(x => x.CreatedAt)
     .HasDatabaseName("ix_orders_created_at")
-    .IsConcurrent();
+    .IsCreatedConcurrently();
+
+// Unique index treating NULL values as equal (PostgreSQL 15+ NULLS NOT DISTINCT)
+builder.HasIndex(x => new { x.TenantId, x.DeletedAt })
+    .IsUnique()
+    .AreNullsDistinct(false);
 ```
 
 `PostgresDialectGenerator` automatically emits `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...` **outside** the `BEGIN; ... COMMIT;` transaction block, and `PostgresMigrationDialect` executes each statement separately so PostgreSQL never rejects it with `25001`.
@@ -90,3 +95,27 @@ When combining scalar equality (`=`) with GiST range overlaps (`&&`), add `.HasP
 ## `xmin` System Concurrency Token
 
 Properties of type `uint` marked with `.IsRowVersion()` automatically map to PostgreSQL's built-in `xmin` (`xid`) system column without creating an extra physical column.
+
+## Alter Column Type Conversions (`ALTER COLUMN ... TYPE ... USING`)
+
+PostgreSQL requires an explicit `USING` clause when altering a column between types without an implicit cast (such as `text` → `jsonb`, `varchar` → `integer`, or `bigint` → `timestamptz`). Use `OnAlterCastDirectly()` or `OnAlterCastUsing(...)` on any column builder (ignored during `CREATE TABLE` and `[JsonIgnore]` in snapshots):
+
+```csharp
+// Direct cast: USING "payload"::jsonb
+builder.Property(x => x.Payload)
+    .HasColumnType("jsonb")
+    .OnAlterCastDirectly();
+
+// Fluent transforms (auto-casts to target SQL type):
+// USING COALESCE(NULLIF(TRIM("status"), ''), 'pending')::"order_status"
+builder.Property(x => x.Status)
+    .OnAlterCastUsing(c => c.Trim().NullIfEmpty().Coalesce("pending"));
+
+// Unix epoch conversion: USING to_timestamp("created_at")
+builder.Property(x => x.CreatedAt)
+    .OnAlterCastUsing(c => c.FromUnixEpoch());
+
+// Custom expression (column identifier is injected safely):
+builder.Property(x => x.IsActive)
+    .OnAlterCastUsing(c => c.Expression(col => $"CASE WHEN {col} = 'Y' THEN TRUE ELSE FALSE END"));
+```

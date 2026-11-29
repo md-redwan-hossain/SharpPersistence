@@ -11,13 +11,19 @@ internal static class OraclePermissionChecker
         CancellationToken ct)
     {
         var checks = new List<DoctorCheckItem>();
+        var (currentUser, defaultTablespace) = await ReadUserInfoAsync(conn, ct).ConfigureAwait(false);
+        await CheckParameterViewAccessAsync(conn, currentUser, checks, ct).ConfigureAwait(false);
+
         if (!req.HasAnyRequirements)
         {
-            checks.Add(new DoctorCheckItem(DoctorSeverity.Pass, "No DDL permission requirements to verify"));
+            if (checks.Count == 0)
+            {
+                checks.Add(new DoctorCheckItem(DoctorSeverity.Pass, "No DDL permission requirements to verify"));
+            }
+
             return checks;
         }
 
-        var (currentUser, defaultTablespace) = await ReadUserInfoAsync(conn, ct).ConfigureAwait(false);
         var privs = await ReadSessionPrivilegesAsync(conn, ct).ConfigureAwait(false);
 
         string ResolveSchema(string? raw) =>
@@ -148,6 +154,54 @@ internal static class OraclePermissionChecker
         {
             Require("DROP ANY INDEX", "required to drop indexes in another schema");
         }
+    }
+
+    private static async Task CheckParameterViewAccessAsync(
+        DbConnection conn,
+        string currentUser,
+        List<DoctorCheckItem> checks,
+        CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT NAME, VALUE FROM V$PARAMETER WHERE NAME IN ('compatible', 'max_string_size')";
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (IsPrivilegeOrMissingViewError(ex))
+            {
+                checks.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Oracle user '{currentUser}' lacks SELECT privilege on SYS.V_$PARAMETER (required to verify Oracle compatibility and MAX_STRING_SIZE).",
+                    Hint: $"""GRANT SELECT ON SYS.V_$PARAMETER TO "{currentUser}";"""));
+            }
+            else
+            {
+                checks.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Failed to query Oracle V$PARAMETER for user '{currentUser}': {ex.Message}"));
+            }
+        }
+    }
+
+    internal static bool IsPrivilegeOrMissingViewError(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            var msg = current.Message;
+            if (msg.Contains("ORA-00942", StringComparison.OrdinalIgnoreCase) ||
+                msg.Contains("ORA-01031", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static async Task CheckTablespaceQuotasAsync(

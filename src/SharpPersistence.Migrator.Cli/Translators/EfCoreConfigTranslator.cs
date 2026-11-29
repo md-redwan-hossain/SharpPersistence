@@ -431,6 +431,11 @@ internal static class EfCoreConfigTranslator
             requiredUsings.Add("SharpPersistence.Migrator.PostgreSql");
         }
 
+        if (state.UsesSqlColumnExtensions)
+        {
+            requiredUsings.Add("SharpPersistence.Extensions");
+        }
+
         foreach (var req in requiredUsings)
         {
             if (existingNames.Add(req))
@@ -448,12 +453,18 @@ internal static class EfCoreConfigTranslator
     {
         private string? _activeBuilderParam;
         private string? _activeEntityTypeName;
+        private BlockSyntax? _activeConfigureBody;
+        private string? _activeStatementIndent;
+        private readonly Dictionary<string, string> _nameofColumnLocals = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _checkConstraintGeneratorLocals = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _consumedLocals = new(StringComparer.Ordinal);
 
         public string? PrimaryEntityTypeName { get; private set; }
         public bool UsesAttributes { get; private set; }
         public bool UsesEnums { get; private set; }
         public bool UsesEfCoreExtensions { get; private set; }
         public bool UsesPostgresExtensions { get; private set; }
+        public bool UsesSqlColumnExtensions { get; private set; }
         public List<string> Warnings { get; } = [];
 
         public override SyntaxNode? VisitClassDeclaration(ClassDeclarationSyntax node)
@@ -550,10 +561,20 @@ internal static class EfCoreConfigTranslator
                     .WithTriviaFrom(paramType);
                 var newParam = param.WithType(newParamType);
                 var newParamList = node.ParameterList.WithParameters(SyntaxFactory.SingletonSeparatedList(newParam));
+                var updatedMethod = node.WithParameterList(newParamList);
+                _activeConfigureBody = updatedMethod.Body;
+                _nameofColumnLocals.Clear();
+                _checkConstraintGeneratorLocals.Clear();
+                _consumedLocals.Clear();
 
-                var visited = (MethodDeclarationSyntax)base.VisitMethodDeclaration(node.WithParameterList(newParamList))!;
+                var visited = (MethodDeclarationSyntax)base.VisitMethodDeclaration(updatedMethod)!;
                 _activeBuilderParam = null;
                 _activeEntityTypeName = null;
+                _activeConfigureBody = null;
+                _activeStatementIndent = null;
+                _nameofColumnLocals.Clear();
+                _checkConstraintGeneratorLocals.Clear();
+                _consumedLocals.Clear();
                 return visited;
             }
 
@@ -567,34 +588,124 @@ internal static class EfCoreConfigTranslator
                 return base.VisitBlock(node);
             }
 
+            var isConfigureRoot = ReferenceEquals(node, _activeConfigureBody);
+            if (isConfigureRoot)
+            {
+                CollectConfigureLocals(node.Statements);
+            }
+
             var newStatements = new List<StatementSyntax>();
             foreach (var stmt in node.Statements)
             {
-                if (stmt is ExpressionStatementSyntax exprStmt)
+                var prevIndent = _activeStatementIndent;
+                _activeStatementIndent = GetIndentationString(stmt);
+                try
                 {
-                    if (TryFlattenToTableCallback(exprStmt, _activeBuilderParam, out var flattened))
+                    if (stmt is ExpressionStatementSyntax exprStmt)
                     {
-                        newStatements.AddRange(flattened);
-                        continue;
-                    }
+                        if (TryFlattenToTableCallback(exprStmt, _activeBuilderParam, out var flattened))
+                        {
+                            newStatements.AddRange(flattened);
+                            continue;
+                        }
 
-                    if (TryRewriteHasOneChain(exprStmt, _activeBuilderParam, out var rewrittenFk))
+                        if (TryRewriteHasOneChain(exprStmt, _activeBuilderParam, out var rewrittenFk))
+                        {
+                            newStatements.Add(rewrittenFk);
+                            continue;
+                        }
+
+                        var visitedStmt = (ExpressionStatementSyntax)Visit(exprStmt);
+                        visitedStmt = FlagEfOnlyCalls(visitedStmt);
+                        newStatements.Add(visitedStmt);
+                    }
+                    else
                     {
-                        newStatements.Add(rewrittenFk);
-                        continue;
+                        newStatements.Add((StatementSyntax)Visit(stmt));
                     }
-
-                    var visitedStmt = (ExpressionStatementSyntax)Visit(exprStmt);
-                    visitedStmt = FlagEfOnlyCalls(visitedStmt);
-                    newStatements.Add(visitedStmt);
                 }
-                else
+                finally
                 {
-                    newStatements.Add((StatementSyntax)Visit(stmt));
+                    _activeStatementIndent = prevIndent;
                 }
             }
 
+            if (isConfigureRoot && _consumedLocals.Count > 0)
+            {
+                RemoveUnusedConsumedLocals(newStatements);
+            }
+
             return node.WithStatements(SyntaxFactory.List(newStatements));
+        }
+
+        private void CollectConfigureLocals(SyntaxList<StatementSyntax> statements)
+        {
+            foreach (var stmt in statements)
+            {
+                if (stmt is not LocalDeclarationStatementSyntax localDecl)
+                {
+                    continue;
+                }
+
+                if (EfCoreCheckConstraintTranslator.IsGeneratorDeclaration(localDecl, out var genVar))
+                {
+                    _checkConstraintGeneratorLocals.Add(genVar);
+                    continue;
+                }
+
+                if (localDecl.Declaration.Variables.Count == 1)
+                {
+                    var variable = localDecl.Declaration.Variables[0];
+                    if (variable.Initializer?.Value is { } initValue &&
+                        EfCoreFilterExpressionTranslator.TryExtractNameofProperty(
+                            initValue,
+                            _activeEntityTypeName,
+                            out var propName))
+                    {
+                        _nameofColumnLocals[variable.Identifier.ValueText] = propName;
+                    }
+                }
+            }
+        }
+
+        private void RemoveUnusedConsumedLocals(List<StatementSyntax> statements)
+        {
+            for (var i = statements.Count - 1; i >= 0; i--)
+            {
+                if (statements[i] is not LocalDeclarationStatementSyntax localDecl ||
+                    localDecl.Declaration.Variables.Count != 1)
+                {
+                    continue;
+                }
+
+                var varName = localDecl.Declaration.Variables[0].Identifier.ValueText;
+                if (!_consumedLocals.Contains(varName))
+                {
+                    continue;
+                }
+
+                var stillReferenced = false;
+                for (var j = 0; j < statements.Count; j++)
+                {
+                    if (j == i)
+                    {
+                        continue;
+                    }
+
+                    if (statements[j].DescendantNodes()
+                        .OfType<IdentifierNameSyntax>()
+                        .Any(id => string.Equals(id.Identifier.ValueText, varName, StringComparison.Ordinal)))
+                    {
+                        stillReferenced = true;
+                        break;
+                    }
+                }
+
+                if (!stillReferenced)
+                {
+                    statements.RemoveAt(i);
+                }
+            }
         }
 
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node)
@@ -689,6 +800,61 @@ internal static class EfCoreConfigTranslator
                 {
                     UsesPostgresExtensions = true;
                     return rewrittenOperators;
+                }
+
+                // Rewrite HasFilter($"{colLocal} IS NULL") -> HasFilter(expr => expr.Column(x => x.Prop).IsNull())
+                if (_activeBuilderParam is not null &&
+                    string.Equals(methodName, "HasFilter", StringComparison.Ordinal) &&
+                    visited.ArgumentList.Arguments.Count == 1 &&
+                    EfCoreFilterExpressionTranslator.TryTranslate(
+                        visited.ArgumentList.Arguments[0].Expression,
+                        _nameofColumnLocals,
+                        _activeEntityTypeName,
+                        out var filterLambda,
+                        out var filterConsumedLocals) &&
+                    filterLambda is not null)
+                {
+                    foreach (var local in filterConsumedLocals)
+                    {
+                        _consumedLocals.Add(local);
+                    }
+
+                    var origArg = visited.ArgumentList.Arguments[0];
+                    var newArg = origArg.WithExpression(filterLambda.WithTriviaFrom(origArg.Expression));
+                    return visited.WithArgumentList(
+                        visited.ArgumentList.WithArguments(SyntaxFactory.SingletonSeparatedList(newArg)));
+                }
+
+                // Rewrite HasCheckConstraint(name, cc.Or(cc.And(...))) -> HasCheckConstraint(name, expr => ...)
+                if (_activeBuilderParam is not null &&
+                    string.Equals(methodName, "HasCheckConstraint", StringComparison.Ordinal) &&
+                    visited.ArgumentList.Arguments.Count == 2 &&
+                    EfCoreCheckConstraintTranslator.TryTranslate(
+                        visited.ArgumentList.Arguments[1].Expression,
+                        _checkConstraintGeneratorLocals,
+                        _nameofColumnLocals,
+                        _activeEntityTypeName,
+                        (_activeStatementIndent ?? string.Empty) + "    ",
+                        newline,
+                        out var checkLambda,
+                        out var checkConsumedLocals,
+                        out var usesSqlColumnExt) &&
+                    checkLambda is not null)
+                {
+                    foreach (var local in checkConsumedLocals)
+                    {
+                        _consumedLocals.Add(local);
+                    }
+
+                    if (usesSqlColumnExt)
+                    {
+                        UsesSqlColumnExtensions = true;
+                    }
+
+                    var origArg1 = visited.ArgumentList.Arguments[1];
+                    var newArg1 = origArg1.WithExpression(checkLambda.WithTriviaFrom(origArg1.Expression));
+                    var updatedArgs = visited.ArgumentList.Arguments.Replace(origArg1, newArg1);
+                    return visited.WithArgumentList(visited.ArgumentList.WithArguments(updatedArgs));
                 }
             }
 

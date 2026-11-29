@@ -105,12 +105,22 @@ public static class PostgreSqlIndexBuilderExtensions
         return (TBuilder)builder;
     }
 
-    public static TBuilder IsConcurrent<TBuilder>(
+    public static TBuilder IsCreatedConcurrently<TBuilder>(
         this IndexBuilderBase<TBuilder> builder,
         bool concurrent = true)
         where TBuilder : IndexBuilderBase<TBuilder>
     {
-        builder.Definition.IsConcurrent = concurrent;
+        builder.Definition.IsCreatedConcurrently = concurrent;
+        return (TBuilder)builder;
+    }
+
+    public static TBuilder AreNullsDistinct<TBuilder>(
+        this IndexBuilderBase<TBuilder> builder,
+        bool nullsDistinct = true)
+        where TBuilder : IndexBuilderBase<TBuilder>
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Definition.AreNullsDistinct = nullsDistinct ? null : false;
         return (TBuilder)builder;
     }
 }

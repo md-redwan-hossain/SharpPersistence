@@ -637,4 +637,72 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
         return t;
     }
+
+    public IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(
+        string? serverVersion,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models)
+    {
+        if (!TryParseMajorVersion(serverVersion, out var major))
+        {
+            return [];
+        }
+
+        var items = new List<DoctorCheckItem>();
+        foreach (var (registry, model) in models)
+        {
+            var regName = registry.GetType().Name;
+            foreach (var table in model.Tables)
+            {
+                foreach (var col in table.Columns)
+                {
+                    if (major < 18 && !col.IsNullable && col.IsNotValid)
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Column '{table.QualifiedName}.{col.ColumnName}' uses ValidateExistingRows(false) on a NOT NULL column, which requires PostgreSQL 18+ (connected server: {serverVersion}).",
+                            Hint: "Upgrade to PostgreSQL 18+, or use a NOT VALID CHECK (col IS NOT NULL) constraint on PostgreSQL 17 and earlier."));
+                    }
+
+                    if (major < 18 && !string.IsNullOrWhiteSpace(col.ComputedColumnSql) && !col.IsComputedStored)
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Column '{table.QualifiedName}.{col.ColumnName}' is a VIRTUAL generated column, which requires PostgreSQL 18+ (connected server: {serverVersion}).",
+                            Hint: "Use HasComputedColumnSql(..., stored: true) on PostgreSQL 17 and earlier, or upgrade to PostgreSQL 18+."));
+                    }
+                }
+
+                foreach (var ix in table.Indexes)
+                {
+                    if (major < 15 && ix.AreNullsDistinct == false)
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Index '{ix.Name}' on '{table.QualifiedName}' uses AreNullsDistinct(false) (NULLS NOT DISTINCT), which requires PostgreSQL 15+ (connected server: {serverVersion}).",
+                            Hint: "Upgrade to PostgreSQL 15+ or remove AreNullsDistinct(false)."));
+                    }
+                }
+            }
+        }
+
+        return items;
+    }
+
+    private static bool TryParseMajorVersion(string? serverVersion, out int major)
+    {
+        major = 0;
+        if (string.IsNullOrWhiteSpace(serverVersion))
+        {
+            return false;
+        }
+
+        var span = serverVersion.AsSpan().Trim();
+        var end = 0;
+        while (end < span.Length && char.IsDigit(span[end]))
+        {
+            end++;
+        }
+
+        return end > 0 && int.TryParse(span[..end], out major);
+    }
 }

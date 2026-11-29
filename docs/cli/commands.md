@@ -211,6 +211,10 @@ db-migrator translate-ef-configs --source-path Infrastructure/Configurations --n
 
 Options: `--source-path <DIR>` (required), `--output-path <DIR>` (optional, defaults to `<source-path>/TranslatedEfConfigs`), `--namespace <NAMESPACE>` (optional root namespace override), `--no-attribute`, `--dry-run`.
 
+The translator also upgrades two common raw-SQL patterns to the type-safe `ISqlPredicateBuilder<TEntity>` (`expr => ...`) API when unambiguous, removing the now-unused local variable declarations automatically:
+- Interpolated or concatenated `HasFilter(...)` expressions referencing `nameof(...)`-derived column locals (e.g., `HasFilter($"{processedAtUtc} IS NULL")` -> `HasFilter(expr => expr.Column(x => x.ProcessedAtUtc).IsNull())`), supporting `IS [NOT] NULL`, comparisons, `IN`/`NOT IN`, `BETWEEN`/`NOT BETWEEN`, `AND`, `OR`, and `NOT`.
+- Legacy `SqlCheckConstraintGenerator` expressions inside `HasCheckConstraint(...)` / `ToTable(t => t.HasCheckConstraint(...))` (e.g., `cc.Or(cc.And(...))`, `SqlOperandType.Column`, and `SqlDataType.VarChar`/`Text` -> `.Length()`). Any unsupported raw SQL construct falls back safely to the original expression and preserves its local variables.
+
 ### `annotate-entities`
 
 Annotates concrete top-level entity classes in a directory with `[Entity]` (default) or `[Entity<TGroup>]` when `--entity-group-name` is provided (skipping `abstract`, `static`, generic, and nested classes).

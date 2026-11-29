@@ -59,3 +59,27 @@ Then reference the sequence in a column default:
 builder.Property(x => x.OrderNumber)
     .HasDefaultValueSql("nextval('sales.order_number_seq')");
 ```
+
+## Zero-Downtime Constraint Validation (`ValidateExistingRows(false)`)
+
+To add a foreign key, check constraint, or `NOT NULL` constraint without scanning existing rows under a heavy lock, chain `.ValidateExistingRows(false)`:
+
+```csharp
+// Foreign Key: PG -> NOT VALID | Oracle -> ENABLE NOVALIDATE
+builder.HasForeignKey(x => x.CustomerId)
+    .References<Customer>(c => c.Id)
+    .ValidateExistingRows(false);
+
+// Check Constraint: PG -> NOT VALID | Oracle -> ENABLE NOVALIDATE
+builder.HasCheckConstraint("ck_orders_amount", expr => expr.Column(x => x.Amount).GreaterThan(0))
+    .ValidateExistingRows(false);
+
+// NOT NULL Column (PostgreSQL 18+ & Oracle):
+builder.Property(x => x.Region)
+    .IsRequired()
+    .ValidateExistingRows(false);
+```
+
+When you later remove `.ValidateExistingRows(false)` (or set `.ValidateExistingRows(true)`), `db-migrator generate` emits a non-destructive validation statement instead of dropping and recreating the constraint (`ALTER TABLE ... VALIDATE CONSTRAINT ...` on PostgreSQL; `ALTER TABLE ... MODIFY CONSTRAINT ... ENABLE VALIDATE` on Oracle).
+
+`db-migrator doctor --check-db` automatically verifies that the connected PostgreSQL server version supports configured features (PG 18+ for `NOT NULL ... NOT VALID` and `VIRTUAL` generated columns; PG 15+ for `AreNullsDistinct(false)`).

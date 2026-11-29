@@ -233,9 +233,50 @@ public sealed class OracleDialectGeneratorTests
         {
             Name = "IX_ORDERS_CREATED_AT",
             ColumnNames = ["CREATED_AT"],
-            IsConcurrent = true
+            IsCreatedConcurrently = true
         });
 
         Assert.Throws<NotSupportedException>(() => generator.GenerateSql([op]));
+    }
+
+    [Fact]
+    public void GenerateSql_ValidateExistingRowsFalseAndThenTrue_EmitsEnableNovalidateAndEnableValidate()
+    {
+        var generator = new OracleDialectGenerator(OracleDbCompatibility.Oracle19);
+        var addCheck = new AddCheckConstraintOp(null, "ORDERS", new CheckConstraintSchema
+        {
+            Name = "CK_ORDERS_AMOUNT",
+            Sql = "\"AMOUNT\" > 0",
+            IsNotValid = true
+        });
+        var addFk = new AddForeignKeyOp(null, "ORDERS", new ForeignKeySchema
+        {
+            Name = "FK_ORDERS_CUSTOMER",
+            DependentColumns = ["CUSTOMER_ID"],
+            PrincipalTable = "CUSTOMERS",
+            PrincipalColumns = ["ID"],
+            IsNotValid = true
+        });
+        var addNotNull = new AlterColumnOp(
+            null,
+            "ORDERS",
+            new ColumnSchema { ColumnName = "REGION", SqlType = "NVARCHAR2(50)", IsNullable = true },
+            new ColumnSchema { ColumnName = "REGION", SqlType = "NVARCHAR2(50)", IsNullable = false, IsNotValid = true });
+
+        var phase1Sql = generator.GenerateSql([addCheck, addFk, addNotNull]);
+        Assert.Contains("CHECK (\"AMOUNT\" > 0) ENABLE NOVALIDATE", phase1Sql);
+        Assert.Contains("REFERENCES \"CUSTOMERS\" (\"ID\") ENABLE NOVALIDATE", phase1Sql);
+        Assert.Contains("MODIFY (\"REGION\" CONSTRAINT \"NN_ORDERS_REGION\" NOT NULL ENABLE NOVALIDATE)", phase1Sql);
+
+        var validateFk = new ValidateConstraintOp(null, "ORDERS", "FK_ORDERS_CUSTOMER");
+        var validateNotNull = new AlterColumnOp(
+            null,
+            "ORDERS",
+            new ColumnSchema { ColumnName = "REGION", SqlType = "NVARCHAR2(50)", IsNullable = false, IsNotValid = true },
+            new ColumnSchema { ColumnName = "REGION", SqlType = "NVARCHAR2(50)", IsNullable = false, IsNotValid = false });
+
+        var phase2Sql = generator.GenerateSql([validateFk, validateNotNull]);
+        Assert.Contains("MODIFY CONSTRAINT \"FK_ORDERS_CUSTOMER\" ENABLE VALIDATE", phase2Sql);
+        Assert.Contains("MODIFY CONSTRAINT \"NN_ORDERS_REGION\" ENABLE VALIDATE", phase2Sql);
     }
 }

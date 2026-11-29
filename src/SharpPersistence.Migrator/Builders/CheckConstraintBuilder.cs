@@ -21,4 +21,10 @@ public sealed class CheckConstraintBuilder<TEntity> where TEntity : class
         Definition.NestedColumnSeparator = separator;
         return this;
     }
+
+    public CheckConstraintBuilder<TEntity> ValidateExistingRows(bool validate = true)
+    {
+        Definition.IsNotValid = !validate;
+        return this;
+    }
 }

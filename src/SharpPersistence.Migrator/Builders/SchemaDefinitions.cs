@@ -415,10 +415,11 @@ internal sealed class TableDefinition
         string? name,
         DbReferentialAction onDelete,
         bool isCircular,
-        bool isUnique = false)
+        bool isUnique = false,
+        bool isNotValid = false)
     {
         ForeignKeys.RemoveAll(x => x.DependentProps.SequenceEqual(depProps, StringComparer.Ordinal));
-        ForeignKeys.Add(new ForeignKeyDefinition(principalType, depProps, principalProps, name, onDelete, isCircular, isUnique));
+        ForeignKeys.Add(new ForeignKeyDefinition(principalType, depProps, principalProps, name, onDelete, isCircular, isUnique, isNotValid));
     }
 }
 
@@ -430,6 +431,7 @@ internal sealed class CheckConstraintDefinition
     public string Name { get; }
     public bool? DelimitIdentifiers { get; set; }
     public string? NestedColumnSeparator { get; set; }
+    public bool IsNotValid { get; set; }
 
     public CheckConstraintDefinition(
         string name,
@@ -490,6 +492,8 @@ internal sealed class ColumnDefinition
     public string ColumnName { get; set; }
     public string? PreviousColumnName { get; set; }
     public string? ExplicitSqlType { get; set; }
+    public Func<string, string, string>? TypeConversionUsingResolver { get; set; }
+    public bool IsNotValid { get; set; }
     public bool IsNullable { get; set; }
     public int? MaxLength { get; set; }
     public int? Precision { get; set; }
@@ -555,7 +559,8 @@ internal sealed class IndexDefinition
     public IReadOnlyList<string> PropertyNames { get; }
     public string? IndexName { get; set; }
     public bool IsUnique { get; set; }
-    public bool IsConcurrent { get; set; }
+    public bool IsCreatedConcurrently { get; set; }
+    public bool? AreNullsDistinct { get; set; }
     public string? FilterSql { get; set; }
     public SqlExpressionRenderDelegate? FilterRenderer { get; set; }
     public List<string>? IncludedPropertyNames { get; set; }
@@ -579,7 +584,8 @@ internal sealed record ForeignKeyDefinition(
     string? ConstraintName,
     DbReferentialAction OnDelete,
     bool IsCircular,
-    bool IsUnique = false);
+    bool IsUnique = false,
+    bool IsNotValid = false);
 
 internal sealed class SequenceDefinition
 {

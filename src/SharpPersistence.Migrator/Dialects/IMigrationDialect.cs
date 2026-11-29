@@ -49,6 +49,12 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         DbConnection conn,
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct);
+    IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(string? serverVersion, IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models) => [];
+    Task<IReadOnlyList<DoctorCheckItem>> CheckServerFeatureCompatibilityAsync(
+        DbConnection conn,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models,
+        CancellationToken ct) =>
+        Task.FromResult(CheckServerFeatureCompatibility(conn.ServerVersion, models));
     Task<IReadOnlyList<DoctorCheckItem>> CheckPermissionsAsync(
         DbConnection conn,
         DatabasePermissionRequirements requirements,

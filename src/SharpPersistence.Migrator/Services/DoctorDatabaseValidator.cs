@@ -59,8 +59,26 @@ internal sealed class DoctorDatabaseValidator(
 
         try
         {
+            var modelsForVersionCheck = preScannedModels ?? RegistryDependencyResolver.SortAndScanTopologically(options);
+            var filteredVersionModels = string.IsNullOrWhiteSpace(registryFilter)
+                ? modelsForVersionCheck
+                : modelsForVersionCheck.Where(m => string.Equals(m.Registry.GetType().Name, registryFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+            var compatChecks = await dialect.CheckServerFeatureCompatibilityAsync(conn, filteredVersionModels, ct).ConfigureAwait(false);
+            checks.AddRange(compatChecks);
+
             var (historyExists, appliedIds) = await CheckHistoryTableAsync(conn, registryFilter, checks, ct).ConfigureAwait(false);
+            var beforePermCount = checks.Count;
             await CheckPermissionsAsync(conn, registryFilter, historyExists, appliedIds, checks, ct).ConfigureAwait(false);
+
+            // Avoid reporting the same Oracle V$PARAMETER privilege error twice (keep the user-specific one from CheckPermissionsAsync)
+            if (checks.Skip(beforePermCount).Any(c =>
+                    c.Severity == DoctorSeverity.Error &&
+                    c.Message.Contains("V_$PARAMETER", StringComparison.OrdinalIgnoreCase)))
+            {
+                checks.RemoveAll(c =>
+                    c.Severity == DoctorSeverity.Error &&
+                    c.Message.StartsWith("Unable to read Oracle V$PARAMETER", StringComparison.Ordinal));
+            }
 
             if (!hasSchemaErrors)
             {

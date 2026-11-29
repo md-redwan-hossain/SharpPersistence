@@ -36,6 +36,7 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
     private DbReferentialAction _onDelete = DbReferentialAction.NoAction;
     private bool _isCircular;
     private bool _isOneToOne;
+    private bool _isNotValid;
 
     internal ForeignKeyBuilder(
         TableDefinition dependentTable,
@@ -76,6 +77,13 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
         return this;
     }
 
+    public ForeignKeyBuilder<TDependent, TPrincipal> ValidateExistingRows(bool validate = true)
+    {
+        _isNotValid = !validate;
+        Commit();
+        return this;
+    }
+
     private void Commit()
     {
         _dependentTable.SetForeignKey(
@@ -85,6 +93,7 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
             _constraintName,
             _onDelete,
             _isCircular,
-            _isOneToOne);
+            _isOneToOne,
+            _isNotValid);
     }
 }
