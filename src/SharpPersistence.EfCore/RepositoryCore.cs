@@ -14,6 +14,7 @@ public abstract class RepositoryCore<TEntity, TDbContext> : IRepositoryCore<TEnt
 
     protected RepositoryCore(TDbContext context)
     {
+        ArgumentNullException.ThrowIfNull(context);
         DatabaseContext = context;
         EntityDbSet = DatabaseContext.Set<TEntity>();
     }
@@ -67,6 +68,7 @@ public abstract class RepositoryCore<TEntity, TDbContext> : IRepositoryCore<TEnt
         Expression<Func<TEntity, bool>> condition,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(condition);
         return EntityDbSet
             .Where(condition)
             .ExecuteDeleteAsync(cancellationToken);
@@ -77,6 +79,8 @@ public abstract class RepositoryCore<TEntity, TDbContext> : IRepositoryCore<TEnt
         IReadOnlyCollection<string> filterKeys,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(condition);
+        ArgumentNullException.ThrowIfNull(filterKeys);
         return EntityDbSet
             .IgnoreQueryFilters(filterKeys)
             .Where(condition)
@@ -85,11 +89,13 @@ public abstract class RepositoryCore<TEntity, TDbContext> : IRepositoryCore<TEnt
 
     public void TrackEntity(TEntity entity)
     {
-        DatabaseContext.Set<TEntity>().Attach(entity);
+        ArgumentNullException.ThrowIfNull(entity);
+        EntityDbSet.Attach(entity);
     }
 
     public void TrackEntities(IEnumerable<TEntity> entities)
     {
-        DatabaseContext.Set<TEntity>().AttachRange(entities);
+        ArgumentNullException.ThrowIfNull(entities);
+        EntityDbSet.AttachRange(entities);
     }
 }

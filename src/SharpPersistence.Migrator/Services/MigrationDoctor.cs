@@ -62,7 +62,7 @@ internal sealed class MigrationDoctor
             .Select(r => r.GetType().Name)
             .ToHashSet(StringComparer.Ordinal);
 
-        foreach (var (regName, evaluated, items) in evaluatedRegistries)
+        foreach (var (_, regName, evaluated, items) in evaluatedRegistries)
         {
             if (!targetRegistryNames.Contains(regName))
             {
@@ -126,16 +126,43 @@ internal sealed class MigrationDoctor
         var hasSchemaErrors = anyEvaluatedErrors ||
                               crossRegistryChecks.Any(c => c.Severity == DoctorSeverity.Error);
 
-        if (!hasSchemaErrors && targetRegistries.Count > 0)
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels = null;
+        if (!hasSchemaErrors && evaluatedRegistries.Count > 0)
         {
-            await RunMigrationCoverageChecksAsync(targetRegistries, migrationCoverageChecks, ct).ConfigureAwait(false);
+            var buildersByType = allTableDefinitions.ToDictionary(kv => kv.Key, kv => kv.Value.Table);
+            var evaluatedByRegistry = new Dictionary<IEntityRegistry, EntityRegistryBuilder>(evaluatedRegistries.Count);
+            foreach (var (registry, _, evaluated, _) in evaluatedRegistries)
+            {
+                if (evaluated is not null)
+                {
+                    evaluatedByRegistry[registry] = evaluated;
+                }
+            }
+
+            preScannedModels = SchemaScanner.FinalizeByRegistry(
+                _options.Registries,
+                buildersByType,
+                evaluatedByRegistry,
+                _options.Dialect,
+                _options.PostgreSql.Enums,
+                _options.EntityReplacements);
+        }
+
+        if (!hasSchemaErrors && targetRegistries.Count > 0 && preScannedModels is not null)
+        {
+            await RunMigrationCoverageChecksAsync(
+                targetRegistries,
+                preScannedModels,
+                string.IsNullOrWhiteSpace(registryFilter),
+                migrationCoverageChecks,
+                ct).ConfigureAwait(false);
         }
 
         var runlistChecks = new MigrationRunlistManager(_options, _scriptStore).Validate();
         migrationCoverageChecks.AddRange(runlistChecks);
 
         var databaseChecks = checkDatabase
-            ? await _databaseValidator.ValidateAsync(registryFilter, hasSchemaErrors, ct).ConfigureAwait(false)
+            ? await _databaseValidator.ValidateAsync(registryFilter, hasSchemaErrors, ct, preScannedModels).ConfigureAwait(false)
             : [];
 
         return new DoctorReport(
@@ -150,12 +177,12 @@ internal sealed class MigrationDoctor
 
     private (
         Dictionary<Type, (string RegistryName, TableDefinition Table)> AllTables,
-        List<(string Name, EntityRegistryBuilder? Evaluated, List<DoctorCheckItem> Items)> EvaluatedRegistries)
+        List<(IEntityRegistry Registry, string Name, EntityRegistryBuilder? Evaluated, List<DoctorCheckItem> Items)> EvaluatedRegistries)
         ScanAllRegistriesSafely(List<DoctorCheckItem> crossRegistryChecks)
     {
         var nullabilityContext = new NullabilityInfoContext();
         var allTableDefinitions = new Dictionary<Type, (string RegistryName, TableDefinition Table)>();
-        var evaluatedRegistries = new List<(string Name, EntityRegistryBuilder? Evaluated, List<DoctorCheckItem> Items)>();
+        var evaluatedRegistries = new List<(IEntityRegistry Registry, string Name, EntityRegistryBuilder? Evaluated, List<DoctorCheckItem> Items)>();
 
         foreach (var registry in _options.Registries)
         {
@@ -173,7 +200,7 @@ internal sealed class MigrationDoctor
                 items.Add(new DoctorCheckItem(
                     DoctorSeverity.Error,
                     $"Registry '{regName}' threw {root.GetType().Name} during Configure(): {root.Message}"));
-                evaluatedRegistries.Add((regName, null, items));
+                evaluatedRegistries.Add((registry, regName, null, items));
                 continue;
             }
 
@@ -219,7 +246,7 @@ internal sealed class MigrationDoctor
                 }
             }
 
-            evaluatedRegistries.Add((regName, evaluated, items));
+            evaluatedRegistries.Add((registry, regName, evaluated, items));
         }
 
         return (allTableDefinitions, evaluatedRegistries);
@@ -227,13 +254,33 @@ internal sealed class MigrationDoctor
 
     private async Task RunMigrationCoverageChecksAsync(
         IReadOnlyList<IEntityRegistry> targetRegistries,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> preScannedModels,
+        bool checkGlobal,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {
         var stateDir = _scriptStore.ResolveSnapshotDirectory();
-        var scannedByRegistry = SchemaScanner.ScanAllByRegistry(_options, _options.Registries)
-            .ToDictionary(static x => x.Registry, static x => x.Model);
+        var scannedByRegistry = preScannedModels.ToDictionary(static x => x.Registry, static x => x.Model);
         var totalPendingChanges = 0;
+
+        if (checkGlobal)
+        {
+            var globalSnapshotPath = Path.Combine(stateDir, "_global.json");
+            var prevGlobalJson = File.Exists(globalSnapshotPath)
+                ? await File.ReadAllTextAsync(globalSnapshotPath, ct).ConfigureAwait(false)
+                : null;
+            var globalSchema = new DatabaseModel
+            {
+                Extensions = _options.PostgreSql.Extensions.Count > 0 ? [.. _options.PostgreSql.Extensions] : null,
+                Enums = _options.PostgreSql.Enums.Count > 0 ? [.. _options.PostgreSql.Enums] : null
+            };
+            if (prevGlobalJson is not null ||
+                globalSchema.Extensions is { Count: > 0 } ||
+                globalSchema.Enums is { Count: > 0 })
+            {
+                totalPendingChanges += StandaloneSchemaDiffer.CountPendingOperations(globalSchema, prevGlobalJson, _options.Dialect);
+            }
+        }
 
         foreach (var registry in targetRegistries)
         {

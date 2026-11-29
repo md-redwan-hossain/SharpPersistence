@@ -5,7 +5,6 @@ internal static class DiagnosticIds
     internal const string RegistryMustBeSealedPartialImplementingInterface = "SPM001";
     internal const string ConfigurationInvalid = "SPM002";
     internal const string DuplicateEntityConfiguration = "SPM003";
-    internal const string RegistryMustDeclareConfigure = "SPM004";
     internal const string DuplicateEntityAcrossRegistries = "SPM005";
     internal const string EntityOrMarkerMustBePublic = "SPM006";
     internal const string OrphanEntityConfiguration = "SPM007";

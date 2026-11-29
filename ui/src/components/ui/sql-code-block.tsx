@@ -26,6 +26,8 @@ interface SqlCodeBlockProps {
   maxHeightClass?: string;
 }
 
+const MAX_HIGHLIGHT_LINES = 2000;
+
 export function SqlCodeBlock({
   code,
   showToolbar = true,
@@ -36,7 +38,9 @@ export function SqlCodeBlock({
   const [copied, setCopied] = useState(false);
 
   const trimmed = code.replace(/\r\n/g, "\n").trimEnd();
-  const lineCount = trimmed ? trimmed.split("\n").length : 0;
+  const lines = trimmed ? trimmed.split("\n") : [];
+  const lineCount = lines.length;
+  const skipHighlight = lineCount > MAX_HIGHLIGHT_LINES;
 
   const handleCopy = async () => {
     try {
@@ -80,31 +84,37 @@ export function SqlCodeBlock({
       )}
 
       <div className={`overflow-auto ${maxHeightClass ?? ""}`}>
-        <Highlight theme={isDark ? themes.oneDark : themes.github} code={trimmed} language="sql">
-          {({ tokens, getLineProps, getTokenProps }) => (
-            <pre className="m-0 py-3 px-2 font-mono text-xs leading-relaxed bg-transparent">
-              {tokens.map((line, i) => {
-                const lineProps = getLineProps({ line });
-                return (
-                  <div
-                    key={i}
-                    {...lineProps}
-                    className={`${lineProps.className ?? ""} flex hover:bg-muted/50 dark:hover:bg-zinc-900/60 rounded-xs px-1`}
-                  >
-                    <span className="select-none w-10 pr-3 text-right text-muted-foreground/50 shrink-0 tabular-nums">
-                      {i + 1}
-                    </span>
-                    <span className={wrap ? "whitespace-pre-wrap break-words min-w-0 flex-1" : "whitespace-pre"}>
-                      {line.map((token, key) => (
-                        <span key={key} {...getTokenProps({ token })} />
-                      ))}
-                    </span>
-                  </div>
-                );
-              })}
-            </pre>
-          )}
-        </Highlight>
+        {skipHighlight ? (
+          <pre className={`m-0 py-3 px-4 font-mono text-xs leading-relaxed bg-transparent ${wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}>
+            {trimmed}
+          </pre>
+        ) : (
+          <Highlight theme={isDark ? themes.oneDark : themes.github} code={trimmed} language="sql">
+            {({ tokens, getLineProps, getTokenProps }) => (
+              <pre className="m-0 py-3 px-2 font-mono text-xs leading-relaxed bg-transparent">
+                {tokens.map((line, i) => {
+                  const lineProps = getLineProps({ line });
+                  return (
+                    <div
+                      key={i}
+                      {...lineProps}
+                      className={`${lineProps.className ?? ""} flex hover:bg-muted/50 dark:hover:bg-zinc-900/60 rounded-xs px-1`}
+                    >
+                      <span className="select-none w-10 pr-3 text-right text-muted-foreground/50 shrink-0 tabular-nums">
+                        {i + 1}
+                      </span>
+                      <span className={wrap ? "whitespace-pre-wrap break-words min-w-0 flex-1" : "whitespace-pre"}>
+                        {line.map((token, key) => (
+                          <span key={key} {...getTokenProps({ token })} />
+                        ))}
+                      </span>
+                    </div>
+                  );
+                })}
+              </pre>
+            )}
+          </Highlight>
+        )}
       </div>
     </div>
   );

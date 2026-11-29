@@ -48,9 +48,12 @@ function sameColumnSet(a: readonly string[], b: readonly string[]): boolean {
   return b.every((c) => setA.has(c.toLowerCase()));
 }
 
+const SIDEBAR_PAGE_SIZE = 100;
+
 export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) {
   const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
   const [mobileOpen, setMobileOpen] = useState(false);
   const [detailCache, setDetailCache] = useState<Record<string, UiTableDetail>>({});
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -171,8 +174,19 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
       </div>
 
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
-        {filteredRegistries.map((reg) => {
-          const isCollapsed = collapsed[reg.name] ?? false;
+        {filteredRegistries.map((reg, regIdx) => {
+          const isSearching = search.trim().length > 0;
+          const defaultCollapsed =
+            !isSearching &&
+            overview.totalEntities > SIDEBAR_PAGE_SIZE &&
+            overview.registries.length > 1 &&
+            regIdx > 0 &&
+            !(selectedKey?.startsWith(`${reg.name}::`) ?? false);
+          const isCollapsed = isSearching ? false : (collapsed[reg.name] ?? defaultCollapsed);
+          const limit = visibleLimits[reg.name] ?? SIDEBAR_PAGE_SIZE;
+          const visibleTables = reg.tables.slice(0, limit);
+          const remainingCount = reg.tables.length - visibleTables.length;
+
           return (
             <div key={reg.name} className="mb-1">
               <button
@@ -190,7 +204,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
 
               {!isCollapsed && (
                 <div className="mt-0.5 space-y-0.5 pl-2">
-                  {reg.tables.map((t) => {
+                  {visibleTables.map((t) => {
                     const key = tableKey(t);
                     const isActive = activeKey === key;
                     return (
@@ -217,6 +231,20 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                       </button>
                     );
                   })}
+
+                  {remainingCount > 0 && (
+                    <button
+                      onClick={() =>
+                        setVisibleLimits((prev) => ({
+                          ...prev,
+                          [reg.name]: (prev[reg.name] ?? SIDEBAR_PAGE_SIZE) + SIDEBAR_PAGE_SIZE,
+                        }))
+                      }
+                      className="w-full text-left px-2.5 py-1.5 text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      Show {Math.min(SIDEBAR_PAGE_SIZE, remainingCount)} more ({remainingCount} remaining)
+                    </button>
+                  )}
                 </div>
               )}
             </div>

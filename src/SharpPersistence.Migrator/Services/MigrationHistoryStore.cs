@@ -50,7 +50,9 @@ internal sealed class MigrationHistoryStore
             var appliedAt = rawAppliedAt switch
             {
                 DateTimeOffset dto => dto,
-                DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                DateTime dt => new DateTimeOffset(dt.Kind == DateTimeKind.Local
+                    ? dt.ToUniversalTime()
+                    : DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
                 _ => DateTimeOffset.Parse(rawAppliedAt.ToString()!, CultureInfo.InvariantCulture)
             };
             records.Add(new AppliedMigrationRecord(scriptId, script, checksum, appliedAt));

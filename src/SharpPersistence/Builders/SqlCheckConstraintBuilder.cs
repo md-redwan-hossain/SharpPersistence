@@ -81,7 +81,7 @@ public sealed class SqlEntityScope<TEntity>
             current = member.Expression;
         }
 
-        if (segments.Count == 0)
+        if (segments.Count == 0 || current is not ParameterExpression)
         {
             throw new ArgumentException("Expression must be a property or field access.", nameof(selector));
         }

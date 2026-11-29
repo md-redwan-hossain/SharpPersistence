@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -90,13 +91,50 @@ internal static class RoslynSymbolHelper
     {
         foreach (var syntaxRef in symbol.DeclaringSyntaxReferences)
         {
-            if (syntaxRef.GetSyntax() is ClassDeclarationSyntax cds &&
-                cds.Modifiers.Any(static m => m.IsKind(SyntaxKind.PartialKeyword)))
+            if (syntaxRef.GetSyntax() is TypeDeclarationSyntax tds &&
+                tds.Modifiers.Any(static m => m.IsKind(SyntaxKind.PartialKeyword)))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    public static bool AreAllDeclarationsPartial(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (!IsDeclaredPartial(current))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static ImmutableArray<string> FormatContainingTypeDeclarations(INamedTypeSymbol symbol)
+    {
+        var stack = new Stack<string>();
+        var current = symbol.ContainingType;
+        while (current is not null)
+        {
+            var kind = current.IsRecord
+                ? (current.TypeKind == TypeKind.Struct ? "partial record struct" : "partial record")
+                : current.TypeKind switch
+                {
+                    TypeKind.Struct => "partial struct",
+                    TypeKind.Interface => "partial interface",
+                    _ => "partial class"
+                };
+            var typeParams = current.TypeParameters.Length > 0
+                ? $"<{string.Join(", ", current.TypeParameters.Select(tp => GeneratorConstants.EscapeIdentifier(tp.Name)))}>"
+                : string.Empty;
+            stack.Push($"{kind} {GeneratorConstants.EscapeIdentifier(current.Name)}{typeParams}");
+            current = current.ContainingType;
+        }
+
+        return [.. stack];
     }
 }

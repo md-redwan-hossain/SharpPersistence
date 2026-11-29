@@ -73,13 +73,11 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             app.MapGet("/", () => Results.Content(htmlTemplate, "text/html; charset=utf-8"));
 
             app.MapGet("/api/overview", () =>
-                Results.Json(overview, UiDataService.JsonOptions));
+                Results.Json(dataService.BuildOverview(), UiDataService.JsonOptions));
 
             app.MapGet("/api/tables/{registry}/{entity}", (string registry, string entity) =>
             {
-                var detail = dataService.GetTableDetail(
-                    Uri.UnescapeDataString(registry),
-                    Uri.UnescapeDataString(entity));
+                var detail = dataService.GetTableDetail(registry, entity);
 
                 return detail is null
                     ? Results.NotFound(new { error = $"Entity '{entity}' in registry '{registry}' not found." })
@@ -136,8 +134,12 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     var origin = originValues.ToString();
                     var allowed1 = $"http://127.0.0.1:{settings.Port}";
                     var allowed2 = $"http://localhost:{settings.Port}";
+                    const string viteDev1 = "http://127.0.0.1:5173";
+                    const string viteDev2 = "http://localhost:5173";
                     if (!string.Equals(origin, allowed1, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(origin, allowed2, StringComparison.OrdinalIgnoreCase))
+                        !string.Equals(origin, allowed2, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(origin, viteDev1, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(origin, viteDev2, StringComparison.OrdinalIgnoreCase))
                     {
                         return Results.StatusCode(StatusCodes.Status403Forbidden);
                     }

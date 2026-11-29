@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using SharpPersistence.Migrator.Cli.Config;
 
 namespace SharpPersistence.Migrator.Cli.Translators;
 
@@ -68,14 +70,15 @@ internal static class EfCoreConfigTranslator
             return null;
         }
 
-        var rewriter = new EfCoreConfigSyntaxRewriter(addEntityConfigurationAttribute);
+        var newline = sourceCode.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var rewriter = new EfCoreConfigSyntaxRewriter(addEntityConfigurationAttribute, newline);
         var rewrittenRoot = (CompilationUnitSyntax)rewriter.Visit(root);
         if (namespaceTransform is not null)
         {
             rewrittenRoot = RewriteNamespaces(rewrittenRoot, namespaceTransform);
         }
 
-        rewrittenRoot = RewriteUsings(rewrittenRoot, rewriter);
+        rewrittenRoot = RewriteUsings(rewrittenRoot, rewriter, newline);
 
         return new TranslatedEfCoreConfig(
             sourceFilePath,
@@ -109,16 +112,18 @@ internal static class EfCoreConfigTranslator
         var fullOutputPrefix = fullOutput.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             + Path.DirectorySeparatorChar;
 
-        var results = new List<TranslatedEfCoreConfig>();
-        foreach (var file in Directory.EnumerateFiles(fullInput, "*.cs", SearchOption.AllDirectories)
-                     .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+        var files = SourceFileEnumerator.EnumerateFiles(fullInput, "*.cs", fullOutputPrefix).ToList();
+        var bag = new ConcurrentBag<TranslatedEfCoreConfig>();
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+        Parallel.ForEach(files, file =>
         {
-            if (file.StartsWith(fullOutputPrefix, StringComparison.OrdinalIgnoreCase))
+            var source = File.ReadAllText(file);
+            if (!source.Contains("IEntityTypeConfiguration", StringComparison.Ordinal))
             {
-                continue;
+                return;
             }
 
-            var source = File.ReadAllText(file);
             var relative = Path.GetRelativePath(fullInput, file);
             var translated = TranslateSource(
                 source,
@@ -128,7 +133,7 @@ internal static class EfCoreConfigTranslator
                 ns => ComputeTargetNamespace(ns, fullInput, fullOutput, relative, targetNamespace));
             if (translated is null)
             {
-                continue;
+                return;
             }
 
             if (!dryRun)
@@ -140,13 +145,13 @@ internal static class EfCoreConfigTranslator
                     Directory.CreateDirectory(targetDir);
                 }
 
-                File.WriteAllText(targetPath, translated.TranslatedSource, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.WriteAllText(targetPath, translated.TranslatedSource, utf8NoBom);
             }
 
-            results.Add(translated);
-        }
+            bag.Add(translated);
+        });
 
-        return results;
+        return bag.OrderBy(static r => r.RelativePath, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     internal static string ComputeTargetNamespace(
@@ -381,7 +386,8 @@ internal static class EfCoreConfigTranslator
 
     private static CompilationUnitSyntax RewriteUsings(
         CompilationUnitSyntax root,
-        EfCoreConfigSyntaxRewriter state)
+        EfCoreConfigSyntaxRewriter state,
+        string newline)
     {
         var existingNames = new HashSet<string>(StringComparer.Ordinal);
         var keptUsings = new List<UsingDirectiveSyntax>();
@@ -431,16 +437,17 @@ internal static class EfCoreConfigTranslator
             {
                 keptUsings.Add(SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(req))
                     .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
-                    .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken).WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed)));
+                    .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken).WithTrailingTrivia(SyntaxFactory.EndOfLine(newline))));
             }
         }
 
         return root.WithUsings(SyntaxFactory.List(keptUsings));
     }
 
-    private sealed class EfCoreConfigSyntaxRewriter(bool addEntityConfigurationAttribute) : CSharpSyntaxRewriter
+    private sealed class EfCoreConfigSyntaxRewriter(bool addEntityConfigurationAttribute, string newline) : CSharpSyntaxRewriter
     {
         private string? _activeBuilderParam;
+        private string? _activeEntityTypeName;
 
         public string? PrimaryEntityTypeName { get; private set; }
         public bool UsesAttributes { get; private set; }
@@ -511,14 +518,14 @@ internal static class EfCoreConfigTranslator
                 if (node.Parent is FileScopedNamespaceDeclarationSyntax &&
                     !originalLeadingTrivia.Any(t => t.IsKind(SyntaxKind.EndOfLineTrivia)))
                 {
-                    originalLeadingTrivia = originalLeadingTrivia.Insert(0, SyntaxFactory.CarriageReturnLineFeed);
+                    originalLeadingTrivia = originalLeadingTrivia.Insert(0, SyntaxFactory.EndOfLine(newline));
                 }
 
                 var attrList = SyntaxFactory.AttributeList(
                     SyntaxFactory.SingletonSeparatedList(
                         SyntaxFactory.Attribute(SyntaxFactory.ParseName($"EntityConfiguration<{entityTypeName}>"))))
                     .WithLeadingTrivia(originalLeadingTrivia)
-                    .WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed);
+                    .WithTrailingTrivia(SyntaxFactory.EndOfLine(newline));
 
                 updated = updated
                     .WithLeadingTrivia(indentTrivia)
@@ -537,6 +544,7 @@ internal static class EfCoreConfigTranslator
             {
                 var param = node.ParameterList.Parameters[0];
                 _activeBuilderParam = param.Identifier.ValueText;
+                _activeEntityTypeName = entityArg;
 
                 var newParamType = SyntaxFactory.ParseTypeName($"EntityBuilder<{entityArg}>")
                     .WithTriviaFrom(paramType);
@@ -545,6 +553,7 @@ internal static class EfCoreConfigTranslator
 
                 var visited = (MethodDeclarationSyntax)base.VisitMethodDeclaration(node.WithParameterList(newParamList))!;
                 _activeBuilderParam = null;
+                _activeEntityTypeName = null;
                 return visited;
             }
 
@@ -906,7 +915,19 @@ internal static class EfCoreConfigTranslator
             }
 
             var args = inv.ArgumentList.Arguments;
-            if (args.Count == 0 || args[^1].Expression is not SimpleLambdaExpressionSyntax lambda)
+            if (args.Count == 0 || args[^1].Expression is not LambdaExpressionSyntax lambda)
+            {
+                return false;
+            }
+
+            var tableParam = lambda switch
+            {
+                SimpleLambdaExpressionSyntax sl => sl.Parameter.Identifier.ValueText,
+                ParenthesizedLambdaExpressionSyntax pl when pl.ParameterList.Parameters.Count == 1
+                    => pl.ParameterList.Parameters[0].Identifier.ValueText,
+                _ => null
+            };
+            if (tableParam is null)
             {
                 return false;
             }
@@ -915,19 +936,18 @@ internal static class EfCoreConfigTranslator
             var nonLambdaArgs = args.Take(args.Count - 1).ToList();
             if (nonLambdaArgs.Count == 1)
             {
-                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({nonLambdaArgs[0]});\r\n"));
+                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({nonLambdaArgs[0]});{newline}"));
             }
             else if (nonLambdaArgs.Count == 2)
             {
-                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({nonLambdaArgs[0]}).HasSchema({nonLambdaArgs[1]});\r\n"));
+                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({nonLambdaArgs[0]}).HasSchema({nonLambdaArgs[1]});{newline}"));
             }
             else if (nonLambdaArgs.Count > 2)
             {
                 var argsText = string.Join(", ", nonLambdaArgs.Select(a => a.ToString()));
-                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({argsText});\r\n"));
+                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({argsText});{newline}"));
             }
 
-            var tableParam = lambda.Parameter.Identifier.ValueText;
             var innerStatements = lambda.Block is not null
                 ? lambda.Block.Statements.OfType<ExpressionStatementSyntax>().ToList()
                 : (lambda.ExpressionBody is ExpressionSyntax bodyExpr
@@ -938,7 +958,7 @@ internal static class EfCoreConfigTranslator
             {
                 var visitedInner = (ExpressionStatementSyntax)Visit(inner);
                 var innerText = ReplaceLeadingIdentifier(visitedInner.Expression.ToString(), tableParam, builderParam);
-                var parsed = (ExpressionStatementSyntax)SyntaxFactory.ParseStatement($"{indent}{innerText};\r\n");
+                var parsed = (ExpressionStatementSyntax)SyntaxFactory.ParseStatement($"{indent}{innerText};{newline}");
                 output.Add(FlagEfOnlyCalls(parsed));
             }
 
@@ -978,13 +998,14 @@ internal static class EfCoreConfigTranslator
             }
 
             string? principalType = calls[0].TypeArgs?.Arguments.FirstOrDefault()?.ToString();
+            string? fkDependentType = null;
             string? fkExpr = null;
             string? principalKeyExpr = null;
             string? constraintNameExpr = null;
             string? onDeleteExpr = null;
             var isOneToOne = false;
 
-            foreach (var (name, _, args) in calls.Skip(1))
+            foreach (var (name, typeArgs, args) in calls.Skip(1))
             {
                 switch (name)
                 {
@@ -992,6 +1013,7 @@ internal static class EfCoreConfigTranslator
                         isOneToOne = true;
                         break;
                     case "HasForeignKey":
+                        fkDependentType = typeArgs?.Arguments.FirstOrDefault()?.ToString();
                         fkExpr = args.Arguments.FirstOrDefault()?.ToString();
                         break;
                     case "HasPrincipalKey":
@@ -1017,12 +1039,23 @@ internal static class EfCoreConfigTranslator
 
             var indent = GetIndentationString(stmt);
             var sb = new StringBuilder();
-            string? todoComment = null;
+            List<string>? todoComments = null;
+            if (!string.IsNullOrWhiteSpace(fkDependentType) &&
+                !string.IsNullOrWhiteSpace(_activeEntityTypeName) &&
+                !string.Equals(fkDependentType, _activeEntityTypeName, StringComparison.Ordinal))
+            {
+                var fkWarning = $"HasForeignKey<{fkDependentType}> targets another entity; move this foreign key configuration into '{fkDependentType}'.";
+                Warnings.Add(fkWarning);
+                todoComments ??= [];
+                todoComments.Add($"// TODO(SharpPersistence.Migrator): {fkWarning}");
+            }
+
             if (string.IsNullOrWhiteSpace(principalType))
             {
                 const string warning = "HasOne(...) did not specify an explicit generic type; update References<TPrincipal>(...) manually.";
                 Warnings.Add(warning);
-                todoComment = $"// TODO(SharpPersistence.Migrator): {warning}";
+                todoComments ??= [];
+                todoComments.Add($"// TODO(SharpPersistence.Migrator): {warning}");
                 principalType = "/* TPrincipal */ object";
             }
 
@@ -1050,14 +1083,17 @@ internal static class EfCoreConfigTranslator
 
             sb.AppendLine(";");
             var leadingTrivia = stmt.GetLeadingTrivia();
-            if (todoComment is not null)
+            if (todoComments is not null)
             {
-                leadingTrivia = leadingTrivia.AddRange(
-                [
-                    SyntaxFactory.Comment(todoComment),
-                    SyntaxFactory.EndOfLine(Environment.NewLine),
-                    SyntaxFactory.Whitespace(indent)
-                ]);
+                foreach (var todoComment in todoComments)
+                {
+                    leadingTrivia = leadingTrivia.AddRange(
+                    [
+                        SyntaxFactory.Comment(todoComment),
+                        SyntaxFactory.EndOfLine(newline),
+                        SyntaxFactory.Whitespace(indent)
+                    ]);
+                }
             }
 
             rewritten = SyntaxFactory.ParseStatement(sb.ToString())
@@ -1082,7 +1118,7 @@ internal static class EfCoreConfigTranslator
             var indent = GetIndentationTrivia(stmt);
             var comment = SyntaxFactory.Comment($"// TODO(SharpPersistence.Migrator): {warning}");
             var newLeading = stmt.GetLeadingTrivia()
-                .Insert(0, SyntaxFactory.CarriageReturnLineFeed)
+                .Insert(0, SyntaxFactory.EndOfLine(newline))
                 .Insert(0, comment)
                 .Insert(0, indent);
 

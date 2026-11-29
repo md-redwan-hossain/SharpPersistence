@@ -118,6 +118,35 @@ export function App() {
     };
   }, [cmdOpen, cmdQuery]);
 
+  const matchingEntityGroups = useMemo(() => {
+    if (!cmdOpen || !overview) return [];
+    const q = cmdQuery.trim().toLowerCase();
+    const groups: { name: string; tables: UiOverview["registries"][number]["tables"] }[] = [];
+    let remaining = 50;
+
+    for (const reg of overview.registries) {
+      if (remaining <= 0) break;
+      const matches: UiOverview["registries"][number]["tables"] = [];
+      for (const t of reg.tables) {
+        if (
+          !q ||
+          t.shortEntityName.toLowerCase().includes(q) ||
+          t.qualifiedName.toLowerCase().includes(q) ||
+          reg.name.toLowerCase().includes(q)
+        ) {
+          matches.push(t);
+          remaining--;
+          if (remaining <= 0) break;
+        }
+      }
+      if (matches.length > 0) {
+        groups.push({ name: reg.name, tables: matches });
+      }
+    }
+
+    return groups;
+  }, [cmdOpen, cmdQuery, overview]);
+
   const groupedHits = useMemo(() => {
     const columns: UiSearchHit[] = [];
     const indexes: UiSearchHit[] = [];
@@ -245,6 +274,7 @@ export function App() {
       {/* Ctrl/Cmd + K Global Search Palette */}
       <CommandDialog
         open={cmdOpen}
+        shouldFilter={false}
         onOpenChange={(open) => {
           setCmdOpen(open);
           if (!open) setCmdQuery("");
@@ -267,12 +297,12 @@ export function App() {
             )}
           </CommandEmpty>
 
-          {overview.registries.map((reg) => (
+          {matchingEntityGroups.map((reg) => (
             <CommandGroup key={reg.name} heading={`Entities — ${reg.name}`}>
               {reg.tables.map((t) => (
                 <CommandItem
                   key={tableKey(t)}
-                  value={`${t.shortEntityName} ${t.qualifiedName} ${reg.name}`}
+                  value={`${t.registryName}::${t.entityName}`}
                   onSelect={() => jumpToEntity(t.registryName, t.entityName)}
                 >
                   <span className="flex items-center gap-2 font-medium">

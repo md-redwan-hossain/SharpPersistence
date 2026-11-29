@@ -142,7 +142,7 @@ internal static class SchemaScanner
             return [];
         }
 
-        var (buildersByType, evaluatedByRegistry) = BuildTableBuildersWithRegistryMap(
+        var (buildersByType, evaluatedByRegistry, _) = BuildTableBuildersCore(
             allRegistries,
             dialect,
             identifierCase,
@@ -152,8 +152,28 @@ internal static class SchemaScanner
             entityConventions,
             tableNameConvention);
 
-        var results = new List<(IEntityRegistry, DatabaseModel)>(targets.Count);
-        foreach (var registry in targets)
+        return FinalizeByRegistry(
+            targets,
+            buildersByType,
+            evaluatedByRegistry,
+            dialect,
+            pgEnums,
+            entityReplacements);
+    }
+
+    internal static IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> FinalizeByRegistry(
+        IReadOnlyList<IEntityRegistry> targetRegistries,
+        Dictionary<Type, TableDefinition> buildersByType,
+        IReadOnlyDictionary<IEntityRegistry, EntityRegistryBuilder> evaluatedByRegistry,
+        SqlDialect dialect,
+        IReadOnlyList<PostgresEnumSchema>? pgEnums = null,
+        IReadOnlyDictionary<Type, Type>? entityReplacements = null)
+    {
+        SchemaFinalizer.ValidateNoDuplicateTables(buildersByType, dialect);
+        var enumLookup = SchemaFinalizer.BuildEnumLookup(pgEnums);
+
+        var results = new List<(IEntityRegistry, DatabaseModel)>(targetRegistries.Count);
+        foreach (var registry in targetRegistries)
         {
             var evaluated = evaluatedByRegistry.TryGetValue(registry, out var cached)
                 ? cached
@@ -165,14 +185,16 @@ internal static class SchemaScanner
                 ownedTypes,
                 ownedSequences,
                 pgEnums,
-                entityReplacements);
+                entityReplacements,
+                skipDuplicateCheck: true,
+                precomputedEnumLookup: enumLookup);
             results.Add((registry, model));
         }
 
         return results;
     }
 
-    private static (Dictionary<Type, TableDefinition> Builders, Dictionary<IEntityRegistry, EntityRegistryBuilder> Evaluated) BuildTableBuildersWithRegistryMap(
+    private static (Dictionary<Type, TableDefinition> Builders, Dictionary<IEntityRegistry, EntityRegistryBuilder> Evaluated, List<SequenceSchema> Sequences) BuildTableBuildersCore(
         IReadOnlyList<IEntityRegistry> registries,
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
@@ -184,61 +206,13 @@ internal static class SchemaScanner
     {
         var buildersByType = new Dictionary<Type, TableDefinition>();
         var evaluatedByRegistry = new Dictionary<IEntityRegistry, EntityRegistryBuilder>(registries.Count);
-        var nullabilityContext = new NullabilityInfoContext();
-
-        foreach (var registry in registries)
-        {
-            var evaluated = EntityRegistryBuilder.Evaluate(registry);
-            evaluatedByRegistry[registry] = evaluated;
-            var registrySchema = string.IsNullOrWhiteSpace(evaluated.DefaultSchema) ? null : evaluated.DefaultSchema;
-            var effectivePropConventions = CombineConventions(propertyConventions, evaluated.PropertyConventions);
-            var effectiveEntityConventions = CombineConventions(entityConventions, evaluated.EntityConventions);
-
-            foreach (var (entityType, configType) in evaluated.Mappings)
-            {
-                if (buildersByType.ContainsKey(entityType))
-                {
-                    throw new InvalidOperationException(
-                        $"Entity '{entityType.FullName ?? entityType.Name}' is mapped in multiple registries.");
-                }
-
-                var tableBuilder = BuildSingleTableDefinition(
-                    entityType,
-                    configType,
-                    registrySchema,
-                    dialect,
-                    identifierCase,
-                    effectivePropConventions,
-                    sqlExpressionOptions,
-                    nullabilityContext,
-                    pluralizeTableNames,
-                    effectiveEntityConventions,
-                    tableNameConvention);
-
-                buildersByType[entityType] = tableBuilder;
-            }
-        }
-
-        return (buildersByType, evaluatedByRegistry);
-    }
-
-    private static (Dictionary<Type, TableDefinition> Builders, List<SequenceSchema> Sequences) BuildTableBuilders(
-        IReadOnlyList<IEntityRegistry> registries,
-        SqlDialect dialect,
-        SqlIdentifierCase identifierCase,
-        IReadOnlyList<PropertyConventionRule>? propertyConventions,
-        SqlExpressionBuilderOptions? sqlExpressionOptions,
-        bool pluralizeTableNames,
-        IReadOnlyList<EntityConventionRule>? entityConventions,
-        Func<Type, string, string>? tableNameConvention)
-    {
-        var buildersByType = new Dictionary<Type, TableDefinition>();
         var sequences = new List<SequenceSchema>();
         var nullabilityContext = new NullabilityInfoContext();
 
         foreach (var registry in registries)
         {
             var evaluated = EntityRegistryBuilder.Evaluate(registry);
+            evaluatedByRegistry[registry] = evaluated;
             sequences.AddRange(BuildSequenceSchemas(evaluated, dialect));
             var registrySchema = string.IsNullOrWhiteSpace(evaluated.DefaultSchema) ? null : evaluated.DefaultSchema;
             var effectivePropConventions = CombineConventions(propertyConventions, evaluated.PropertyConventions);
@@ -269,7 +243,29 @@ internal static class SchemaScanner
             }
         }
 
-        return (buildersByType, sequences);
+        return (buildersByType, evaluatedByRegistry, sequences);
+    }
+
+    private static (Dictionary<Type, TableDefinition> Builders, List<SequenceSchema> Sequences) BuildTableBuilders(
+        IReadOnlyList<IEntityRegistry> registries,
+        SqlDialect dialect,
+        SqlIdentifierCase identifierCase,
+        IReadOnlyList<PropertyConventionRule>? propertyConventions,
+        SqlExpressionBuilderOptions? sqlExpressionOptions,
+        bool pluralizeTableNames,
+        IReadOnlyList<EntityConventionRule>? entityConventions,
+        Func<Type, string, string>? tableNameConvention)
+    {
+        var (builders, _, sequences) = BuildTableBuildersCore(
+            registries,
+            dialect,
+            identifierCase,
+            propertyConventions,
+            sqlExpressionOptions,
+            pluralizeTableNames,
+            entityConventions,
+            tableNameConvention);
+        return (builders, sequences);
     }
 
     internal static IReadOnlyList<T>? CombineConventions<T>(
@@ -341,11 +337,11 @@ internal static class SchemaScanner
                 continue;
             }
 
-            var col = tableBuilder.GetOrAddColumn(prop.Name, prop.PropertyType);
+            var col = tableBuilder.GetOrAddColumn(prop.Name, prop.PropertyType, prop);
 
             if (string.Equals(prop.Name, "Id", StringComparison.OrdinalIgnoreCase))
             {
-                tableBuilder.SetPrimaryKey([prop.Name], null);
+                tableBuilder.SetPrimaryKey([prop.Name], null, isDefaultId: true);
             }
         }
 

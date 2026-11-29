@@ -491,4 +491,79 @@ public sealed class DbContextBindingGeneratorTests
         var (_, diags, _) = RunGenerators("BothBridgesDemo", source, includePostgresBridge: true);
         Assert.Contains(diags, d => d.Id == "SPM017");
     }
+
+    [Fact]
+    public void KeywordIdentifiers_InheritedBaseOnModelCreating_AndInheritedDbSet_CompileWithoutErrors()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+            using SharpPersistence.Migrator.EfCore.PostgreSql;
+            using SharpPersistence.Migrator.Models;
+
+            namespace MyApp.@event
+            {
+                [Entity]
+                public sealed class @in { public long Id { get; set; } }
+
+                [Entity]
+                public sealed class Invoice { public long Id { get; set; } }
+
+                [EntityRegistry]
+                public sealed partial class @default : IEntityRegistry
+                {
+                    public void Configure(IEntityRegistryBuilder registry) { }
+                }
+
+                public abstract class BaseAppDbContext : DbContext
+                {
+                    private readonly DatabaseModel _schema;
+
+                    protected BaseAppDbContext(DbContextOptions options, DatabaseModel schema)
+                        : base(options)
+                    {
+                        _schema = schema;
+                    }
+
+                    public DbSet<Invoice> Invoices => Set<Invoice>();
+
+                    protected override void OnModelCreating(ModelBuilder modelBuilder)
+                    {
+                        base.OnModelCreating(modelBuilder);
+                        modelBuilder.ApplyDatabaseModelForPostgreSql(_schema);
+                    }
+                }
+
+                [BindEntityRegistry<@default>(Pluralize = false)]
+                public sealed partial class @record : BaseAppDbContext
+                {
+                    public @record(DbContextOptions<@record> options, DatabaseModel schema)
+                        : base(options, schema)
+                    {
+                    }
+
+                    protected override void OnModelCreating(ModelBuilder modelBuilder)
+                    {
+                        base.OnModelCreating(modelBuilder);
+                    }
+                }
+            }
+            """;
+
+        var (outputComp, diags, runResult) = RunGenerators("KeywordDemo", source, includePostgresBridge: true);
+
+        Assert.Empty(diags);
+        Assert.Empty(outputComp.GetDiagnostics(TestContext.Current.CancellationToken)
+            .Where(d => d.Severity == DiagnosticSeverity.Error));
+
+        var bindingTree = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("DbContextBinding.g.cs", StringComparison.Ordinal));
+        var generated = bindingTree.GetText(TestContext.Current.CancellationToken).ToString();
+        Assert.Contains("partial class @record", generated);
+        Assert.Contains("DbSet<global::MyApp.@event.@in> @in => Set<global::MyApp.@event.@in>();", generated);
+        Assert.DoesNotContain("Invoices => Set<", generated);
+    }
 }

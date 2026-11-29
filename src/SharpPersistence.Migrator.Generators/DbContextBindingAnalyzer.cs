@@ -99,6 +99,21 @@ internal static class DbContextBindingAnalyzer
             return null;
         }
 
+        // Deduplicate partial declarations without blocking incrementality via .Collect():
+        // process only the declaration holding the canonical first [BindEntityRegistry] attribute.
+        var firstAttrRef = dbContextSymbol.GetAttributes()
+            .FirstOrDefault(a => a.AttributeClass is { IsGenericType: true } ac &&
+                                 SymbolEqualityComparer.Default.Equals(ac.OriginalDefinition, bindAttrDef))
+            ?.ApplicationSyntaxReference;
+        if (firstAttrRef is not null &&
+            ctx.Attributes.Length > 0 &&
+            ctx.Attributes[0].ApplicationSyntaxReference is { } currentAttrRef &&
+            (firstAttrRef.SyntaxTree != currentAttrRef.SyntaxTree ||
+             firstAttrRef.Span != currentAttrRef.Span))
+        {
+            return null;
+        }
+
         var diagnostics = ImmutableArray.CreateBuilder<PendingDiagnostic>();
         var typeLocation = SourceLocationInfo.From(dbContextSymbol.Locations.FirstOrDefault());
 
@@ -110,11 +125,10 @@ internal static class DbContextBindingAnalyzer
         var boundRegistries = ParseBoundRegistries(dbContextSymbol, bindAttrDef, typeLocation, diagnostics);
         var itemAttrDef = compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryItemAttributeMetadataName);
         var itemOverrides = ParseItemOverrides(dbContextSymbol, itemAttrDef, typeLocation, diagnostics);
-        var existingMembers = InspectExistingMembers(compilation, dbContextSymbol);
+        var existingMembers = InspectExistingMembers(compilation, dbContextSymbol, dbContextBase);
         var wiring = AnalyzeWiring(compilation, dbContextSymbol, dbContextBase, typeLocation, diagnostics);
 
         var boundGroups = ImmutableArray.CreateBuilder<BoundRegistryGroupInfo>(boundRegistries.Count);
-        var targetGroups = new HashSet<string>(StringComparer.Ordinal);
         foreach (var reg in boundRegistries)
         {
             var groupFullName = ResolveRegistryGroupFullName(compilation, reg.RegistrySymbol);
@@ -123,22 +137,12 @@ internal static class DbContextBindingAnalyzer
                 continue;
             }
 
-            targetGroups.Add(groupFullName);
             boundGroups.Add(new BoundRegistryGroupInfo
             {
                 GroupFullName = groupFullName,
                 ReadOnly = reg.ReadOnly,
                 Pluralize = reg.Pluralize
             });
-        }
-
-        var defaultEntityAttr = compilation.GetTypeByMetadataName(GeneratorConstants.DefaultEntityAttributeMetadataName);
-        var genericEntityAttr = compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityAttributeMetadataName);
-        var crossByGroup = IndexCrossAssemblyManifestEntities(compilation, targetGroups, defaultEntityAttr, genericEntityAttr, cancellationToken);
-        var crossEntities = ImmutableArray.CreateBuilder<LocalDiscoveredEntity>();
-        foreach (var list in crossByGroup.Values)
-        {
-            crossEntities.AddRange(list);
         }
 
         var overrideSnapshots = ImmutableArray.CreateBuilder<ItemOverrideSnapshot>(itemOverrides.Count);
@@ -161,13 +165,10 @@ internal static class DbContextBindingAnalyzer
         {
             HintName = BuildHintName(dbContextSymbol),
             SimpleName = dbContextSymbol.Name,
-            Namespace = dbContextSymbol.ContainingNamespace.IsGlobalNamespace
-                ? null
-                : dbContextSymbol.ContainingNamespace.ToDisplayString(),
+            Namespace = GeneratorConstants.FormatNamespace(dbContextSymbol.ContainingNamespace),
             TypeLocation = typeLocation,
-            ContainingTypeDeclarations = new EquatableArray<string>(GetContainingTypeDeclarations(dbContextSymbol)),
+            ContainingTypeDeclarations = new EquatableArray<string>(RoslynSymbolHelper.FormatContainingTypeDeclarations(dbContextSymbol)),
             BoundGroups = new EquatableArray<BoundRegistryGroupInfo>(boundGroups.ToImmutable()),
-            CrossAssemblyEntities = new EquatableArray<LocalDiscoveredEntity>(crossEntities.ToImmutable()),
             ItemOverrides = new EquatableArray<ItemOverrideSnapshot>(overrideSnapshots.ToImmutable()),
             ExistingEntityPropertyTypes = new EquatableArray<string>([.. existingMembers.EntityPropertyTypes]),
             ExistingMemberNames = new EquatableArray<string>([.. existingMembers.MemberNames]),
@@ -186,7 +187,7 @@ internal static class DbContextBindingAnalyzer
         SourceLocationInfo? typeLocation,
         ImmutableArray<PendingDiagnostic>.Builder diagnostics)
     {
-        var isPartial = RoslynSymbolHelper.IsDeclaredPartial(dbContextSymbol);
+        var isPartial = RoslynSymbolHelper.AreAllDeclarationsPartial(dbContextSymbol);
         var inheritsDbContext = RoslynSymbolHelper.InheritsFrom(dbContextSymbol, dbContextBase);
         if (dbContextSymbol.IsSealed &&
             isPartial &&
@@ -299,29 +300,45 @@ internal static class DbContextBindingAnalyzer
         return itemOverrides;
     }
 
-    private static ExistingMembersInfo InspectExistingMembers(Compilation compilation, INamedTypeSymbol dbContextSymbol)
+    private static ExistingMembersInfo InspectExistingMembers(
+        Compilation compilation,
+        INamedTypeSymbol dbContextSymbol,
+        INamedTypeSymbol dbContextBase)
     {
         var dbSetDef = compilation.GetTypeByMetadataName(GeneratorConstants.EfCoreDbSetMetadataName);
         var queryableDef = compilation.GetTypeByMetadataName(GeneratorConstants.SystemQueryableMetadataName);
         var existingEntityProps = new HashSet<string>(StringComparer.Ordinal);
         var existingMemberNames = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var member in dbContextSymbol.GetMembers())
+        var current = dbContextSymbol;
+        var isDerived = false;
+        while (current is not null && !SymbolEqualityComparer.Default.Equals(current, dbContextBase))
         {
-            if (member.IsImplicitlyDeclared)
+            foreach (var member in current.GetMembers())
             {
-                continue;
+                if (member.IsImplicitlyDeclared)
+                {
+                    continue;
+                }
+
+                if (isDerived && !compilation.IsSymbolAccessibleWithin(member, dbContextSymbol))
+                {
+                    continue;
+                }
+
+                existingMemberNames.Add(member.Name);
+
+                if (member is IPropertySymbol prop &&
+                    prop.Type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } propType &&
+                    ((dbSetDef is not null && SymbolEqualityComparer.Default.Equals(propType.OriginalDefinition, dbSetDef)) ||
+                     (queryableDef is not null && SymbolEqualityComparer.Default.Equals(propType.OriginalDefinition, queryableDef))))
+                {
+                    existingEntityProps.Add(propType.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                }
             }
 
-            existingMemberNames.Add(member.Name);
-
-            if (member is IPropertySymbol prop &&
-                prop.Type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } propType &&
-                ((dbSetDef is not null && SymbolEqualityComparer.Default.Equals(propType.OriginalDefinition, dbSetDef)) ||
-                 (queryableDef is not null && SymbolEqualityComparer.Default.Equals(propType.OriginalDefinition, queryableDef))))
-            {
-                existingEntityProps.Add(propType.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-            }
+            current = current.BaseType;
+            isDerived = true;
         }
 
         return new ExistingMembersInfo
@@ -334,7 +351,8 @@ internal static class DbContextBindingAnalyzer
     public static DbContextBindingModel FinalizeModel(
         BoundDbContextSnapshot snapshot,
         EquatableArray<LocalDiscoveredEntity> localDefault,
-        EquatableArray<LocalDiscoveredEntity> localGrouped)
+        EquatableArray<LocalDiscoveredEntity> localGrouped,
+        EquatableArray<LocalDiscoveredEntity> crossAssemblyEntities)
     {
         if (snapshot.IsInvalidDeclaration)
         {
@@ -372,7 +390,7 @@ internal static class DbContextBindingAnalyzer
             }
         }
 
-        IndexEntities(snapshot.CrossAssemblyEntities);
+        IndexEntities(crossAssemblyEntities);
         IndexEntities(localDefault);
         IndexEntities(localGrouped);
 
@@ -511,7 +529,7 @@ internal static class DbContextBindingAnalyzer
         var modelBuilderSymbol = compilation.GetTypeByMetadataName(GeneratorConstants.EfCoreModelBuilderMetadataName);
         var hasExplicitConstructor = dbContextSymbol.InstanceConstructors.Any(static c => !c.IsImplicitlyDeclared);
         var existingOnModelCreating = FindCustomOnModelCreating(dbContextSymbol, dbContextBase, modelBuilderSymbol);
-        var existingSchemaMember = FindAccessibleDatabaseModelMember(dbContextSymbol, databaseModelSymbol);
+        var existingSchemaMember = FindAccessibleDatabaseModelMember(compilation, dbContextSymbol, databaseModelSymbol);
 
         if (!hasExplicitConstructor && existingOnModelCreating is null)
         {
@@ -554,7 +572,7 @@ internal static class DbContextBindingAnalyzer
             };
         }
 
-        if (existingOnModelCreating is not null && !CallsApplyDatabaseModel(existingOnModelCreating))
+        if (existingOnModelCreating is not null && !CallsApplyDatabaseModel(existingOnModelCreating, dbContextBase))
         {
             var methodLoc = SourceLocationInfo.From(existingOnModelCreating.Locations.FirstOrDefault()) ?? typeLocation;
             diagnostics.Add(new PendingDiagnostic(
@@ -641,46 +659,72 @@ internal static class DbContextBindingAnalyzer
         return null;
     }
 
-    private static bool CallsApplyDatabaseModel(IMethodSymbol onModelCreatingMethod)
+    private static bool CallsApplyDatabaseModel(IMethodSymbol onModelCreatingMethod, INamedTypeSymbol dbContextBase)
     {
-        // If inherited from a metadata-only referenced assembly (no syntax refs), assume base class handles wiring
-        if (onModelCreatingMethod.DeclaringSyntaxReferences.IsDefaultOrEmpty)
-        {
-            return true;
-        }
+        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var current = onModelCreatingMethod;
 
-        foreach (var syntaxRef in onModelCreatingMethod.DeclaringSyntaxReferences)
+        while (current is not null &&
+               !SymbolEqualityComparer.Default.Equals(current.ContainingType, dbContextBase) &&
+               visited.Add(current))
         {
-            var syntax = syntaxRef.GetSyntax();
-            foreach (var id in syntax.DescendantNodes().OfType<IdentifierNameSyntax>())
+            // If inherited from a metadata-only referenced assembly (no syntax refs), assume base class handles wiring.
+            if (current.DeclaringSyntaxReferences.IsDefaultOrEmpty)
             {
-                if (string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplyDatabaseModelForPostgreSql, StringComparison.Ordinal) ||
-                    string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplyDatabaseModelForOracle, StringComparison.Ordinal))
+                return true;
+            }
+
+            var callsBaseOnModelCreating = false;
+            foreach (var syntaxRef in current.DeclaringSyntaxReferences)
+            {
+                var syntax = syntaxRef.GetSyntax();
+                foreach (var node in syntax.DescendantNodes())
                 {
-                    return true;
+                    if (node is IdentifierNameSyntax id &&
+                        (string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplyDatabaseModelForPostgreSql, StringComparison.Ordinal) ||
+                         string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplyDatabaseModelForOracle, StringComparison.Ordinal)))
+                    {
+                        return true;
+                    }
+
+                    if (node is InvocationExpressionSyntax
+                        {
+                            Expression: MemberAccessExpressionSyntax
+                            {
+                                Expression: BaseExpressionSyntax,
+                                Name.Identifier.ValueText: KnownNames.Methods.OnModelCreating
+                            }
+                        })
+                    {
+                        callsBaseOnModelCreating = true;
+                    }
                 }
             }
+
+            if (!callsBaseOnModelCreating)
+            {
+                return false;
+            }
+
+            current = current.OverriddenMethod;
         }
 
         return false;
     }
 
     private static string? FindAccessibleDatabaseModelMember(
+        Compilation compilation,
         INamedTypeSymbol dbContextSymbol,
         INamedTypeSymbol databaseModelSymbol)
     {
         var current = dbContextSymbol;
-        var isDerived = false;
         while (current is not null)
         {
             foreach (var member in current.GetMembers())
             {
-                if (member.IsImplicitlyDeclared || member.IsStatic)
-                {
-                    continue;
-                }
-
-                if (isDerived && member.DeclaredAccessibility == Accessibility.Private)
+                if (member.IsImplicitlyDeclared ||
+                    member.IsStatic ||
+                    !compilation.IsSymbolAccessibleWithin(member, dbContextSymbol))
                 {
                     continue;
                 }
@@ -693,6 +737,7 @@ internal static class DbContextBindingAnalyzer
 
                 if (member is IPropertySymbol prop &&
                     prop.GetMethod is not null &&
+                    compilation.IsSymbolAccessibleWithin(prop.GetMethod, dbContextSymbol) &&
                     SymbolEqualityComparer.Default.Equals(prop.Type, databaseModelSymbol))
                 {
                     return prop.Name;
@@ -700,7 +745,6 @@ internal static class DbContextBindingAnalyzer
             }
 
             current = current.BaseType;
-            isDerived = true;
         }
 
         return null;
@@ -754,28 +798,28 @@ internal static class DbContextBindingAnalyzer
         return new EquatableArray<LocalDiscoveredEntity>(builder.ToImmutable());
     }
 
-    private static Dictionary<string, List<LocalDiscoveredEntity>> IndexCrossAssemblyManifestEntities(
+    internal static EquatableArray<LocalDiscoveredEntity> ExtractCrossAssemblyManifestEntities(
         Compilation compilation,
-        HashSet<string> targetGroups,
-        INamedTypeSymbol? defaultEntityAttr,
-        INamedTypeSymbol? genericEntityAttr,
         CancellationToken cancellationToken)
     {
-        var byGroup = new Dictionary<string, List<LocalDiscoveredEntity>>(StringComparer.Ordinal);
-        if (targetGroups.Count == 0)
-        {
-            return byGroup;
-        }
-
         var manifestEntryAttr = compilation.GetTypeByMetadataName(GeneratorConstants.EntityIndexAttributeMetadataName);
         if (manifestEntryAttr is null)
         {
-            return byGroup;
+            return EquatableArray<LocalDiscoveredEntity>.Empty;
         }
+
+        var defaultEntityAttr = compilation.GetTypeByMetadataName(GeneratorConstants.DefaultEntityAttributeMetadataName);
+        var genericEntityAttr = compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityAttributeMetadataName);
+        var entities = ImmutableArray.CreateBuilder<LocalDiscoveredEntity>();
 
         foreach (var refAsm in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (GeneratorConstants.IsFrameworkAssemblyName(refAsm.Name))
+            {
+                continue;
+            }
+
             var manifestMetadataName =
                 $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityIndexPrefix}{GeneratorConstants.SanitizeAssemblyName(refAsm.Name)}";
             var manifestType = refAsm.GetTypeByMetadataName(manifestMetadataName);
@@ -784,19 +828,18 @@ internal static class DbContextBindingAnalyzer
                 continue;
             }
 
-            ReadManifestTypeEntries(manifestType, manifestEntryAttr, targetGroups, defaultEntityAttr, genericEntityAttr, byGroup);
+            ReadManifestTypeEntries(manifestType, manifestEntryAttr, defaultEntityAttr, genericEntityAttr, entities);
         }
 
-        return byGroup;
+        return new EquatableArray<LocalDiscoveredEntity>(entities.ToImmutable());
     }
 
     private static void ReadManifestTypeEntries(
         INamedTypeSymbol manifestType,
         INamedTypeSymbol manifestEntryAttr,
-        HashSet<string> targetGroups,
         INamedTypeSymbol? defaultEntityAttr,
         INamedTypeSymbol? genericEntityAttr,
-        Dictionary<string, List<LocalDiscoveredEntity>> byGroup)
+        ImmutableArray<LocalDiscoveredEntity>.Builder target)
     {
         foreach (var entryAttr in manifestType.GetAttributes())
         {
@@ -807,29 +850,18 @@ internal static class DbContextBindingAnalyzer
                 continue;
             }
 
-            var groupFullName = groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            if (!targetGroups.Contains(groupFullName))
-            {
-                continue;
-            }
-
             var entityArgs = entryAttr.ConstructorArguments[1];
             if (entityArgs.Kind != TypedConstantKind.Array)
             {
                 continue;
             }
 
-            if (!byGroup.TryGetValue(groupFullName, out var list))
-            {
-                list = [];
-                byGroup[groupFullName] = list;
-            }
-
+            var groupFullName = groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             foreach (var tc in entityArgs.Values)
             {
                 if (tc.Value is INamedTypeSymbol entitySym)
                 {
-                    list.Add(new LocalDiscoveredEntity
+                    target.Add(new LocalDiscoveredEntity
                     {
                         GroupFullName = groupFullName,
                         FullTypeName = entitySym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
@@ -872,35 +904,17 @@ internal static class DbContextBindingAnalyzer
         return null;
     }
 
-    private static ImmutableArray<string> GetContainingTypeDeclarations(INamedTypeSymbol symbol)
-    {
-        var stack = new Stack<string>();
-        var current = symbol.ContainingType;
-        while (current is not null)
-        {
-            var kind = current.IsRecord
-                ? (current.TypeKind == TypeKind.Struct ? "partial record struct" : "partial record")
-                : current.TypeKind switch
-                {
-                    TypeKind.Struct => "partial struct",
-                    TypeKind.Interface => "partial interface",
-                    _ => "partial class"
-                };
-            var typeParams = current.TypeParameters.Length > 0
-                ? $"<{string.Join(", ", current.TypeParameters.Select(tp => tp.Name))}>"
-                : string.Empty;
-            stack.Push($"{kind} {current.Name}{typeParams}");
-            current = current.ContainingType;
-        }
-
-        return [.. stack];
-    }
-
     private static string BuildHintName(INamedTypeSymbol symbol)
     {
         var fullName = GeneratorConstants.StripGlobalPrefix(
             symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-        return $"{GeneratorConstants.SanitizeAssemblyName(fullName)}.DbContextBinding.g.cs";
+        var sanitized = GeneratorConstants.SanitizeAssemblyName(fullName);
+        if (fullName.IndexOf('_') >= 0 || fullName.IndexOf('<') >= 0 || fullName.IndexOf(':') >= 0)
+        {
+            return $"{sanitized}_{GeneratorConstants.ComputeStableHashHex(fullName)}.DbContextBinding.g.cs";
+        }
+
+        return $"{sanitized}.DbContextBinding.g.cs";
     }
 
     private static BoundDbContextSnapshot CreateInvalidSnapshot(
@@ -915,7 +929,6 @@ internal static class DbContextBindingAnalyzer
             TypeLocation = typeLocation,
             ContainingTypeDeclarations = EquatableArray<string>.Empty,
             BoundGroups = EquatableArray<BoundRegistryGroupInfo>.Empty,
-            CrossAssemblyEntities = EquatableArray<LocalDiscoveredEntity>.Empty,
             ItemOverrides = EquatableArray<ItemOverrideSnapshot>.Empty,
             ExistingEntityPropertyTypes = EquatableArray<string>.Empty,
             ExistingMemberNames = EquatableArray<string>.Empty,

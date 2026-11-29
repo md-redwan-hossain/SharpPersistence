@@ -314,4 +314,71 @@ public sealed class OwnsOneTests
         var fkNames = transferEntity.GetForeignKeys().Select(fk => fk.GetConstraintName()).OrderBy(x => x).ToList();
         Assert.Equal(["fk_transfer_from", "fk_transfer_to"], fkNames);
     }
+
+    private sealed class ExcludedTarget
+    {
+        public long Id { get; set; }
+    }
+
+    private sealed class OwnerWithIncludedIndexAndExcludedNav
+    {
+        public long Id { get; set; }
+        public string Code { get; set; } = string.Empty;
+        public string? Note { get; set; }
+        public long ExcludedTargetId { get; set; }
+        public ExcludedTarget? ExcludedTarget { get; set; }
+    }
+
+    private sealed class BridgeFeatureRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Entity<ExcludedTarget>(b => b.ToTable("excluded_targets").ExcludeFromMigrations());
+            registry.Entity<OwnerWithIncludedIndexAndExcludedNav>(b =>
+            {
+                b.ToTable("owners");
+                b.HasIndex(x => x.Code)
+                    .HasDatabaseName("ix_owners_code")
+                    .IncludeProperties(x => x.Note!);
+            });
+        }
+    }
+
+    private sealed class IncludedSubsetDbContext(DbContextOptions<IncludedSubsetDbContext> options, DatabaseModel model)
+        : DbContext(options)
+    {
+        public DbSet<OwnerWithIncludedIndexAndExcludedNav> Owners => Set<OwnerWithIncludedIndexAndExcludedNav>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyDatabaseModelForPostgreSql(model, [typeof(OwnerWithIncludedIndexAndExcludedNav)]);
+        }
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_WiresIncludedProperties_AndIgnoresNavigationsToExcludedTypes()
+    {
+        var model = SchemaScanner.ScanRegistries(
+            SqlDialect.PostgreSql,
+            SqlIdentifierCase.LowerSnakeCase,
+            null,
+            null,
+            null,
+            new BridgeFeatureRegistry());
+
+        var dbOptions = new DbContextOptionsBuilder<IncludedSubsetDbContext>()
+            .UseSqlite("DataSource=:memory:")
+            .Options;
+
+        using var db = new IncludedSubsetDbContext(dbOptions, model);
+        var entity = db.Model.FindEntityType(typeof(OwnerWithIncludedIndexAndExcludedNav));
+        Assert.NotNull(entity);
+        Assert.Null(db.Model.FindEntityType(typeof(ExcludedTarget)));
+        Assert.Null(entity.FindNavigation(nameof(OwnerWithIncludedIndexAndExcludedNav.ExcludedTarget)));
+
+        var ix = entity.GetIndexes().Single(i => i.GetDatabaseName() == "ix_owners_code");
+        var includeProps = ix.FindAnnotation("Npgsql:IndexInclude")?.Value as string[];
+        Assert.NotNull(includeProps);
+        Assert.Contains(nameof(OwnerWithIncludedIndexAndExcludedNav.Note), includeProps);
+    }
 }

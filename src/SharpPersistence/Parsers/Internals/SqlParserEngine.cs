@@ -5,7 +5,6 @@ namespace SharpPersistence.Parsers.Internals;
 
 internal sealed class SqlParserEngine
 {
-    private static readonly string[] NewLineSeparators = ["\r\n", "\n", "\r"];
     private const string StartPrefix = "#start#";
     private const string EndPrefix = "#end#";
     private string _sqlSource = string.Empty;
@@ -23,29 +22,34 @@ internal sealed class SqlParserEngine
             return;
         }
 
-        var lines = source.Split(NewLineSeparators, StringSplitOptions.None);
+        var lineRanges = SplitLineRanges(source);
         var sqlBlocks = new Dictionary<string, SqlBlockInfo>(StringComparer.OrdinalIgnoreCase);
-        string? activeTag = null;
+        var activeTags = new Stack<string>();
+        var inSingleQuote = false;
+        var inBlockComment = false;
 
-        for (var i = 0; i < lines.Length; i++)
+        for (var i = 0; i < lineRanges.Count; i++)
         {
-            var lineText = lines[i];
-            if (string.IsNullOrWhiteSpace(lineText))
+            var (start, length) = lineRanges[i];
+            var lineSpan = source.AsSpan(start, length);
+            var wasInsideLiteralOrBlockComment = inSingleQuote || inBlockComment;
+            AdvanceSqlLexicalState(lineSpan, ref inSingleQuote, ref inBlockComment);
+
+            if (wasInsideLiteralOrBlockComment || lineSpan.IsWhiteSpace())
             {
                 continue;
             }
 
-            var line = new SqlLine { Number = i + 1, Text = lineText };
-
-            if (IsBlockTag(lineText, StartPrefix))
+            if (IsBlockTag(lineSpan, StartPrefix))
             {
+                var line = new SqlLine { Number = i + 1, Text = source.Substring(start, length) };
                 var uniqueTag = ExtractUniqueName(ref line, StartPrefix);
                 if (!string.IsNullOrEmpty(uniqueTag))
                 {
-                    if (activeTag is not null)
+                    if (activeTags.TryPeek(out var parentTag))
                     {
                         ValidationErrors.Add(FormatParserExceptionMessage(
-                            $"Nested or overlapping start tag '{{0}}' found before end tag '{activeTag}'.",
+                            $"Nested or overlapping start tag '{{0}}' found before end tag '{parentTag}'.",
                             actualValue: uniqueTag,
                             lineNumber: line.Number,
                             column: GetColumnPosition(line.Text, StartPrefix),
@@ -68,12 +72,13 @@ internal sealed class SqlParserEngine
                             StartLine = line.Number,
                             StartFound = true
                         };
-                        activeTag = uniqueTag;
+                        activeTags.Push(uniqueTag);
                     }
                 }
             }
-            else if (IsBlockTag(lineText, EndPrefix))
+            else if (IsBlockTag(lineSpan, EndPrefix))
             {
+                var line = new SqlLine { Number = i + 1, Text = source.Substring(start, length) };
                 var uniqueTag = ExtractUniqueName(ref line, EndPrefix);
                 switch (string.IsNullOrEmpty(uniqueTag))
                 {
@@ -87,9 +92,10 @@ internal sealed class SqlParserEngine
                         break;
                     case false when sqlBlocks.TryGetValue(uniqueTag, out var openBlock):
                         sqlBlocks[uniqueTag] = openBlock with { EndLine = line.Number, EndFound = true };
-                        if (string.Equals(activeTag, uniqueTag, StringComparison.OrdinalIgnoreCase))
+                        if (activeTags.TryPeek(out var topTag) &&
+                            string.Equals(topTag, uniqueTag, StringComparison.OrdinalIgnoreCase))
                         {
-                            activeTag = null;
+                            activeTags.Pop();
                         }
                         break;
                     case false:
@@ -122,7 +128,8 @@ internal sealed class SqlParserEngine
 
             for (var i = blockInfo.StartLine; i < blockInfo.EndLine - 1; i++)
             {
-                sqlContent.AppendLine(lines[i]);
+                var (lineStart, lineLen) = lineRanges[i];
+                sqlContent.AppendLine(source.Substring(lineStart, lineLen));
             }
 
             var finalSql = sqlContent.ToString().Trim();
@@ -141,6 +148,78 @@ internal sealed class SqlParserEngine
                     actualValue: uniqueTag,
                     lineNumber: blockInfo.StartLine,
                     sqlSource: _sqlSource));
+            }
+        }
+    }
+
+    private static List<(int Start, int Length)> SplitLineRanges(string source)
+    {
+        var ranges = new List<(int Start, int Length)>();
+        var pos = 0;
+        for (var i = 0; i < source.Length; i++)
+        {
+            var c = source[i];
+            if (c == '\r' || c == '\n')
+            {
+                ranges.Add((pos, i - pos));
+                if (c == '\r' && i + 1 < source.Length && source[i + 1] == '\n')
+                {
+                    i++;
+                }
+
+                pos = i + 1;
+            }
+        }
+
+        ranges.Add((pos, source.Length - pos));
+        return ranges;
+    }
+
+    private static void AdvanceSqlLexicalState(ReadOnlySpan<char> line, ref bool inSingleQuote, ref bool inBlockComment)
+    {
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (inBlockComment)
+            {
+                if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
+                {
+                    inBlockComment = false;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                if (c == '\'')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '\'')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+            }
+            else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
+            {
+                break;
+            }
+            else if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i++;
             }
         }
     }

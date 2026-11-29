@@ -7,10 +7,12 @@ import { cn } from "../../lib/utils";
 export function CommandDialog({
   open,
   onOpenChange,
+  shouldFilter,
   children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  shouldFilter?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -22,7 +24,9 @@ export function CommandDialog({
           className="fixed left-1/2 top-[15%] z-50 w-full max-w-lg -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl outline-none"
         >
           <DialogPrimitive.Title className="sr-only">Quick Search</DialogPrimitive.Title>
-          <CommandPrimitive className="flex h-full w-full flex-col overflow-hidden">{children}</CommandPrimitive>
+          <CommandPrimitive shouldFilter={shouldFilter} className="flex h-full w-full flex-col overflow-hidden">
+            {children}
+          </CommandPrimitive>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

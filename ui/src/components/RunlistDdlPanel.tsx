@@ -23,23 +23,33 @@ export function RunlistDdlPanel({ scriptId }: Props) {
   const [results, setResults] = useState<Record<number, UiDdlCheckResult>>({});
   const [checkingRow, setCheckingRow] = useState<Record<number, boolean>>({});
   const [checkingAll, setCheckingAll] = useState(false);
+  const [ddlError, setDdlError] = useState<string | null>(null);
   const [allError, setAllError] = useState<string | null>(null);
   const [historyStatus, setHistoryStatus] = useState<boolean | null>(null);
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [modalStmt, setModalStmt] = useState<UiDdlStatement | null>(null);
   const activeScriptRef = useRef(scriptId);
+  const checkOneAbortRef = useRef<AbortController | null>(null);
+  const checkAllAbortRef = useRef<AbortController | null>(null);
 
   const statements = ddlCache[scriptId] ?? [];
 
   useEffect(() => {
     activeScriptRef.current = scriptId;
+    checkOneAbortRef.current?.abort();
+    checkAllAbortRef.current?.abort();
     setResults({});
     setCheckingRow({});
     setCheckingAll(false);
+    setDdlError(null);
     setAllError(null);
     setHistoryStatus(null);
     setElapsedMs(null);
     setModalStmt(null);
+    return () => {
+      checkOneAbortRef.current?.abort();
+      checkAllAbortRef.current?.abort();
+    };
   }, [scriptId]);
 
   useEffect(() => {
@@ -50,7 +60,10 @@ export function RunlistDdlPanel({ scriptId }: Props) {
       .then((data) => {
         setDdlCache((prev) => ({ ...prev, [scriptId]: data.statements }));
       })
-      .catch(() => {});
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setDdlError(err instanceof Error ? err.message : String(err));
+      });
 
     return () => controller.abort();
   }, [scriptId, ddlCache]);
@@ -66,6 +79,10 @@ export function RunlistDdlPanel({ scriptId }: Props) {
 
   const handleCheckOne = async (stmt: UiDdlStatement) => {
     const targetScriptId = scriptId;
+    checkOneAbortRef.current?.abort();
+    const controller = new AbortController();
+    checkOneAbortRef.current = controller;
+
     setCheckingRow((prev) => ({ ...prev, [stmt.index]: true }));
     setAllError(null);
     try {
@@ -79,12 +96,13 @@ export function RunlistDdlPanel({ scriptId }: Props) {
           objectName: stmt.objectName,
           target: stmt.target,
         },
-        UiDdlCheckResultSchema
+        UiDdlCheckResultSchema,
+        controller.signal
       );
-      if (activeScriptRef.current !== targetScriptId) return;
+      if (controller.signal.aborted || activeScriptRef.current !== targetScriptId) return;
       setResults((prev) => ({ ...prev, [stmt.index]: res }));
     } catch (err: unknown) {
-      if (activeScriptRef.current !== targetScriptId) return;
+      if (controller.signal.aborted || activeScriptRef.current !== targetScriptId) return;
       const msg = err instanceof Error ? err.message : String(err);
       setResults((prev) => ({
         ...prev,
@@ -99,11 +117,19 @@ export function RunlistDdlPanel({ scriptId }: Props) {
 
   const handleCheckAll = async () => {
     const targetScriptId = scriptId;
+    checkAllAbortRef.current?.abort();
+    const controller = new AbortController();
+    checkAllAbortRef.current = controller;
+
     setCheckingAll(true);
     setAllError(null);
     try {
-      const data = await fetchValidatedJson(API_ROUTES.runlistCheckLive(targetScriptId), UiScriptLiveCheckSchema);
-      if (activeScriptRef.current !== targetScriptId) return;
+      const data = await fetchValidatedJson(
+        API_ROUTES.runlistCheckLive(targetScriptId),
+        UiScriptLiveCheckSchema,
+        controller.signal
+      );
+      if (controller.signal.aborted || activeScriptRef.current !== targetScriptId) return;
       setElapsedMs(data.elapsedMs);
       setHistoryStatus(data.isAppliedInHistory);
       if (!data.connected || data.error) {
@@ -116,7 +142,7 @@ export function RunlistDdlPanel({ scriptId }: Props) {
       }
       setResults(next);
     } catch (err: unknown) {
-      if (activeScriptRef.current !== targetScriptId) return;
+      if (controller.signal.aborted || activeScriptRef.current !== targetScriptId) return;
       setAllError(err instanceof Error ? err.message : String(err));
     } finally {
       if (activeScriptRef.current === targetScriptId) {
@@ -124,6 +150,14 @@ export function RunlistDdlPanel({ scriptId }: Props) {
       }
     }
   };
+
+  if (ddlError) {
+    return (
+      <div className="px-4 sm:px-5 py-2 text-xs text-rose-600 dark:text-rose-400 bg-rose-500/5 border-b border-rose-500/20">
+        Failed to parse DDL statements: {ddlError}
+      </div>
+    );
+  }
 
   if (statements.length === 0) return null;
 

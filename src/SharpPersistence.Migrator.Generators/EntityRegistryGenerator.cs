@@ -44,8 +44,18 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         public required bool HasMigratorReference { get; init; }
         public required bool HasDisableAttribute { get; init; }
         public required bool HasRootAttribute { get; init; }
-        public required EquatableArray<EntityGroupEntry> ReferencedManifestEntries { get; init; }
-        public required EquatableArray<string> ReferencedAggregatorRegistries { get; init; }
+    }
+
+    private sealed record ReferencedDiscoveryData
+    {
+        public static readonly ReferencedDiscoveryData Empty = new()
+        {
+            ManifestEntries = EquatableArray<EntityGroupEntry>.Empty,
+            AggregatorRegistries = EquatableArray<string>.Empty
+        };
+
+        public required EquatableArray<EntityGroupEntry> ManifestEntries { get; init; }
+        public required EquatableArray<string> AggregatorRegistries { get; init; }
     }
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -113,7 +123,31 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             .Collect()
             .Select(static (arr, _) => new EquatableArray<EntityGroupEntry>(arr));
 
+        var needsManifests = defaultRegistries
+            .Combine(genericRegistries)
+            .Select(static (pair, _) => pair.Left.Length > 0 || pair.Right.Length > 0);
+
+        var needsAggregators = isRoot
+            .Combine(compilationMeta)
+            .Select(static (pair, _) => pair.Left || pair.Right.HasRootAttribute);
+
+        var referencedDiscovery = context.CompilationProvider
+            .Combine(compilationMeta)
+            .Combine(needsManifests.Combine(needsAggregators))
+            .Combine(isDisabled)
+            .Select(static (tuple, ct) =>
+            {
+                var (((compilation, meta), (wantManifests, wantAggregators)), disabled) = tuple;
+                if (disabled || meta.HasDisableAttribute || !meta.HasMigratorReference || (!wantManifests && !wantAggregators))
+                {
+                    return ReferencedDiscoveryData.Empty;
+                }
+
+                return ExtractReferencedDiscovery(compilation, wantManifests, wantAggregators, ct);
+            });
+
         var pipeline = compilationMeta
+            .Combine(referencedDiscovery)
             .Combine(defaultRegistries.Combine(genericRegistries).Combine(configurations))
             .Combine(localDefaultEntities.Combine(localGroupedEntities))
             .Combine(isRoot)
@@ -126,21 +160,27 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 return;
             }
 
-            var meta = input.Left.Left.Left.Left;
+            var meta = input.Left.Left.Left.Left.Left;
             if (meta.HasDisableAttribute || !meta.HasMigratorReference)
             {
                 return;
             }
 
+            var refDiscovery = input.Left.Left.Left.Left.Right;
+            var regTuple = input.Left.Left.Left.Right;
+            var localTuple = input.Left.Left.Right;
+            var rootFlag = input.Left.Right || meta.HasRootAttribute;
+
             Execute(
                 spc,
                 meta,
-                input.Left.Left.Left.Right.Left.Left,
-                input.Left.Left.Left.Right.Left.Right,
-                input.Left.Left.Left.Right.Right,
-                input.Left.Left.Right.Left,
-                input.Left.Left.Right.Right,
-                input.Left.Right || meta.HasRootAttribute);
+                refDiscovery,
+                regTuple.Left.Left,
+                regTuple.Left.Right,
+                regTuple.Right,
+                localTuple.Left,
+                localTuple.Right,
+                rootFlag);
         });
     }
 
@@ -149,29 +189,43 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         cancellationToken.ThrowIfCancellationRequested();
         var hasMigrator = compilation.GetTypeByMetadataName(GeneratorConstants.IEntityRegistryMetadataName) is not null;
         var hasDisable = GeneratorConstants.HasAssemblyAttribute(compilation, GeneratorConstants.DisableEntityDiscoveryAttributeMetadataName);
-        if (!hasMigrator || hasDisable)
-        {
-            return new CompilationRegistryMeta
-            {
-                AssemblyName = compilation.AssemblyName,
-                HasMigratorReference = hasMigrator,
-                HasDisableAttribute = hasDisable,
-                HasRootAttribute = false,
-                ReferencedManifestEntries = EquatableArray<EntityGroupEntry>.Empty,
-                ReferencedAggregatorRegistries = EquatableArray<string>.Empty
-            };
-        }
+        var hasRoot = hasMigrator && !hasDisable &&
+            GeneratorConstants.HasAssemblyAttribute(compilation, GeneratorConstants.EntityRegistryRootAttributeMetadataName);
 
+        return new CompilationRegistryMeta
+        {
+            AssemblyName = compilation.AssemblyName,
+            HasMigratorReference = hasMigrator,
+            HasDisableAttribute = hasDisable,
+            HasRootAttribute = hasRoot
+        };
+    }
+
+    private static ReferencedDiscoveryData ExtractReferencedDiscovery(
+        Compilation compilation,
+        bool includeManifests,
+        bool includeAggregators,
+        CancellationToken cancellationToken)
+    {
         var manifestEntries = ImmutableArray.CreateBuilder<EntityGroupEntry>();
         var aggRegistries = ImmutableArray.CreateBuilder<string>();
 
-        var manifestEntryAttr = compilation.GetTypeByMetadataName(GeneratorConstants.EntityIndexAttributeMetadataName);
-        var aggEntryAttr = compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryIndexAttributeMetadataName);
+        var manifestEntryAttr = includeManifests
+            ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityIndexAttributeMetadataName)
+            : null;
+        var aggEntryAttr = includeAggregators
+            ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryIndexAttributeMetadataName)
+            : null;
+
+        if (manifestEntryAttr is null && aggEntryAttr is null)
+        {
+            return ReferencedDiscoveryData.Empty;
+        }
 
         foreach (var refAsm in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (IsFrameworkAssemblyName(refAsm.Name))
+            if (GeneratorConstants.IsFrameworkAssemblyName(refAsm.Name))
             {
                 continue;
             }
@@ -199,24 +253,12 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             }
         }
 
-        return new CompilationRegistryMeta
+        return new ReferencedDiscoveryData
         {
-            AssemblyName = compilation.AssemblyName,
-            HasMigratorReference = true,
-            HasDisableAttribute = false,
-            HasRootAttribute = GeneratorConstants.HasAssemblyAttribute(compilation, GeneratorConstants.EntityRegistryRootAttributeMetadataName),
-            ReferencedManifestEntries = new EquatableArray<EntityGroupEntry>(manifestEntries.ToImmutable()),
-            ReferencedAggregatorRegistries = new EquatableArray<string>(aggRegistries.ToImmutable())
+            ManifestEntries = new EquatableArray<EntityGroupEntry>(manifestEntries.ToImmutable()),
+            AggregatorRegistries = new EquatableArray<string>(aggRegistries.ToImmutable())
         };
     }
-
-    private static bool IsFrameworkAssemblyName(string? name) =>
-        string.IsNullOrWhiteSpace(name) ||
-        name!.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
-        name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("System", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("netstandard", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase);
 
     private static void CollectManifestEntries(
         INamedTypeSymbol manifestType,
@@ -362,37 +404,23 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var hasPublicConfigure = iBuilder is not null && symbol.GetMembers(KnownNames.Methods.Configure)
             .OfType<IMethodSymbol>()
             .Any(m => !m.IsStatic &&
+                      !m.IsAbstract &&
+                      m.TypeParameters.Length == 0 &&
                       m.ExplicitInterfaceImplementations.IsEmpty &&
                       m.ReturnsVoid &&
                       m.Parameters.Length == 1 &&
+                      m.Parameters[0].RefKind == RefKind.None &&
                       SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, iBuilder));
-
-        var containingDecls = ImmutableArray.CreateBuilder<string>();
-        for (var outer = symbol.ContainingType; outer is not null; outer = outer.ContainingType)
-        {
-            var kind = outer.IsRecord
-                ? (outer.TypeKind == TypeKind.Struct ? "partial record struct" : "partial record")
-                : outer.TypeKind switch
-                {
-                    TypeKind.Struct => "partial struct",
-                    TypeKind.Interface => "partial interface",
-                    _ => "partial class"
-                };
-            var typeParams = outer.TypeParameters.Length > 0
-                ? $"<{string.Join(", ", outer.TypeParameters.Select(tp => tp.Name))}>"
-                : string.Empty;
-            containingDecls.Insert(0, $"{kind} {outer.Name}{typeParams}");
-        }
 
         return new RegistryCandidate
         {
             FullTypeName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            SimpleName = symbol.Name,
-            Namespace = symbol.ContainingNamespace.IsGlobalNamespace ? null : symbol.ContainingNamespace.ToDisplayString(),
-            ContainingTypeDeclarations = new EquatableArray<string>(containingDecls.ToImmutable()),
+            SimpleName = GeneratorConstants.EscapeIdentifier(symbol.Name),
+            Namespace = GeneratorConstants.FormatNamespace(symbol.ContainingNamespace),
+            ContainingTypeDeclarations = new EquatableArray<string>(RoslynSymbolHelper.FormatContainingTypeDeclarations(symbol)),
             GroupFullName = groupFullName,
             IsSealed = symbol.IsSealed && !symbol.IsAbstract && !symbol.IsGenericType && !symbol.IsRecord,
-            IsPartial = RoslynSymbolHelper.IsDeclaredPartial(symbol),
+            IsPartial = RoslynSymbolHelper.AreAllDeclarationsPartial(symbol),
             ImplementsInterface = implementsInterface,
             HasPublicConfigure = hasPublicConfigure,
             Location = SourceLocationInfo.From(classDecl.Identifier.GetLocation())
@@ -438,6 +466,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
     private static void Execute(
         SourceProductionContext spc,
         CompilationRegistryMeta meta,
+        ReferencedDiscoveryData refDiscovery,
         EquatableArray<RegistryCandidate> defaultRegs,
         EquatableArray<RegistryCandidate> genericRegs,
         EquatableArray<ConfigCandidate> configCandidates,
@@ -513,7 +542,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
         if (validRegistries.Count > 0)
         {
-            var entitiesByGroup = BuildEntitiesByGroup(meta.ReferencedManifestEntries, localDefault, localGrouped);
+            var entitiesByGroup = BuildEntitiesByGroup(refDiscovery.ManifestEntries, localDefault, localGrouped);
             var registriesByEntity = new Dictionary<string, List<RegistryCandidate>>(StringComparer.Ordinal);
             var allMatchedEntities = new HashSet<string>(StringComparer.Ordinal);
 
@@ -567,10 +596,11 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 }
             }
 
+            var usedHintNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var reg in validRegistries)
             {
                 entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched);
-                EmitRegistryPartial(spc, reg, matched, validConfigByEntity);
+                EmitRegistryPartial(spc, reg, matched, validConfigByEntity, usedHintNames);
             }
 
             EmitProjectAggregator(spc, meta.AssemblyName, validRegistries);
@@ -578,7 +608,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
         if (rootMode)
         {
-            EmitRootExtension(spc, meta.ReferencedAggregatorRegistries, validRegistries);
+            EmitRootExtension(spc, refDiscovery.AggregatorRegistries, validRegistries);
         }
     }
 
@@ -613,7 +643,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         SourceProductionContext spc,
         RegistryCandidate reg,
         HashSet<string>? matchedEntities,
-        Dictionary<string, ConfigCandidate> validConfigByEntity)
+        Dictionary<string, ConfigCandidate> validConfigByEntity,
+        HashSet<string> usedHintNames)
     {
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
@@ -670,7 +701,15 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         }
 
         var cleanName = GeneratorConstants.StripGlobalPrefix(reg.FullTypeName);
-        spc.AddSource($"{GeneratorConstants.SanitizeAssemblyName(cleanName)}.g.cs", sb.ToString());
+        var baseHint = GeneratorConstants.SanitizeAssemblyName(cleanName);
+        var hintName = $"{baseHint}.g.cs";
+        if (!usedHintNames.Add(hintName))
+        {
+            hintName = $"{baseHint}_{GeneratorConstants.ComputeStableHashHex(cleanName)}.g.cs";
+            usedHintNames.Add(hintName);
+        }
+
+        spc.AddSource(hintName, sb.ToString());
     }
 
     private static void EmitProjectAggregator(

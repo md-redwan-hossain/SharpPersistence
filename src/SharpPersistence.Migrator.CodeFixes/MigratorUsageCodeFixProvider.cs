@@ -3,6 +3,7 @@ using System.Composition;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Formatting;
 using SharpPersistence.Migrator.Constants;
@@ -62,12 +63,19 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        if (removeWholeStatementIfRoot &&
-            invocation.Parent is ExpressionStatementSyntax stmt &&
-            memberAccess.Expression is not InvocationExpressionSyntax)
+        if (removeWholeStatementIfRoot && memberAccess.Expression is not InvocationExpressionSyntax)
         {
-            var removedRoot = root.RemoveNode(stmt, SyntaxRemoveOptions.KeepNoTrivia) ?? root;
-            return document.WithSyntaxRoot(removedRoot);
+            if (invocation.Parent is ExpressionStatementSyntax stmt)
+            {
+                var removedRoot = root.RemoveNode(stmt, SyntaxRemoveOptions.KeepNoTrivia) ?? root;
+                return document.WithSyntaxRoot(removedRoot);
+            }
+
+            if (invocation.Parent is LambdaExpressionSyntax lambda)
+            {
+                var updatedLambda = lambda.WithBody(SyntaxFactory.Block()).WithAdditionalAnnotations(Formatter.Annotation);
+                return document.WithSyntaxRoot(root.ReplaceNode(lambda, updatedLambda));
+            }
         }
 
         var replacement = memberAccess.Expression

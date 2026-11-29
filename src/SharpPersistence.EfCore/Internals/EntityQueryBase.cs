@@ -90,18 +90,18 @@ internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
         return (TNumber)result;
     }
 
-    public Task<TResult?> MinAsync<TResult>(
+    public Task<TResult> MinAsync<TResult>(
         Expression<Func<T, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return Query.MinAsync(selector, cancellationToken)!;
+        return Query.MinAsync(selector, cancellationToken);
     }
 
-    public Task<TResult?> MaxAsync<TResult>(
+    public Task<TResult> MaxAsync<TResult>(
         Expression<Func<T, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return Query.MaxAsync(selector, cancellationToken)!;
+        return Query.MaxAsync(selector, cancellationToken);
     }
 
     public Task<TResult?> MinOrNullAsync<TResult>(

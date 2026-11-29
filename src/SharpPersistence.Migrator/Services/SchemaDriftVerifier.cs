@@ -16,9 +16,15 @@ internal sealed class SchemaDriftVerifier
         _dialect = MigrationDialectRegistry.Get(options);
     }
 
-    public async Task<IReadOnlyList<SchemaDriftItem>> VerifyAsync(DbConnection conn, CancellationToken ct)
+    public Task<IReadOnlyList<SchemaDriftItem>> VerifyAsync(DbConnection conn, CancellationToken ct) =>
+        VerifyAsync(conn, preScannedRegistries: null, ct);
+
+    internal async Task<IReadOnlyList<SchemaDriftItem>> VerifyAsync(
+        DbConnection conn,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedRegistries,
+        CancellationToken ct)
     {
-        var scannedRegistries = RegistryDependencyResolver.SortAndScanTopologically(_options);
+        var scannedRegistries = preScannedRegistries ?? RegistryDependencyResolver.SortAndScanTopologically(_options);
 
         var expectedTables = new List<(string RegistryName, TableSchema Table)>();
         foreach (var (registry, schema) in scannedRegistries)

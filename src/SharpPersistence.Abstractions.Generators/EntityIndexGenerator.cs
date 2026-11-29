@@ -13,6 +13,8 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         public required string GroupFullName { get; init; }
         public required string EntityFullName { get; init; }
         public required bool IsPubliclyAccessible { get; init; }
+        public required string? NonPublicTypeFullName { get; init; }
+        public required string? NonPublicMarkerName { get; init; }
         public required SourceLocationInfo? Location { get; init; }
     }
 
@@ -81,11 +83,15 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         }
 
         var isPublic = EntityIndexGeneratorConstants.IsPubliclyAccessible(symbol);
+        var groupFullName = "global::" + EntityIndexGeneratorConstants.DefaultEntityAttributeMetadataName;
+        var entityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         return new IndexEntry
         {
-            GroupFullName = "global::" + EntityIndexGeneratorConstants.DefaultEntityAttributeMetadataName,
-            EntityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            GroupFullName = groupFullName,
+            EntityFullName = entityFullName,
             IsPubliclyAccessible = isPublic,
+            NonPublicTypeFullName = isPublic ? null : entityFullName,
+            NonPublicMarkerName = isPublic ? null : groupFullName,
             Location = isPublic ? null : SourceLocationInfo.From(classDecl.Identifier.GetLocation())
         };
     }
@@ -103,7 +109,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         var builder = System.Collections.Immutable.ImmutableArray.CreateBuilder<IndexEntry>(ctx.Attributes.Length);
         var entityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var entityIsPublic = EntityIndexGeneratorConstants.IsPubliclyAccessible(symbol);
-        SourceLocationInfo? cachedLoc = null;
+        SourceLocationInfo? entityLoc = null;
 
         foreach (var attr in ctx.Attributes)
         {
@@ -113,13 +119,34 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var isPublic = entityIsPublic && EntityIndexGeneratorConstants.IsPubliclyAccessible(groupSymbol);
+            var groupFullName = groupSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            var groupIsPublic = EntityIndexGeneratorConstants.IsPubliclyAccessible(groupSymbol);
+            var isPublic = entityIsPublic && groupIsPublic;
+
+            string? nonPublicType = null;
+            SourceLocationInfo? diagLoc = null;
+            if (!entityIsPublic)
+            {
+                nonPublicType = entityFullName;
+                diagLoc = entityLoc ??= SourceLocationInfo.From(classDecl.Identifier.GetLocation());
+            }
+            else if (!groupIsPublic)
+            {
+                nonPublicType = groupFullName;
+                diagLoc = SourceLocationInfo.From(
+                              groupSymbol.Locations.FirstOrDefault(static loc => loc.IsInSource) ??
+                              attr.ApplicationSyntaxReference?.GetSyntax().GetLocation())
+                          ?? (entityLoc ??= SourceLocationInfo.From(classDecl.Identifier.GetLocation()));
+            }
+
             builder.Add(new IndexEntry
             {
-                GroupFullName = groupSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                GroupFullName = groupFullName,
                 EntityFullName = entityFullName,
                 IsPubliclyAccessible = isPublic,
-                Location = isPublic ? null : (cachedLoc ??= SourceLocationInfo.From(classDecl.Identifier.GetLocation()))
+                NonPublicTypeFullName = nonPublicType,
+                NonPublicMarkerName = isPublic ? null : groupFullName,
+                Location = diagLoc
             });
         }
 
@@ -144,8 +171,9 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         }
 
         var entitiesByGroup = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        AddEntries(spc, defaultEntries, entitiesByGroup);
-        AddEntries(spc, groupedEntries, entitiesByGroup);
+        var reportedNonPublic = new HashSet<(string TypeName, SourceLocationInfo? Location)>();
+        AddEntries(spc, defaultEntries, entitiesByGroup, reportedNonPublic);
+        AddEntries(spc, groupedEntries, entitiesByGroup, reportedNonPublic);
 
         if (entitiesByGroup.Count == 0)
         {
@@ -182,17 +210,23 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
     private static void AddEntries(
         SourceProductionContext spc,
         EquatableArray<IndexEntry> entries,
-        Dictionary<string, HashSet<string>> entitiesByGroup)
+        Dictionary<string, HashSet<string>> entitiesByGroup,
+        HashSet<(string TypeName, SourceLocationInfo? Location)> reportedNonPublic)
     {
         foreach (var entry in entries)
         {
             if (!entry.IsPubliclyAccessible)
             {
-                spc.ReportDiagnostic(Diagnostic.Create(
-                    EntityIndexGeneratorConstants.EntityOrMarkerMustBePublic,
-                    entry.Location?.ToLocation() ?? Location.None,
-                    EntityIndexGeneratorConstants.StripGlobalPrefix(entry.EntityFullName),
-                    EntityIndexGeneratorConstants.StripGlobalPrefix(entry.GroupFullName)));
+                var nonPublicType = entry.NonPublicTypeFullName ?? entry.EntityFullName;
+                if (reportedNonPublic.Add((nonPublicType, entry.Location)))
+                {
+                    spc.ReportDiagnostic(Diagnostic.Create(
+                        EntityIndexGeneratorConstants.EntityOrMarkerMustBePublic,
+                        entry.Location?.ToLocation() ?? Location.None,
+                        EntityIndexGeneratorConstants.StripGlobalPrefix(nonPublicType),
+                        EntityIndexGeneratorConstants.StripGlobalPrefix(entry.NonPublicMarkerName ?? entry.GroupFullName)));
+                }
+
                 continue;
             }
 

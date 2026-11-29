@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using SharpPersistence.Migrator.Cli.Config;
 
 namespace SharpPersistence.Migrator.Cli.Translators;
 
@@ -27,14 +29,6 @@ internal static class EntityAnnotator
 {
     public const string DefaultAttributeName = "Entity";
     public const string DefaultAttributeNamespace = "SharpPersistence.Abstractions.Attributes";
-
-    private static readonly HashSet<string> SkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "bin",
-        "obj",
-        ".git",
-        "node_modules"
-    };
 
     public static ResolvedMarkerAttribute ResolveMarkerAttribute(
         string? entityGroupName,
@@ -77,10 +71,35 @@ internal static class EntityAnnotator
         var items = new List<AnnotatedEntityItem>();
         var warnings = new List<string>();
 
-        foreach (var file in EnumerateCsFiles(fullDir))
+        var files = SourceFileEnumerator.EnumerateFiles(fullDir, "*.cs").ToList();
+        var parsedFiles = new (string File, string Source, CompilationUnitSyntax Root, string Newline)[files.Count];
+        Parallel.For(0, files.Count, i =>
         {
-            var source = File.ReadAllText(file);
-            var (updated, changes, modified) = AnnotateSource(source, marker, readOnly);
+            var source = File.ReadAllText(files[i]);
+            var newline = DetectNewLine(source);
+            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
+            parsedFiles[i] = (files[i], source, root, newline);
+        });
+
+        // Pre-scan partial declarations so [Entity] is never duplicated across partial files (CS0579).
+        var alreadyMarkedPartials = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (_, _, root, _) in parsedFiles)
+        {
+            foreach (var cls in EnumerateEligibleClasses(root))
+            {
+                if (cls.Modifiers.Any(SyntaxKind.PartialKeyword) &&
+                    EntityAnnotationSyntaxRewriter.HasMarkerAttribute(cls, marker))
+                {
+                    alreadyMarkedPartials.Add(BuildClassKey(cls));
+                }
+            }
+        }
+
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        foreach (var (file, source, root, newline) in parsedFiles)
+        {
+            var rewriter = new EntityAnnotationSyntaxRewriter(marker, readOnly, newline, alreadyMarkedPartials);
+            var (updated, changes, modified) = AnnotateParsedRoot(source, root, marker, newline, rewriter);
             if (changes.Count == 0)
             {
                 continue;
@@ -88,7 +107,7 @@ internal static class EntityAnnotator
 
             if (modified && !dryRun)
             {
-                File.WriteAllText(file, updated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.WriteAllText(file, updated, utf8NoBom);
             }
 
             var relPath = Path.GetRelativePath(fullDir, file).Replace('\\', '/');
@@ -115,8 +134,18 @@ internal static class EntityAnnotator
         var newline = DetectNewLine(sourceCode);
         var tree = CSharpSyntaxTree.ParseText(sourceCode);
         var root = tree.GetCompilationUnitRoot();
+        var rewriter = new EntityAnnotationSyntaxRewriter(marker, readOnly, newline, markedPartials: null);
+        return AnnotateParsedRoot(sourceCode, root, marker, newline, rewriter);
+    }
 
-        var rewriter = new EntityAnnotationSyntaxRewriter(marker, readOnly, newline);
+    private static (string UpdatedSource, IReadOnlyList<(string EntityName, bool AlreadyAnnotated, bool Modified)> Changes, bool Modified)
+        AnnotateParsedRoot(
+            string sourceCode,
+            CompilationUnitSyntax root,
+            ResolvedMarkerAttribute marker,
+            string newline,
+            EntityAnnotationSyntaxRewriter rewriter)
+    {
         var rewrittenRoot = (CompilationUnitSyntax)rewriter.Visit(root)!;
 
         if (!rewriter.AnyModified)
@@ -137,28 +166,19 @@ internal static class EntityAnnotator
         return (rewrittenRoot.ToFullString(), rewriter.Changes, true);
     }
 
-    private static IEnumerable<string> EnumerateCsFiles(string rootDir)
+    private static IEnumerable<ClassDeclarationSyntax> EnumerateEligibleClasses(CompilationUnitSyntax root) =>
+        root.DescendantNodes()
+            .OfType<ClassDeclarationSyntax>()
+            .Where(static cls =>
+                cls.Parent is not TypeDeclarationSyntax &&
+                !cls.Modifiers.Any(SyntaxKind.AbstractKeyword) &&
+                !cls.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+                cls.TypeParameterList is null);
+
+    private static string BuildClassKey(ClassDeclarationSyntax cls)
     {
-        var stack = new Stack<string>();
-        stack.Push(rootDir);
-
-        while (stack.Count > 0)
-        {
-            var current = stack.Pop();
-            foreach (var file in Directory.GetFiles(current, "*.cs").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
-            {
-                yield return file;
-            }
-
-            foreach (var sub in Directory.GetDirectories(current).OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
-            {
-                var name = Path.GetFileName(sub);
-                if (!SkippedDirectories.Contains(name))
-                {
-                    stack.Push(sub);
-                }
-            }
-        }
+        var ns = cls.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()?.Name.ToString() ?? string.Empty;
+        return $"{ns}::{cls.Identifier.ValueText}";
     }
 
     private static string DetectNewLine(string source) =>
@@ -196,6 +216,48 @@ internal static class EntityAnnotator
             return root.WithUsings(root.Usings.Add(usingDirective));
         }
 
+        // Preserve leading #nullable/#pragma directives and file-header comments above inserted usings.
+        var firstToken = root.GetFirstToken();
+        if (firstToken != default && firstToken.LeadingTrivia.Count > 0)
+        {
+            var leading = firstToken.LeadingTrivia;
+            var splitIdx = -1;
+            for (var i = 0; i < leading.Count; i++)
+            {
+                if (leading[i].IsDirective ||
+                    leading[i].IsKind(SyntaxKind.SingleLineCommentTrivia) ||
+                    leading[i].IsKind(SyntaxKind.MultiLineCommentTrivia))
+                {
+                    splitIdx = i;
+                }
+            }
+
+            if (splitIdx >= 0)
+            {
+                // Include trailing end-of-line after the last directive/comment in the header.
+                var headerEnd = splitIdx + 1;
+                while (headerEnd < leading.Count && leading[headerEnd].IsKind(SyntaxKind.EndOfLineTrivia))
+                {
+                    headerEnd++;
+                }
+
+                var headerTrivia = SyntaxFactory.TriviaList(leading.Take(headerEnd));
+                if (!headerTrivia.LastOrDefault().IsKind(SyntaxKind.EndOfLineTrivia))
+                {
+                    headerTrivia = headerTrivia.Add(SyntaxFactory.EndOfLine(newline));
+                }
+
+                var remainderTrivia = SyntaxFactory.TriviaList(leading.Skip(headerEnd));
+                var updatedRoot = root.ReplaceToken(firstToken, firstToken.WithLeadingTrivia(remainderTrivia));
+                var insertedUsing = usingDirective
+                    .WithLeadingTrivia(headerTrivia)
+                    .WithTrailingTrivia(
+                        SyntaxFactory.EndOfLine(newline),
+                        SyntaxFactory.EndOfLine(newline));
+                return updatedRoot.WithUsings(SyntaxFactory.SingletonList(insertedUsing));
+            }
+        }
+
         var withBlankLine = usingDirective.WithTrailingTrivia(
             SyntaxFactory.EndOfLine(newline),
             SyntaxFactory.EndOfLine(newline));
@@ -206,7 +268,8 @@ internal static class EntityAnnotator
     private sealed class EntityAnnotationSyntaxRewriter(
         ResolvedMarkerAttribute marker,
         bool readOnly,
-        string newline) : CSharpSyntaxRewriter
+        string newline,
+        HashSet<string>? markedPartials) : CSharpSyntaxRewriter
     {
         public List<(string EntityName, bool AlreadyAnnotated, bool Modified)> Changes { get; } = [];
         public bool AnyModified { get; private set; }
@@ -233,6 +296,16 @@ internal static class EntityAnnotator
                 return node;
             }
 
+            if (markedPartials is not null && node.Modifiers.Any(SyntaxKind.PartialKeyword))
+            {
+                var key = BuildClassKey(node);
+                if (!markedPartials.Add(key))
+                {
+                    Changes.Add((className, AlreadyAnnotated: true, Modified: false));
+                    return node;
+                }
+            }
+
             var attrName = SyntaxFactory.ParseName(marker.AttributeShortName);
             var parsedAttr = readOnly
                 ? SyntaxFactory.Attribute(attrName, SyntaxFactory.ParseAttributeArgumentList("(ReadOnly = true)"))
@@ -253,7 +326,7 @@ internal static class EntityAnnotator
             return cleanNode.WithAttributeLists(cleanNode.AttributeLists.Insert(0, attrList));
         }
 
-        private static bool HasMarkerAttribute(ClassDeclarationSyntax cls, ResolvedMarkerAttribute marker)
+        public static bool HasMarkerAttribute(ClassDeclarationSyntax cls, ResolvedMarkerAttribute marker)
         {
             foreach (var list in cls.AttributeLists)
             {

@@ -37,7 +37,7 @@ internal static class SqlCheckRenderer
         SqlNullCheckExpression nc => $"{Render(nc.Target, ctx)} {(nc.Negated ? $"{SqlOperators.IsNot} {SqlOperators.Null}" : $"{SqlOperators.Is} {SqlOperators.Null}")}",
         SqlBetweenExpression b => $"{Render(b.Target, ctx)} {(b.Negated ? SqlOperators.NotBetween : SqlOperators.Between)} {Render(b.Lower, ctx)} {SqlOperators.And} {Render(b.Upper, ctx)}",
         SqlInExpression i => $"{Render(i.Target, ctx)} {(i.Negated ? SqlOperators.NotIn : SqlOperators.In)} ({string.Join(", ", i.Values.Select(v => Render(v, ctx)))})",
-        SqlLogicalExpression log => $"({string.Join($" {log.Operator} ", log.Operands.Select(o => Render(o, ctx)))})",
+        SqlLogicalExpression log => $"({string.Join($" {log.Operator} ", log.Operands.Select(o => FormatLogicalOperand(o, ctx)))})",
         SqlBinaryExpression bin => FormatBinary(bin, ctx),
         SqlCaseExpression c => FormatCase(c, ctx),
         _ => throw new NotSupportedException($"Unsupported expression node: {expression.GetType().Name}")
@@ -69,9 +69,83 @@ internal static class SqlCheckRenderer
         return $"{left} {bin.Operator} {right}";
     }
 
+    private static string FormatLogicalOperand(SqlExpression operand, SqlRenderContext ctx)
+    {
+        var rendered = Render(operand, ctx);
+        if (operand is SqlRawExpression && ContainsTopLevelLogicalKeyword(rendered))
+        {
+            return $"({rendered})";
+        }
+
+        return rendered;
+    }
+
+    private static bool ContainsTopLevelLogicalKeyword(string sql)
+    {
+        var depth = 0;
+        var inSingle = false;
+        for (var i = 0; i < sql.Length; i++)
+        {
+            var c = sql[i];
+            if (inSingle)
+            {
+                if (c == '\'' && i + 1 < sql.Length && sql[i + 1] == '\'')
+                {
+                    i++;
+                }
+                else if (c == '\'')
+                {
+                    inSingle = false;
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingle = true;
+            }
+            else if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')' && depth > 0)
+            {
+                depth--;
+            }
+            else if (depth == 0 && (MatchesKeyword(sql, i, "AND") || MatchesKeyword(sql, i, "OR")))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesKeyword(string sql, int index, string keyword)
+    {
+        if (index > 0 && (char.IsLetterOrDigit(sql[index - 1]) || sql[index - 1] == '_'))
+        {
+            return false;
+        }
+
+        var end = index + keyword.Length;
+        if (end > sql.Length)
+        {
+            return false;
+        }
+
+        if (!sql.AsSpan(index, keyword.Length).Equals(keyword, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return end == sql.Length || (!char.IsLetterOrDigit(sql[end]) && sql[end] != '_');
+    }
+
     private static bool ShouldWrapOperand(string parentOp, SqlExpression operand, bool isRightOperand)
     {
-        if (operand is SqlCaseExpression or SqlNotExpression or SqlNullCheckExpression or SqlBetweenExpression or SqlInExpression)
+        if (operand is SqlCaseExpression or SqlNotExpression or SqlNullCheckExpression or SqlBetweenExpression or SqlInExpression or SqlRawExpression)
         {
             return true;
         }
@@ -175,14 +249,12 @@ internal static class SqlCheckRenderer
         DateOnly d => dialect == SqlDialect.Oracle
             ? $"DATE '{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'"
             : $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
-        TimeOnly t => $"'{t.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}'",
+        TimeOnly t => t.Ticks % TimeSpan.TicksPerSecond == 0
+            ? $"'{t.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}'"
+            : $"'{t.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture)}'",
         TimeSpan ts => $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'",
-        DateTime dt => dialect == SqlDialect.Oracle
-            ? $"TIMESTAMP '{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'"
-            : $"'{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'",
-        DateTimeOffset dto => dialect == SqlDialect.Oracle
-            ? $"TIMESTAMP '{dto.ToString("yyyy-MM-dd HH:mm:ss zzz", CultureInfo.InvariantCulture)}'"
-            : $"'{dto.ToString("yyyy-MM-dd HH:mm:sszzz", CultureInfo.InvariantCulture)}'",
+        DateTime dt => FormatDateTimeLiteral(dt, dialect),
+        DateTimeOffset dto => FormatDateTimeOffsetLiteral(dto, dialect),
         double d => double.IsFinite(d)
             ? d.ToString(CultureInfo.InvariantCulture)
             : throw new ArgumentOutOfRangeException(nameof(value), d, "Non-finite double values cannot be rendered as SQL literals."),
@@ -192,6 +264,28 @@ internal static class SqlCheckRenderer
         IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString() is { } text ? FormatStringLiteral(text, dialect) : SqlOperators.Null
     };
+
+    private static string FormatDateTimeLiteral(DateTime dt, SqlDialect dialect)
+    {
+        var fmt = dt.Ticks % TimeSpan.TicksPerSecond == 0
+            ? "yyyy-MM-dd HH:mm:ss"
+            : "yyyy-MM-dd HH:mm:ss.fffffff";
+        var formatted = dt.ToString(fmt, CultureInfo.InvariantCulture);
+        return dialect == SqlDialect.Oracle ? $"TIMESTAMP '{formatted}'" : $"'{formatted}'";
+    }
+
+    private static string FormatDateTimeOffsetLiteral(DateTimeOffset dto, SqlDialect dialect)
+    {
+        var hasSubseconds = dto.Ticks % TimeSpan.TicksPerSecond != 0;
+        if (dialect == SqlDialect.Oracle)
+        {
+            var fmt = hasSubseconds ? "yyyy-MM-dd HH:mm:ss.fffffff zzz" : "yyyy-MM-dd HH:mm:ss zzz";
+            return $"TIMESTAMP '{dto.ToString(fmt, CultureInfo.InvariantCulture)}'";
+        }
+
+        var stdFmt = hasSubseconds ? "yyyy-MM-dd HH:mm:ss.fffffffzzz" : "yyyy-MM-dd HH:mm:sszzz";
+        return $"'{dto.ToString(stdFmt, CultureInfo.InvariantCulture)}'";
+    }
 
     private static string FormatStringLiteral(string value, SqlDialect dialect)
     {

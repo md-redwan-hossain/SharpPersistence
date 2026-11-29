@@ -200,24 +200,35 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         if (updated.Body is not null)
         {
             var statements = updated.Body.Statements
-                .Where(stmt => stmt is not ExpressionStatementSyntax
-                {
-                    Expression: InvocationExpressionSyntax
-                    {
-                        Expression: MemberAccessExpressionSyntax
-                        {
-                            Expression: BaseExpressionSyntax,
-                            Name.Identifier.ValueText: KnownNames.Methods.OnModelCreating
-                        }
-                    }
-                })
+                .Where(stmt => !IsBaseOnModelCreatingCall(stmt as ExpressionStatementSyntax))
                 .ToList();
 
             updated = updated.WithBody(updated.Body.WithStatements(SyntaxFactory.List(statements)));
         }
+        else if (updated.ExpressionBody is { } exprBody)
+        {
+            var statements = exprBody.Expression is InvocationExpressionSyntax inv && IsBaseOnModelCreatingInvocation(inv)
+                ? SyntaxFactory.List<StatementSyntax>()
+                : SyntaxFactory.SingletonList<StatementSyntax>(SyntaxFactory.ExpressionStatement(exprBody.Expression));
+
+            updated = updated
+                .WithExpressionBody(null)
+                .WithSemicolonToken(default)
+                .WithBody(SyntaxFactory.Block(statements));
+        }
 
         return document.WithSyntaxRoot(root.ReplaceNode(method, updated.WithAdditionalAnnotations(Formatter.Annotation)));
     }
+
+    private static bool IsBaseOnModelCreatingCall(ExpressionStatementSyntax? stmt) =>
+        stmt?.Expression is InvocationExpressionSyntax inv && IsBaseOnModelCreatingInvocation(inv);
+
+    private static bool IsBaseOnModelCreatingInvocation(InvocationExpressionSyntax invocation) =>
+        invocation.Expression is MemberAccessExpressionSyntax
+        {
+            Expression: BaseExpressionSyntax,
+            Name.Identifier.ValueText: KnownNames.Methods.OnModelCreating
+        };
 
     private static async Task<Document> AddDatabaseModelWiringAsync(
         Document document,
@@ -244,10 +255,23 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         else if (updated.Members.OfType<ConstructorDeclarationSyntax>().FirstOrDefault(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)) is { } ctor)
         {
             var newCtor = ctor.AddParameterListParameters(param);
+            var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.SharpPersistenceSchema} = schema;");
             if (newCtor.Body is not null)
             {
-                var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.SharpPersistenceSchema} = schema;");
                 newCtor = newCtor.WithBody(newCtor.Body.AddStatements(assign));
+            }
+            else if (newCtor.ExpressionBody is { } exprBody)
+            {
+                newCtor = newCtor
+                    .WithExpressionBody(null)
+                    .WithSemicolonToken(default)
+                    .WithBody(SyntaxFactory.Block(
+                        SyntaxFactory.ExpressionStatement(exprBody.Expression),
+                        assign));
+            }
+            else
+            {
+                newCtor = newCtor.WithBody(SyntaxFactory.Block(assign));
             }
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(

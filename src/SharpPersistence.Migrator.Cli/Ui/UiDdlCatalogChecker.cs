@@ -27,23 +27,24 @@ internal static partial class UiDdlCatalogChecker
             if (trimmed.Length == 0)
                 continue;
 
-            var clean = StripLeadingComments(trimmed);
-            if (clean.Length == 0 ||
-                clean.Equals("BEGIN", StringComparison.OrdinalIgnoreCase) ||
-                clean.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase) ||
-                clean.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
-                clean.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase))
+            var noComments = SqlDdlPatterns.StripComments(trimmed).Trim();
+            if (noComments.Length == 0 ||
+                noComments.Equals("BEGIN", StringComparison.OrdinalIgnoreCase) ||
+                noComments.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase) ||
+                noComments.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
+                noComments.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            var execMatches = SqlDdlPatterns.ExecuteImmediate().Matches(clean);
+            var execMatches = SqlDdlPatterns.ExecuteImmediate().Matches(noComments);
             if (execMatches.Count > 0)
             {
                 foreach (Match em in execMatches)
                 {
-                    var inner = StripLeadingComments(em.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal).Trim());
-                    if (inner.Length > 0 && TryParseDdl(inner, trimmed, result.Count, out var innerDto))
+                    var innerRaw = em.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
+                    var innerSanitized = SqlDdlPatterns.StripCommentsAndLiterals(innerRaw).Trim();
+                    if (innerSanitized.Length > 0 && TryParseDdl(innerSanitized, trimmed, result.Count, out var innerDto))
                     {
                         result.Add(innerDto);
                     }
@@ -52,7 +53,8 @@ internal static partial class UiDdlCatalogChecker
                 continue;
             }
 
-            if (TryParseDdl(clean, trimmed, result.Count, out var dto))
+            var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(noComments).Trim();
+            if (sanitized.Length > 0 && TryParseDdl(sanitized, trimmed, result.Count, out var dto))
             {
                 result.Add(dto);
             }
@@ -128,9 +130,9 @@ internal static partial class UiDdlCatalogChecker
 
         if ((m = CreateIndexRx().Match(clean)).Success)
         {
-            var (_, idx) = SplitQualified(m.Groups[1].Value);
+            var (ixSchema, idx) = SplitQualified(m.Groups[1].Value);
             var (schema, table) = SplitQualified(m.Groups[2].Value);
-            dto = new UiDdlStatementDto(index, "CREATE", "Index", schema, table, idx, idx, originalSql);
+            dto = new UiDdlStatementDto(index, "CREATE", "Index", ixSchema ?? schema, table, idx, idx, originalSql);
             return true;
         }
 
@@ -239,6 +241,10 @@ internal static partial class UiDdlCatalogChecker
             if (options.Dialect == SqlDialect.PostgreSql && statements.Count > 1)
             {
                 results = await EvaluatePostgresBatchAsync(conn, statements, ct).ConfigureAwait(false);
+            }
+            else if (options.Dialect == SqlDialect.Oracle && statements.Count > 1)
+            {
+                results = await EvaluateOracleBatchAsync(conn, statements, ct).ConfigureAwait(false);
             }
             else
             {
@@ -436,9 +442,10 @@ internal static partial class UiDdlCatalogChecker
             yield break;
         }
 
-        // PostgreSQL: split on ';' outside single/double quotes, comments, and $tag$ dollar-quoted blocks
+        // PostgreSQL: split on ';' outside single/double quotes (incl. E'...' escapes), comments, and $tag$ dollar-quoted blocks
         var sb = new StringBuilder();
         var inSingle = false;
+        var isEscapeString = false;
         var inDouble = false;
         var inBlockComment = false;
         string? dollarTag = null;
@@ -474,7 +481,50 @@ internal static partial class UiDdlCatalogChecker
                 continue;
             }
 
-            if (!inSingle && !inDouble && c == '$')
+            if (inSingle)
+            {
+                sb.Append(c);
+                if (isEscapeString && c == '\\' && i + 1 < sql.Length)
+                {
+                    sb.Append(sql[++i]);
+                }
+                else if (c == '\'')
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == '\'')
+                    {
+                        sb.Append('\'');
+                        i++;
+                    }
+                    else
+                    {
+                        inSingle = false;
+                        isEscapeString = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (inDouble)
+            {
+                sb.Append(c);
+                if (c == '"')
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == '"')
+                    {
+                        sb.Append('"');
+                        i++;
+                    }
+                    else
+                    {
+                        inDouble = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (c == '$')
             {
                 var tagEnd = i + 1;
                 while (tagEnd < sql.Length && (char.IsLetterOrDigit(sql[tagEnd]) || sql[tagEnd] == '_'))
@@ -491,16 +541,19 @@ internal static partial class UiDdlCatalogChecker
                 }
             }
 
-            if (!inDouble && c == '\'')
+            if (c == '\'')
             {
-                inSingle = !inSingle;
+                isEscapeString = i > 0 &&
+                                 sql[i - 1] is 'e' or 'E' &&
+                                 (i == 1 || !(char.IsLetterOrDigit(sql[i - 2]) || sql[i - 2] == '_'));
+                inSingle = true;
                 sb.Append(c);
                 continue;
             }
 
-            if (!inSingle && c == '"')
+            if (c == '"')
             {
-                inDouble = !inDouble;
+                inDouble = true;
                 sb.Append(c);
                 continue;
             }
@@ -533,41 +586,48 @@ internal static partial class UiDdlCatalogChecker
             yield return sb.ToString();
     }
 
-    private static string StripLeadingComments(string sql)
-    {
-        using var reader = new StringReader(sql);
-        var sb = new StringBuilder(sql.Length);
-        var skipping = true;
-        while (reader.ReadLine() is { } line)
-        {
-            var t = line.Trim();
-            if (skipping && (t.Length == 0 || t.StartsWith("--", StringComparison.Ordinal)))
-                continue;
-            skipping = false;
-            sb.AppendLine(line);
-        }
-
-        return sb.ToString().Trim();
-    }
-
     private static (string? Schema, string Name) SplitQualified(string raw)
     {
-        var dot = raw.IndexOf('.', StringComparison.Ordinal);
-        if (dot < 0) return (null, Unquote(raw));
-        return (Unquote(raw[..dot]), Unquote(raw[(dot + 1)..]));
+        var inQuotes = false;
+        for (var i = 0; i < raw.Length; i++)
+        {
+            var c = raw[i];
+            if (c == '"')
+            {
+                if (inQuotes && i + 1 < raw.Length && raw[i + 1] == '"')
+                {
+                    i++;
+                    continue;
+                }
+
+                inQuotes = !inQuotes;
+            }
+            else if (c == '.' && !inQuotes)
+            {
+                return (Unquote(raw[..i]), Unquote(raw[(i + 1)..]));
+            }
+        }
+
+        return (null, Unquote(raw));
     }
 
-    private static string Unquote(string raw) => raw.Trim().Trim('"');
+    private static string Unquote(string raw)
+    {
+        var t = raw.Trim();
+        return t.Length >= 2 && t[0] == '"' && t[^1] == '"'
+            ? t[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal)
+            : t;
+    }
 
     private static async Task<List<UiDdlCheckResultDto>> EvaluatePostgresBatchAsync(
         DbConnection conn,
         IReadOnlyList<UiDdlStatementDto> statements,
         CancellationToken ct)
     {
-        var schemas = statements
+        var schemaArr = statements
             .Select(s => string.IsNullOrWhiteSpace(s.Schema) ? "public" : s.Schema)
             .Distinct(StringComparer.Ordinal)
-            .ToList();
+            .ToArray();
 
         var existingSchemas = new HashSet<string>(StringComparer.Ordinal);
         var existingRelations = new HashSet<(string Schema, string Name, string Kind)>();
@@ -576,40 +636,23 @@ internal static partial class UiDdlCatalogChecker
         var existingExtensions = new HashSet<string>(StringComparer.Ordinal);
         var existingTypes = new HashSet<(string Schema, string Name)>();
 
-        static string AddInParams(DbCommand cmd, string prefix, IEnumerable<string> values)
-        {
-            var names = new List<string>();
-            var idx = 0;
-            foreach (var v in values.Distinct(StringComparer.Ordinal))
-            {
-                var p = cmd.CreateParameter();
-                p.ParameterName = $"@{prefix}{idx}";
-                p.Value = v;
-                cmd.Parameters.Add(p);
-                names.Add(p.ParameterName);
-                idx++;
-            }
-
-            return string.Join(", ", names);
-        }
-
-        var schemaNames = statements.Where(s => s.ObjectType == "Schema").Select(s => s.ObjectName).ToList();
-        if (schemaNames.Count > 0)
+        var schemaNames = statements.Where(s => s.ObjectType == "Schema").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
+        if (schemaNames.Length > 0)
         {
             await using var cmd = conn.CreateCommand();
-            var inClause = AddInParams(cmd, "sn", schemaNames);
-            cmd.CommandText = $"SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname IN ({inClause})";
+            AddParam(cmd, "@sn", schemaNames);
+            cmd.CommandText = "SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = ANY(@sn)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingSchemas.Add(r.GetString(0));
         }
 
-        var relNames = statements.Where(s => s.ObjectType is "Table" or "Index" or "Sequence").Select(s => s.ObjectName).ToList();
-        if (relNames.Count > 0)
+        var relNames = statements.Where(s => s.ObjectType is "Table" or "Index" or "Sequence").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
+        if (relNames.Length > 0)
         {
             await using var cmd = conn.CreateCommand();
-            var scIn = AddInParams(cmd, "sc", schemas);
-            var relIn = AddInParams(cmd, "rl", relNames);
-            cmd.CommandText = $"SELECT n.nspname, c.relname, c.relkind::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ({scIn}) AND c.relname IN ({relIn}) AND c.relkind IN ('r','p','i','I','S')";
+            AddParam(cmd, "@sc", schemaArr);
+            AddParam(cmd, "@rl", relNames);
+            cmd.CommandText = "SELECT n.nspname, c.relname, c.relkind::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(@sc) AND c.relname = ANY(@rl) AND c.relkind IN ('r','p','i','I','S')";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingRelations.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
         }
@@ -618,42 +661,42 @@ internal static partial class UiDdlCatalogChecker
         if (colStmts.Count > 0)
         {
             await using var cmd = conn.CreateCommand();
-            var scIn = AddInParams(cmd, "sc", schemas);
-            var colTables = AddInParams(cmd, "tb", colStmts.Select(s => s.TableName ?? string.Empty));
-            var colNames = AddInParams(cmd, "cl", colStmts.Select(s => s.ObjectName));
-            cmd.CommandText = $"SELECT n.nspname, c.relname, a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ({scIn}) AND c.relname IN ({colTables}) AND a.attname IN ({colNames}) AND a.attnum > 0 AND NOT a.attisdropped";
+            AddParam(cmd, "@sc", schemaArr);
+            AddParam(cmd, "@tb", colStmts.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).ToArray());
+            AddParam(cmd, "@cl", colStmts.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray());
+            cmd.CommandText = "SELECT n.nspname, c.relname, a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(@sc) AND c.relname = ANY(@tb) AND a.attname = ANY(@cl) AND a.attnum > 0 AND NOT a.attisdropped";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingColumns.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
         }
 
-        var conNames = statements.Where(s => s.ObjectType == "Constraint").Select(s => s.ObjectName).ToList();
-        if (conNames.Count > 0)
+        var conNames = statements.Where(s => s.ObjectType == "Constraint").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
+        if (conNames.Length > 0)
         {
             await using var cmd = conn.CreateCommand();
-            var scIn = AddInParams(cmd, "sc", schemas);
-            var conIn = AddInParams(cmd, "cn", conNames);
-            cmd.CommandText = $"SELECT n.nspname, c.relname, con.conname FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class c ON c.oid = con.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ({scIn}) AND con.conname IN ({conIn})";
+            AddParam(cmd, "@sc", schemaArr);
+            AddParam(cmd, "@cn", conNames);
+            cmd.CommandText = "SELECT n.nspname, c.relname, con.conname FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class c ON c.oid = con.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(@sc) AND con.conname = ANY(@cn)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingConstraints.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
         }
 
-        var extNames = statements.Where(s => s.ObjectType == "Extension").Select(s => s.ObjectName).ToList();
-        if (extNames.Count > 0)
+        var extNames = statements.Where(s => s.ObjectType == "Extension").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
+        if (extNames.Length > 0)
         {
             await using var cmd = conn.CreateCommand();
-            var extIn = AddInParams(cmd, "ex", extNames);
-            cmd.CommandText = $"SELECT extname FROM pg_catalog.pg_extension WHERE extname IN ({extIn})";
+            AddParam(cmd, "@ex", extNames);
+            cmd.CommandText = "SELECT extname FROM pg_catalog.pg_extension WHERE extname = ANY(@ex)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingExtensions.Add(r.GetString(0));
         }
 
-        var typeNames = statements.Where(s => s.ObjectType == "Type").Select(s => s.ObjectName).ToList();
-        if (typeNames.Count > 0)
+        var typeNames = statements.Where(s => s.ObjectType == "Type").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
+        if (typeNames.Length > 0)
         {
             await using var cmd = conn.CreateCommand();
-            var scIn = AddInParams(cmd, "sc", schemas);
-            var tyIn = AddInParams(cmd, "ty", typeNames);
-            cmd.CommandText = $"SELECT n.nspname, t.typname FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname IN ({scIn}) AND t.typname IN ({tyIn})";
+            AddParam(cmd, "@sc", schemaArr);
+            AddParam(cmd, "@ty", typeNames);
+            cmd.CommandText = "SELECT n.nspname, t.typname FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = ANY(@sc) AND t.typname = ANY(@ty)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingTypes.Add((r.GetString(0), r.GetString(1)));
         }
@@ -675,65 +718,278 @@ internal static partial class UiDdlCatalogChecker
                 _ => false
             };
 
-            var isDrop = string.Equals(s.Action, "DROP", StringComparison.OrdinalIgnoreCase);
-            var passed = isDrop ? !exists : exists;
-            var detail = exists
-                ? $"{s.ObjectType} '{s.Target}' exists in database."
-                : $"{s.ObjectType} '{s.Target}' does not exist in database.";
-            results.Add(new UiDdlCheckResultDto(s.Index, s.Target, passed, exists, detail, null));
+            results.Add(BuildCheckResult(s, exists));
         }
 
         return results;
     }
 
+    private static async Task<List<UiDdlCheckResultDto>> EvaluateOracleBatchAsync(
+        DbConnection conn,
+        IReadOnlyList<UiDdlStatementDto> statements,
+        CancellationToken ct)
+    {
+        const int OracleInChunkSize = 900;
+
+        static string AddInParams(DbCommand cmd, string prefix, IReadOnlyList<string> values)
+        {
+            var names = new List<string>(values.Count);
+            for (var i = 0; i < values.Count; i++)
+            {
+                var pName = $"{prefix}{i}";
+                AddParam(cmd, pName, values[i]);
+                names.Add($":{pName}");
+            }
+
+            return string.Join(", ", names);
+        }
+
+        var existingSchemas = new HashSet<string>(StringComparer.Ordinal);
+        var existingAllTables = new HashSet<(string Owner, string Name)>();
+        var existingUserTables = new HashSet<string>(StringComparer.Ordinal);
+        var existingAllColumns = new HashSet<(string Owner, string Table, string Col)>();
+        var existingUserColumns = new HashSet<(string Table, string Col)>();
+        var existingAllIndexes = new HashSet<(string Owner, string Name)>();
+        var existingUserIndexes = new HashSet<string>(StringComparer.Ordinal);
+        var existingAllConstraints = new HashSet<(string Owner, string Table, string Name)>();
+        var existingUserConstraints = new HashSet<(string Table, string Name)>();
+        var existingAllSequences = new HashSet<(string Owner, string Name)>();
+        var existingUserSequences = new HashSet<string>(StringComparer.Ordinal);
+
+        async Task QuerySingleKeyChunksAsync(
+            IEnumerable<string> values,
+            Func<string, string> sqlFactory,
+            Action<DbDataReader> onRow)
+        {
+            foreach (var chunk in values.Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+            {
+                await using var cmd = conn.CreateCommand();
+                OracleCommandHelper.EnableBindByName(cmd);
+                var inClause = AddInParams(cmd, "k", chunk);
+                cmd.CommandText = sqlFactory(inClause);
+                await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await r.ReadAsync(ct).ConfigureAwait(false)) onRow(r);
+            }
+        }
+
+        async Task QueryOwnerAndKeyChunksAsync(
+            IEnumerable<UiDdlStatementDto> group,
+            Func<string, string, string> sqlFactory,
+            Action<DbDataReader> onRow)
+        {
+            var owners = group.Select(s => s.Schema!).Distinct(StringComparer.Ordinal).ToList();
+            var names = group.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToList();
+            foreach (var ownerChunk in owners.Chunk(OracleInChunkSize))
+            {
+                foreach (var nameChunk in names.Chunk(OracleInChunkSize))
+                {
+                    await using var cmd = conn.CreateCommand();
+                    OracleCommandHelper.EnableBindByName(cmd);
+                    var oIn = AddInParams(cmd, "o", ownerChunk);
+                    var nIn = AddInParams(cmd, "n", nameChunk);
+                    cmd.CommandText = sqlFactory(oIn, nIn);
+                    await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await r.ReadAsync(ct).ConfigureAwait(false)) onRow(r);
+                }
+            }
+        }
+
+        var schemaNames = statements.Where(s => s.ObjectType == "Schema").Select(s => s.ObjectName);
+        await QuerySingleKeyChunksAsync(
+            schemaNames,
+            inClause => $"SELECT USERNAME FROM ALL_USERS WHERE USERNAME IN ({inClause})",
+            r => existingSchemas.Add(r.GetString(0))).ConfigureAwait(false);
+
+        var tablesWithSchema = statements.Where(s => s.ObjectType == "Table" && !string.IsNullOrWhiteSpace(s.Schema)).ToList();
+        await QueryOwnerAndKeyChunksAsync(
+            tablesWithSchema,
+            (o, n) => $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER IN ({o}) AND TABLE_NAME IN ({n})",
+            r => existingAllTables.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
+
+        await QuerySingleKeyChunksAsync(
+            statements.Where(s => s.ObjectType == "Table" && string.IsNullOrWhiteSpace(s.Schema)).Select(s => s.ObjectName),
+            inClause => $"SELECT TABLE_NAME FROM USER_TABLES WHERE TABLE_NAME IN ({inClause})",
+            r => existingUserTables.Add(r.GetString(0))).ConfigureAwait(false);
+
+        var colsWithSchema = statements.Where(s => s.ObjectType == "Column" && !string.IsNullOrWhiteSpace(s.Schema)).ToList();
+        if (colsWithSchema.Count > 0)
+        {
+            foreach (var ownerChunk in colsWithSchema.Select(s => s.Schema!).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+            {
+                foreach (var tableChunk in colsWithSchema.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+                {
+                    foreach (var colChunk in colsWithSchema.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+                    {
+                        await using var cmd = conn.CreateCommand();
+                        OracleCommandHelper.EnableBindByName(cmd);
+                        var oIn = AddInParams(cmd, "o", ownerChunk);
+                        var tIn = AddInParams(cmd, "t", tableChunk);
+                        var cIn = AddInParams(cmd, "c", colChunk);
+                        cmd.CommandText = $"SELECT OWNER, TABLE_NAME, COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE OWNER IN ({oIn}) AND TABLE_NAME IN ({tIn}) AND COLUMN_NAME IN ({cIn})";
+                        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                        while (await r.ReadAsync(ct).ConfigureAwait(false)) existingAllColumns.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
+                    }
+                }
+            }
+        }
+
+        var colsNoSchema = statements.Where(s => s.ObjectType == "Column" && string.IsNullOrWhiteSpace(s.Schema)).ToList();
+        if (colsNoSchema.Count > 0)
+        {
+            foreach (var tableChunk in colsNoSchema.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+            {
+                foreach (var colChunk in colsNoSchema.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+                {
+                    await using var cmd = conn.CreateCommand();
+                    OracleCommandHelper.EnableBindByName(cmd);
+                    var tIn = AddInParams(cmd, "t", tableChunk);
+                    var cIn = AddInParams(cmd, "c", colChunk);
+                    cmd.CommandText = $"SELECT TABLE_NAME, COLUMN_NAME FROM USER_TAB_COLUMNS WHERE TABLE_NAME IN ({tIn}) AND COLUMN_NAME IN ({cIn})";
+                    await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await r.ReadAsync(ct).ConfigureAwait(false)) existingUserColumns.Add((r.GetString(0), r.GetString(1)));
+                }
+            }
+        }
+
+        await QueryOwnerAndKeyChunksAsync(
+            statements.Where(s => s.ObjectType == "Index" && !string.IsNullOrWhiteSpace(s.Schema)),
+            (o, n) => $"SELECT OWNER, INDEX_NAME FROM ALL_INDEXES WHERE OWNER IN ({o}) AND INDEX_NAME IN ({n})",
+            r => existingAllIndexes.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
+
+        await QuerySingleKeyChunksAsync(
+            statements.Where(s => s.ObjectType == "Index" && string.IsNullOrWhiteSpace(s.Schema)).Select(s => s.ObjectName),
+            inClause => $"SELECT INDEX_NAME FROM USER_INDEXES WHERE INDEX_NAME IN ({inClause})",
+            r => existingUserIndexes.Add(r.GetString(0))).ConfigureAwait(false);
+
+        var consWithSchema = statements.Where(s => s.ObjectType == "Constraint" && !string.IsNullOrWhiteSpace(s.Schema)).ToList();
+        if (consWithSchema.Count > 0)
+        {
+            foreach (var ownerChunk in consWithSchema.Select(s => s.Schema!).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+            {
+                foreach (var tableChunk in consWithSchema.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+                {
+                    foreach (var nameChunk in consWithSchema.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+                    {
+                        await using var cmd = conn.CreateCommand();
+                        OracleCommandHelper.EnableBindByName(cmd);
+                        var oIn = AddInParams(cmd, "o", ownerChunk);
+                        var tIn = AddInParams(cmd, "t", tableChunk);
+                        var nIn = AddInParams(cmd, "n", nameChunk);
+                        cmd.CommandText = $"SELECT OWNER, TABLE_NAME, CONSTRAINT_NAME FROM ALL_CONSTRAINTS WHERE OWNER IN ({oIn}) AND TABLE_NAME IN ({tIn}) AND CONSTRAINT_NAME IN ({nIn})";
+                        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                        while (await r.ReadAsync(ct).ConfigureAwait(false)) existingAllConstraints.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
+                    }
+                }
+            }
+        }
+
+        var consNoSchema = statements.Where(s => s.ObjectType == "Constraint" && string.IsNullOrWhiteSpace(s.Schema)).ToList();
+        if (consNoSchema.Count > 0)
+        {
+            foreach (var tableChunk in consNoSchema.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+            {
+                foreach (var nameChunk in consNoSchema.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+                {
+                    await using var cmd = conn.CreateCommand();
+                    OracleCommandHelper.EnableBindByName(cmd);
+                    var tIn = AddInParams(cmd, "t", tableChunk);
+                    var nIn = AddInParams(cmd, "n", nameChunk);
+                    cmd.CommandText = $"SELECT TABLE_NAME, CONSTRAINT_NAME FROM USER_CONSTRAINTS WHERE TABLE_NAME IN ({tIn}) AND CONSTRAINT_NAME IN ({nIn})";
+                    await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await r.ReadAsync(ct).ConfigureAwait(false)) existingUserConstraints.Add((r.GetString(0), r.GetString(1)));
+                }
+            }
+        }
+
+        await QueryOwnerAndKeyChunksAsync(
+            statements.Where(s => s.ObjectType == "Sequence" && !string.IsNullOrWhiteSpace(s.Schema)),
+            (o, n) => $"SELECT SEQUENCE_OWNER, SEQUENCE_NAME FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER IN ({o}) AND SEQUENCE_NAME IN ({n})",
+            r => existingAllSequences.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
+
+        await QuerySingleKeyChunksAsync(
+            statements.Where(s => s.ObjectType == "Sequence" && string.IsNullOrWhiteSpace(s.Schema)).Select(s => s.ObjectName),
+            inClause => $"SELECT SEQUENCE_NAME FROM USER_SEQUENCES WHERE SEQUENCE_NAME IN ({inClause})",
+            r => existingUserSequences.Add(r.GetString(0))).ConfigureAwait(false);
+
+        var results = new List<UiDdlCheckResultDto>(statements.Count);
+        foreach (var s in statements)
+        {
+            var hasSchema = !string.IsNullOrWhiteSpace(s.Schema);
+            var exists = s.ObjectType switch
+            {
+                "Schema" => existingSchemas.Contains(s.ObjectName),
+                "Table" => hasSchema ? existingAllTables.Contains((s.Schema!, s.ObjectName)) : existingUserTables.Contains(s.ObjectName),
+                "Column" => hasSchema ? existingAllColumns.Contains((s.Schema!, s.TableName ?? string.Empty, s.ObjectName)) : existingUserColumns.Contains((s.TableName ?? string.Empty, s.ObjectName)),
+                "Index" => hasSchema ? existingAllIndexes.Contains((s.Schema!, s.ObjectName)) : existingUserIndexes.Contains(s.ObjectName),
+                "Constraint" => hasSchema ? existingAllConstraints.Contains((s.Schema!, s.TableName ?? string.Empty, s.ObjectName)) : existingUserConstraints.Contains((s.TableName ?? string.Empty, s.ObjectName)),
+                "Sequence" => hasSchema ? existingAllSequences.Contains((s.Schema!, s.ObjectName)) : existingUserSequences.Contains(s.ObjectName),
+                _ => false
+            };
+
+            results.Add(BuildCheckResult(s, exists));
+        }
+
+        return results;
+    }
+
+    private static UiDdlCheckResultDto BuildCheckResult(UiDdlStatementDto s, bool exists)
+    {
+        var isDrop = string.Equals(s.Action, "DROP", StringComparison.OrdinalIgnoreCase);
+        var passed = isDrop ? !exists : exists;
+        var detail = exists
+            ? $"{s.ObjectType} '{s.Target}' exists in database."
+            : $"{s.ObjectType} '{s.Target}' does not exist in database.";
+        return new UiDdlCheckResultDto(s.Index, s.Target, passed, exists, detail, null);
+    }
+
     private static string FormatTarget(string? schema, string name) =>
         string.IsNullOrWhiteSpace(schema) ? name : $"{schema}.{name}";
 
-    [GeneratedRegex(@"CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex CreateSchemaRx();
 
-    [GeneratedRegex(@"DROP\s+SCHEMA\s+(?:IF\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*DROP\s+SCHEMA\s+(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex DropSchemaRx();
 
-    [GeneratedRegex(@"CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex CreateTableRx();
 
-    [GeneratedRegex(@"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex DropTableRx();
 
-    [GeneratedRegex(@"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:\(\s*)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+ADD\s+(?:COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?|(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|SUPPLEMENTAL|PERIOD)\b)(?:IF\s+NOT\s+EXISTS\s+)?)(?:\(\s*)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex AddColumnRx();
 
-    [GeneratedRegex(@"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex DropColumnRx();
 
-    [GeneratedRegex(@"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+ADD\s+CONSTRAINT\s+(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+ADD\s+CONSTRAINT\s+(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex AddConstraintRx();
 
-    [GeneratedRegex(@"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex DropConstraintRx();
 
-    [GeneratedRegex(@"CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)\s+ON\s+((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+ON\s+((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex CreateIndexRx();
 
-    [GeneratedRegex(@"DROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*DROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex DropIndexRx();
 
-    [GeneratedRegex(@"CREATE\s+(?:OR\s+REPLACE\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*CREATE\s+(?:OR\s+REPLACE\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex CreateSequenceRx();
 
-    [GeneratedRegex(@"DROP\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*DROP\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex DropSequenceRx();
 
-    [GeneratedRegex(@"CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex CreateExtensionRx();
 
-    [GeneratedRegex(@"DROP\s+EXTENSION\s+(?:IF\s+EXISTS\s+)?(""[^""]+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*DROP\s+EXTENSION\s+(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex DropExtensionRx();
 
-    [GeneratedRegex(@"CREATE\s+TYPE\s+((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*CREATE\s+TYPE\s+((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex CreateTypeRx();
 
-    [GeneratedRegex(@"DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?((?:""[^""]+""|\w+)(?:\s*\.\s*(?:""[^""]+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\A\s*DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex DropTypeRx();
 }

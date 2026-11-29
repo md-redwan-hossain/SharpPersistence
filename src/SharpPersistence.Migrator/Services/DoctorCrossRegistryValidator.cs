@@ -45,9 +45,8 @@ internal sealed class DoctorCrossRegistryValidator(
                 seenTables[displayQualifiedName] = (regName, tb);
             }
 
-            foreach (var ix in tb.Indexes)
+            void TrackIndex(string ixName)
             {
-                var ixName = tb.ResolveIndexName(ix);
                 var ixKey = (normalizedSchema, ixName);
                 if (seenIndexes.TryGetValue(ixKey, out var existingIx))
                 {
@@ -60,6 +59,11 @@ internal sealed class DoctorCrossRegistryValidator(
                 {
                     seenIndexes[ixKey] = (regName, tb.TableName);
                 }
+            }
+
+            foreach (var ix in tb.Indexes)
+            {
+                TrackIndex(tb.ResolveIndexName(ix));
             }
 
             void TrackConstraint(string constraintName)
@@ -83,6 +87,12 @@ internal sealed class DoctorCrossRegistryValidator(
                 if (!string.IsNullOrWhiteSpace(fk.ConstraintName))
                 {
                     TrackConstraint(NamingFormatter.TruncateIdentifier(fk.ConstraintName, tb.Dialect));
+                }
+
+                var autoIxName = tb.TryResolveAutoForeignKeyIndexName(fk);
+                if (autoIxName is not null)
+                {
+                    TrackIndex(autoIxName);
                 }
             }
 
@@ -171,7 +181,11 @@ internal sealed class DoctorCrossRegistryValidator(
         {
             try
             {
-                _ = RegistryDependencyResolver.SortTopologically(options);
+                RegistryDependencyResolver.ValidateNoCycles(
+                    options.Registries,
+                    allTables,
+                    options.EntityReplacements,
+                    options.Dialect);
             }
             catch (Exception ex)
             {

@@ -14,6 +14,7 @@ public abstract class UnitOfWork<TDbContext> : IUnitOfWork
 
     protected UnitOfWork(TDbContext dbContext)
     {
+        ArgumentNullException.ThrowIfNull(dbContext);
         _dbContext = dbContext;
     }
 

@@ -99,7 +99,7 @@ internal sealed class MigrationScriptGenerator(
             planned.Add((registryName, snapshotPath, renamedFromPath, result));
         }
 
-        DetectCrossRegistryTableMoves(planned);
+        DetectCrossRegistryTableMoves(planned, dialect);
 
         var pendingSnapshotWrites = new List<(string SnapshotPath, string Json, string? RenamedFromPath)>();
         var pendingSnapshotMoves = new List<(string FromPath, string ToPath)>();
@@ -225,11 +225,15 @@ internal sealed class MigrationScriptGenerator(
                 }
             }
 
+            var pathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                ? StringComparer.OrdinalIgnoreCase
+                : StringComparer.Ordinal;
+
             foreach (var (snapshotPath, snapshotJson, renamedFromPath) in pendingSnapshotWrites)
             {
                 await File.WriteAllTextAsync(snapshotPath, snapshotJson, ct).ConfigureAwait(false);
                 if (renamedFromPath is not null &&
-                    !string.Equals(Path.GetFullPath(renamedFromPath), Path.GetFullPath(snapshotPath), StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(Path.GetFullPath(renamedFromPath), Path.GetFullPath(snapshotPath), pathComparer) &&
                     File.Exists(renamedFromPath))
                 {
                     File.Delete(renamedFromPath);
@@ -365,7 +369,8 @@ internal sealed class MigrationScriptGenerator(
     }
 
     private static void DetectCrossRegistryTableMoves(
-        List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, SchemaDiffResult Diff)> planned)
+        List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, SchemaDiffResult Diff)> planned,
+        IMigrationDialect dialect)
     {
         var droppedByTable = new Dictionary<string, string>(StringComparer.Ordinal);
         var createdByTable = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -381,12 +386,15 @@ internal sealed class MigrationScriptGenerator(
             {
                 if (op is DropTableOp dt)
                 {
-                    var key = string.IsNullOrWhiteSpace(dt.Schema) ? dt.TableName : $"{dt.Schema}.{dt.TableName}";
+                    var ns = dialect.NormalizeSchemaName(dt.Schema);
+                    var key = string.IsNullOrWhiteSpace(ns) ? dt.TableName : $"{ns}.{dt.TableName}";
                     droppedByTable[key] = registryName;
                 }
                 else if (op is CreateTableOp ct)
                 {
-                    createdByTable[ct.Table.QualifiedName] = registryName;
+                    var ns = dialect.NormalizeSchemaName(ct.Table.Schema);
+                    var key = string.IsNullOrWhiteSpace(ns) ? ct.Table.TableName : $"{ns}.{ct.Table.TableName}";
+                    createdByTable[key] = registryName;
                 }
             }
         }

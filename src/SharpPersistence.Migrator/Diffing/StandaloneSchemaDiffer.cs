@@ -5,6 +5,7 @@ using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
+using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Diffing;
 
@@ -383,59 +384,143 @@ internal static class StandaloneSchemaDiffer
             }
         }
 
-        var unmatchedOld = new List<TableSchema>(oldSchema.Tables);
-        var unmatchedNew = new List<TableSchema>(newSchema.Tables);
+        var oldTables = oldSchema.Tables;
+        var newTables = newSchema.Tables;
+        var oldMatched = new bool[oldTables.Count];
+        var newMatched = new bool[newTables.Count];
         var matchedPairs = new List<(TableSchema Old, TableSchema New)>();
         var renamedTableMap = new Dictionary<string, string>(StringComparer.Ordinal);
         var pendingRenames = new List<RenameTableOp>();
 
-        // Pass 1: exact normalized qualified table name match.
-        for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+        // Pass 1: exact normalized qualified table name match in O(T).
+        var newByKey = new Dictionary<string, int>(newTables.Count, StringComparer.Ordinal);
+        for (var j = 0; j < newTables.Count; j++)
         {
-            var o = unmatchedOld[i];
+            var n = newTables[j];
+            newByKey.TryAdd(NormalizeQualifiedKey(dialect, n.Schema, n.TableName), j);
+        }
+
+        for (var i = 0; i < oldTables.Count; i++)
+        {
+            var o = oldTables[i];
             var oKey = NormalizeQualifiedKey(dialect, o.Schema, o.TableName);
-            var n = unmatchedNew.FirstOrDefault(x =>
-                string.Equals(NormalizeQualifiedKey(dialect, x.Schema, x.TableName), oKey, StringComparison.Ordinal));
-            if (n is not null)
+            if (newByKey.TryGetValue(oKey, out var j) && !newMatched[j])
             {
-                matchedPairs.Add((o, n));
-                unmatchedOld.RemoveAt(i);
-                unmatchedNew.Remove(n);
+                matchedPairs.Add((o, newTables[j]));
+                oldMatched[i] = true;
+                newMatched[j] = true;
             }
         }
 
-        // Pass 2a: explicit PreviousTableName match before EntityName fallback.
-        for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+        // Pass 2a: explicit PreviousTableName match before EntityName fallback in O(T).
+        var newByPrevTable = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var newByEntityName = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
+        for (var j = 0; j < newTables.Count; j++)
         {
-            var o = unmatchedOld[i];
+            if (newMatched[j])
+            {
+                continue;
+            }
+
+            var n = newTables[j];
+            if (!string.IsNullOrWhiteSpace(n.PreviousTableName))
+            {
+                if (!newByPrevTable.TryGetValue(n.PreviousTableName, out var bucket))
+                {
+                    bucket = [];
+                    newByPrevTable[n.PreviousTableName] = bucket;
+                }
+
+                bucket.Add(j);
+            }
+            else if (!string.IsNullOrWhiteSpace(n.EntityName))
+            {
+                if (!newByEntityName.TryGetValue(n.EntityName, out var queue))
+                {
+                    queue = new Queue<int>();
+                    newByEntityName[n.EntityName] = queue;
+                }
+
+                queue.Enqueue(j);
+            }
+        }
+
+        for (var i = 0; i < oldTables.Count; i++)
+        {
+            if (oldMatched[i])
+            {
+                continue;
+            }
+
+            var o = oldTables[i];
+            if (!newByPrevTable.TryGetValue(o.TableName, out var candidates))
+            {
+                continue;
+            }
+
             var oNormSchema = dialect.NormalizeSchemaName(o.Schema);
-            var n = unmatchedNew.FirstOrDefault(x =>
-                !string.IsNullOrWhiteSpace(x.PreviousTableName) &&
-                string.Equals(x.PreviousTableName, o.TableName, StringComparison.Ordinal) &&
-                (x.PreviousSchema is null ||
-                 string.Equals(dialect.NormalizeSchemaName(x.PreviousSchema), oNormSchema, StringComparison.Ordinal)));
-
-            if (n is not null)
+            foreach (var j in candidates)
             {
-                AddMatchedTableRename(o, n, dialect, pendingRenames, renamedTableMap, matchedPairs);
-                unmatchedOld.RemoveAt(i);
-                unmatchedNew.Remove(n);
+                if (newMatched[j])
+                {
+                    continue;
+                }
+
+                var n = newTables[j];
+                if (n.PreviousSchema is null ||
+                    string.Equals(dialect.NormalizeSchemaName(n.PreviousSchema), oNormSchema, StringComparison.Ordinal))
+                {
+                    AddMatchedTableRename(o, n, dialect, pendingRenames, renamedTableMap, matchedPairs);
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
             }
         }
 
-        // Pass 2b: EntityName fallback (skipping candidates with an explicit non-matching PreviousTableName).
-        for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+        // Pass 2b: EntityName fallback (skipping candidates with an explicit non-matching PreviousTableName) in O(T).
+        for (var i = 0; i < oldTables.Count; i++)
         {
-            var o = unmatchedOld[i];
-            var n = unmatchedNew.FirstOrDefault(x =>
-                string.IsNullOrWhiteSpace(x.PreviousTableName) &&
-                string.Equals(x.EntityName, o.EntityName, StringComparison.Ordinal));
-
-            if (n is not null)
+            if (oldMatched[i])
             {
-                AddMatchedTableRename(o, n, dialect, pendingRenames, renamedTableMap, matchedPairs);
-                unmatchedOld.RemoveAt(i);
-                unmatchedNew.Remove(n);
+                continue;
+            }
+
+            var o = oldTables[i];
+            if (string.IsNullOrWhiteSpace(o.EntityName) ||
+                !newByEntityName.TryGetValue(o.EntityName, out var queue))
+            {
+                continue;
+            }
+
+            while (queue.Count > 0)
+            {
+                var j = queue.Dequeue();
+                if (!newMatched[j])
+                {
+                    AddMatchedTableRename(o, newTables[j], dialect, pendingRenames, renamedTableMap, matchedPairs);
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        var unmatchedOld = new List<TableSchema>();
+        for (var i = 0; i < oldTables.Count; i++)
+        {
+            if (!oldMatched[i])
+            {
+                unmatchedOld.Add(oldTables[i]);
+            }
+        }
+
+        var unmatchedNew = new List<TableSchema>();
+        for (var j = 0; j < newTables.Count; j++)
+        {
+            if (!newMatched[j])
+            {
+                unmatchedNew.Add(newTables[j]);
             }
         }
 
@@ -458,16 +543,23 @@ internal static class StandaloneSchemaDiffer
             }
         }
 
-        // Plan column pairings & renames once so FK/PK/index diffing can follow column renames.
+        // Plan column pairings & renames once so FK/PK/index diffing can follow column renames and type changes.
         var columnPlans = new List<ColumnPlan>(matchedPairs.Count);
         var principalColRenamesByOldTable = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
+        var principalTypeChangedColsByOldTable = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var (oldTable, newTable) in matchedPairs)
         {
             var plan = PlanColumns(oldTable, newTable, confirmRename);
             columnPlans.Add(plan);
+            var oldTableKey = NormalizeQualifiedKey(dialect, oldTable.Schema, oldTable.TableName);
             if (plan.RenameMap.Count > 0)
             {
-                principalColRenamesByOldTable[NormalizeQualifiedKey(dialect, oldTable.Schema, oldTable.TableName)] = plan.RenameMap;
+                principalColRenamesByOldTable[oldTableKey] = plan.RenameMap;
+            }
+
+            if (plan.TypeChangedColumns.Count > 0)
+            {
+                principalTypeChangedColsByOldTable[oldTableKey] = plan.TypeChangedColumns;
             }
         }
 
@@ -482,7 +574,9 @@ internal static class StandaloneSchemaDiffer
                 ops,
                 renamedTableMap,
                 columnPlans[i].RenameMap,
+                columnPlans[i].TypeChangedColumns,
                 principalColRenamesByOldTable,
+                principalTypeChangedColsByOldTable,
                 dialect));
         }
 
@@ -601,44 +695,105 @@ internal static class StandaloneSchemaDiffer
         List<SchemaOperation> ops,
         IReadOnlyDictionary<string, string> renamedTableMap,
         IReadOnlyDictionary<string, string> depColRenameMap,
+        IReadOnlySet<string> depTypeChangedCols,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> principalColRenamesByOldTable,
+        IReadOnlyDictionary<string, HashSet<string>> principalTypeChangedColsByOldTable,
         IMigrationDialect dialect)
     {
-        var oldFks = new List<ForeignKeySchema>(oldTable.ForeignKeys);
-        var newFks = new List<ForeignKeySchema>(newTable.ForeignKeys);
+        var oldFks = oldTable.ForeignKeys;
+        var newFks = newTable.ForeignKeys;
+        var oldMatched = new bool[oldFks.Count];
+        var newMatched = new bool[newFks.Count];
 
-        for (var i = oldFks.Count - 1; i >= 0; i--)
+        // Pass 1: exact name + definition match in O(F).
+        var newByName = BuildIndexBuckets(newFks, static f => f.Name);
+        for (var i = 0; i < oldFks.Count; i++)
         {
             var o = oldFks[i];
-            var exact = newFks.FirstOrDefault(n =>
-                string.Equals(o.Name, n.Name, StringComparison.Ordinal) &&
-                ForeignKeyEquals(o, n, renamedTableMap, depColRenameMap, principalColRenamesByOldTable, dialect));
-            if (exact is not null)
+            if (!newByName.TryGetValue(o.Name, out var candidates))
             {
-                oldFks.RemoveAt(i);
-                newFks.Remove(exact);
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] &&
+                    ForeignKeyEquals(o, newFks[j], renamedTableMap, depColRenameMap, depTypeChangedCols, principalColRenamesByOldTable, principalTypeChangedColsByOldTable, dialect))
+                {
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
             }
         }
 
-        for (var i = oldFks.Count - 1; i >= 0; i--)
+        // Pass 2: structural match for constraint renames in O(F) via principal/arity buckets.
+        var unmatchedNewByShape = new Dictionary<(string PrincipalKey, ForeignKeyDeleteBehavior OnDelete, int DepCount, int PrinCount), List<int>>();
+        for (var j = 0; j < newFks.Count; j++)
         {
-            var o = oldFks[i];
-            var renamed = newFks.FirstOrDefault(n =>
-                ForeignKeyEquals(o, n, renamedTableMap, depColRenameMap, principalColRenamesByOldTable, dialect));
-            if (renamed is not null)
+            if (newMatched[j])
             {
-                ops.Add(new RenameConstraintOp(oldTable.Schema, oldTable.TableName, o.Name, renamed.Name));
-                oldFks.RemoveAt(i);
-                newFks.Remove(renamed);
+                continue;
+            }
+
+            var n = newFks[j];
+            var key = (NormalizeQualifiedKey(dialect, n.PrincipalSchema, n.PrincipalTable), n.OnDelete, n.DependentColumns.Count, n.PrincipalColumns.Count);
+            if (!unmatchedNewByShape.TryGetValue(key, out var bucket))
+            {
+                bucket = [];
+                unmatchedNewByShape[key] = bucket;
+            }
+
+            bucket.Add(j);
+        }
+
+        for (var i = 0; i < oldFks.Count; i++)
+        {
+            if (oldMatched[i])
+            {
+                continue;
+            }
+
+            var o = oldFks[i];
+            var oKey = NormalizeQualifiedKey(dialect, o.PrincipalSchema, o.PrincipalTable);
+            var mappedKey = renamedTableMap.TryGetValue(oKey, out var renamedTarget) ? renamedTarget : oKey;
+            var shapeKey = (mappedKey, o.OnDelete, o.DependentColumns.Count, o.PrincipalColumns.Count);
+            if (!unmatchedNewByShape.TryGetValue(shapeKey, out var candidates))
+            {
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] &&
+                    ForeignKeyEquals(o, newFks[j], renamedTableMap, depColRenameMap, depTypeChangedCols, principalColRenamesByOldTable, principalTypeChangedColsByOldTable, dialect))
+                {
+                    ops.Add(new RenameConstraintOp(oldTable.Schema, oldTable.TableName, o.Name, newFks[j].Name));
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
             }
         }
 
-        foreach (var droppedFk in oldFks)
+        for (var i = 0; i < oldFks.Count; i++)
         {
-            ops.Add(new DropForeignKeyOp(oldTable.Schema, oldTable.TableName, droppedFk.Name));
+            if (!oldMatched[i])
+            {
+                ops.Add(new DropForeignKeyOp(oldTable.Schema, oldTable.TableName, oldFks[i].Name));
+            }
         }
 
-        return newFks;
+        var added = new List<ForeignKeySchema>();
+        for (var j = 0; j < newFks.Count; j++)
+        {
+            if (!newMatched[j])
+            {
+                added.Add(newFks[j]);
+            }
+        }
+
+        return added;
     }
 
     private static void DiffTable(
@@ -686,74 +841,13 @@ internal static class StandaloneSchemaDiffer
             ops.Add(new DropPrimaryKeyOp(newTable.Schema, newTable.TableName, oldTable.PrimaryKey.Name));
         }
 
-        var oldCks = new List<CheckConstraintSchema>(oldTable.CheckConstraints);
-        var newCks = new List<CheckConstraintSchema>(newTable.CheckConstraints);
+        var supportsComputedStorageMode = MigrationDialectRegistry.Get(sqlDialect).SupportsComputedStorageMode;
+        var recreatedComputedCols = ComputeRecreatedComputedColumns(columnPlan, supportsComputedStorageMode);
 
-        for (var i = oldCks.Count - 1; i >= 0; i--)
-        {
-            var o = oldCks[i];
-            var exact = newCks.FirstOrDefault(n =>
-                string.Equals(o.Name, n.Name, StringComparison.Ordinal) &&
-                string.Equals(o.Sql, n.Sql, StringComparison.Ordinal));
-            if (exact is not null)
-            {
-                oldCks.RemoveAt(i);
-                newCks.Remove(exact);
-            }
-        }
-
-        for (var i = oldCks.Count - 1; i >= 0; i--)
-        {
-            var o = oldCks[i];
-            var renamed = newCks.FirstOrDefault(n => string.Equals(o.Sql, n.Sql, StringComparison.Ordinal));
-            if (renamed is not null)
-            {
-                ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, o.Name, renamed.Name));
-                oldCks.RemoveAt(i);
-                newCks.Remove(renamed);
-            }
-        }
-
-        foreach (var droppedCk in oldCks)
-        {
-            ops.Add(new DropCheckConstraintOp(newTable.Schema, newTable.TableName, droppedCk.Name));
-        }
-
-        var oldExs = new List<ExclusionConstraintSchema>(oldTable.ExclusionConstraints ?? []);
-        var newExs = new List<ExclusionConstraintSchema>(newTable.ExclusionConstraints ?? []);
-
-        for (var i = oldExs.Count - 1; i >= 0; i--)
-        {
-            var o = oldExs[i];
-            var exact = newExs.FirstOrDefault(n =>
-                string.Equals(o.Name, n.Name, StringComparison.Ordinal) &&
-                ExclusionConstraintEquals(o, n));
-            if (exact is not null)
-            {
-                oldExs.RemoveAt(i);
-                newExs.Remove(exact);
-            }
-        }
-
-        for (var i = oldExs.Count - 1; i >= 0; i--)
-        {
-            var o = oldExs[i];
-            var renamed = newExs.FirstOrDefault(n => ExclusionConstraintEquals(o, n));
-            if (renamed is not null)
-            {
-                ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, o.Name, renamed.Name));
-                oldExs.RemoveAt(i);
-                newExs.Remove(renamed);
-            }
-        }
-
-        foreach (var droppedEx in oldExs)
-        {
-            ops.Add(new DropExclusionConstraintOp(newTable.Schema, newTable.TableName, droppedEx.Name));
-        }
-
-        var addedIndexes = DiffIndexesDropAndRename(oldTable, newTable, columnPlan.RenameMap, ops);
-        DiffColumns(newTable, columnPlan, ops, sqlDialect);
+        var addedCks = DiffCheckConstraintsDropAndRename(oldTable, newTable, recreatedComputedCols, ops);
+        var addedExs = DiffExclusionConstraintsDropAndRename(oldTable, newTable, recreatedComputedCols, ops);
+        var addedIndexes = DiffIndexesDropAndRename(oldTable, newTable, columnPlan.RenameMap, recreatedComputedCols, ops, sqlDialect);
+        DiffColumns(newTable, columnPlan, recreatedComputedCols, supportsComputedStorageMode, ops);
 
         if (addPk && newTable.PrimaryKey is not null)
         {
@@ -770,12 +864,12 @@ internal static class StandaloneSchemaDiffer
             pendingForeignKeys.Add(new AddForeignKeyOp(newTable.Schema, newTable.TableName, addedFk));
         }
 
-        foreach (var addedCk in newCks)
+        foreach (var addedCk in addedCks)
         {
             ops.Add(new AddCheckConstraintOp(newTable.Schema, newTable.TableName, addedCk));
         }
 
-        foreach (var addedEx in newExs)
+        foreach (var addedEx in addedExs)
         {
             ops.Add(new AddExclusionConstraintOp(newTable.Schema, newTable.TableName, addedEx));
         }
@@ -790,13 +884,222 @@ internal static class StandaloneSchemaDiffer
             ops.Add(new SetTableLoggedOp(newTable.Schema, newTable.TableName, newTable.IsUnlogged));
         }
 
-        if (!string.Equals(oldTable.Tablespace, newTable.Tablespace, StringComparison.Ordinal) &&
-            !string.IsNullOrWhiteSpace(newTable.Tablespace))
+        if (!string.Equals(oldTable.Tablespace, newTable.Tablespace, StringComparison.Ordinal))
         {
-            ops.Add(new SetTableTablespaceOp(newTable.Schema, newTable.TableName, newTable.Tablespace));
+            if (!string.IsNullOrWhiteSpace(newTable.Tablespace))
+            {
+                ops.Add(new SetTableTablespaceOp(newTable.Schema, newTable.TableName, newTable.Tablespace));
+            }
+            else if (sqlDialect == SqlDialect.PostgreSql && !string.IsNullOrWhiteSpace(oldTable.Tablespace))
+            {
+                ops.Add(new SetTableTablespaceOp(newTable.Schema, newTable.TableName, "pg_default"));
+            }
         }
 
         DiffStorageParameters(oldTable, newTable, ops);
+    }
+
+    private static List<CheckConstraintSchema> DiffCheckConstraintsDropAndRename(
+        TableSchema oldTable,
+        TableSchema newTable,
+        IReadOnlySet<string> recreatedComputedCols,
+        List<SchemaOperation> ops)
+    {
+        var oldCks = oldTable.CheckConstraints;
+        var newCks = newTable.CheckConstraints;
+        var oldMatched = new bool[oldCks.Count];
+        var newMatched = new bool[newCks.Count];
+
+        // Exclude any constraint referencing a recreated computed column so it is dropped before DROP COLUMN and re-added after ADD COLUMN.
+        var newBlocked = new bool[newCks.Count];
+        if (recreatedComputedCols.Count > 0)
+        {
+            for (var j = 0; j < newCks.Count; j++)
+            {
+                newBlocked[j] = ExpressionReferencesAnyColumn(newCks[j].Sql, recreatedComputedCols);
+            }
+        }
+
+        var newByName = BuildIndexBuckets(newCks, static c => c.Name);
+        for (var i = 0; i < oldCks.Count; i++)
+        {
+            var o = oldCks[i];
+            if (!newByName.TryGetValue(o.Name, out var candidates))
+            {
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] && !newBlocked[j] && string.Equals(o.Sql, newCks[j].Sql, StringComparison.Ordinal))
+                {
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        var unmatchedNewBySql = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
+        for (var j = 0; j < newCks.Count; j++)
+        {
+            if (newMatched[j] || newBlocked[j])
+            {
+                continue;
+            }
+
+            if (!unmatchedNewBySql.TryGetValue(newCks[j].Sql, out var queue))
+            {
+                queue = new Queue<int>();
+                unmatchedNewBySql[newCks[j].Sql] = queue;
+            }
+
+            queue.Enqueue(j);
+        }
+
+        for (var i = 0; i < oldCks.Count; i++)
+        {
+            if (oldMatched[i] || !unmatchedNewBySql.TryGetValue(oldCks[i].Sql, out var queue))
+            {
+                continue;
+            }
+
+            while (queue.Count > 0)
+            {
+                var j = queue.Dequeue();
+                if (!newMatched[j])
+                {
+                    ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, oldCks[i].Name, newCks[j].Name));
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        for (var i = 0; i < oldCks.Count; i++)
+        {
+            if (!oldMatched[i])
+            {
+                ops.Add(new DropCheckConstraintOp(newTable.Schema, newTable.TableName, oldCks[i].Name));
+            }
+        }
+
+        var added = new List<CheckConstraintSchema>();
+        for (var j = 0; j < newCks.Count; j++)
+        {
+            if (!newMatched[j])
+            {
+                added.Add(newCks[j]);
+            }
+        }
+
+        return added;
+    }
+
+    private static List<ExclusionConstraintSchema> DiffExclusionConstraintsDropAndRename(
+        TableSchema oldTable,
+        TableSchema newTable,
+        IReadOnlySet<string> recreatedComputedCols,
+        List<SchemaOperation> ops)
+    {
+        var oldExs = oldTable.ExclusionConstraints ?? [];
+        var newExs = newTable.ExclusionConstraints ?? [];
+        var oldMatched = new bool[oldExs.Count];
+        var newMatched = new bool[newExs.Count];
+
+        var newBlocked = new bool[newExs.Count];
+        if (recreatedComputedCols.Count > 0)
+        {
+            for (var j = 0; j < newExs.Count; j++)
+            {
+                newBlocked[j] = ExclusionConstraintReferencesAnyColumn(newExs[j], recreatedComputedCols);
+            }
+        }
+
+        var newByName = BuildIndexBuckets(newExs, static e => e.Name);
+        for (var i = 0; i < oldExs.Count; i++)
+        {
+            var o = oldExs[i];
+            if (!newByName.TryGetValue(o.Name, out var candidates))
+            {
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] && !newBlocked[j] && ExclusionConstraintEquals(o, newExs[j]))
+                {
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        var unmatchedNewByShape = new Dictionary<(string Method, int ElementsCount, string Filter), List<int>>();
+        for (var j = 0; j < newExs.Count; j++)
+        {
+            if (newMatched[j] || newBlocked[j])
+            {
+                continue;
+            }
+
+            var e = newExs[j];
+            var key = (e.Method.ToUpperInvariant(), e.Elements.Count, e.FilterSql ?? string.Empty);
+            if (!unmatchedNewByShape.TryGetValue(key, out var bucket))
+            {
+                bucket = [];
+                unmatchedNewByShape[key] = bucket;
+            }
+
+            bucket.Add(j);
+        }
+
+        for (var i = 0; i < oldExs.Count; i++)
+        {
+            if (oldMatched[i])
+            {
+                continue;
+            }
+
+            var o = oldExs[i];
+            var key = (o.Method.ToUpperInvariant(), o.Elements.Count, o.FilterSql ?? string.Empty);
+            if (!unmatchedNewByShape.TryGetValue(key, out var candidates))
+            {
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] && ExclusionConstraintEquals(o, newExs[j]))
+                {
+                    ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, o.Name, newExs[j].Name));
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        for (var i = 0; i < oldExs.Count; i++)
+        {
+            if (!oldMatched[i])
+            {
+                ops.Add(new DropExclusionConstraintOp(newTable.Schema, newTable.TableName, oldExs[i].Name));
+            }
+        }
+
+        var added = new List<ExclusionConstraintSchema>();
+        for (var j = 0; j < newExs.Count; j++)
+        {
+            if (!newMatched[j])
+            {
+                added.Add(newExs[j]);
+            }
+        }
+
+        return added;
     }
 
     private static void DiffStorageParameters(TableSchema oldTable, TableSchema newTable, List<SchemaOperation> ops)
@@ -813,92 +1116,143 @@ internal static class StandaloneSchemaDiffer
         List<ColumnSchema> Dropped,
         List<ColumnSchema> Added,
         List<RenameColumnOp> PendingRenames,
-        Dictionary<string, string> RenameMap);
+        Dictionary<string, string> RenameMap,
+        HashSet<string> TypeChangedColumns);
 
     private static ColumnPlan PlanColumns(
         TableSchema oldTable,
         TableSchema newTable,
         Func<string, bool>? confirmRename)
     {
-        var unmatchedOld = oldTable.Columns.Where(c => !c.IsSystemColumn).ToList();
-        var unmatchedNew = newTable.Columns.Where(c => !c.IsSystemColumn).ToList();
+        var oldCols = oldTable.Columns.Where(c => !c.IsSystemColumn).ToList();
+        var newCols = newTable.Columns.Where(c => !c.IsSystemColumn).ToList();
+        var oldMatched = new bool[oldCols.Count];
+        var newMatched = new bool[newCols.Count];
         List<(ColumnSchema Old, ColumnSchema New)> matchedPairs = [];
         List<RenameColumnOp> pendingColumnRenames = [];
         var renameMap = new Dictionary<string, string>(StringComparer.Ordinal);
 
         // Pass 1: exact match on ColumnName and PropertyName (when not explicitly renamed from another column).
-        for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+        var newByExactName = new Dictionary<(string ColumnName, string PropertyName), int>();
+        for (var j = 0; j < newCols.Count; j++)
         {
-            var o = unmatchedOld[i];
-            var n = unmatchedNew.FirstOrDefault(x =>
-                string.Equals(x.ColumnName, o.ColumnName, StringComparison.Ordinal) &&
-                string.Equals(x.PropertyName, o.PropertyName, StringComparison.Ordinal) &&
-                (string.IsNullOrWhiteSpace(x.PreviousColumnName) ||
-                 string.Equals(x.PreviousColumnName, o.ColumnName, StringComparison.Ordinal)));
-            if (n is not null)
+            var n = newCols[j];
+            if (string.IsNullOrWhiteSpace(n.PreviousColumnName) ||
+                string.Equals(n.PreviousColumnName, n.ColumnName, StringComparison.Ordinal))
             {
-                matchedPairs.Add((o, n));
-                unmatchedOld.RemoveAt(i);
-                unmatchedNew.Remove(n);
+                newByExactName.TryAdd((n.ColumnName, n.PropertyName), j);
+            }
+        }
+
+        for (var i = 0; i < oldCols.Count; i++)
+        {
+            var o = oldCols[i];
+            if (newByExactName.TryGetValue((o.ColumnName, o.PropertyName), out var j) && !newMatched[j])
+            {
+                matchedPairs.Add((o, newCols[j]));
+                oldMatched[i] = true;
+                newMatched[j] = true;
             }
         }
 
         // Pass 2a: explicit PreviousColumnName match (before PropertyName/same-name fallbacks).
-        for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+        var newByPrevCol = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
+        var newByPropName = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
+        var newByColName = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
+        for (var j = 0; j < newCols.Count; j++)
         {
-            var o = unmatchedOld[i];
-            var n = unmatchedNew.FirstOrDefault(x =>
-                !string.IsNullOrWhiteSpace(x.PreviousColumnName) &&
-                string.Equals(x.PreviousColumnName, o.ColumnName, StringComparison.Ordinal));
-
-            if (n is not null)
+            if (newMatched[j])
             {
-                if (!string.Equals(o.ColumnName, n.ColumnName, StringComparison.Ordinal))
-                {
-                    pendingColumnRenames.Add(new RenameColumnOp(newTable.Schema, newTable.TableName, o.ColumnName, n.ColumnName));
-                    renameMap[o.ColumnName] = n.ColumnName;
-                }
-
-                matchedPairs.Add((o, n));
-                unmatchedOld.RemoveAt(i);
-                unmatchedNew.Remove(n);
+                continue;
             }
+
+            var n = newCols[j];
+            if (!string.IsNullOrWhiteSpace(n.PreviousColumnName))
+            {
+                EnqueueBucket(newByPrevCol, n.PreviousColumnName, j);
+            }
+            else if (!string.IsNullOrWhiteSpace(n.PropertyName))
+            {
+                EnqueueBucket(newByPropName, n.PropertyName, j);
+            }
+
+            EnqueueBucket(newByColName, n.ColumnName, j);
+        }
+
+        for (var i = 0; i < oldCols.Count; i++)
+        {
+            if (oldMatched[i] || !TryDequeueUnmatched(newByPrevCol, oldCols[i].ColumnName, newMatched, out var j))
+            {
+                continue;
+            }
+
+            var o = oldCols[i];
+            var n = newCols[j];
+            if (!string.Equals(o.ColumnName, n.ColumnName, StringComparison.Ordinal))
+            {
+                pendingColumnRenames.Add(new RenameColumnOp(newTable.Schema, newTable.TableName, o.ColumnName, n.ColumnName));
+                renameMap[o.ColumnName] = n.ColumnName;
+            }
+
+            matchedPairs.Add((o, n));
+            oldMatched[i] = true;
+            newMatched[j] = true;
         }
 
         // Pass 2b: PropertyName rename match (skipping candidates with an explicit non-matching PreviousColumnName).
-        for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+        for (var i = 0; i < oldCols.Count; i++)
         {
-            var o = unmatchedOld[i];
-            var n = unmatchedNew.FirstOrDefault(x =>
-                string.IsNullOrWhiteSpace(x.PreviousColumnName) &&
-                !string.IsNullOrWhiteSpace(o.PropertyName) &&
-                string.Equals(x.PropertyName, o.PropertyName, StringComparison.Ordinal));
-
-            if (n is not null)
+            if (oldMatched[i] || string.IsNullOrWhiteSpace(oldCols[i].PropertyName))
             {
-                if (!string.Equals(o.ColumnName, n.ColumnName, StringComparison.Ordinal))
-                {
-                    pendingColumnRenames.Add(new RenameColumnOp(newTable.Schema, newTable.TableName, o.ColumnName, n.ColumnName));
-                    renameMap[o.ColumnName] = n.ColumnName;
-                }
-
-                matchedPairs.Add((o, n));
-                unmatchedOld.RemoveAt(i);
-                unmatchedNew.Remove(n);
+                continue;
             }
+
+            if (!TryDequeueUnmatched(newByPropName, oldCols[i].PropertyName, newMatched, out var j))
+            {
+                continue;
+            }
+
+            var o = oldCols[i];
+            var n = newCols[j];
+            if (!string.Equals(o.ColumnName, n.ColumnName, StringComparison.Ordinal))
+            {
+                pendingColumnRenames.Add(new RenameColumnOp(newTable.Schema, newTable.TableName, o.ColumnName, n.ColumnName));
+                renameMap[o.ColumnName] = n.ColumnName;
+            }
+
+            matchedPairs.Add((o, n));
+            oldMatched[i] = true;
+            newMatched[j] = true;
         }
 
         // Pass 3: same ColumnName fallback (e.g. C# property renamed while DB column name stayed the same).
-        for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+        for (var i = 0; i < oldCols.Count; i++)
         {
-            var o = unmatchedOld[i];
-            var n = unmatchedNew.FirstOrDefault(x =>
-                string.Equals(x.ColumnName, o.ColumnName, StringComparison.Ordinal));
-            if (n is not null)
+            if (oldMatched[i] || !TryDequeueUnmatched(newByColName, oldCols[i].ColumnName, newMatched, out var j))
             {
-                matchedPairs.Add((o, n));
-                unmatchedOld.RemoveAt(i);
-                unmatchedNew.Remove(n);
+                continue;
+            }
+
+            matchedPairs.Add((oldCols[i], newCols[j]));
+            oldMatched[i] = true;
+            newMatched[j] = true;
+        }
+
+        var unmatchedOld = new List<ColumnSchema>();
+        for (var i = 0; i < oldCols.Count; i++)
+        {
+            if (!oldMatched[i])
+            {
+                unmatchedOld.Add(oldCols[i]);
+            }
+        }
+
+        var unmatchedNew = new List<ColumnSchema>();
+        for (var j = 0; j < newCols.Count; j++)
+        {
+            if (!newMatched[j])
+            {
+                unmatchedNew.Add(newCols[j]);
             }
         }
 
@@ -923,22 +1277,113 @@ internal static class StandaloneSchemaDiffer
             }
         }
 
-        return new ColumnPlan(matchedPairs, unmatchedOld, unmatchedNew, pendingColumnRenames, renameMap);
+        var typeChangedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (o, n) in matchedPairs)
+        {
+            if (!string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase))
+            {
+                typeChangedColumns.Add(n.ColumnName);
+            }
+        }
+
+        return new ColumnPlan(matchedPairs, unmatchedOld, unmatchedNew, pendingColumnRenames, renameMap, typeChangedColumns);
+    }
+
+    private static HashSet<string> ComputeRecreatedComputedColumns(
+        ColumnPlan plan,
+        bool supportsComputedStorageMode)
+    {
+        var affectedCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (o, n) in plan.MatchedPairs)
+        {
+            if (string.IsNullOrWhiteSpace(n.ComputedColumnSql) &&
+                !string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase))
+            {
+                affectedCols.Add(n.ColumnName);
+            }
+        }
+
+        var recreated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedComputed = new List<(ColumnSchema Old, ColumnSchema New)>();
+        foreach (var pair in plan.MatchedPairs)
+        {
+            if (string.IsNullOrWhiteSpace(pair.New.ComputedColumnSql))
+            {
+                continue;
+            }
+
+            if (HasComputedDefinitionChanged(pair.Old, pair.New, supportsComputedStorageMode))
+            {
+                recreated.Add(pair.New.ColumnName);
+                affectedCols.Add(pair.New.ColumnName);
+            }
+            else
+            {
+                matchedComputed.Add(pair);
+            }
+        }
+
+        // Propagate dependencies transitively through chains of computed columns (e.g. A -> B -> C).
+        var changed = true;
+        while (changed && matchedComputed.Count > 0)
+        {
+            changed = false;
+            for (var i = matchedComputed.Count - 1; i >= 0; i--)
+            {
+                var (_, n) = matchedComputed[i];
+                if (ExpressionReferencesAnyColumn(n.ComputedColumnSql, affectedCols))
+                {
+                    recreated.Add(n.ColumnName);
+                    affectedCols.Add(n.ColumnName);
+                    matchedComputed.RemoveAt(i);
+                    changed = true;
+                }
+            }
+        }
+
+        return recreated;
+    }
+
+    private static bool HasComputedDefinitionChanged(
+        ColumnSchema o,
+        ColumnSchema n,
+        bool supportsComputedStorageMode)
+    {
+        var oldComputed = string.IsNullOrWhiteSpace(o.ComputedColumnSql) ? null : o.ComputedColumnSql;
+        var newComputed = string.IsNullOrWhiteSpace(n.ComputedColumnSql) ? null : n.ComputedColumnSql;
+        var computedStorageChanged = supportsComputedStorageMode
+                                     && newComputed is not null
+                                     && o.IsComputedStored != n.IsComputedStored;
+        var defaultChanged = !n.IsIdentity &&
+                             !string.Equals(o.DefaultValueSql, n.DefaultValueSql, StringComparison.Ordinal);
+
+        return !string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase)
+               || o.IsNullable != n.IsNullable
+               || o.IsIdentity != n.IsIdentity
+               || o.IdentityStrategy != n.IdentityStrategy
+               || !Equals(o.IdentityOptions, n.IdentityOptions)
+               || defaultChanged
+               || !string.Equals(oldComputed, newComputed, StringComparison.Ordinal)
+               || computedStorageChanged;
     }
 
     private static void DiffColumns(
         TableSchema newTable,
         ColumnPlan plan,
-        List<SchemaOperation> ops,
-        SqlDialect sqlDialect)
+        IReadOnlySet<string> recreatedComputedCols,
+        bool supportsComputedStorageMode,
+        List<SchemaOperation> ops)
     {
         var unmatchedOld = plan.Dropped;
         var unmatchedNew = plan.Added;
         var matchedPairs = plan.MatchedPairs;
         var pendingColumnRenames = plan.PendingRenames;
 
-        // Drop computed columns before regular columns, and drop all removed columns before renames.
-        foreach (var dropped in unmatchedOld.Where(c => !string.IsNullOrWhiteSpace(c.ComputedColumnSql)))
+        // Drop computed columns before regular columns (in reverse dependency order), and drop all removed columns before renames.
+        var droppedComputed = OrderComputedColumns(
+            unmatchedOld.Where(c => !string.IsNullOrWhiteSpace(c.ComputedColumnSql)),
+            reverseOrder: true);
+        foreach (var dropped in droppedComputed)
         {
             ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, dropped.ColumnName));
         }
@@ -960,72 +1405,47 @@ internal static class StandaloneSchemaDiffer
             }
         }
 
-        var supportsComputedStorageMode = MigrationDialectRegistry.Get(sqlDialect).SupportsComputedStorageMode;
         var regularAlters = new List<SchemaOperation>();
-        var typeChangedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var recreatedPairs = new List<ColumnSchema>();
+        var commentOnlyComputed = new List<SchemaOperation>();
 
         foreach (var (o, n) in matchedPairs)
         {
-            if (string.IsNullOrWhiteSpace(n.ComputedColumnSql) &&
-                !string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase))
-            {
-                typeChangedColumns.Add(n.ColumnName);
-            }
-        }
-
-        var deferredComputedAdds = new List<SchemaOperation>();
-        foreach (var (o, n) in matchedPairs)
-        {
-            var oldComputed = string.IsNullOrWhiteSpace(o.ComputedColumnSql) ? null : o.ComputedColumnSql;
             var newComputed = string.IsNullOrWhiteSpace(n.ComputedColumnSql) ? null : n.ComputedColumnSql;
-            var computedStorageChanged = supportsComputedStorageMode
-                                         && newComputed is not null
-                                         && o.IsComputedStored != n.IsComputedStored;
-            var defaultChanged = !n.IsIdentity &&
-                                 !string.Equals(o.DefaultValueSql, n.DefaultValueSql, StringComparison.Ordinal);
-            var changed = !string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase)
-                          || o.IsNullable != n.IsNullable
-                          || o.IsIdentity != n.IsIdentity
-                          || o.IdentityStrategy != n.IdentityStrategy
-                          || !Equals(o.IdentityOptions, n.IdentityOptions)
-                          || defaultChanged
-                          || !string.Equals(oldComputed, newComputed, StringComparison.Ordinal)
-                          || computedStorageChanged;
-
-            var dependsOnTypeChangedColumn = newComputed is not null &&
-                                             typeChangedColumns.Any(col => newComputed.Contains(col, StringComparison.OrdinalIgnoreCase));
-
-            var alterOp = changed ? new AlterColumnOp(newTable.Schema, newTable.TableName, o, n) : null;
+            var changed = HasComputedDefinitionChanged(o, n, supportsComputedStorageMode);
             var commentChanged = !string.Equals(o.Comment, n.Comment, StringComparison.Ordinal);
 
             if (newComputed is not null)
             {
-                if (alterOp is not null || dependsOnTypeChangedColumn)
+                if (recreatedComputedCols.Contains(n.ColumnName))
                 {
-                    // Drop computed column before regular column alters (so base column type changes succeed),
-                    // then re-add after regular alters and restore any column comment.
-                    ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, n.ColumnName));
-                    deferredComputedAdds.Add(new AddColumnOp(newTable.Schema, newTable.TableName, n));
-                    if (!string.IsNullOrWhiteSpace(n.Comment))
-                    {
-                        deferredComputedAdds.Add(new SetColumnCommentOp(newTable.Schema, newTable.TableName, n.ColumnName, n.Comment));
-                    }
+                    recreatedPairs.Add(n);
                 }
                 else if (commentChanged)
                 {
-                    deferredComputedAdds.Add(new SetColumnCommentOp(newTable.Schema, newTable.TableName, n.ColumnName, n.Comment));
+                    commentOnlyComputed.Add(new SetColumnCommentOp(newTable.Schema, newTable.TableName, n.ColumnName, n.Comment));
                 }
             }
             else
             {
-                if (alterOp is not null) regularAlters.Add(alterOp);
+                if (changed) regularAlters.Add(new AlterColumnOp(newTable.Schema, newTable.TableName, o, n));
                 if (commentChanged) regularAlters.Add(new SetColumnCommentOp(newTable.Schema, newTable.TableName, n.ColumnName, n.Comment));
             }
         }
 
+        // Drop recreated computed columns in reverse dependency order before regular alters so base column type changes succeed.
+        foreach (var droppedComputedCol in OrderComputedColumns(recreatedPairs, reverseOrder: true))
+        {
+            ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, droppedComputedCol.ColumnName));
+        }
+
         ops.AddRange(regularAlters);
 
-        foreach (var added in unmatchedNew.Where(c => !string.IsNullOrWhiteSpace(c.ComputedColumnSql)))
+        // Re-add recreated computed columns together with newly added computed columns in dependency order.
+        var allAddedComputed = OrderComputedColumns(
+            unmatchedNew.Where(c => !string.IsNullOrWhiteSpace(c.ComputedColumnSql)).Concat(recreatedPairs),
+            reverseOrder: false);
+        foreach (var added in allAddedComputed)
         {
             ops.Add(new AddColumnOp(newTable.Schema, newTable.TableName, added));
             if (!string.IsNullOrWhiteSpace(added.Comment))
@@ -1034,67 +1454,138 @@ internal static class StandaloneSchemaDiffer
             }
         }
 
-        ops.AddRange(deferredComputedAdds);
+        ops.AddRange(commentOnlyComputed);
     }
 
     private static List<IndexSchema> DiffIndexesDropAndRename(
         TableSchema oldTable,
         TableSchema newTable,
         IReadOnlyDictionary<string, string> colRenameMap,
+        IReadOnlySet<string> recreatedComputedCols,
+        List<SchemaOperation> ops,
+        SqlDialect sqlDialect)
+    {
+        var oldList = oldTable.Indexes;
+        var newList = newTable.Indexes;
+        var oldMatched = new bool[oldList.Count];
+        var newMatched = new bool[newList.Count];
+
+        var newBlocked = new bool[newList.Count];
+        if (recreatedComputedCols.Count > 0)
+        {
+            for (var j = 0; j < newList.Count; j++)
+            {
+                newBlocked[j] = IndexReferencesAnyColumn(newList[j], recreatedComputedCols);
+            }
+        }
+
+        var newByName = BuildIndexBuckets(newList, static ix => ix.Name);
+        for (var i = 0; i < oldList.Count; i++)
+        {
+            var o = oldList[i];
+            if (!newByName.TryGetValue(o.Name, out var candidates))
+            {
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] && !newBlocked[j] && IndexDefinitionEquals(o, newList[j], colRenameMap))
+                {
+                    EmitSurvivingIndexUpdates(newTable.Schema, o, newList[j], sqlDialect, ops);
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        var unmatchedNewByShape = new Dictionary<(bool IsUnique, int ColCount, string Method), List<int>>();
+        for (var j = 0; j < newList.Count; j++)
+        {
+            if (newMatched[j] || newBlocked[j])
+            {
+                continue;
+            }
+
+            var ix = newList[j];
+            var key = (ix.IsUnique, ix.ColumnNames.Count, (ix.Method ?? string.Empty).ToUpperInvariant());
+            if (!unmatchedNewByShape.TryGetValue(key, out var bucket))
+            {
+                bucket = [];
+                unmatchedNewByShape[key] = bucket;
+            }
+
+            bucket.Add(j);
+        }
+
+        for (var i = 0; i < oldList.Count; i++)
+        {
+            if (oldMatched[i])
+            {
+                continue;
+            }
+
+            var o = oldList[i];
+            var key = (o.IsUnique, o.ColumnNames.Count, (o.Method ?? string.Empty).ToUpperInvariant());
+            if (!unmatchedNewByShape.TryGetValue(key, out var candidates))
+            {
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] && IndexDefinitionEquals(o, newList[j], colRenameMap))
+                {
+                    ops.Add(new RenameIndexOp(newTable.Schema, newTable.TableName, o.Name, newList[j].Name));
+                    EmitSurvivingIndexUpdates(newTable.Schema, o, newList[j], sqlDialect, ops);
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        for (var i = 0; i < oldList.Count; i++)
+        {
+            if (!oldMatched[i])
+            {
+                ops.Add(new DropIndexOp(newTable.Schema, newTable.TableName, oldList[i].Name));
+            }
+        }
+
+        var added = new List<IndexSchema>();
+        for (var j = 0; j < newList.Count; j++)
+        {
+            if (!newMatched[j])
+            {
+                added.Add(newList[j]);
+            }
+        }
+
+        return added;
+    }
+
+    private static void EmitSurvivingIndexUpdates(
+        string? schema,
+        IndexSchema oldIx,
+        IndexSchema newIx,
+        SqlDialect sqlDialect,
         List<SchemaOperation> ops)
     {
-        var oldList = new List<IndexSchema>(oldTable.Indexes);
-        var newList = new List<IndexSchema>(newTable.Indexes);
-
-        for (var i = oldList.Count - 1; i >= 0; i--)
+        if (!string.Equals(oldIx.Tablespace, newIx.Tablespace, StringComparison.Ordinal))
         {
-            var o = oldList[i];
-            var exact = newList.FirstOrDefault(n =>
-                string.Equals(o.Name, n.Name, StringComparison.Ordinal) &&
-                IndexDefinitionEquals(o, n, colRenameMap));
-
-            if (exact is not null)
+            if (!string.IsNullOrWhiteSpace(newIx.Tablespace))
             {
-                if (!string.Equals(o.Tablespace, exact.Tablespace, StringComparison.Ordinal) &&
-                    !string.IsNullOrWhiteSpace(exact.Tablespace))
-                {
-                    ops.Add(new SetIndexTablespaceOp(newTable.Schema, exact.Name, exact.Tablespace));
-                }
-
-                DiffIndexStorageParameters(newTable.Schema, exact.Name, o.StorageParameters, exact.StorageParameters, ops);
-
-                oldList.RemoveAt(i);
-                newList.Remove(exact);
+                ops.Add(new SetIndexTablespaceOp(schema, newIx.Name, newIx.Tablespace));
+            }
+            else if (sqlDialect == SqlDialect.PostgreSql && !string.IsNullOrWhiteSpace(oldIx.Tablespace))
+            {
+                ops.Add(new SetIndexTablespaceOp(schema, newIx.Name, "pg_default"));
             }
         }
 
-        for (var i = oldList.Count - 1; i >= 0; i--)
-        {
-            var o = oldList[i];
-            var renamed = newList.FirstOrDefault(n => IndexDefinitionEquals(o, n, colRenameMap));
-
-            if (renamed is not null)
-            {
-                ops.Add(new RenameIndexOp(newTable.Schema, newTable.TableName, o.Name, renamed.Name));
-                if (!string.Equals(o.Tablespace, renamed.Tablespace, StringComparison.Ordinal) &&
-                    !string.IsNullOrWhiteSpace(renamed.Tablespace))
-                {
-                    ops.Add(new SetIndexTablespaceOp(newTable.Schema, renamed.Name, renamed.Tablespace));
-                }
-
-                DiffIndexStorageParameters(newTable.Schema, renamed.Name, o.StorageParameters, renamed.StorageParameters, ops);
-
-                oldList.RemoveAt(i);
-                newList.Remove(renamed);
-            }
-        }
-
-        foreach (var dropped in oldList)
-        {
-            ops.Add(new DropIndexOp(newTable.Schema, newTable.TableName, dropped.Name));
-        }
-
-        return newList;
+        DiffIndexStorageParameters(schema, newIx.Name, oldIx.StorageParameters, newIx.StorageParameters, ops);
     }
 
     private static void DiffIndexStorageParameters(
@@ -1262,7 +1753,9 @@ internal static class StandaloneSchemaDiffer
         ForeignKeySchema b,
         IReadOnlyDictionary<string, string> renamedTableMap,
         IReadOnlyDictionary<string, string> depColRenameMap,
+        IReadOnlySet<string> depTypeChangedCols,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> principalColRenamesByOldTable,
+        IReadOnlyDictionary<string, HashSet<string>> principalTypeChangedColsByOldTable,
         IMigrationDialect dialect)
     {
         var aKey = NormalizeQualifiedKey(dialect, a.PrincipalSchema, a.PrincipalTable);
@@ -1272,13 +1765,349 @@ internal static class StandaloneSchemaDiffer
                                || (renamedTableMap.TryGetValue(aKey, out var mapped) &&
                                    string.Equals(mapped, bKey, StringComparison.Ordinal));
 
+        if (!principalMatches || a.OnDelete != b.OnDelete)
+        {
+            return false;
+        }
+
         var aDepCols = MapColumns(a.DependentColumns, depColRenameMap);
         principalColRenamesByOldTable.TryGetValue(aKey, out var prinColRenameMap);
         var aPrinCols = MapColumns(a.PrincipalColumns, prinColRenameMap);
 
-        return principalMatches
-               && a.OnDelete == b.OnDelete
-               && aDepCols.SequenceEqual(b.DependentColumns, StringComparer.Ordinal)
-               && aPrinCols.SequenceEqual(b.PrincipalColumns, StringComparer.Ordinal);
+        if (!aDepCols.SequenceEqual(b.DependentColumns, StringComparer.Ordinal) ||
+            !aPrinCols.SequenceEqual(b.PrincipalColumns, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        if (depTypeChangedCols.Count > 0)
+        {
+            foreach (var col in b.DependentColumns)
+            {
+                if (depTypeChangedCols.Contains(col))
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (principalTypeChangedColsByOldTable.TryGetValue(aKey, out var prinChanged))
+        {
+            foreach (var col in b.PrincipalColumns)
+            {
+                if (prinChanged.Contains(col))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static Dictionary<string, List<int>> BuildIndexBuckets<T>(
+        IReadOnlyList<T> items,
+        Func<T, string> keySelector)
+    {
+        var map = new Dictionary<string, List<int>>(items.Count, StringComparer.Ordinal);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var key = keySelector(items[i]);
+            if (!map.TryGetValue(key, out var list))
+            {
+                list = [];
+                map[key] = list;
+            }
+
+            list.Add(i);
+        }
+
+        return map;
+    }
+
+    private static void EnqueueBucket(Dictionary<string, Queue<int>> map, string key, int index)
+    {
+        if (!map.TryGetValue(key, out var queue))
+        {
+            queue = new Queue<int>();
+            map[key] = queue;
+        }
+
+        queue.Enqueue(index);
+    }
+
+    private static bool TryDequeueUnmatched(
+        Dictionary<string, Queue<int>> map,
+        string key,
+        bool[] matched,
+        out int index)
+    {
+        if (map.TryGetValue(key, out var queue))
+        {
+            while (queue.Count > 0)
+            {
+                var candidate = queue.Dequeue();
+                if (!matched[candidate])
+                {
+                    index = candidate;
+                    return true;
+                }
+            }
+        }
+
+        index = -1;
+        return false;
+    }
+
+    private static List<ColumnSchema> OrderComputedColumns(
+        IEnumerable<ColumnSchema> columns,
+        bool reverseOrder)
+    {
+        var items = columns.ToList();
+        if (items.Count <= 1)
+        {
+            return items;
+        }
+
+        var nameToIdx = new Dictionary<string, int>(items.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < items.Count; i++)
+        {
+            nameToIdx.TryAdd(items[i].ColumnName, i);
+        }
+
+        // Kahn's topological sort: edge depIdx -> i means i depends on depIdx (depIdx must be added first).
+        var dependents = new List<int>[items.Count];
+        var inDegree = new int[items.Count];
+        var otherNames = new HashSet<string>(nameToIdx.Keys, StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            var expr = items[i].ComputedColumnSql;
+            if (string.IsNullOrWhiteSpace(expr))
+            {
+                continue;
+            }
+
+            foreach (var ident in EnumerateReferencedIdentifiers(expr, otherNames))
+            {
+                if (nameToIdx.TryGetValue(ident, out var depIdx) && depIdx != i)
+                {
+                    dependents[depIdx] ??= [];
+                    if (!dependents[depIdx].Contains(i))
+                    {
+                        dependents[depIdx].Add(i);
+                        inDegree[i]++;
+                    }
+                }
+            }
+        }
+
+        var ready = new Queue<int>();
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (inDegree[i] == 0)
+            {
+                ready.Enqueue(i);
+            }
+        }
+
+        var ordered = new List<ColumnSchema>(items.Count);
+        var emitted = new bool[items.Count];
+        while (ready.Count > 0)
+        {
+            var cur = ready.Dequeue();
+            emitted[cur] = true;
+            ordered.Add(items[cur]);
+            if (dependents[cur] is { } deps)
+            {
+                foreach (var next in deps)
+                {
+                    if (--inDegree[next] == 0)
+                    {
+                        ready.Enqueue(next);
+                    }
+                }
+            }
+        }
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (!emitted[i])
+            {
+                ordered.Add(items[i]);
+            }
+        }
+
+        if (reverseOrder)
+        {
+            ordered.Reverse();
+        }
+
+        return ordered;
+    }
+
+    private static bool ExclusionConstraintReferencesAnyColumn(
+        ExclusionConstraintSchema ex,
+        IReadOnlySet<string> columnNames)
+    {
+        if (ex.IncludedColumnNames is { Count: > 0 })
+        {
+            foreach (var col in ex.IncludedColumnNames)
+            {
+                if (columnNames.Contains(col))
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(ex.FilterSql) && ExpressionReferencesAnyColumn(ex.FilterSql, columnNames))
+        {
+            return true;
+        }
+
+        foreach (var elem in ex.Elements)
+        {
+            if (!string.IsNullOrWhiteSpace(elem.ColumnName) && columnNames.Contains(elem.ColumnName))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(elem.ExpressionSql) && ExpressionReferencesAnyColumn(elem.ExpressionSql, columnNames))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IndexReferencesAnyColumn(
+        IndexSchema index,
+        IReadOnlySet<string> columnNames)
+    {
+        foreach (var col in index.ColumnNames)
+        {
+            if (columnNames.Contains(col))
+            {
+                return true;
+            }
+        }
+
+        if (index.IncludedColumnNames is { Count: > 0 })
+        {
+            foreach (var col in index.IncludedColumnNames)
+            {
+                if (columnNames.Contains(col))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(index.FilterSql) &&
+               ExpressionReferencesAnyColumn(index.FilterSql, columnNames);
+    }
+
+    private static bool ExpressionReferencesAnyColumn(string? sql, IReadOnlySet<string> columnNames)
+    {
+        if (string.IsNullOrWhiteSpace(sql) || columnNames.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var _ in EnumerateReferencedIdentifiers(sql, columnNames))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static IEnumerable<string> EnumerateReferencedIdentifiers(string sql, IReadOnlySet<string> candidates)
+    {
+        var stripped = SqlDdlPatterns.StripCommentsAndLiterals(sql);
+        var i = 0;
+        while (i < stripped.Length)
+        {
+            var c = stripped[i];
+            if (c == '"')
+            {
+                var start = i + 1;
+                i++;
+                var hasEscapedQuote = false;
+                while (i < stripped.Length)
+                {
+                    if (stripped[i] == '"')
+                    {
+                        if (i + 1 < stripped.Length && stripped[i + 1] == '"')
+                        {
+                            hasEscapedQuote = true;
+                            i += 2;
+                            continue;
+                        }
+
+                        break;
+                    }
+
+                    i++;
+                }
+
+                var ident = hasEscapedQuote
+                    ? stripped[start..i].Replace("\"\"", "\"", StringComparison.Ordinal)
+                    : stripped[start..i];
+                if (i < stripped.Length && stripped[i] == '"')
+                {
+                    i++;
+                }
+
+                if (!IsFollowedByInvocationOrQualification(stripped, i) && candidates.Contains(ident))
+                {
+                    yield return ident;
+                }
+
+                continue;
+            }
+
+            if (char.IsDigit(c))
+            {
+                while (i < stripped.Length && (char.IsLetterOrDigit(stripped[i]) || stripped[i] == '.'))
+                {
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (char.IsLetter(c) || c == '_')
+            {
+                var start = i;
+                i++;
+                while (i < stripped.Length && (char.IsLetterOrDigit(stripped[i]) || stripped[i] is '_' or '$'))
+                {
+                    i++;
+                }
+
+                var ident = stripped[start..i];
+                if (!IsFollowedByInvocationOrQualification(stripped, i) && candidates.Contains(ident))
+                {
+                    yield return ident;
+                }
+
+                continue;
+            }
+
+            i++;
+        }
+    }
+
+    private static bool IsFollowedByInvocationOrQualification(string sql, int pos)
+    {
+        while (pos < sql.Length && char.IsWhiteSpace(sql[pos]))
+        {
+            pos++;
+        }
+
+        return pos < sql.Length && sql[pos] is '(' or '.';
     }
 }

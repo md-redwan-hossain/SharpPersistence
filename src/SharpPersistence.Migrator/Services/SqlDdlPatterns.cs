@@ -47,7 +47,7 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""\b(CREATE|ALTER|DROP)\s+TYPE\s+(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex TypeDdl();
 
-    [GeneratedRegex($"""\bCREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?{Ident}(?:\s+WITH\s+SCHEMA\s+{Ident})?""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex($"""\bCREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?{Ident}(?:\s+(?:WITH\s+)?SCHEMA\s+{Ident})?""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex CreateExtension();
 
     [GeneratedRegex($"""\bDROP\s+EXTENSION\s+(?:IF\s+EXISTS\s+)?{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
@@ -59,7 +59,13 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""\bTABLESPACE\s+{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex Tablespace();
 
-    internal static string StripComments(string sql)
+    internal static string StripComments(string sql) =>
+        SanitizeSql(sql, stripLiterals: false);
+
+    internal static string StripCommentsAndLiterals(string sql) =>
+        SanitizeSql(sql, stripLiterals: true);
+
+    private static string SanitizeSql(string sql, bool stripLiterals)
     {
         if (string.IsNullOrEmpty(sql))
         {
@@ -69,25 +75,73 @@ internal static partial class SqlDdlPatterns
         var sb = new StringBuilder(sql.Length);
         var inSingleQuote = false;
         var inDoubleQuote = false;
+        string? dollarTag = null;
 
         for (var i = 0; i < sql.Length; i++)
         {
             var c = sql[i];
 
+            if (dollarTag is not null)
+            {
+                if (c == '$' && sql.AsSpan(i).StartsWith(dollarTag, StringComparison.Ordinal))
+                {
+                    if (!stripLiterals)
+                    {
+                        sb.Append(dollarTag);
+                    }
+                    else
+                    {
+                        sb.Append("' '");
+                    }
+
+                    i += dollarTag.Length - 1;
+                    dollarTag = null;
+                    continue;
+                }
+
+                if (!stripLiterals)
+                {
+                    sb.Append(c);
+                }
+                else if (c is '\r' or '\n')
+                {
+                    sb.Append(c);
+                }
+
+                continue;
+            }
+
             if (inSingleQuote)
             {
-                sb.Append(c);
+                if (!stripLiterals)
+                {
+                    sb.Append(c);
+                }
+
                 if (c == '\'')
                 {
                     if (i + 1 < sql.Length && sql[i + 1] == '\'')
                     {
-                        sb.Append('\'');
+                        if (!stripLiterals)
+                        {
+                            sb.Append('\'');
+                        }
+
                         i++;
                     }
                     else
                     {
+                        if (stripLiterals)
+                        {
+                            sb.Append('\'');
+                        }
+
                         inSingleQuote = false;
                     }
+                }
+                else if (stripLiterals && c is '\r' or '\n')
+                {
+                    sb.Append(c);
                 }
 
                 continue;
@@ -109,6 +163,18 @@ internal static partial class SqlDdlPatterns
                     }
                 }
 
+                continue;
+            }
+
+            if (c == '$' && TryReadDollarTag(sql, i, out var tag))
+            {
+                dollarTag = tag;
+                if (!stripLiterals)
+                {
+                    sb.Append(tag);
+                }
+
+                i += tag.Length - 1;
                 continue;
             }
 
@@ -147,6 +213,11 @@ internal static partial class SqlDdlPatterns
                 i += 2;
                 while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/'))
                 {
+                    if (sql[i] is '\r' or '\n')
+                    {
+                        sb.Append(sql[i]);
+                    }
+
                     i++;
                 }
 
@@ -163,6 +234,24 @@ internal static partial class SqlDdlPatterns
         }
 
         return sb.ToString();
+    }
+
+    internal static bool TryReadDollarTag(string sql, int startIndex, out string tag)
+    {
+        var tagEnd = startIndex + 1;
+        while (tagEnd < sql.Length && (char.IsLetterOrDigit(sql[tagEnd]) || sql[tagEnd] == '_'))
+        {
+            tagEnd++;
+        }
+
+        if (tagEnd < sql.Length && sql[tagEnd] == '$')
+        {
+            tag = sql[startIndex..(tagEnd + 1)];
+            return true;
+        }
+
+        tag = string.Empty;
+        return false;
     }
 
     internal static string StripStringLiterals(string sql) =>

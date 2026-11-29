@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   GitFork,
@@ -44,6 +44,19 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 32, y: 32 });
   const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      setZoom((z) => Math.min(2, Math.max(0.4, +(z + delta).toFixed(2))));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [dependencies]);
 
   useEffect(() => {
     if (dependencies !== null) return;
@@ -194,6 +207,7 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
             )}
           </CardHeader>
           <div
+            ref={canvasRef}
             className="relative h-[360px] sm:h-[420px] bg-muted/20 overflow-hidden select-none cursor-grab active:cursor-grabbing touch-none"
             onPointerDown={(e) => {
               if ((e.target as HTMLElement).closest("[data-interactive='true']")) return;
@@ -208,11 +222,6 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
             }}
             onPointerUp={() => setDragging(null)}
             onPointerLeave={() => setDragging(null)}
-            onWheel={(e) => {
-              e.preventDefault();
-              const delta = e.deltaY < 0 ? 0.1 : -0.1;
-              setZoom((z) => Math.min(2, Math.max(0.4, +(z + delta).toFixed(2))));
-            }}
           >
             <svg width="100%" height="100%">
               <defs>

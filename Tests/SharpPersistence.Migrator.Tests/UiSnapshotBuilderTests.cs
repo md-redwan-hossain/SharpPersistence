@@ -205,4 +205,34 @@ public sealed class UiSnapshotBuilderTests
             }
         }
     }
+
+    [Fact]
+    public void UiDdlCatalogChecker_IgnoresCommentsLiteralsAndConstraints_PreservesCreateIndexSchema()
+    {
+        const string pgSql = """
+            /* CREATE TABLE "public"."ignored_comment_table" (id int); */
+            SELECT 'CREATE TABLE "public"."ignored_literal_table" (id int)';
+            ALTER TABLE "billing"."orders" ADD PRIMARY KEY ("id");
+            ALTER TABLE "billing"."orders" ADD CONSTRAINT "ck_orders_total" CHECK ("total" >= 0);
+            ALTER TABLE "billing"."orders" ADD COLUMN "notes" text;
+            CREATE INDEX "ix_orders_notes" ON "billing"."orders" ("notes");
+            """;
+
+        var pgDdls = UiDdlCatalogChecker.ParseScriptDdls(pgSql, SqlDialect.PostgreSql);
+        Assert.DoesNotContain(pgDdls, d => d.ObjectName is "ignored_comment_table" or "ignored_literal_table" or "PRIMARY");
+        Assert.Contains(pgDdls, d => d.ObjectType == "Constraint" && d.ObjectName == "ck_orders_total");
+        Assert.Contains(pgDdls, d => d.ObjectType == "Column" && d.ObjectName == "notes");
+        Assert.Contains(pgDdls, d => d.ObjectType == "Index" && d.ObjectName == "ix_orders_notes" && d.Schema == "billing");
+
+        const string oracleSql = """
+            BEGIN
+                EXECUTE IMMEDIATE 'CREATE INDEX "MYSCHEMA"."IX_ORDERS_TOTAL" ON "OTHERSCHEMA"."ORDERS" ("TOTAL")';
+            END;
+            """;
+        var oracleDdls = UiDdlCatalogChecker.ParseScriptDdls(oracleSql, SqlDialect.Oracle);
+        var oracleIx = Assert.Single(oracleDdls);
+        Assert.Equal("Index", oracleIx.ObjectType);
+        Assert.Equal("MYSCHEMA", oracleIx.Schema);
+        Assert.Equal("IX_ORDERS_TOTAL", oracleIx.ObjectName);
+    }
 }

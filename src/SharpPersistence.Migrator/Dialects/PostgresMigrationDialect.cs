@@ -46,6 +46,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         var pos = 0;
         var firstEnd = -1;
         var hasBegin = false;
+        var inBlockComment = false;
 
         while (pos < span.Length)
         {
@@ -63,8 +64,8 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                 nextPos++;
             }
 
-            var trimmed = span[lineStart..lineEnd].Trim();
-            if (trimmed.Length > 0 && !trimmed.StartsWith("--", StringComparison.Ordinal))
+            var trimmed = StripLeadingBlockComments(span[lineStart..lineEnd], ref inBlockComment).Trim();
+            if (!inBlockComment && trimmed.Length > 0 && !trimmed.StartsWith("--", StringComparison.Ordinal))
             {
                 hasBegin = trimmed.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase);
                 firstEnd = nextPos;
@@ -83,6 +84,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         var endPos = span.Length;
         var lastStart = -1;
         var hasCommit = false;
+        inBlockComment = false;
 
         while (endPos > firstEnd)
         {
@@ -99,8 +101,8 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
             var prevNl = span[..lineEnd].LastIndexOfAny('\r', '\n');
             var lineStart = prevNl < 0 ? 0 : prevNl + 1;
-            var trimmed = span[lineStart..lineEnd].Trim();
-            if (trimmed.Length > 0 && !trimmed.StartsWith("--", StringComparison.Ordinal))
+            var trimmed = StripTrailingBlockComments(span[lineStart..lineEnd], ref inBlockComment).Trim();
+            if (!inBlockComment && trimmed.Length > 0 && !trimmed.StartsWith("--", StringComparison.Ordinal))
             {
                 hasCommit = trimmed.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase);
                 lastStart = lineStart;
@@ -136,26 +138,84 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         return false;
     }
 
-    private static bool ContainsInnerTransactionBoundary(ReadOnlySpan<char> body)
+    private static ReadOnlySpan<char> StripLeadingBlockComments(ReadOnlySpan<char> line, ref bool inBlockComment)
     {
-        var pos = 0;
-        while (pos < body.Length)
+        var i = 0;
+        while (i < line.Length)
         {
-            var nlRel = body[pos..].IndexOfAny('\r', '\n');
-            var lineEnd = nlRel < 0 ? body.Length : pos + nlRel;
-            var trimmed = body[pos..lineEnd].Trim();
-            if (trimmed.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase) ||
-                trimmed.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase))
+            if (inBlockComment)
             {
-                return true;
+                var closeIdx = line[i..].IndexOf("*/", StringComparison.Ordinal);
+                if (closeIdx < 0)
+                {
+                    return [];
+                }
+
+                inBlockComment = false;
+                i += closeIdx + 2;
+                continue;
             }
 
-            pos = lineEnd;
-            if (pos < body.Length && body[pos] == '\r') pos++;
-            if (pos < body.Length && body[pos] == '\n') pos++;
+            if (char.IsWhiteSpace(line[i]))
+            {
+                i++;
+                continue;
+            }
+
+            if (i + 1 < line.Length && line[i] == '/' && line[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i += 2;
+                continue;
+            }
+
+            break;
         }
 
-        return false;
+        return line[i..];
+    }
+
+    private static ReadOnlySpan<char> StripTrailingBlockComments(ReadOnlySpan<char> line, ref bool inBlockComment)
+    {
+        var end = line.Length;
+        while (end > 0)
+        {
+            if (inBlockComment)
+            {
+                var openIdx = line[..end].LastIndexOf("/*", StringComparison.Ordinal);
+                if (openIdx < 0)
+                {
+                    return [];
+                }
+
+                inBlockComment = false;
+                end = openIdx;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(line[end - 1]))
+            {
+                end--;
+                continue;
+            }
+
+            if (end >= 2 && line[end - 2] == '*' && line[end - 1] == '/')
+            {
+                inBlockComment = true;
+                end -= 2;
+                continue;
+            }
+
+            break;
+        }
+
+        return line[..end];
+    }
+
+    private static bool ContainsInnerTransactionBoundary(ReadOnlySpan<char> body)
+    {
+        var sanitized = Services.SqlDdlPatterns.StripCommentsAndLiterals(body.ToString());
+        return Services.DbMigrator.ContainsTransactionControlTokens(sanitized);
     }
 
     public async Task<IAsyncDisposable?> AcquireLockAsync(

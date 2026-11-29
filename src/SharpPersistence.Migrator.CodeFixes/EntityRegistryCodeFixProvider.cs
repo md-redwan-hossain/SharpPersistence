@@ -118,15 +118,41 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
             .Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword))
             .ToList();
 
-        var hasPublicParameterless = ctors.Count == 0 && updated.ParameterList is null ||
-            ctors.Any(c => c.ParameterList.Parameters.Count == 0 && c.Modifiers.Any(SyntaxKind.PublicKeyword));
-
-        if (!hasPublicParameterless)
+        var existingParamless = ctors.FirstOrDefault(c => c.ParameterList.Parameters.Count == 0);
+        if (existingParamless is not null)
+        {
+            if (!existingParamless.Modifiers.Any(SyntaxKind.PublicKeyword))
+            {
+                var newModifiers = existingParamless.Modifiers
+                    .Where(m => !m.IsKind(SyntaxKind.PrivateKeyword) &&
+                                !m.IsKind(SyntaxKind.ProtectedKeyword) &&
+                                !m.IsKind(SyntaxKind.InternalKeyword))
+                    .Select(m => SyntaxFactory.Token(m.Kind()).WithTrailingTrivia(SyntaxFactory.Space))
+                    .Prepend(SyntaxFactory.Token(SyntaxKind.PublicKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                    .ToList();
+                var publicCtor = existingParamless
+                    .WithModifiers(SyntaxFactory.TokenList(newModifiers))
+                    .WithAdditionalAnnotations(Formatter.Annotation);
+                updated = updated.ReplaceNode(existingParamless, publicCtor);
+            }
+        }
+        else if (updated.ParameterList is not { Parameters.Count: 0 })
         {
             var ctor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.ValueText)
                 .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
                 .WithBody(SyntaxFactory.Block())
                 .WithAdditionalAnnotations(Formatter.Annotation);
+
+            if (updated.ParameterList is { Parameters.Count: > 0 } primaryParams)
+            {
+                var defaultArgs = SyntaxFactory.SeparatedList(
+                    primaryParams.Parameters.Select(_ =>
+                        SyntaxFactory.Argument(SyntaxFactory.ParseExpression("default!"))));
+                ctor = ctor.WithInitializer(
+                    SyntaxFactory.ConstructorInitializer(
+                        SyntaxKind.ThisConstructorInitializer,
+                        SyntaxFactory.ArgumentList(defaultArgs)));
+            }
 
             updated = updated.WithMembers(updated.Members.Insert(0, ctor));
         }

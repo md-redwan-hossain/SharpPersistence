@@ -513,4 +513,224 @@ public sealed class StandaloneSchemaDifferTests
         var commentTotalIdx = diff.SqlScript.IndexOf("COMMENT ON COLUMN \"public\".\"lines\".\"total\" IS 'Computed total';", StringComparison.Ordinal);
         Assert.True(dropTotalIdx >= 0 && alterPriceIdx > dropTotalIdx && addTotalIdx > alterPriceIdx && commentTotalIdx > addTotalIdx);
     }
+
+    [Fact]
+    public void GenerateDiff_ChainedComputedColumns_DropAndReAddDependentChecksAndIndexes_AndIgnoreStringLiterals()
+    {
+        var oldModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "InvoiceLine",
+                    TableName = "invoice_lines",
+                    Schema = "public",
+                    Columns =
+                    [
+                        new ColumnSchema { PropertyName = "Price", ColumnName = "price", SqlType = "integer", IsNullable = false },
+                        new ColumnSchema { PropertyName = "Subtotal", ColumnName = "subtotal", SqlType = "integer", IsNullable = false, ComputedColumnSql = "\"price\" * 2", IsComputedStored = true },
+                        new ColumnSchema { PropertyName = "Total", ColumnName = "total", SqlType = "integer", IsNullable = false, ComputedColumnSql = "\"subtotal\" + 10", IsComputedStored = true },
+                        new ColumnSchema { PropertyName = "Tag", ColumnName = "tag", SqlType = "text", IsNullable = false, ComputedColumnSql = "'price'", IsComputedStored = true }
+                    ],
+                    CheckConstraints =
+                    [
+                        new CheckConstraintSchema { Name = "ck_lines_total", Sql = "\"total\" >= 0" }
+                    ],
+                    Indexes =
+                    [
+                        new IndexSchema { Name = "ix_lines_total", ColumnNames = ["total"], PropertyNames = ["Total"] }
+                    ]
+                }
+            ]
+        };
+
+        var newModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "InvoiceLine",
+                    TableName = "invoice_lines",
+                    Schema = "public",
+                    Columns =
+                    [
+                        new ColumnSchema { PropertyName = "Price", ColumnName = "price", SqlType = "numeric(18,2)", IsNullable = false },
+                        new ColumnSchema { PropertyName = "Subtotal", ColumnName = "subtotal", SqlType = "numeric(18,2)", IsNullable = false, ComputedColumnSql = "\"price\" * 2", IsComputedStored = true },
+                        new ColumnSchema { PropertyName = "Total", ColumnName = "total", SqlType = "numeric(18,2)", IsNullable = false, ComputedColumnSql = "\"subtotal\" + 10", IsComputedStored = true },
+                        new ColumnSchema { PropertyName = "Tag", ColumnName = "tag", SqlType = "text", IsNullable = false, ComputedColumnSql = "'price'", IsComputedStored = true }
+                    ],
+                    CheckConstraints =
+                    [
+                        new CheckConstraintSchema { Name = "ck_lines_total", Sql = "\"total\" >= 0" }
+                    ],
+                    Indexes =
+                    [
+                        new IndexSchema { Name = "ix_lines_total", ColumnNames = ["total"], PropertyNames = ["Total"] }
+                    ]
+                }
+            ]
+        };
+
+        var snapshot = StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false).UpdatedSnapshotJson;
+        var diff = StandaloneSchemaDiffer.GenerateDiff(newModel, snapshot, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+
+        // Literal 'price' should NOT trigger drop/recreate on 'tag'
+        Assert.DoesNotContain("DROP COLUMN IF EXISTS \"tag\"", diff.SqlScript);
+
+        var dropCk = diff.SqlScript.IndexOf("DROP CONSTRAINT IF EXISTS \"ck_lines_total\"", StringComparison.Ordinal);
+        var dropIx = diff.SqlScript.IndexOf("DROP INDEX IF EXISTS \"public\".\"ix_lines_total\"", StringComparison.Ordinal);
+        var dropTotal = diff.SqlScript.IndexOf("DROP COLUMN IF EXISTS \"total\"", StringComparison.Ordinal);
+        var dropSubtotal = diff.SqlScript.IndexOf("DROP COLUMN IF EXISTS \"subtotal\"", StringComparison.Ordinal);
+        var alterPrice = diff.SqlScript.IndexOf("ALTER COLUMN \"price\" TYPE numeric(18,2)", StringComparison.Ordinal);
+        var addSubtotal = diff.SqlScript.IndexOf("ADD COLUMN IF NOT EXISTS \"subtotal\"", StringComparison.Ordinal);
+        var addTotal = diff.SqlScript.IndexOf("ADD COLUMN IF NOT EXISTS \"total\"", StringComparison.Ordinal);
+        var addIx = diff.SqlScript.IndexOf("CREATE INDEX IF NOT EXISTS \"ix_lines_total\"", StringComparison.Ordinal);
+        var addCk = diff.SqlScript.IndexOf("ADD CONSTRAINT \"ck_lines_total\"", StringComparison.Ordinal);
+
+        Assert.True(dropCk >= 0 && dropIx >= 0);
+        Assert.True(dropTotal > dropIx && dropTotal > dropCk);
+        Assert.True(dropSubtotal > dropTotal);
+        Assert.True(alterPrice > dropSubtotal);
+        Assert.True(addSubtotal > alterPrice);
+        Assert.True(addTotal > addSubtotal);
+        Assert.True(addIx > addTotal && addCk > addTotal);
+    }
+
+    [Fact]
+    public void GenerateDiff_DropsAndReAddsForeignKey_WhenPrincipalColumnSqlTypeChanges()
+    {
+        var oldModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Customer",
+                    TableName = "customers",
+                    Schema = "public",
+                    PrimaryKey = new PrimaryKeySchema { Name = "pk_customers", ColumnNames = ["id"], PropertyNames = ["Id"] },
+                    Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "integer", IsNullable = false }]
+                },
+                new TableSchema
+                {
+                    EntityName = "Invoice",
+                    TableName = "invoices",
+                    Schema = "public",
+                    PrimaryKey = new PrimaryKeySchema { Name = "pk_invoices", ColumnNames = ["id"], PropertyNames = ["Id"] },
+                    Columns =
+                    [
+                        new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "integer", IsNullable = false },
+                        new ColumnSchema { PropertyName = "CustomerId", ColumnName = "customer_id", SqlType = "integer", IsNullable = false }
+                    ],
+                    ForeignKeys =
+                    [
+                        new ForeignKeySchema
+                        {
+                            Name = "fk_invoices_customers",
+                            DependentColumns = ["customer_id"],
+                            DependentProperties = ["CustomerId"],
+                            PrincipalEntityName = "Customer",
+                            PrincipalSchema = "public",
+                            PrincipalTable = "customers",
+                            PrincipalColumns = ["id"],
+                            PrincipalProperties = ["Id"]
+                        }
+                    ]
+                }
+            ]
+        };
+
+        var newModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Customer",
+                    TableName = "customers",
+                    Schema = "public",
+                    PrimaryKey = new PrimaryKeySchema { Name = "pk_customers", ColumnNames = ["id"], PropertyNames = ["Id"] },
+                    Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }]
+                },
+                new TableSchema
+                {
+                    EntityName = "Invoice",
+                    TableName = "invoices",
+                    Schema = "public",
+                    PrimaryKey = new PrimaryKeySchema { Name = "pk_invoices", ColumnNames = ["id"], PropertyNames = ["Id"] },
+                    Columns =
+                    [
+                        new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "integer", IsNullable = false },
+                        new ColumnSchema { PropertyName = "CustomerId", ColumnName = "customer_id", SqlType = "bigint", IsNullable = false }
+                    ],
+                    ForeignKeys =
+                    [
+                        new ForeignKeySchema
+                        {
+                            Name = "fk_invoices_customers",
+                            DependentColumns = ["customer_id"],
+                            DependentProperties = ["CustomerId"],
+                            PrincipalEntityName = "Customer",
+                            PrincipalSchema = "public",
+                            PrincipalTable = "customers",
+                            PrincipalColumns = ["id"],
+                            PrincipalProperties = ["Id"]
+                        }
+                    ]
+                }
+            ]
+        };
+
+        var snapshot = StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false).UpdatedSnapshotJson;
+        var diff = StandaloneSchemaDiffer.GenerateDiff(newModel, snapshot, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+
+        var dropFk = diff.SqlScript.IndexOf("DROP CONSTRAINT IF EXISTS \"fk_invoices_customers\"", StringComparison.Ordinal);
+        var alterPk = diff.SqlScript.IndexOf("ALTER COLUMN \"id\" TYPE bigint", StringComparison.Ordinal);
+        var addFk = diff.SqlScript.IndexOf("ADD CONSTRAINT \"fk_invoices_customers\"", StringComparison.Ordinal);
+        Assert.True(dropFk >= 0 && alterPk > dropFk && addFk > alterPk);
+    }
+
+    [Fact]
+    public void GenerateDiff_PostgresClearsTablespace_EmitsPgDefault()
+    {
+        var oldModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "LogEntry",
+                    TableName = "logs",
+                    Schema = "public",
+                    Tablespace = "fast_ssd",
+                    Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }],
+                    Indexes = [new IndexSchema { Name = "ix_logs_id", ColumnNames = ["id"], PropertyNames = ["Id"], Tablespace = "fast_ssd" }]
+                }
+            ]
+        };
+
+        var newModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "LogEntry",
+                    TableName = "logs",
+                    Schema = "public",
+                    Tablespace = null,
+                    Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }],
+                    Indexes = [new IndexSchema { Name = "ix_logs_id", ColumnNames = ["id"], PropertyNames = ["Id"], Tablespace = null }]
+                }
+            ]
+        };
+
+        var snapshot = StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false).UpdatedSnapshotJson;
+        var diff = StandaloneSchemaDiffer.GenerateDiff(newModel, snapshot, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+
+        Assert.Contains("ALTER TABLE IF EXISTS \"public\".\"logs\" SET TABLESPACE \"pg_default\";", diff.SqlScript);
+        Assert.Contains("ALTER INDEX IF EXISTS \"public\".\"ix_logs_id\" SET TABLESPACE \"pg_default\";", diff.SqlScript);
+    }
 }

@@ -645,11 +645,11 @@ internal sealed class SqlCheckCaseBuilder :
     public SqlBuiltExpression EndWithElse(SqlExpression elseValue)
     {
         ArgumentNullException.ThrowIfNull(elseValue);
-        return new SqlBuiltExpression(new SqlCaseExpression(_branches, elseValue), _context);
+        return new SqlBuiltExpression(new SqlCaseExpression(_branches.ToArray(), elseValue), _context);
     }
 
     public SqlBuiltExpression End()
-        => new(new SqlCaseExpression(_branches, Else: null), _context);
+        => new(new SqlCaseExpression(_branches.ToArray(), Else: null), _context);
 }
 
 /// <summary>

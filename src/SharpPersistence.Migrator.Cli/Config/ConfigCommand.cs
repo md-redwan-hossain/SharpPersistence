@@ -118,6 +118,12 @@ internal sealed class ConfigCommand : Command<ConfigSettings>
                 AnsiConsole.MarkupLine($"[red]Error:[/] Project not found: '{Markup.Escape(rawArg)}'.");
                 return 1;
             }
+
+            if (!selectedFullPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+            {
+                AnsiConsole.MarkupLine($"[red]Error:[/] '{Markup.Escape(rawArg)}' is not a .csproj file.");
+                return 1;
+            }
         }
         else
         {

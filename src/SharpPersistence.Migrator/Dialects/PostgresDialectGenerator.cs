@@ -488,12 +488,12 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerMove.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerMove.AppendLine(
-                $"        WHERE n.nspname = '{EscapeLiteral(oldNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind = 'r'");
+                $"        WHERE n.nspname = '{EscapeLiteral(oldNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
             innerMove.AppendLine("    ) AND NOT EXISTS (");
             innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerMove.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerMove.AppendLine(
-                $"        WHERE n.nspname = '{EscapeLiteral(newNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind = 'r'");
+                $"        WHERE n.nspname = '{EscapeLiteral(newNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
             innerMove.AppendLine("    ) THEN");
             innerMove.AppendLine($"        ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} SET SCHEMA {Quote(newNs)};");
             innerMove.AppendLine("    END IF;");
@@ -510,12 +510,12 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerRename.AppendLine(
-                $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind = 'r'");
+                $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
             innerRename.AppendLine("    ) AND NOT EXISTS (");
             innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerRename.AppendLine(
-                $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind = 'r'");
+                $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind IN ('r', 'p')");
             innerRename.AppendLine("    ) THEN");
             innerRename.AppendLine(
                 $"        ALTER TABLE {Qualify(currentSchema, rt.OldTableName)} RENAME TO {Quote(rt.NewTableName)};");

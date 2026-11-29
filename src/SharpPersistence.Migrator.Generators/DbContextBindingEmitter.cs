@@ -42,7 +42,8 @@ internal static class DbContextBindingEmitter
             indent += "    ";
         }
 
-        sb.AppendLine($"{indent}partial class {model.SimpleName}");
+        var safeClassName = GeneratorConstants.EscapeIdentifier(model.SimpleName);
+        sb.AppendLine($"{indent}partial class {safeClassName}");
         sb.AppendLine($"{indent}{{");
         var memberIndent = indent + "    ";
 
@@ -71,8 +72,8 @@ internal static class DbContextBindingEmitter
 
             sb.AppendLine($"{memberIndent}private readonly global::{GeneratorConstants.DatabaseModelMetadataName} _sharpPersistenceSchema;");
             sb.AppendLine();
-            sb.AppendLine($"{memberIndent}public {model.SimpleName}(");
-            sb.AppendLine($"{memberIndent}    DbContextOptions<{model.SimpleName}> options,");
+            sb.AppendLine($"{memberIndent}public {safeClassName}(");
+            sb.AppendLine($"{memberIndent}    DbContextOptions<{safeClassName}> options,");
             sb.AppendLine($"{memberIndent}    global::{GeneratorConstants.DatabaseModelMetadataName} schema)");
             sb.AppendLine($"{memberIndent}    : base(options)");
             sb.AppendLine($"{memberIndent}{{");
@@ -90,15 +91,16 @@ internal static class DbContextBindingEmitter
 
             foreach (var prop in model.Properties)
             {
+                var safePropName = GeneratorConstants.EscapeIdentifier(prop.PropertyName);
                 if (prop.IsReadOnly)
                 {
                     sb.AppendLine(
-                        $"{memberIndent}public IQueryable<{prop.EntityFullTypeName}> {prop.PropertyName} => Set<{prop.EntityFullTypeName}>().AsNoTracking();");
+                        $"{memberIndent}public IQueryable<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>().AsNoTracking();");
                 }
                 else
                 {
                     sb.AppendLine(
-                        $"{memberIndent}public DbSet<{prop.EntityFullTypeName}> {prop.PropertyName} => Set<{prop.EntityFullTypeName}>();");
+                        $"{memberIndent}public DbSet<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>();");
                 }
             }
 
@@ -114,7 +116,7 @@ internal static class DbContextBindingEmitter
 
             var schemaRef = model.GenerateConstructor
                 ? "_sharpPersistenceSchema"
-                : model.ExistingSchemaMemberName!;
+                : GeneratorConstants.EscapeIdentifier(model.ExistingSchemaMemberName!);
 
             var applyMethodName = model.ProviderKind == EfCoreProviderKind.Oracle
                 ? KnownNames.Methods.ApplyDatabaseModelForOracle

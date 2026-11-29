@@ -10,27 +10,40 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
 {
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
+        var isDisabled = context.AnalyzerConfigOptionsProvider
+            .Select(static (provider, _) =>
+                provider.GlobalOptions.TryGetValue(GeneratorConstants.DisablePropertyName, out var value) &&
+                string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
+
         var boundDbContexts = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.BindEntityRegistryAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax,
                 static (ctx, ct) => DbContextBindingAnalyzer.AnalyzeBoundDbContext(ctx, ct))
             .Where(static x => x is not null)
-            .Select(static (x, _) => x!)
+            .Select(static (x, _) => x!);
+
+        var hasAnyBoundDbContext = boundDbContexts
             .Collect()
-            .SelectMany(static (arr, _) =>
+            .Select(static (arr, _) => arr.Length > 0);
+
+        var crossAssemblyState = context.CompilationProvider
+            .Combine(hasAnyBoundDbContext)
+            .Combine(isDisabled)
+            .Select(static (tuple, ct) =>
             {
-                var seen = new HashSet<string>(StringComparer.Ordinal);
-                var unique = ImmutableArray.CreateBuilder<BoundDbContextSnapshot>(arr.Length);
-                foreach (var item in arr)
+                var ((compilation, hasBound), disabled) = tuple;
+                var hasDisableAttr = GeneratorConstants.HasAssemblyAttribute(
+                    compilation,
+                    GeneratorConstants.DisableEntityDiscoveryAttributeMetadataName);
+                if (disabled || hasDisableAttr || !hasBound)
                 {
-                    if (seen.Add(item.HintName))
-                    {
-                        unique.Add(item);
-                    }
+                    return (IsDisabled: disabled || hasDisableAttr, Entities: EquatableArray<LocalDiscoveredEntity>.Empty);
                 }
 
-                return unique.ToImmutable();
+                return (
+                    IsDisabled: false,
+                    Entities: DbContextBindingAnalyzer.ExtractCrossAssemblyManifestEntities(compilation, ct));
             });
 
         var localDefaultEntities = context.SyntaxProvider
@@ -57,15 +70,24 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
 
         var finalizedModels = boundDbContexts
             .Combine(localEntities)
+            .Combine(crossAssemblyState)
+            .Where(static tuple => !tuple.Right.IsDisabled)
             .Select(static (pair, _) =>
-                DbContextBindingAnalyzer.FinalizeModel(pair.Left, pair.Right.Left, pair.Right.Right));
+                DbContextBindingAnalyzer.FinalizeModel(
+                    pair.Left.Left,
+                    pair.Left.Right.Left,
+                    pair.Left.Right.Right,
+                    pair.Right.Entities));
 
         var orphanItemDiagnostics = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.EntityRegistryItemAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax,
                 static (ctx, _) => DbContextBindingAnalyzer.AnalyzeOrphanItemClass(ctx))
-            .Where(static arr => arr.Length > 0);
+            .Where(static arr => arr.Length > 0)
+            .Combine(isDisabled)
+            .Where(static pair => !pair.Right)
+            .Select(static (pair, _) => pair.Left);
 
         context.RegisterSourceOutput(finalizedModels, static (spc, model) =>
         {

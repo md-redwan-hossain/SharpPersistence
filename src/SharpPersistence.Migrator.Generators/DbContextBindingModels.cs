@@ -91,7 +91,6 @@ internal sealed record BoundDbContextSnapshot
     public required SourceLocationInfo? TypeLocation { get; init; }
     public required EquatableArray<string> ContainingTypeDeclarations { get; init; }
     public required EquatableArray<BoundRegistryGroupInfo> BoundGroups { get; init; }
-    public required EquatableArray<LocalDiscoveredEntity> CrossAssemblyEntities { get; init; }
     public required EquatableArray<ItemOverrideSnapshot> ItemOverrides { get; init; }
     public required EquatableArray<string> ExistingEntityPropertyTypes { get; init; }
     public required EquatableArray<string> ExistingMemberNames { get; init; }

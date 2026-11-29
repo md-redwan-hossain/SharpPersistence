@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
@@ -161,6 +161,31 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 36, y: 36 });
   const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const [viewport, setViewport] = useState({ width: 1200, height: 800 });
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const didDragRef = useRef(false);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+
+    const updateSize = () => setViewport({ width: el.clientWidth || 1200, height: el.clientHeight || 800 });
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.08 : -0.08;
+      setZoom((z) => Math.min(2, Math.max(0.35, +(z + delta).toFixed(2))));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, []);
 
   const registryColorMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -238,6 +263,32 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     return { positions, edges };
   }, [erd]);
 
+  const visibleScene = useMemo(() => {
+    const pad = 220;
+    const minX = (-pan.x - pad) / zoom;
+    const minY = (-pan.y - pad) / zoom;
+    const maxX = (-pan.x + viewport.width + pad) / zoom;
+    const maxY = (-pan.y + viewport.height + pad) / zoom;
+
+    const cards: [string, MeasuredCard][] = [];
+    for (const entry of layout.positions.entries()) {
+      const pos = entry[1];
+      if (pos.x + CARD_W >= minX && pos.x <= maxX && pos.y + pos.h >= minY && pos.y <= maxY) {
+        cards.push(entry);
+      }
+    }
+
+    const edges = layout.edges.filter((edge) => {
+      const edgeMinX = Math.min(edge.fromX, edge.toX);
+      const edgeMaxX = Math.max(edge.fromX, edge.toX);
+      const edgeMinY = Math.min(edge.fromY, edge.toY);
+      const edgeMaxY = Math.max(edge.fromY, edge.toY);
+      return edgeMaxX >= minX && edgeMinX <= maxX && edgeMaxY >= minY && edgeMinY <= maxY;
+    });
+
+    return { cards, edges };
+  }, [layout, pan.x, pan.y, zoom, viewport.width, viewport.height]);
+
   return (
     <div className="flex flex-col h-[calc(100vh-6.5rem)] lg:h-[calc(100vh-3.5rem)]">
       {/* Toolbar */}
@@ -300,15 +351,20 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
 
       {/* Pan/Zoom SVG Canvas */}
       <div
+        ref={canvasRef}
         className="flex-1 overflow-hidden bg-muted/20 relative cursor-grab active:cursor-grabbing select-none"
-        onMouseDown={(e) =>
-          setDragging({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y })
-        }
+        onMouseDown={(e) => {
+          didDragRef.current = false;
+          setDragging({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y });
+        }}
         onMouseMove={(e) => {
           if (!dragging) return;
+          const dx = e.clientX - dragging.startX;
+          const dy = e.clientY - dragging.startY;
+          if (Math.hypot(dx, dy) > 4) didDragRef.current = true;
           setPan({
-            x: dragging.origX + (e.clientX - dragging.startX),
-            y: dragging.origY + (e.clientY - dragging.startY),
+            x: dragging.origX + dx,
+            y: dragging.origY + dy,
           });
         }}
         onMouseUp={() => setDragging(null)}
@@ -316,22 +372,21 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
         onTouchStart={(e) => {
           if (e.touches.length !== 1) return;
           const t = e.touches[0];
+          didDragRef.current = false;
           setDragging({ startX: t.clientX, startY: t.clientY, origX: pan.x, origY: pan.y });
         }}
         onTouchMove={(e) => {
           if (!dragging || e.touches.length !== 1) return;
           const t = e.touches[0];
+          const dx = t.clientX - dragging.startX;
+          const dy = t.clientY - dragging.startY;
+          if (Math.hypot(dx, dy) > 4) didDragRef.current = true;
           setPan({
-            x: dragging.origX + (t.clientX - dragging.startX),
-            y: dragging.origY + (t.clientY - dragging.startY),
+            x: dragging.origX + dx,
+            y: dragging.origY + dy,
           });
         }}
         onTouchEnd={() => setDragging(null)}
-        onWheel={(e) => {
-          e.preventDefault();
-          const delta = e.deltaY < 0 ? 0.08 : -0.08;
-          setZoom((z) => Math.min(2, Math.max(0.35, +(z + delta).toFixed(2))));
-        }}
       >
         {error ? (
           <div className="p-6 text-xs text-rose-500">{error}</div>
@@ -349,7 +404,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
             </defs>
 
             <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-              {layout.edges.map((edge) => {
+              {visibleScene.edges.map((edge) => {
                 const midX = (edge.fromX + edge.toX) / 2;
                 const d = `M ${edge.fromX} ${edge.fromY} C ${midX} ${edge.fromY}, ${midX} ${edge.toY}, ${edge.toX} ${edge.toY}`;
                 return (
@@ -367,7 +422,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                 );
               })}
 
-              {Array.from(layout.positions.entries()).map(([key, pos]) => {
+              {visibleScene.cards.map(([key, pos]) => {
                 const color = registryColorMap.get(pos.node.registryName) ?? "#0ea5e9";
                 const subtitleStartY = 10 + pos.titleLines.length * TITLE_LINE_H + 11;
                 return (
@@ -376,6 +431,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                     transform={`translate(${pos.x}, ${pos.y})`}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (didDragRef.current) return;
                       onInspectTable(key);
                     }}
                     className="cursor-pointer"

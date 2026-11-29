@@ -29,7 +29,7 @@ internal static partial class SqlScriptDependencyAnalyzer
         }
 
         var profiles = new Dictionary<Guid, ScriptDdlProfile>();
-        var strippedByScript = new Dictionary<Guid, string>();
+        var sanitizedByScript = new Dictionary<Guid, string>();
         var allCreatedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -41,9 +41,9 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
 
             var sql = File.ReadAllText(script.FullPath);
-            var stripped = SqlDdlPatterns.StripComments(sql);
-            strippedByScript[script.Id] = stripped;
-            var profile = AnalyzeStripped(stripped);
+            var sanitized = SanitizeForDdlAnalysis(sql, out var nextValDeps);
+            sanitizedByScript[script.Id] = sanitized;
+            var profile = AnalyzeStripped(sanitized, nextValDeps);
             profiles[script.Id] = profile;
 
             foreach (var t in profile.ProvidesTables)
@@ -57,7 +57,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
         }
 
-        PopulateTypeUsage(profiles, strippedByScript, allCreatedObjects);
+        PopulateTypeUsage(profiles, sanitizedByScript, allCreatedObjects);
 
         var activeTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var droppedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -154,7 +154,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             .ToList();
 
         var profiles = new Dictionary<Guid, ScriptDdlProfile>(orderedByTimestamp.Count);
-        var strippedByScript = new Dictionary<Guid, string>(orderedByTimestamp.Count);
+        var sanitizedByScript = new Dictionary<Guid, string>(orderedByTimestamp.Count);
         var creatorByTable = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var creatorByObject = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -163,9 +163,9 @@ internal static partial class SqlScriptDependencyAnalyzer
         {
             var s = orderedByTimestamp[i];
             var sql = File.Exists(s.FullPath) ? File.ReadAllText(s.FullPath) : string.Empty;
-            var stripped = SqlDdlPatterns.StripComments(sql);
-            strippedByScript[s.Id] = stripped;
-            var profile = AnalyzeStripped(stripped);
+            var sanitized = SanitizeForDdlAnalysis(sql, out var nextValDeps);
+            sanitizedByScript[s.Id] = sanitized;
+            var profile = AnalyzeStripped(sanitized, nextValDeps);
             profiles[s.Id] = profile;
 
             foreach (var t in profile.ProvidesTables)
@@ -180,7 +180,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
         }
 
-        PopulateTypeUsage(profiles, strippedByScript, allCreatedObjects);
+        PopulateTypeUsage(profiles, sanitizedByScript, allCreatedObjects);
 
         var n = orderedByTimestamp.Count;
         var adj = new HashSet<int>[n];
@@ -297,7 +297,47 @@ internal static partial class SqlScriptDependencyAnalyzer
         return "99999999999999";
     }
 
-    private static ScriptDdlProfile AnalyzeStripped(string strippedSql)
+    private static string SanitizeForDdlAnalysis(string sql, out List<string> nextValSequences)
+    {
+        var commentStripped = SqlDdlPatterns.StripComments(sql);
+        var expanded = ExpandExecuteImmediate(commentStripped);
+
+        nextValSequences = [];
+        foreach (Match m in NextValRegex().Matches(expanded))
+        {
+            var seqIdent = NormalizeIdent(m.Groups[1].Value);
+            if (!string.IsNullOrWhiteSpace(seqIdent))
+            {
+                nextValSequences.Add(seqIdent);
+            }
+        }
+
+        return SqlDdlPatterns.StripCommentsAndLiterals(expanded);
+    }
+
+    private static string ExpandExecuteImmediate(string sql)
+    {
+        if (!sql.Contains("EXECUTE", StringComparison.OrdinalIgnoreCase))
+        {
+            return sql;
+        }
+
+        var sb = new StringBuilder(sql);
+        foreach (Match em in SqlDdlPatterns.ExecuteImmediate().Matches(sql))
+        {
+            var inner = em.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
+            if (!string.IsNullOrWhiteSpace(inner))
+            {
+                sb.AppendLine();
+                sb.Append(inner);
+                sb.Append(';');
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static ScriptDdlProfile AnalyzeStripped(string sanitizedSql, IReadOnlyList<string> nextValDeps)
     {
         var providesTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var requiresTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -305,42 +345,42 @@ internal static partial class SqlScriptDependencyAnalyzer
         var providesObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var requiresObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (Match m in SqlDdlPatterns.CreateTable().Matches(strippedSql))
+        foreach (Match m in SqlDdlPatterns.CreateTable().Matches(sanitizedSql))
         {
             providesTables.Add(NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 1, null)));
         }
 
-        foreach (Match m in SqlDdlPatterns.AlterTable().Matches(strippedSql))
+        foreach (Match m in SqlDdlPatterns.AlterTable().Matches(sanitizedSql))
         {
             requiresTables.Add(NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 1, null)));
         }
 
-        foreach (Match m in ReferencesRegex().Matches(strippedSql))
+        foreach (Match m in ReferencesRegex().Matches(sanitizedSql))
         {
             requiresTables.Add(NormalizeIdent(m.Groups[1].Value));
         }
 
-        foreach (Match m in SqlDdlPatterns.CreateIndex().Matches(strippedSql))
+        foreach (Match m in SqlDdlPatterns.CreateIndex().Matches(sanitizedSql))
         {
             requiresTables.Add(NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 5, null)));
         }
 
-        foreach (Match m in SqlDdlPatterns.DropTable().Matches(strippedSql))
+        foreach (Match m in SqlDdlPatterns.DropTable().Matches(sanitizedSql))
         {
             dropsTables.Add(NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 1, null)));
         }
 
-        foreach (Match m in SqlDdlPatterns.CreateSequence().Matches(strippedSql))
+        foreach (Match m in SqlDdlPatterns.CreateSequence().Matches(sanitizedSql))
         {
             providesObjects.Add("seq:" + NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 1, null)));
         }
 
-        foreach (Match m in NextValRegex().Matches(strippedSql))
+        foreach (var seq in nextValDeps)
         {
-            requiresObjects.Add("seq:" + NormalizeIdent(m.Groups[1].Value));
+            requiresObjects.Add("seq:" + seq);
         }
 
-        foreach (Match m in SqlDdlPatterns.TypeDdl().Matches(strippedSql))
+        foreach (Match m in SqlDdlPatterns.TypeDdl().Matches(sanitizedSql))
         {
             if (string.Equals(m.Groups[1].Value, "CREATE", StringComparison.OrdinalIgnoreCase))
             {
@@ -358,7 +398,7 @@ internal static partial class SqlScriptDependencyAnalyzer
 
     private static void PopulateTypeUsage(
         Dictionary<Guid, ScriptDdlProfile> profiles,
-        Dictionary<Guid, string> strippedByScript,
+        Dictionary<Guid, string> sanitizedByScript,
         HashSet<string> allCreatedObjects)
     {
         var keysByShortName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -388,25 +428,40 @@ internal static partial class SqlScriptDependencyAnalyzer
             return;
         }
 
-        var pattern = $@"(?<![\w""])(?:{string.Join("|", keysByShortName.Keys.Select(Regex.Escape))})(?![\w""])";
+        var pattern = $@"(?<![\w""])(?:""?(?<schema>[A-Za-z_][\w$]*)""?\s*\.\s*)?""?(?<name>{string.Join("|", keysByShortName.Keys.Select(Regex.Escape))})""?(?![\w""])";
         var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase);
 
         foreach (var (scriptId, profile) in profiles)
         {
-            if (!strippedByScript.TryGetValue(scriptId, out var stripped) || stripped.Length == 0)
+            if (!sanitizedByScript.TryGetValue(scriptId, out var sanitized) || sanitized.Length == 0)
             {
                 continue;
             }
 
-            foreach (Match match in combinedTypeRegex.Matches(stripped))
+            foreach (Match match in combinedTypeRegex.Matches(sanitized))
             {
-                if (!keysByShortName.TryGetValue(match.Value, out var keys))
+                var name = match.Groups["name"].Value;
+                if (!keysByShortName.TryGetValue(name, out var keys))
                 {
                     continue;
                 }
 
+                var schemaGroup = match.Groups["schema"];
+                var matchedSchema = schemaGroup.Success ? schemaGroup.Value : null;
+
                 foreach (var key in keys)
                 {
+                    if (matchedSchema is not null)
+                    {
+                        var expectedKey = string.Equals(matchedSchema, "public", StringComparison.OrdinalIgnoreCase)
+                            ? $"type:{name}"
+                            : $"type:{matchedSchema}.{name}";
+                        if (!string.Equals(key, expectedKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+
                     if (!profile.ProvidesObjects.Contains(key))
                     {
                         profile.RequiresObjects.Add(key);
@@ -419,9 +474,14 @@ internal static partial class SqlScriptDependencyAnalyzer
     private static string NormalizeIdent(string raw)
     {
         var cleaned = raw.Replace("\"", string.Empty, StringComparison.Ordinal).Trim();
-        if (cleaned.StartsWith("public.", StringComparison.OrdinalIgnoreCase))
+        var dotIdx = cleaned.IndexOf('.', StringComparison.Ordinal);
+        if (dotIdx >= 0)
         {
-            cleaned = cleaned["public.".Length..];
+            var schemaPart = cleaned[..dotIdx].Trim();
+            var namePart = cleaned[(dotIdx + 1)..].Trim();
+            cleaned = string.Equals(schemaPart, "public", StringComparison.OrdinalIgnoreCase)
+                ? namePart
+                : $"{schemaPart}.{namePart}";
         }
 
         return cleaned;
@@ -432,7 +492,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             ? pair.Name
             : $"{pair.Schema}.{pair.Name}";
 
-    [GeneratedRegex("""REFERENCES\s+((?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?)""", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\bREFERENCES\s+((?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex ReferencesRegex();
 
     [GeneratedRegex("""nextval\s*\(\s*'([^']+)'""", RegexOptions.IgnoreCase)]

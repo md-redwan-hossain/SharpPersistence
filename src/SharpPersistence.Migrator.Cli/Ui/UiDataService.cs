@@ -17,10 +17,15 @@ internal sealed class UiDataService
     private readonly IReadOnlyList<(string RegistryName, DatabaseModel Model)> _scannedRegistries;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
-    private UiDependenciesDto? _dependenciesCache;
+    private readonly Lazy<UiDependenciesDto> _dependenciesCache;
+    private readonly Lazy<UiOverviewDto> _staticOverviewCache;
 
     public UiDataService(LoadedMigrationContext loaded)
     {
+        _loaded = loaded;
+        _dependenciesCache = new Lazy<UiDependenciesDto>(
+            () => UiDependencyGraphBuilder.Build(_scannedRegistries, _loaded.Manager.Options));
+        _staticOverviewCache = new Lazy<UiOverviewDto>(BuildStaticOverview);
         _loaded = loaded;
         var options = loaded.Manager.Options;
         var scannedByRegistry = RegistryDependencyResolver.SortAndScanTopologically(options);
@@ -43,6 +48,17 @@ internal sealed class UiDataService
     }
 
     public UiOverviewDto BuildOverview()
+    {
+        var baseOverview = _staticOverviewCache.Value;
+        var runlist = BuildRunlist();
+        return baseOverview with
+        {
+            RunlistScriptCount = runlist.Scripts.Count,
+            RunlistError = runlist.Error
+        };
+    }
+
+    private UiOverviewDto BuildStaticOverview()
     {
         var options = _loaded.Manager.Options;
         var registrySummaries = new List<UiRegistrySummaryDto>(_scannedRegistries.Count);
@@ -96,15 +112,13 @@ internal sealed class UiDataService
             .Select(static e => new UiPostgresEnumDto(e.Name, e.Schema, [.. e.Labels]))
             .ToList();
 
-        var runlist = BuildRunlist();
-
         return new UiOverviewDto(
             ProjectName: _loaded.HostName,
             StartupProjectPath: _loaded.StartupProjectDisplayPath,
             Dialect: options.Dialect.ToString(),
             TotalEntities: totalEntities,
-            RunlistScriptCount: runlist.Scripts.Count,
-            RunlistError: runlist.Error,
+            RunlistScriptCount: 0,
+            RunlistError: null,
             Registries: registrySummaries,
             PostgresEnums: enums,
             Sequences: sequences.OrderBy(static s => s.Name, StringComparer.Ordinal).ToList());
@@ -163,8 +177,15 @@ internal sealed class UiDataService
                     TotalColumns: t.Columns.Count,
                     Columns: cols));
 
-                nodeKeyByTable[t.QualifiedName] = key;
-                nodeKeyByEntity[t.EntityName] = key;
+                if (!t.ExcludeFromMigrations || !nodeKeyByTable.ContainsKey(t.QualifiedName))
+                {
+                    nodeKeyByTable[t.QualifiedName] = key;
+                }
+
+                if (!t.ExcludeFromMigrations || !nodeKeyByEntity.ContainsKey(t.EntityName))
+                {
+                    nodeKeyByEntity[t.EntityName] = key;
+                }
             }
         }
 
@@ -272,8 +293,7 @@ internal sealed class UiDataService
             DatabaseChecks: MapDoctorItems(report.DatabaseChecks));
     }
 
-    public UiDependenciesDto BuildDependencies() =>
-        _dependenciesCache ??= UiDependencyGraphBuilder.Build(_scannedRegistries, _loaded.Manager.Options);
+    public UiDependenciesDto BuildDependencies() => _dependenciesCache.Value;
 
     public UiDryRunDto BuildDryRun() =>
         UiDryRunBuilder.Build(_scannedRegistries, _loaded.Manager.Options);

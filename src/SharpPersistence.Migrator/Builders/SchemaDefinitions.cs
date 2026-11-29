@@ -95,22 +95,28 @@ internal sealed class TableDefinition
         NullabilityContext = nullabilityContext ?? new NullabilityInfoContext();
     }
 
-    public void SetPrimaryKey(IReadOnlyList<string> propNames, string? constraintName = null)
+    private bool _hasExplicitPrimaryKey;
+
+    public void SetPrimaryKey(IReadOnlyList<string> propNames, string? constraintName = null, bool isDefaultId = false)
     {
         foreach (var propName in propNames)
         {
             if (!ColumnsByProp.ContainsKey(propName) && !IgnoredProperties.Contains(propName))
             {
-                var prop = EntityType.GetProperty(propName, BindingFlags.Public | BindingFlags.Instance);
+                var prop = FindPublicInstanceProperty(EntityType, propName);
                 if (prop is not null && prop.CanRead && SchemaScanner.IsScalarType(prop.PropertyType))
                 {
-                    GetOrAddColumn(prop.Name, prop.PropertyType);
+                    GetOrAddColumn(prop.Name, prop.PropertyType, prop);
                 }
             }
         }
 
         PkProperties = propNames;
         PkName = constraintName;
+        if (!isDefaultId)
+        {
+            _hasExplicitPrimaryKey = true;
+        }
     }
 
     public void SetPrimaryKeyName(string constraintName)
@@ -118,13 +124,13 @@ internal sealed class TableDefinition
         PkName = constraintName;
     }
 
-    public ColumnDefinition GetOrAddColumn(string propName, Type clrType)
+    public ColumnDefinition GetOrAddColumn(string propName, Type clrType, PropertyInfo? knownProperty = null)
     {
         if (!ColumnsByProp.TryGetValue(propName, out var col))
         {
             col = new ColumnDefinition(propName, clrType, NamingFormatter.Format(propName, IdentifierCase));
 
-            var prop = EntityType.GetProperty(propName, BindingFlags.Public | BindingFlags.Instance);
+            var prop = knownProperty ?? FindPublicInstanceProperty(EntityType, propName);
             if (prop is not null)
             {
                 var nullability = NullabilityContext.Create(prop);
@@ -143,10 +149,31 @@ internal sealed class TableDefinition
         return col;
     }
 
+    private static PropertyInfo? FindPublicInstanceProperty(Type type, string propName)
+    {
+        var current = type;
+        while (current is not null)
+        {
+            var prop = current.GetProperty(propName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            if (prop is not null)
+            {
+                return prop;
+            }
+
+            current = current.BaseType;
+        }
+
+        return null;
+    }
+
     public void IgnoreProperty(string propName)
     {
         IgnoredProperties.Add(propName);
         ColumnsByProp.Remove(propName);
+        if (!_hasExplicitPrimaryKey && PkProperties.Count > 0 && PkProperties.Contains(propName, StringComparer.Ordinal))
+        {
+            PkProperties = PkProperties.Where(p => !string.Equals(p, propName, StringComparison.Ordinal)).ToList();
+        }
     }
 
     public OwnedNavigationDefinition GetOrAddOwnedNavigation(
@@ -346,6 +373,38 @@ internal sealed class TableDefinition
         var prefix = NamingFormatter.FormatPrefix(ix.IsUnique ? "uq" : "ix", IdentifierCase);
         return NamingFormatter.TruncateIdentifier(
             $"{prefix}_{TableName}_{string.Join("_", cols)}",
+            Dialect);
+    }
+
+    public string? TryResolveAutoForeignKeyIndexName(
+        ForeignKeyDefinition fk,
+        IReadOnlyList<string>? resolvedDepCols = null)
+    {
+        if (!fk.IsUnique)
+        {
+            return null;
+        }
+
+        if (PkProperties.Count > 0 && PkProperties.SequenceEqual(fk.DependentProps, StringComparer.Ordinal))
+        {
+            return null;
+        }
+
+        var hasUniqueIndex = Indexes.Any(ix =>
+            ix.IsUnique &&
+            string.IsNullOrWhiteSpace(ix.FilterSql) &&
+            ix.PropertyNames.SequenceEqual(fk.DependentProps, StringComparer.Ordinal));
+        if (hasUniqueIndex)
+        {
+            return null;
+        }
+
+        var cols = resolvedDepCols ?? fk.DependentProps
+            .Select(p => ColumnsByProp.TryGetValue(p, out var col) ? col.ColumnName : p)
+            .ToList();
+        var uqPrefix = NamingFormatter.FormatPrefix("uq", IdentifierCase);
+        return NamingFormatter.TruncateIdentifier(
+            $"{uqPrefix}_{TableName}_{string.Join("_", cols)}",
             Dialect);
     }
 

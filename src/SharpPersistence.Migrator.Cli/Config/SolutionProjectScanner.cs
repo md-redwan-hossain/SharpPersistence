@@ -15,11 +15,6 @@ internal sealed record ConfigGenerationResult(
 
 internal static partial class SolutionProjectScanner
 {
-    private static readonly HashSet<string> ExcludedDirNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "bin", "obj", "out", "publish", ".git", ".vs", ".idea", "node_modules", "_trash"
-    };
-
     public static string FindSolutionRoot(string? startDirectory = null)
     {
         var start = Path.GetFullPath(startDirectory ?? Directory.GetCurrentDirectory());
@@ -248,20 +243,9 @@ internal static partial class SolutionProjectScanner
 
     private static void EnumerateCsprojRecursive(string dir, HashSet<string> results)
     {
-        foreach (var file in Directory.EnumerateFiles(dir, "*.csproj", SearchOption.TopDirectoryOnly))
+        foreach (var file in SourceFileEnumerator.EnumerateFiles(dir, "*.csproj"))
         {
             results.Add(Path.GetFullPath(file));
-        }
-
-        foreach (var subDir in Directory.EnumerateDirectories(dir))
-        {
-            var name = Path.GetFileName(subDir);
-            if (ExcludedDirNames.Contains(name))
-            {
-                continue;
-            }
-
-            EnumerateCsprojRecursive(subDir, results);
         }
     }
 
@@ -339,7 +323,7 @@ internal static partial class SolutionProjectScanner
 
     private static void ScanProjectSourceFiles(string dir, ref bool isMigratorRoot)
     {
-        foreach (var csFile in Directory.EnumerateFiles(dir, "*.cs", SearchOption.TopDirectoryOnly))
+        foreach (var csFile in SourceFileEnumerator.EnumerateFiles(dir, "*.cs"))
         {
             if (isMigratorRoot)
             {
@@ -375,22 +359,6 @@ internal static partial class SolutionProjectScanner
             {
                 // Ignore unreadable files
             }
-        }
-
-        foreach (var subDir in Directory.EnumerateDirectories(dir))
-        {
-            if (isMigratorRoot)
-            {
-                return;
-            }
-
-            var name = Path.GetFileName(subDir);
-            if (ExcludedDirNames.Contains(name))
-            {
-                continue;
-            }
-
-            ScanProjectSourceFiles(subDir, ref isMigratorRoot);
         }
     }
 

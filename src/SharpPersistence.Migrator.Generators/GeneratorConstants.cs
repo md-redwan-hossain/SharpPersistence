@@ -190,6 +190,54 @@ internal static class GeneratorConstants
             ? fullTypeName.Substring("global::".Length)
             : fullTypeName;
 
+    public static string EscapeIdentifier(string identifier)
+    {
+        if (string.IsNullOrEmpty(identifier))
+        {
+            return identifier;
+        }
+
+        if (identifier[0] == '@')
+        {
+            return identifier;
+        }
+
+        return Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetKeywordKind(identifier) != Microsoft.CodeAnalysis.CSharp.SyntaxKind.None ||
+               Microsoft.CodeAnalysis.CSharp.SyntaxFacts.GetContextualKeywordKind(identifier) != Microsoft.CodeAnalysis.CSharp.SyntaxKind.None
+            ? "@" + identifier
+            : identifier;
+    }
+
+    public static string? FormatNamespace(INamespaceSymbol ns) =>
+        ns.IsGlobalNamespace
+            ? null
+            : StripGlobalPrefix(ns.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+
+    public static string ComputeStableHashHex(string text)
+    {
+        unchecked
+        {
+            const uint offsetBasis = 2166136261u;
+            const uint fnvPrime = 16777619u;
+            var hash = offsetBasis;
+            foreach (var c in text)
+            {
+                hash ^= c;
+                hash *= fnvPrime;
+            }
+
+            return hash.ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
+        }
+    }
+
+    public static bool IsFrameworkAssemblyName(string? name) =>
+        string.IsNullOrWhiteSpace(name) ||
+        name!.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("System", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("netstandard", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase);
+
     public static bool IsPubliclyAccessible(INamedTypeSymbol symbol)
     {
         var current = symbol;

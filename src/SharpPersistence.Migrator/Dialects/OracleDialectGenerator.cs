@@ -378,12 +378,13 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
             sb.AppendLine($"ALTER TABLE {table} MODIFY ({col} DROP IDENTITY);");
         }
 
-        if (addIdentity && hadOldDefault)
+        if (addIdentity)
         {
-            sb.AppendLine($"ALTER TABLE {table} MODIFY ({col} DEFAULT NULL);");
+            throw new NotSupportedException(
+                $"Oracle does not support adding IDENTITY to existing column '{alc.NewCol.ColumnName}' via ALTER TABLE MODIFY. Recreate the table or add a new identity column instead.");
         }
 
-        if (addIdentity || modifyIdentity)
+        if (modifyIdentity)
         {
             sb.AppendLine($"ALTER TABLE {table} MODIFY ({col} {FormatOracleIdentityClause(alc.NewCol)});");
         }
@@ -550,8 +551,15 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         if (col.IsIdentity)
         {
             parts.Add(FormatOracleIdentityClause(col));
+            if (!col.IsNullable)
+            {
+                parts.Add("NOT NULL");
+            }
+
+            return string.Join(" ", parts);
         }
-        else if (!string.IsNullOrWhiteSpace(col.DefaultValueSql))
+
+        if (!string.IsNullOrWhiteSpace(col.DefaultValueSql))
         {
             parts.Add($"DEFAULT {NormalizeOracleDefault(col.DefaultValueSql, col.SqlType)}");
         }

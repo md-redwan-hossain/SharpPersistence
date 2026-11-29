@@ -37,11 +37,11 @@ public interface IProjectedEntityQuery<T>
         CancellationToken cancellationToken = default)
         where TNumber : INumber<TNumber>;
 
-    Task<TResult?> MinAsync<TResult>(
+    Task<TResult> MinAsync<TResult>(
         Expression<Func<T, TResult>> selector,
         CancellationToken cancellationToken = default);
 
-    Task<TResult?> MaxAsync<TResult>(
+    Task<TResult> MaxAsync<TResult>(
         Expression<Func<T, TResult>> selector,
         CancellationToken cancellationToken = default);
 

@@ -284,21 +284,76 @@ internal sealed class DbMigrator : IDbMigrator
         }
     }
 
-    private static bool ContainsNonOuterTransactionalControl(string sql)
+    internal static bool ContainsNonOuterTransactionalControl(string sql)
     {
-        foreach (var line in sql.Split('\n'))
+        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql);
+        if (ContainsConcurrentlyToken(sanitized))
         {
-            var trimmed = line.Trim();
-            if (trimmed.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase) ||
-                trimmed.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase) ||
-                trimmed.Equals("ROLLBACK;", StringComparison.OrdinalIgnoreCase) ||
-                trimmed.StartsWith("START TRANSACTION", StringComparison.OrdinalIgnoreCase))
+            return true;
+        }
+
+        return ContainsTransactionControlTokens(sanitized);
+    }
+
+    internal static bool ContainsTransactionControlTokens(string sanitizedSql)
+    {
+        var span = sanitizedSql.AsSpan();
+        var i = 0;
+        while (i < span.Length)
+        {
+            while (i < span.Length && (char.IsWhiteSpace(span[i]) || span[i] == ';'))
+            {
+                i++;
+            }
+
+            if (i >= span.Length)
+            {
+                break;
+            }
+
+            var stmtStart = i;
+            while (i < span.Length && span[i] != ';')
+            {
+                i++;
+            }
+
+            var stmt = span[stmtStart..i].Trim();
+            if (stmt.Equals("BEGIN", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("BEGIN WORK", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("BEGIN TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("COMMIT WORK", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("COMMIT AND CHAIN", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("ROLLBACK", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("ROLLBACK WORK", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("END", StringComparison.OrdinalIgnoreCase) ||
+                stmt.Equals("END WORK", StringComparison.OrdinalIgnoreCase) ||
+                stmt.StartsWith("START TRANSACTION", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
 
-        return sql.Contains(" CONCURRENTLY", StringComparison.OrdinalIgnoreCase);
+        return false;
+    }
+
+    private static bool ContainsConcurrentlyToken(string sanitizedSql)
+    {
+        var idx = 0;
+        while ((idx = sanitizedSql.IndexOf("CONCURRENTLY", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            var beforeOk = idx == 0 || (!char.IsLetterOrDigit(sanitizedSql[idx - 1]) && sanitizedSql[idx - 1] != '_' && sanitizedSql[idx - 1] != '"');
+            var afterIdx = idx + "CONCURRENTLY".Length;
+            var afterOk = afterIdx >= sanitizedSql.Length || (!char.IsLetterOrDigit(sanitizedSql[afterIdx]) && sanitizedSql[afterIdx] != '_' && sanitizedSql[afterIdx] != '"');
+            if (beforeOk && afterOk)
+            {
+                return true;
+            }
+
+            idx = afterIdx;
+        }
+
+        return false;
     }
 
     public async Task<IReadOnlyList<string>> SyncEfCoreHistoryAsync(

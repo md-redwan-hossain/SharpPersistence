@@ -293,7 +293,9 @@ internal static partial class EfCoreMigrationTranslator
                         PropertyNames = [.. ci.Columns],
                         IsUnique = ci.IsUnique,
                         FilterSql = ci.Filter,
-                        IsDescending = ci.IsDescending?.ToList()
+                        IncludedColumnNames = ci["Npgsql:IndexInclude"] is IEnumerable<string> inc ? [.. inc] : null,
+                        IsDescending = ci.IsDescending?.ToList(),
+                        Method = ci["Npgsql:IndexMethod"]?.ToString()
                     }));
                     break;
 

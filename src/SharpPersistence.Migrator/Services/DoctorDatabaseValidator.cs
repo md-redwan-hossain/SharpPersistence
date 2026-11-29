@@ -17,7 +17,8 @@ internal sealed class DoctorDatabaseValidator(
     public async Task<List<DoctorCheckItem>> ValidateAsync(
         string? registryFilter,
         bool hasSchemaErrors,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels = null)
     {
         var checks = new List<DoctorCheckItem>();
         DbConnection? conn = null;
@@ -62,7 +63,7 @@ internal sealed class DoctorDatabaseValidator(
 
             if (!hasSchemaErrors)
             {
-                await CheckLiveSchemaSyncAsync(conn, registryFilter, checks, ct).ConfigureAwait(false);
+                await CheckLiveSchemaSyncAsync(conn, registryFilter, preScannedModels, checks, ct).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
@@ -187,10 +188,11 @@ internal sealed class DoctorDatabaseValidator(
     private async Task CheckLiveSchemaSyncAsync(
         DbConnection conn,
         string? registryFilter,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {
-        var diffs = await driftVerifier.VerifyAsync(conn, ct).ConfigureAwait(false);
+        var diffs = await driftVerifier.VerifyAsync(conn, preScannedModels, ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(registryFilter))
         {
             diffs = diffs

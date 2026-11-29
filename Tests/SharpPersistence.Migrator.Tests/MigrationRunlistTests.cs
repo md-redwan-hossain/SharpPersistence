@@ -289,4 +289,58 @@ public sealed class MigrationRunlistTests : IDisposable
             AppContext.SetData(DbMigratorState.DesignTimeDataKey, original);
         }
     }
+
+    [Fact]
+    public void ContainsNonOuterTransactionalControl_IgnoresCommentsLiteralsAndDollarBlocks_DetectsConcurrentlyAndInnerTx()
+    {
+        Assert.False(DbMigrator.ContainsNonOuterTransactionalControl("""
+            -- BEGIN; CREATE INDEX CONCURRENTLY ix ON t(c); COMMIT;
+            /* COMMIT; CONCURRENTLY */
+            SELECT 'CONCURRENTLY BEGIN COMMIT';
+            DO $$ BEGIN RAISE NOTICE 'ok'; END $$;
+            CREATE TABLE items (id bigint PRIMARY KEY);
+            """));
+
+        Assert.True(DbMigrator.ContainsNonOuterTransactionalControl(
+            "CREATE INDEX CONCURRENTLY ix_items_id ON items (id);"));
+
+        Assert.True(DbMigrator.ContainsNonOuterTransactionalControl("""
+            BEGIN;
+            CREATE TABLE a (id int);
+            COMMIT;
+            """));
+    }
+
+    [Fact]
+    public async Task DependencyAnalyzer_HandlesQuotedPostgresEnums_AndIgnoresStringLiterals()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_tempDir);
+        var typePath = Path.Combine(_tempDir, "01_type.sql");
+        var tablePath = Path.Combine(_tempDir, "02_table.sql");
+
+        await File.WriteAllTextAsync(typePath, """
+            CREATE TYPE "billing"."OrderStatus" AS ENUM ('pending', 'paid');
+            """, ct);
+
+        await File.WriteAllTextAsync(tablePath, """
+            CREATE TABLE "billing"."orders" (
+                "id" bigint PRIMARY KEY,
+                "note" text DEFAULT 'CREATE TYPE "billing"."FakeStatus"',
+                "status" "billing"."OrderStatus" NOT NULL
+            );
+            """, ct);
+
+        var idType = Guid.CreateVersion7();
+        var idTable = Guid.CreateVersion7();
+        var ordered = SqlScriptDependencyAnalyzer.SortByDependenciesAndTimestamp(
+            [
+                new RunlistScriptEntry(idTable, "BillingRegistry", "02_table.sql", tablePath),
+                new RunlistScriptEntry(idType, "BillingRegistry", "01_type.sql", typePath)
+            ],
+            [new UsersRegistry()]);
+
+        Assert.Equal([idType, idTable], ordered.Select(s => s.Id).ToArray());
+        Assert.Empty(SqlScriptDependencyAnalyzer.ValidateOrder(ordered));
+    }
 }

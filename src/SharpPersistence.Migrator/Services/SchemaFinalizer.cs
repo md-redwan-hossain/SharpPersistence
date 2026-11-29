@@ -9,45 +9,67 @@ namespace SharpPersistence.Migrator.Services;
 
 internal static class SchemaFinalizer
 {
+    internal static Dictionary<string, PostgresEnumSchema> BuildEnumLookup(IReadOnlyList<PostgresEnumSchema>? pgEnums) =>
+        (pgEnums ?? []).ToDictionary(e => e.ClrTypeName, StringComparer.Ordinal);
+
+    internal static void ValidateNoDuplicateTables(
+        IReadOnlyDictionary<Type, TableDefinition> builders,
+        SqlDialect dialect)
+    {
+        var dialectMeta = MigrationDialectRegistry.Get(dialect);
+        var seenQualifiedNames = new Dictionary<string, Type>(StringComparer.Ordinal);
+        foreach (var (clrType, tb) in builders)
+        {
+            if (tb.ExcludeFromMigrations)
+            {
+                continue;
+            }
+
+            var normSchema = dialectMeta.NormalizeSchemaName(tb.Schema);
+            var qualifiedName = string.IsNullOrWhiteSpace(normSchema)
+                ? tb.TableName
+                : $"{normSchema}.{tb.TableName}";
+
+            if (seenQualifiedNames.TryGetValue(qualifiedName, out var existingType))
+            {
+                throw new InvalidOperationException(
+                    $"Duplicate table '{qualifiedName}' mapped by both '{existingType.Name}' and '{clrType.Name}'.");
+            }
+
+            seenQualifiedNames[qualifiedName] = clrType;
+        }
+    }
+
     public static DatabaseModel FinalizeSchema(
         Dictionary<Type, TableDefinition> builders,
         IReadOnlySet<Type>? includedEntityTypes,
         IReadOnlyList<SequenceSchema>? sequences = null,
         IReadOnlyList<PostgresEnumSchema>? pgEnums = null,
-        IReadOnlyDictionary<Type, Type>? entityReplacements = null)
+        IReadOnlyDictionary<Type, Type>? entityReplacements = null,
+        bool skipDuplicateCheck = false,
+        IReadOnlyDictionary<string, PostgresEnumSchema>? precomputedEnumLookup = null)
     {
-        var enumLookup = (pgEnums ?? []).ToDictionary(e => e.ClrTypeName, StringComparer.Ordinal);
+        var enumLookup = precomputedEnumLookup ?? BuildEnumLookup(pgEnums);
         var schema = new DatabaseModel
         {
             Sequences = sequences is { Count: > 0 }
                 ? sequences.OrderBy(s => s.QualifiedName, StringComparer.Ordinal).ToList()
                 : null
         };
-        var seenQualifiedNames = new Dictionary<string, Type>(StringComparer.Ordinal);
 
-        foreach (var (clrType, tb) in builders)
+        if (!skipDuplicateCheck && builders.Count > 0)
+        {
+            var firstDialect = builders.Values.First().Dialect;
+            ValidateNoDuplicateTables(builders, firstDialect);
+        }
+
+        IEnumerable<KeyValuePair<Type, TableDefinition>> targetEntries = includedEntityTypes is not null
+            ? includedEntityTypes.Where(builders.ContainsKey).Select(t => new KeyValuePair<Type, TableDefinition>(t, builders[t]))
+            : builders;
+
+        foreach (var (clrType, tb) in targetEntries)
         {
             var tableSchemaName = string.IsNullOrWhiteSpace(tb.Schema) ? null : tb.Schema;
-            if (!tb.ExcludeFromMigrations)
-            {
-                var qualifiedName = string.IsNullOrWhiteSpace(tableSchemaName)
-                    ? tb.TableName
-                    : $"{tableSchemaName}.{tb.TableName}";
-
-                if (seenQualifiedNames.TryGetValue(qualifiedName, out var existingType))
-                {
-                    throw new InvalidOperationException(
-                        $"Duplicate table '{qualifiedName}' mapped by both '{existingType.Name}' and '{clrType.Name}'.");
-                }
-
-                seenQualifiedNames[qualifiedName] = clrType;
-            }
-
-            if (includedEntityTypes is not null && !includedEntityTypes.Contains(clrType))
-            {
-                continue;
-            }
-
             var table = CreateBaseTableSchema(clrType, tb, tableSchemaName);
             BuildColumns(table, tb, enumLookup);
             BuildPrimaryKey(table, tb);
@@ -133,7 +155,7 @@ internal static class SchemaFinalizer
                 Scale = cb.Scale,
                 IsUnicode = cb.IsUnicode,
                 DefaultValueSql = cb.HasDefaultValue
-                    ? FormatDefaultLiteral(cb.DefaultValue, tb.Dialect, enumLookup)
+                    ? FormatDefaultLiteral(cb.DefaultValue, tb.Dialect, enumLookup, cb.ValueConverter)
                     : cb.DefaultValueSql,
                 IdentityStrategy = identityStrategy,
                 IdentityOptions = cb.IdentityOptions,
@@ -162,7 +184,8 @@ internal static class SchemaFinalizer
     internal static string FormatDefaultLiteral(
         object? value,
         SqlDialect dialect,
-        IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup)
+        IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup,
+        object? valueConverter = null)
     {
         return value switch
         {
@@ -173,9 +196,9 @@ internal static class SchemaFinalizer
             byte[] bytes => dialect == SqlDialect.Oracle
                 ? $"HEXTORAW('{Convert.ToHexString(bytes)}')"
                 : $"'\\x{Convert.ToHexStringLower(bytes)}'",
-            Enum e => FormatEnumDefaultLiteral(e, dialect, enumLookup),
+            Enum e => FormatEnumDefaultLiteral(e, dialect, enumLookup, valueConverter),
             Guid g => dialect == SqlDialect.Oracle
-                ? $"HEXTORAW('{g.ToString("N").ToUpperInvariant()}')"
+                ? $"HEXTORAW('{Convert.ToHexString(g.ToByteArray())}')"
                 : $"'{g}'",
             DateTime dt => dialect == SqlDialect.Oracle
                 ? $"TIMESTAMP '{dt.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture)}'"
@@ -209,7 +232,8 @@ internal static class SchemaFinalizer
     private static string FormatEnumDefaultLiteral(
         Enum value,
         SqlDialect dialect,
-        IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup)
+        IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup,
+        object? valueConverter)
     {
         var enumType = value.GetType();
         if (dialect == SqlDialect.PostgreSql)
@@ -224,6 +248,12 @@ internal static class SchemaFinalizer
                     string.Equals(l, snakeName, StringComparison.OrdinalIgnoreCase)) ?? rawName;
                 return $"'{label.Replace("'", "''", StringComparison.Ordinal)}'";
             }
+        }
+
+        if (valueConverter is not null &&
+            valueConverter.GetType().GetProperty("ProviderClrType")?.GetValue(valueConverter) as Type == typeof(string))
+        {
+            return $"'{value.ToString().Replace("'", "''", StringComparison.Ordinal)}'";
         }
 
         return Enum.GetUnderlyingType(enumType) == typeof(ulong)
@@ -534,28 +564,16 @@ internal static class SchemaFinalizer
                 IsCircular = fk.IsCircular
             });
 
-            if (fk.IsUnique)
+            var autoIxName = tb.TryResolveAutoForeignKeyIndexName(fk, depCols);
+            if (autoIxName is not null)
             {
-                var isPrimaryKey = table.PrimaryKey is not null &&
-                                   table.PrimaryKey.PropertyNames.SequenceEqual(fk.DependentProps, StringComparer.Ordinal);
-                var hasUniqueIndex = table.Indexes.Any(ix =>
-                    ix.IsUnique &&
-                    string.IsNullOrWhiteSpace(ix.FilterSql) &&
-                    ix.PropertyNames.SequenceEqual(fk.DependentProps, StringComparer.Ordinal));
-
-                if (!isPrimaryKey && !hasUniqueIndex)
+                table.Indexes.Add(new IndexSchema
                 {
-                    var uqPrefix = NamingFormatter.FormatPrefix("uq", tb.IdentifierCase);
-                    table.Indexes.Add(new IndexSchema
-                    {
-                        Name = NamingFormatter.TruncateIdentifier(
-                            $"{uqPrefix}_{tb.TableName}_{string.Join("_", depCols)}",
-                            tb.Dialect),
-                        ColumnNames = depCols,
-                        PropertyNames = [.. fk.DependentProps],
-                        IsUnique = true
-                    });
-                }
+                    Name = autoIxName,
+                    ColumnNames = depCols,
+                    PropertyNames = [.. fk.DependentProps],
+                    IsUnique = true
+                });
             }
         }
     }
