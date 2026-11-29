@@ -217,7 +217,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
         if (!string.IsNullOrWhiteSpace(item.Expected) && !string.IsNullOrWhiteSpace(item.Actual))
         {
             AnsiConsole.MarkupLine(
-                $"{indent}{itemBadge} Expected [green]{Markup.Escape(item.Expected)}[/], got [red]{Markup.Escape(item.Actual)}[/]");
+                $"{indent}{itemBadge} Model: [green]{Markup.Escape(item.Expected)}[/] vs Database: [red]{Markup.Escape(item.Actual)}[/]");
         }
         else
         {

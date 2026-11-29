@@ -1039,7 +1039,6 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.CodeAnalysis.CSharp": "[5.6.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
           "SharpPersistence.Migrator": "[1.0.0, )",
           "SharpPersistence.Migrator.Oracle": "[1.0.0, )",
           "SharpPersistence.Migrator.PostgreSql": "[1.0.0, )",
@@ -2163,7 +2162,6 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.CodeAnalysis.CSharp": "[5.6.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
           "SharpPersistence.Migrator": "[1.0.0, )",
           "SharpPersistence.Migrator.Oracle": "[1.0.0, )",
           "SharpPersistence.Migrator.PostgreSql": "[1.0.0, )",

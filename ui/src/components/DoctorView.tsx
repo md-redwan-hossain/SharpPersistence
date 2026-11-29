@@ -475,11 +475,11 @@ function DiagnosticDetailRow({ item }: { item: UiDoctorItem }) {
       <div className="min-w-0 flex-1 space-y-1">
         {hasDiff ? (
           <div className="flex flex-wrap items-center gap-1.5 font-sans">
-            <span className="text-muted-foreground">Expected</span>
+            <span className="text-muted-foreground">Model:</span>
             <code className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-mono text-[11px]">
               {item.expected}
             </code>
-            <span className="text-muted-foreground">, got</span>
+            <span className="text-muted-foreground">vs Database:</span>
             <code className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20 font-mono text-[11px]">
               {item.actual}
             </code>

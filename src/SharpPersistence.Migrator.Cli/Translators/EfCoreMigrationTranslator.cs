@@ -1,9 +1,8 @@
+using System.Collections;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
-using Microsoft.EntityFrameworkCore.Migrations;
-using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
@@ -21,6 +20,10 @@ internal sealed record TranslatedEfCoreMigration(string MigrationId, string SqlS
 internal static partial class EfCoreMigrationTranslator
 {
     private const string NpgsqlProviderName = "Npgsql.EntityFrameworkCore.PostgreSQL";
+    private const string OracleProviderName = "Oracle.EntityFrameworkCore";
+    private const string EfCoreMigrationBaseTypeName = "Microsoft.EntityFrameworkCore.Migrations.Migration";
+    private const string EfCoreMigrationAttributeTypeName = "Microsoft.EntityFrameworkCore.Migrations.MigrationAttribute";
+    private const string EfCoreMigrationBuilderTypeName = "Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder";
 
     [GeneratedRegex(@"\[Migration\(""([^""]+)""\)\]", RegexOptions.CultureInvariant)]
     private static partial Regex MigrationAttrRegex();
@@ -60,7 +63,7 @@ internal static partial class EfCoreMigrationTranslator
         }
 
         var assemblies = (searchAssemblies ?? AppDomain.CurrentDomain.GetAssemblies()).Distinct().ToList();
-        var compiledById = new Dictionary<string, Type>(StringComparer.Ordinal);
+        var compiledById = new Dictionary<string, (Type MigrationType, Type MigrationBaseType)>(StringComparer.Ordinal);
 
         foreach (var asm in assemblies)
         {
@@ -76,15 +79,21 @@ internal static partial class EfCoreMigrationTranslator
 
             foreach (var type in types)
             {
-                if (type.IsAbstract || !typeof(Migration).IsAssignableFrom(type))
+                if (type.IsAbstract)
                 {
                     continue;
                 }
 
-                var attr = type.GetCustomAttribute<MigrationAttribute>();
-                if (attr is not null && folderMigrationIds.Contains(attr.Id))
+                var migrationBaseType = FindEfCoreMigrationBaseType(type);
+                if (migrationBaseType is null)
                 {
-                    compiledById[attr.Id] = type;
+                    continue;
+                }
+
+                var migrationId = GetMigrationAttributeId(type);
+                if (!string.IsNullOrWhiteSpace(migrationId) && folderMigrationIds.Contains(migrationId))
+                {
+                    compiledById[migrationId] = (type, migrationBaseType);
                 }
             }
         }
@@ -108,34 +117,68 @@ internal static partial class EfCoreMigrationTranslator
         };
         var results = new List<TranslatedEfCoreMigration>(compiledById.Count);
 
-        foreach (var (migrationId, migrationType) in compiledById.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        foreach (var (migrationId, (migrationType, migrationBaseType)) in compiledById.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
-            var migration = (Migration?)Activator.CreateInstance(migrationType)
+            var migration = Activator.CreateInstance(migrationType)
                             ?? throw new InvalidOperationException($"Could not instantiate EF Core migration '{migrationType.FullName}'.");
 
             var providerName = sqlDialect == SqlDialect.Oracle
-                ? "Oracle.EntityFrameworkCore"
+                ? OracleProviderName
                 : NpgsqlProviderName;
-            var builder = new MigrationBuilder(providerName);
+
+            var migrationBuilderType = migrationBaseType.Assembly.GetType(EfCoreMigrationBuilderTypeName)
+                ?? throw new InvalidOperationException(
+                    $"Could not locate '{EfCoreMigrationBuilderTypeName}' in '{migrationBaseType.Assembly.FullName}'.");
+
+            var builder = Activator.CreateInstance(migrationBuilderType, providerName)
+                ?? throw new InvalidOperationException($"Could not instantiate '{EfCoreMigrationBuilderTypeName}'.");
+
             var upMethod = migrationType.GetMethod(
                 "Up",
                 BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
                 null,
-                [typeof(MigrationBuilder)],
+                [migrationBuilderType],
                 null) ?? throw new InvalidOperationException($"Migration '{migrationId}' does not expose Up(MigrationBuilder).");
 
             upMethod.Invoke(migration, [builder]);
 
-            var sql = TranslateOperations(migrationId, builder.Operations, dialect, sqlDialect);
+            var operations = GetEnumerable(builder, "Operations").ToList();
+            var sql = TranslateOperations(migrationId, operations, dialect, sqlDialect);
             results.Add(new TranslatedEfCoreMigration(migrationId, sql));
         }
 
         return results;
     }
 
+    private static Type? FindEfCoreMigrationBaseType(Type type)
+    {
+        for (var current = type.BaseType; current is not null; current = current.BaseType)
+        {
+            if (string.Equals(current.FullName, EfCoreMigrationBaseTypeName, StringComparison.Ordinal))
+            {
+                return current;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? GetMigrationAttributeId(Type type)
+    {
+        foreach (var attr in type.GetCustomAttributes(inherit: true))
+        {
+            if (string.Equals(attr.GetType().FullName, EfCoreMigrationAttributeTypeName, StringComparison.Ordinal))
+            {
+                return GetProp<string>(attr, "Id");
+            }
+        }
+
+        return null;
+    }
+
     private static string TranslateOperations(
         string migrationId,
-        IReadOnlyList<MigrationOperation> operations,
+        IReadOnlyList<object> operations,
         ISqlDialectGenerator dialect,
         SqlDialect sqlDialect)
     {
@@ -169,28 +212,48 @@ internal static partial class EfCoreMigrationTranslator
 
         foreach (var op in operations)
         {
-            switch (op)
+            switch (op.GetType().Name)
             {
-                case EnsureSchemaOperation es:
-                    pendingSchemaOps.Add(new EnsureSchemaOp(es.Name));
+                case "EnsureSchemaOperation":
+                    pendingSchemaOps.Add(new EnsureSchemaOp(GetRequiredString(op, "Name")));
                     break;
 
-                case CreateSequenceOperation cs:
-                    pendingSchemaOps.Add(new CreateSequenceOp(MapSequence(sqlDialect, cs.Name, cs.Schema, cs.ClrType, cs.StartValue, cs.IncrementBy, cs.MinValue, cs.MaxValue, cs.IsCyclic)));
+                case "CreateSequenceOperation":
+                    pendingSchemaOps.Add(new CreateSequenceOp(MapSequence(
+                        sqlDialect,
+                        GetRequiredString(op, "Name"),
+                        GetProp<string>(op, "Schema"),
+                        GetProp<Type>(op, "ClrType") ?? typeof(long),
+                        GetValueProp(op, "StartValue", 1L),
+                        GetValueProp(op, "IncrementBy", 1),
+                        GetProp<long?>(op, "MinValue"),
+                        GetProp<long?>(op, "MaxValue"),
+                        GetValueProp(op, "IsCyclic", false))));
                     break;
 
-                case AlterSequenceOperation alts:
-                    var newSeq = MapSequence(sqlDialect, alts.Name, alts.Schema, typeof(long), 1, alts.IncrementBy, alts.MinValue, alts.MaxValue, alts.IsCyclic);
-                    var oldSeq = MapSequence(sqlDialect, alts.Name, alts.Schema, typeof(long), 1, alts.OldSequence.IncrementBy, alts.OldSequence.MinValue, alts.OldSequence.MaxValue, alts.OldSequence.IsCyclic);
+                case "AlterSequenceOperation":
+                    var oldSeqObj = GetProp<object>(op, "OldSequence")!;
+                    var seqName = GetRequiredString(op, "Name");
+                    var seqSchema = GetProp<string>(op, "Schema");
+                    var newSeq = MapSequence(sqlDialect, seqName, seqSchema, typeof(long), 1,
+                        GetValueProp(op, "IncrementBy", 1),
+                        GetProp<long?>(op, "MinValue"),
+                        GetProp<long?>(op, "MaxValue"),
+                        GetValueProp(op, "IsCyclic", false));
+                    var oldSeq = MapSequence(sqlDialect, seqName, seqSchema, typeof(long), 1,
+                        GetValueProp(oldSeqObj, "IncrementBy", 1),
+                        GetProp<long?>(oldSeqObj, "MinValue"),
+                        GetProp<long?>(oldSeqObj, "MaxValue"),
+                        GetValueProp(oldSeqObj, "IsCyclic", false));
                     pendingSchemaOps.Add(new AlterSequenceOp(oldSeq, newSeq));
                     break;
 
-                case DropSequenceOperation ds:
-                    pendingSchemaOps.Add(new DropSequenceOp(ds.Schema, ds.Name));
+                case "DropSequenceOperation":
+                    pendingSchemaOps.Add(new DropSequenceOp(GetProp<string>(op, "Schema"), GetRequiredString(op, "Name")));
                     break;
 
-                case CreateTableOperation ct:
-                    var mappedTable = MapCreateTable(ct, sqlDialect);
+                case "CreateTableOperation":
+                    var mappedTable = MapCreateTable(op, sqlDialect);
                     pendingSchemaOps.Add(new CreateTableOp(mappedTable));
                     if (!string.IsNullOrWhiteSpace(mappedTable.Comment))
                     {
@@ -212,116 +275,167 @@ internal static partial class EfCoreMigrationTranslator
                         pendingSchemaOps.Add(new AddForeignKeyOp(mappedTable.Schema, mappedTable.TableName, fk));
                     }
 
-                    foreach (var uc in ct.UniqueConstraints)
+                    var ctSchema = GetProp<string>(op, "Schema");
+                    var ctName = GetRequiredString(op, "Name");
+                    foreach (var uc in GetEnumerable(op, "UniqueConstraints"))
                     {
-                        pendingSchemaOps.Add(new CreateIndexOp(ct.Schema, ct.Name, new IndexSchema
+                        var ucCols = GetStringArray(uc, "Columns");
+                        pendingSchemaOps.Add(new CreateIndexOp(ctSchema, ctName, new IndexSchema
                         {
-                            Name = uc.Name,
-                            ColumnNames = [.. uc.Columns],
-                            PropertyNames = [.. uc.Columns],
+                            Name = GetRequiredString(uc, "Name"),
+                            ColumnNames = [.. ucCols],
+                            PropertyNames = [.. ucCols],
                             IsUnique = true
                         }));
                     }
                     break;
 
-                case DropTableOperation dt:
-                    pendingSchemaOps.Add(new DropTableOp(dt.Schema, dt.Name));
+                case "DropTableOperation":
+                    pendingSchemaOps.Add(new DropTableOp(GetProp<string>(op, "Schema"), GetRequiredString(op, "Name")));
                     break;
 
-                case RenameTableOperation rt:
+                case "RenameTableOperation":
+                    var rtSchema = GetProp<string>(op, "Schema");
+                    var rtName = GetRequiredString(op, "Name");
                     pendingSchemaOps.Add(new RenameTableOp(
-                        rt.Schema,
-                        rt.Name,
-                        rt.NewSchema ?? rt.Schema,
-                        rt.NewName ?? rt.Name));
+                        rtSchema,
+                        rtName,
+                        GetProp<string>(op, "NewSchema") ?? rtSchema,
+                        GetProp<string>(op, "NewName") ?? rtName));
                     break;
 
-                case AddColumnOperation ac:
-                    pendingSchemaOps.Add(new AddColumnOp(ac.Schema, ac.Table, MapColumn(ac, sqlDialect)));
+                case "AddColumnOperation":
+                    pendingSchemaOps.Add(new AddColumnOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        MapColumn(op, sqlDialect)));
                     break;
 
-                case DropColumnOperation dc:
-                    pendingSchemaOps.Add(new DropColumnOp(dc.Schema, dc.Table, dc.Name));
+                case "DropColumnOperation":
+                    pendingSchemaOps.Add(new DropColumnOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        GetRequiredString(op, "Name")));
                     break;
 
-                case RenameColumnOperation rc:
-                    pendingSchemaOps.Add(new RenameColumnOp(rc.Schema, rc.Table, rc.Name, rc.NewName));
+                case "RenameColumnOperation":
+                    pendingSchemaOps.Add(new RenameColumnOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        GetRequiredString(op, "Name"),
+                        GetRequiredString(op, "NewName")));
                     break;
 
-                case AlterColumnOperation alc:
-                    var oldCol = MapAlterOldColumn(alc, sqlDialect);
-                    var newCol = MapColumn(alc, sqlDialect);
-                    pendingSchemaOps.Add(new AlterColumnOp(alc.Schema, alc.Table, oldCol, newCol));
+                case "AlterColumnOperation":
+                    var oldCol = MapAlterOldColumn(op, sqlDialect);
+                    var newCol = MapColumn(op, sqlDialect);
+                    pendingSchemaOps.Add(new AlterColumnOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        oldCol,
+                        newCol));
                     break;
 
-                case AddPrimaryKeyOperation apk:
-                    pendingSchemaOps.Add(new AddPrimaryKeyOp(apk.Schema, apk.Table, new PrimaryKeySchema
-                    {
-                        Name = apk.Name,
-                        ColumnNames = [.. apk.Columns],
-                        PropertyNames = [.. apk.Columns]
-                    }));
+                case "AddPrimaryKeyOperation":
+                    var apkCols = GetStringArray(op, "Columns");
+                    pendingSchemaOps.Add(new AddPrimaryKeyOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        new PrimaryKeySchema
+                        {
+                            Name = GetRequiredString(op, "Name"),
+                            ColumnNames = [.. apkCols],
+                            PropertyNames = [.. apkCols]
+                        }));
                     break;
 
-                case DropPrimaryKeyOperation dpk:
-                    pendingSchemaOps.Add(new DropPrimaryKeyOp(dpk.Schema, dpk.Table, dpk.Name));
+                case "DropPrimaryKeyOperation":
+                    pendingSchemaOps.Add(new DropPrimaryKeyOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        GetRequiredString(op, "Name")));
                     break;
 
-                case AddForeignKeyOperation afk:
-                    pendingSchemaOps.Add(new AddForeignKeyOp(afk.Schema, afk.Table, new ForeignKeySchema
-                    {
-                        Name = afk.Name,
-                        DependentColumns = [.. afk.Columns],
-                        DependentProperties = [.. afk.Columns],
-                        PrincipalSchema = afk.PrincipalSchema,
-                        PrincipalTable = afk.PrincipalTable,
-                        PrincipalColumns = [.. afk.PrincipalColumns ?? afk.Columns],
-                        PrincipalProperties = [.. afk.PrincipalColumns ?? afk.Columns],
-                        OnDelete = MapReferentialAction(afk.OnDelete)
-                    }));
+                case "AddForeignKeyOperation":
+                    var afkCols = GetStringArray(op, "Columns");
+                    var afkPrincipalCols = GetProp<string[]>(op, "PrincipalColumns") ?? afkCols;
+                    pendingSchemaOps.Add(new AddForeignKeyOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        new ForeignKeySchema
+                        {
+                            Name = GetRequiredString(op, "Name"),
+                            DependentColumns = [.. afkCols],
+                            DependentProperties = [.. afkCols],
+                            PrincipalSchema = GetProp<string>(op, "PrincipalSchema"),
+                            PrincipalTable = GetRequiredString(op, "PrincipalTable"),
+                            PrincipalColumns = [.. afkPrincipalCols],
+                            PrincipalProperties = [.. afkPrincipalCols],
+                            OnDelete = MapReferentialAction(GetProp<object>(op, "OnDelete"))
+                        }));
                     break;
 
-                case DropForeignKeyOperation dfk:
-                    pendingSchemaOps.Add(new DropForeignKeyOp(dfk.Schema, dfk.Table, dfk.Name));
+                case "DropForeignKeyOperation":
+                    pendingSchemaOps.Add(new DropForeignKeyOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        GetRequiredString(op, "Name")));
                     break;
 
-                case CreateIndexOperation ci:
-                    pendingSchemaOps.Add(new CreateIndexOp(ci.Schema, ci.Table, new IndexSchema
-                    {
-                        Name = ci.Name,
-                        ColumnNames = [.. ci.Columns],
-                        PropertyNames = [.. ci.Columns],
-                        IsUnique = ci.IsUnique,
-                        FilterSql = ci.Filter,
-                        IncludedColumnNames = ci["Npgsql:IndexInclude"] is IEnumerable<string> inc ? [.. inc] : null,
-                        IsDescending = ci.IsDescending?.ToList(),
-                        Method = ci["Npgsql:IndexMethod"]?.ToString()
-                    }));
+                case "CreateIndexOperation":
+                    var ciCols = GetStringArray(op, "Columns");
+                    pendingSchemaOps.Add(new CreateIndexOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        new IndexSchema
+                        {
+                            Name = GetRequiredString(op, "Name"),
+                            ColumnNames = [.. ciCols],
+                            PropertyNames = [.. ciCols],
+                            IsUnique = GetValueProp(op, "IsUnique", false),
+                            FilterSql = GetProp<string>(op, "Filter"),
+                            IncludedColumnNames = GetAnnotation(op, "Npgsql:IndexInclude") is IEnumerable<string> inc ? [.. inc] : null,
+                            IsDescending = GetProp<bool[]>(op, "IsDescending")?.ToList(),
+                            Method = GetAnnotation(op, "Npgsql:IndexMethod")?.ToString()
+                        }));
                     break;
 
-                case DropIndexOperation di:
-                    pendingSchemaOps.Add(new DropIndexOp(di.Schema, di.Table ?? string.Empty, di.Name));
+                case "DropIndexOperation":
+                    pendingSchemaOps.Add(new DropIndexOp(
+                        GetProp<string>(op, "Schema"),
+                        GetProp<string>(op, "Table") ?? string.Empty,
+                        GetRequiredString(op, "Name")));
                     break;
 
-                case RenameIndexOperation ri:
-                    pendingSchemaOps.Add(new RenameIndexOp(ri.Schema, ri.Table ?? string.Empty, ri.Name, ri.NewName));
+                case "RenameIndexOperation":
+                    pendingSchemaOps.Add(new RenameIndexOp(
+                        GetProp<string>(op, "Schema"),
+                        GetProp<string>(op, "Table") ?? string.Empty,
+                        GetRequiredString(op, "Name"),
+                        GetRequiredString(op, "NewName")));
                     break;
 
-                case AddCheckConstraintOperation ack:
-                    pendingSchemaOps.Add(new AddCheckConstraintOp(ack.Schema, ack.Table, new CheckConstraintSchema
-                    {
-                        Name = ack.Name,
-                        Sql = ack.Sql
-                    }));
+                case "AddCheckConstraintOperation":
+                    pendingSchemaOps.Add(new AddCheckConstraintOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        new CheckConstraintSchema
+                        {
+                            Name = GetRequiredString(op, "Name"),
+                            Sql = GetRequiredString(op, "Sql")
+                        }));
                     break;
 
-                case DropCheckConstraintOperation dck:
-                    pendingSchemaOps.Add(new DropCheckConstraintOp(dck.Schema, dck.Table, dck.Name));
+                case "DropCheckConstraintOperation":
+                    pendingSchemaOps.Add(new DropCheckConstraintOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        GetRequiredString(op, "Name")));
                     break;
 
-                case SqlOperation sqlOp:
+                case "SqlOperation":
                     FlushSchemaOps();
-                    var rawSql = sqlOp.Sql.Trim();
+                    var rawSql = GetRequiredString(op, "Sql").Trim();
                     if (!string.IsNullOrWhiteSpace(rawSql))
                     {
                         body.AppendLine(rawSql.EndsWith(';') ? rawSql : $"{rawSql};");
@@ -329,21 +443,21 @@ internal static partial class EfCoreMigrationTranslator
                     }
                     break;
 
-                case InsertDataOperation ins:
+                case "InsertDataOperation":
                     FlushSchemaOps();
-                    AppendInsertData(body, ins, sqlDialect);
+                    AppendInsertData(body, op, sqlDialect);
                     body.AppendLine();
                     break;
 
-                case UpdateDataOperation upd:
+                case "UpdateDataOperation":
                     FlushSchemaOps();
-                    AppendUpdateData(body, upd, sqlDialect);
+                    AppendUpdateData(body, op, sqlDialect);
                     body.AppendLine();
                     break;
 
-                case DeleteDataOperation del:
+                case "DeleteDataOperation":
                     FlushSchemaOps();
-                    AppendDeleteData(body, del, sqlDialect);
+                    AppendDeleteData(body, op, sqlDialect);
                     body.AppendLine();
                     break;
 
@@ -377,122 +491,148 @@ internal static partial class EfCoreMigrationTranslator
         return final.ToString();
     }
 
-    private static TableSchema MapCreateTable(CreateTableOperation ct, SqlDialect sqlDialect)
+    private static TableSchema MapCreateTable(object ct, SqlDialect sqlDialect)
     {
+        var tableName = GetRequiredString(ct, "Name");
+        var schema = GetProp<string>(ct, "Schema");
         var table = new TableSchema
         {
-            EntityName = ct.Name,
-            TableName = ct.Name,
-            Schema = string.IsNullOrWhiteSpace(ct.Schema) ? null : ct.Schema,
-            Comment = ct.Comment
+            EntityName = tableName,
+            TableName = tableName,
+            Schema = string.IsNullOrWhiteSpace(schema) ? null : schema,
+            Comment = GetProp<string>(ct, "Comment")
         };
 
-        foreach (var col in ct.Columns)
+        foreach (var col in GetEnumerable(ct, "Columns"))
         {
             table.Columns.Add(MapColumn(col, sqlDialect));
         }
 
-        if (ct.PrimaryKey is not null)
+        var pk = GetProp<object>(ct, "PrimaryKey");
+        if (pk is not null)
         {
+            var pkCols = GetStringArray(pk, "Columns");
             table.PrimaryKey = new PrimaryKeySchema
             {
-                Name = ct.PrimaryKey.Name,
-                ColumnNames = [.. ct.PrimaryKey.Columns],
-                PropertyNames = [.. ct.PrimaryKey.Columns]
+                Name = GetRequiredString(pk, "Name"),
+                ColumnNames = [.. pkCols],
+                PropertyNames = [.. pkCols]
             };
         }
 
-        foreach (var fk in ct.ForeignKeys)
+        foreach (var fk in GetEnumerable(ct, "ForeignKeys"))
         {
+            var fkCols = GetStringArray(fk, "Columns");
+            var fkPrincipalCols = GetProp<string[]>(fk, "PrincipalColumns") ?? fkCols;
             table.ForeignKeys.Add(new ForeignKeySchema
             {
-                Name = fk.Name,
-                DependentColumns = [.. fk.Columns],
-                DependentProperties = [.. fk.Columns],
-                PrincipalSchema = fk.PrincipalSchema,
-                PrincipalTable = fk.PrincipalTable,
-                PrincipalColumns = [.. fk.PrincipalColumns ?? fk.Columns],
-                PrincipalProperties = [.. fk.PrincipalColumns ?? fk.Columns],
-                OnDelete = MapReferentialAction(fk.OnDelete)
+                Name = GetRequiredString(fk, "Name"),
+                DependentColumns = [.. fkCols],
+                DependentProperties = [.. fkCols],
+                PrincipalSchema = GetProp<string>(fk, "PrincipalSchema"),
+                PrincipalTable = GetRequiredString(fk, "PrincipalTable"),
+                PrincipalColumns = [.. fkPrincipalCols],
+                PrincipalProperties = [.. fkPrincipalCols],
+                OnDelete = MapReferentialAction(GetProp<object>(fk, "OnDelete"))
             });
         }
 
-        foreach (var ck in ct.CheckConstraints)
+        foreach (var ck in GetEnumerable(ct, "CheckConstraints"))
         {
             table.CheckConstraints.Add(new CheckConstraintSchema
             {
-                Name = ck.Name,
-                Sql = ck.Sql
+                Name = GetRequiredString(ck, "Name"),
+                Sql = GetRequiredString(ck, "Sql")
             });
         }
 
         return table;
     }
 
-    private static ColumnSchema MapColumn(ColumnOperation col, SqlDialect sqlDialect)
+    private static ColumnSchema MapColumn(object col, SqlDialect sqlDialect)
     {
         var (identityStrategy, identityOptions) = ExtractIdentity(col);
+        var defaultValueSql = GetProp<string>(col, "DefaultValueSql");
+        var defaultValue = GetProp<object>(col, "DefaultValue");
 
-        var defaultSql = !string.IsNullOrWhiteSpace(col.DefaultValueSql)
-            ? col.DefaultValueSql
-            : (col.DefaultValue is not null ? FormatLiteral(col.DefaultValue, sqlDialect) : null);
+        var defaultSql = !string.IsNullOrWhiteSpace(defaultValueSql)
+            ? defaultValueSql
+            : (defaultValue is not null ? FormatLiteral(defaultValue, sqlDialect) : null);
+
+        var colName = GetRequiredString(col, "Name");
+        var clrType = GetProp<Type>(col, "ClrType") ?? typeof(string);
+        var columnType = GetProp<string>(col, "ColumnType");
+        var maxLength = GetProp<int?>(col, "MaxLength");
+        var precision = GetProp<int?>(col, "Precision");
+        var scale = GetProp<int?>(col, "Scale");
+        var isUnicode = GetProp<bool?>(col, "IsUnicode");
 
         return new ColumnSchema
         {
-            PropertyName = col.Name,
-            ColumnName = col.Name,
-            ClrTypeName = col.ClrType.Name,
-            SqlType = SqlTypeResolver.Resolve(sqlDialect, col.ClrType, col.ColumnType, col.MaxLength, col.Precision, col.Scale, col.IsUnicode),
-            IsNullable = col.IsNullable,
-            MaxLength = col.MaxLength,
-            Precision = col.Precision,
-            Scale = col.Scale,
-            IsUnicode = col.IsUnicode,
+            PropertyName = colName,
+            ColumnName = colName,
+            ClrTypeName = clrType.Name,
+            SqlType = SqlTypeResolver.Resolve(sqlDialect, clrType, columnType, maxLength, precision, scale, isUnicode),
+            IsNullable = GetValueProp(col, "IsNullable", false),
+            MaxLength = maxLength,
+            Precision = precision,
+            Scale = scale,
+            IsUnicode = isUnicode,
             DefaultValueSql = defaultSql,
             IdentityStrategy = identityStrategy,
             IdentityOptions = identityOptions,
-            ComputedColumnSql = col.ComputedColumnSql,
-            IsComputedStored = col.IsStored ?? false,
-            Comment = col.Comment,
-            IsRowVersion = col.IsRowVersion
+            ComputedColumnSql = GetProp<string>(col, "ComputedColumnSql"),
+            IsComputedStored = GetProp<bool?>(col, "IsStored") ?? false,
+            Comment = GetProp<string>(col, "Comment"),
+            IsRowVersion = GetValueProp(col, "IsRowVersion", false)
         };
     }
 
-    private static ColumnSchema MapAlterOldColumn(AlterColumnOperation alc, SqlDialect sqlDialect)
+    private static ColumnSchema MapAlterOldColumn(object alc, SqlDialect sqlDialect)
     {
-        var old = alc.OldColumn;
+        var old = GetProp<object>(alc, "OldColumn")!;
         var (identityStrategy, identityOptions) = ExtractIdentity(old);
-        var defaultSql = !string.IsNullOrWhiteSpace(old.DefaultValueSql)
-            ? old.DefaultValueSql
-            : (old.DefaultValue is not null ? FormatLiteral(old.DefaultValue, sqlDialect) : null);
+        var defaultValueSql = GetProp<string>(old, "DefaultValueSql");
+        var defaultValue = GetProp<object>(old, "DefaultValue");
+
+        var defaultSql = !string.IsNullOrWhiteSpace(defaultValueSql)
+            ? defaultValueSql
+            : (defaultValue is not null ? FormatLiteral(defaultValue, sqlDialect) : null);
+
+        var colName = GetRequiredString(alc, "Name");
+        var clrType = GetProp<Type>(old, "ClrType") ?? typeof(string);
+        var columnType = GetProp<string>(old, "ColumnType");
+        var maxLength = GetProp<int?>(old, "MaxLength");
+        var precision = GetProp<int?>(old, "Precision");
+        var scale = GetProp<int?>(old, "Scale");
+        var isUnicode = GetProp<bool?>(old, "IsUnicode");
 
         return new ColumnSchema
         {
-            PropertyName = alc.Name,
-            ColumnName = alc.Name,
-            ClrTypeName = old.ClrType.Name,
-            SqlType = SqlTypeResolver.Resolve(sqlDialect, old.ClrType, old.ColumnType, old.MaxLength, old.Precision, old.Scale, old.IsUnicode),
-            IsNullable = old.IsNullable,
-            MaxLength = old.MaxLength,
-            Precision = old.Precision,
-            Scale = old.Scale,
-            IsUnicode = old.IsUnicode,
+            PropertyName = colName,
+            ColumnName = colName,
+            ClrTypeName = clrType.Name,
+            SqlType = SqlTypeResolver.Resolve(sqlDialect, clrType, columnType, maxLength, precision, scale, isUnicode),
+            IsNullable = GetValueProp(old, "IsNullable", false),
+            MaxLength = maxLength,
+            Precision = precision,
+            Scale = scale,
+            IsUnicode = isUnicode,
             DefaultValueSql = defaultSql,
             IdentityStrategy = identityStrategy,
             IdentityOptions = identityOptions,
-            ComputedColumnSql = old.ComputedColumnSql,
-            IsComputedStored = old.IsStored ?? false,
-            Comment = old.Comment,
-            IsRowVersion = old.IsRowVersion
+            ComputedColumnSql = GetProp<string>(old, "ComputedColumnSql"),
+            IsComputedStored = GetProp<bool?>(old, "IsStored") ?? false,
+            Comment = GetProp<string>(old, "Comment"),
+            IsRowVersion = GetValueProp(old, "IsRowVersion", false)
         };
     }
 
-    private static (IdentityGenerationStrategy? Strategy, IdentityColumnOptions? Options) ExtractIdentity(
-        Microsoft.EntityFrameworkCore.Infrastructure.IAnnotatable col)
+    private static (IdentityGenerationStrategy? Strategy, IdentityColumnOptions? Options) ExtractIdentity(object col)
     {
-        var rawStrategy = col["Npgsql:ValueGenerationStrategy"]?.ToString()
-                          ?? col["Oracle:Identity"]?.ToString()
-                          ?? col["SqlServer:Identity"]?.ToString();
+        var rawStrategy = GetAnnotation(col, "Npgsql:ValueGenerationStrategy")?.ToString()
+                          ?? GetAnnotation(col, "Oracle:Identity")?.ToString()
+                          ?? GetAnnotation(col, "SqlServer:Identity")?.ToString();
 
         IdentityGenerationStrategy? strategy = null;
         if (!string.IsNullOrWhiteSpace(rawStrategy) &&
@@ -505,7 +645,7 @@ internal static partial class EfCoreMigrationTranslator
         }
 
         IdentityColumnOptions? options = null;
-        if (col["Npgsql:IdentityOptions"]?.ToString() is { Length: > 0 } rawOptions)
+        if (GetAnnotation(col, "Npgsql:IdentityOptions")?.ToString() is { Length: > 0 } rawOptions)
         {
             var parts = rawOptions.Split(',', StringSplitOptions.TrimEntries);
             var startValue = parts.Length > 0 && long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sv) ? sv : 1L;
@@ -553,34 +693,36 @@ internal static partial class EfCoreMigrationTranslator
             IsCyclic = isCyclic
         };
 
-    private static DbReferentialAction MapReferentialAction(ReferentialAction action) =>
-        action switch
+    private static DbReferentialAction MapReferentialAction(object? action) =>
+        action?.ToString() switch
         {
-            ReferentialAction.Restrict => DbReferentialAction.Restrict,
-            ReferentialAction.Cascade => DbReferentialAction.Cascade,
-            ReferentialAction.SetNull => DbReferentialAction.SetNull,
-            ReferentialAction.SetDefault => DbReferentialAction.SetDefault,
+            "Restrict" => DbReferentialAction.Restrict,
+            "Cascade" => DbReferentialAction.Cascade,
+            "SetNull" => DbReferentialAction.SetNull,
+            "SetDefault" => DbReferentialAction.SetDefault,
             _ => DbReferentialAction.NoAction
         };
 
-    private static void AppendInsertData(StringBuilder sb, InsertDataOperation ins, SqlDialect sqlDialect)
+    private static void AppendInsertData(StringBuilder sb, object ins, SqlDialect sqlDialect)
     {
-        var rows = ins.Values.GetLength(0);
-        var cols = ins.Columns.Length;
-        if (rows == 0 || cols == 0)
+        var values = GetProp<object?[,]>(ins, "Values");
+        var columns = GetStringArray(ins, "Columns");
+        if (values is null || values.GetLength(0) == 0 || columns.Length == 0)
         {
             return;
         }
 
-        var qualified = Qualify(ins.Schema, ins.Table);
-        var singleLineCols = string.Join(", ", ins.Columns.Select(Quote));
+        var rows = values.GetLength(0);
+        var cols = columns.Length;
+        var qualified = Qualify(GetProp<string>(ins, "Schema"), GetRequiredString(ins, "Table"));
+        var singleLineCols = string.Join(", ", columns.Select(Quote));
 
         for (var r = 0; r < rows; r++)
         {
             var vals = new string[cols];
             for (var c = 0; c < cols; c++)
             {
-                vals[c] = FormatLiteral(ins.Values[r, c], sqlDialect);
+                vals[c] = FormatLiteral(values[r, c], sqlDialect);
             }
 
             var singleLineVals = string.Join(", ", vals);
@@ -596,7 +738,7 @@ internal static partial class EfCoreMigrationTranslator
                 for (var c = 0; c < cols; c++)
                 {
                     var comma = c < cols - 1 ? "," : string.Empty;
-                    sb.AppendLine($"    {Quote(ins.Columns[c])}{comma}");
+                    sb.AppendLine($"    {Quote(columns[c])}{comma}");
                 }
                 sb.AppendLine(")");
                 sb.AppendLine("VALUES (");
@@ -610,30 +752,35 @@ internal static partial class EfCoreMigrationTranslator
         }
     }
 
-    private static void AppendUpdateData(StringBuilder sb, UpdateDataOperation upd, SqlDialect sqlDialect)
+    private static void AppendUpdateData(StringBuilder sb, object upd, SqlDialect sqlDialect)
     {
-        var rows = upd.Values.GetLength(0);
-        if (rows == 0)
+        var values = GetProp<object?[,]>(upd, "Values");
+        if (values is null || values.GetLength(0) == 0)
         {
             return;
         }
 
-        var qualified = Qualify(upd.Schema, upd.Table);
+        var columns = GetStringArray(upd, "Columns");
+        var keyColumns = GetStringArray(upd, "KeyColumns");
+        var keyValues = GetProp<object?[,]>(upd, "KeyValues")!;
+        var rows = values.GetLength(0);
+        var qualified = Qualify(GetProp<string>(upd, "Schema"), GetRequiredString(upd, "Table"));
+
         for (var r = 0; r < rows; r++)
         {
-            var sets = new string[upd.Columns.Length];
-            for (var c = 0; c < upd.Columns.Length; c++)
+            var sets = new string[columns.Length];
+            for (var c = 0; c < columns.Length; c++)
             {
-                sets[c] = $"{Quote(upd.Columns[c])} = {FormatLiteral(upd.Values[r, c], sqlDialect)}";
+                sets[c] = $"{Quote(columns[c])} = {FormatLiteral(values[r, c], sqlDialect)}";
             }
 
-            var wheres = new string[upd.KeyColumns.Length];
-            for (var k = 0; k < upd.KeyColumns.Length; k++)
+            var wheres = new string[keyColumns.Length];
+            for (var k = 0; k < keyColumns.Length; k++)
             {
-                var kv = upd.KeyValues[r, k];
+                var kv = keyValues[r, k];
                 wheres[k] = kv is null
-                    ? $"{Quote(upd.KeyColumns[k])} IS NULL"
-                    : $"{Quote(upd.KeyColumns[k])} = {FormatLiteral(kv, sqlDialect)}";
+                    ? $"{Quote(keyColumns[k])} IS NULL"
+                    : $"{Quote(keyColumns[k])} = {FormatLiteral(kv, sqlDialect)}";
             }
 
             var singleLine = $"UPDATE {qualified} SET {string.Join(", ", sets)} WHERE {string.Join(" AND ", wheres)};";
@@ -660,24 +807,27 @@ internal static partial class EfCoreMigrationTranslator
         }
     }
 
-    private static void AppendDeleteData(StringBuilder sb, DeleteDataOperation del, SqlDialect sqlDialect)
+    private static void AppendDeleteData(StringBuilder sb, object del, SqlDialect sqlDialect)
     {
-        var rows = del.KeyValues.GetLength(0);
-        if (rows == 0)
+        var keyValues = GetProp<object?[,]>(del, "KeyValues");
+        if (keyValues is null || keyValues.GetLength(0) == 0)
         {
             return;
         }
 
-        var qualified = Qualify(del.Schema, del.Table);
+        var keyColumns = GetStringArray(del, "KeyColumns");
+        var rows = keyValues.GetLength(0);
+        var qualified = Qualify(GetProp<string>(del, "Schema"), GetRequiredString(del, "Table"));
+
         for (var r = 0; r < rows; r++)
         {
-            var wheres = new string[del.KeyColumns.Length];
-            for (var k = 0; k < del.KeyColumns.Length; k++)
+            var wheres = new string[keyColumns.Length];
+            for (var k = 0; k < keyColumns.Length; k++)
             {
-                var kv = del.KeyValues[r, k];
+                var kv = keyValues[r, k];
                 wheres[k] = kv is null
-                    ? $"{Quote(del.KeyColumns[k])} IS NULL"
-                    : $"{Quote(del.KeyColumns[k])} = {FormatLiteral(kv, sqlDialect)}";
+                    ? $"{Quote(keyColumns[k])} IS NULL"
+                    : $"{Quote(keyColumns[k])} = {FormatLiteral(kv, sqlDialect)}";
             }
 
             var singleLine = $"DELETE FROM {qualified} WHERE {string.Join(" AND ", wheres)};";
@@ -696,6 +846,49 @@ internal static partial class EfCoreMigrationTranslator
                 }
             }
         }
+    }
+
+    private static T? GetProp<T>(object instance, string propertyName)
+    {
+        var value = instance.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public)?.GetValue(instance);
+        return value is T typed ? typed : default;
+    }
+
+    private static T GetValueProp<T>(object instance, string propertyName, T fallback) where T : struct
+    {
+        var value = instance.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public)?.GetValue(instance);
+        return value is T typed ? typed : fallback;
+    }
+
+    private static string GetRequiredString(object instance, string propertyName) =>
+        GetProp<string>(instance, propertyName) ?? string.Empty;
+
+    private static string[] GetStringArray(object instance, string propertyName) =>
+        GetProp<string[]>(instance, propertyName) ?? [];
+
+    private static IEnumerable<object> GetEnumerable(object instance, string propertyName)
+    {
+        var value = instance.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public)?.GetValue(instance);
+        if (value is not IEnumerable enumerable)
+        {
+            return [];
+        }
+
+        var list = new List<object>();
+        foreach (var item in enumerable)
+        {
+            if (item is not null)
+            {
+                list.Add(item);
+            }
+        }
+        return list;
+    }
+
+    private static object? GetAnnotation(object annotatable, string name)
+    {
+        var indexer = annotatable.GetType().GetProperty("Item", BindingFlags.Instance | BindingFlags.Public, null, null, [typeof(string)], null);
+        return indexer?.GetValue(annotatable, [name]);
     }
 
     private static string FormatLiteral(object? value, SqlDialect sqlDialect)

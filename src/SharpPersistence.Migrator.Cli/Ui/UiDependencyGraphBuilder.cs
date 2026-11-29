@@ -73,7 +73,7 @@ internal static class UiDependencyGraphBuilder
                         ToEntity: UiDataService.GetShortName(target.Table.EntityName),
                         ToTable: target.Table.QualifiedName,
                         ToColumns: [.. fk.PrincipalColumns],
-                        OnDelete: fk.OnDelete.ToString(),
+                        OnDelete: UiDataService.FormatReferentialAction(fk.OnDelete),
                         IsCircular: fk.IsCircular));
                 }
             }

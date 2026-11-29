@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Enums;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using SharpPersistence.Migrator.Models;
@@ -216,7 +217,7 @@ internal sealed class UiDataService
                         FromKey: fromKey,
                         ToKey: toKey,
                         Name: fk.Name,
-                        OnDelete: fk.OnDelete.ToString()));
+                        OnDelete: FormatReferentialAction(fk.OnDelete)));
                 }
             }
         }
@@ -341,7 +342,7 @@ internal sealed class UiDataService
                     : $"{fk.PrincipalSchema}.{fk.PrincipalTable}",
                 PrincipalColumns: [.. fk.PrincipalColumns],
                 PrincipalProperties: [.. fk.PrincipalProperties],
-                OnDelete: fk.OnDelete.ToString(),
+                OnDelete: FormatReferentialAction(fk.OnDelete),
                 IsCircular: fk.IsCircular))
             .ToList();
 
@@ -427,4 +428,12 @@ internal sealed class UiDataService
                 StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Registry),
                 StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Entity));
     }
+    internal static string FormatReferentialAction(DbReferentialAction action) => action switch
+    {
+        DbReferentialAction.Cascade => "CASCADE",
+        DbReferentialAction.SetNull => "SET NULL",
+        DbReferentialAction.SetDefault => "SET DEFAULT",
+        DbReferentialAction.Restrict => "RESTRICT",
+        _ => "NO ACTION"
+    };
 }

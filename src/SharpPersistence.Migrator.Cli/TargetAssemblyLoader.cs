@@ -345,43 +345,60 @@ internal static class TargetAssemblyLoader
     private const string SharpPersistenceMigratorAssemblyName = "SharpPersistence.Migrator";
     private const string SharpPersistenceMigratorPostgreSqlAssemblyName = "SharpPersistence.Migrator.PostgreSql";
     private const string SharpPersistenceMigratorOracleAssemblyName = "SharpPersistence.Migrator.Oracle";
-    private const string HumanizerAssemblyName = "Humanizer";
-    private const string EfCoreAssemblyName = "Microsoft.EntityFrameworkCore";
-    private const string EfCoreAbstractionsAssemblyName = "Microsoft.EntityFrameworkCore.Abstractions";
-    private const string EfCoreRelationalAssemblyName = "Microsoft.EntityFrameworkCore.Relational";
+    private const string DiAbstractionsAssemblyName = "Microsoft.Extensions.DependencyInjection.Abstractions";
+    private const string HostingAbstractionsAssemblyName = "Microsoft.Extensions.Hosting.Abstractions";
+    private const string DiagnosticSourceAssemblyName = "System.Diagnostics.DiagnosticSource";
 
-    private static bool IsSharedCliAssembly(string? name) =>
+    // Only share assemblies whose types cross the CLI <-> target-app boundary.
+    // All other target dependencies (EF Core, Humanizer, Spectre.Console, Roslyn,
+    // Npgsql, Oracle.ManagedDataAccess, etc.) resolve from the target app's own
+    // output directory so a net10.0 CLI tool can load net11.0+ apps without
+    // version collisions against Default ALC assemblies.
+    private static bool IsSharedHostContractAssembly(string? name) =>
         !string.IsNullOrWhiteSpace(name) &&
         (name.Equals(SharpPersistenceAssemblyName, StringComparison.OrdinalIgnoreCase) ||
          name.Equals(SharpPersistenceAbstractionsAssemblyName, StringComparison.OrdinalIgnoreCase) ||
          name.Equals(SharpPersistenceMigratorAssemblyName, StringComparison.OrdinalIgnoreCase) ||
          name.Equals(SharpPersistenceMigratorPostgreSqlAssemblyName, StringComparison.OrdinalIgnoreCase) ||
          name.Equals(SharpPersistenceMigratorOracleAssemblyName, StringComparison.OrdinalIgnoreCase) ||
-         name.Equals(HumanizerAssemblyName, StringComparison.OrdinalIgnoreCase) ||
-         name.Equals(EfCoreAssemblyName, StringComparison.OrdinalIgnoreCase) ||
-         name.Equals(EfCoreAbstractionsAssemblyName, StringComparison.OrdinalIgnoreCase) ||
-         name.Equals(EfCoreRelationalAssemblyName, StringComparison.OrdinalIgnoreCase));
+         name.Equals(DiAbstractionsAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(HostingAbstractionsAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(DiagnosticSourceAssemblyName, StringComparison.OrdinalIgnoreCase));
 
     private sealed class TargetLoadContext : AssemblyLoadContext
     {
         private readonly AssemblyDependencyResolver _resolver;
+        private readonly string _targetDirectory;
 
         public TargetLoadContext(string targetPath) : base(isCollectible: false)
         {
             _resolver = new AssemblyDependencyResolver(targetPath);
+            _targetDirectory = Path.GetDirectoryName(targetPath) ?? string.Empty;
         }
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
-            if (IsSharedCliAssembly(assemblyName.Name) ||
-                Default.Assemblies.Any(a =>
-                    string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase)))
+            if (IsSharedHostContractAssembly(assemblyName.Name))
             {
                 return null;
             }
 
             var path = _resolver.ResolveAssemblyToPath(assemblyName);
-            return path is not null ? LoadFromAssemblyPath(path) : null;
+            if (path is not null)
+            {
+                return LoadFromAssemblyPath(path);
+            }
+
+            if (!string.IsNullOrWhiteSpace(assemblyName.Name) && !string.IsNullOrWhiteSpace(_targetDirectory))
+            {
+                var siblingPath = Path.Combine(_targetDirectory, $"{assemblyName.Name}.dll");
+                if (File.Exists(siblingPath))
+                {
+                    return LoadFromAssemblyPath(siblingPath);
+                }
+            }
+
+            return null;
         }
 
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)

@@ -27,7 +27,6 @@
 
     <ItemGroup>
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
         <PackageReference Include="Spectre.Console.Cli" />
     </ItemGroup>
 
@@ -39,7 +38,6 @@
         <ProjectReference Include="..\SharpPersistence.Migrator\SharpPersistence.Migrator.csproj" />
         <ProjectReference Include="..\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
         <ProjectReference Include="..\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
-        <ProjectReference Include="..\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
     </ItemGroup>
 
 </Project>
