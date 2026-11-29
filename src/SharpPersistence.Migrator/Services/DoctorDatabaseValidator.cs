@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Diagnostics;
+using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Models;
@@ -58,8 +59,8 @@ internal sealed class DoctorDatabaseValidator(
 
         try
         {
-            var historyExists = await CheckHistoryTableAsync(conn, registryFilter, checks, ct).ConfigureAwait(false);
-            await CheckPermissionsAsync(conn, registryFilter, historyExists, checks, ct).ConfigureAwait(false);
+            var (historyExists, appliedIds) = await CheckHistoryTableAsync(conn, registryFilter, checks, ct).ConfigureAwait(false);
+            await CheckPermissionsAsync(conn, registryFilter, historyExists, appliedIds, checks, ct).ConfigureAwait(false);
 
             if (!hasSchemaErrors)
             {
@@ -81,7 +82,7 @@ internal sealed class DoctorDatabaseValidator(
         return checks;
     }
 
-    private async Task<bool> CheckHistoryTableAsync(
+    private async Task<(bool HistoryExists, HashSet<Guid> AppliedIds)> CheckHistoryTableAsync(
         DbConnection conn,
         string? registryFilter,
         List<DoctorCheckItem> checks,
@@ -94,10 +95,11 @@ internal sealed class DoctorDatabaseValidator(
                 DoctorSeverity.Warning,
                 $"Migration history table '{DbMigratorConsts.HistoryTableName}' does not exist yet",
                 Hint: "Run `db-migrator migrate` to initialize it and apply pending scripts."));
-            return false;
+            return (false, []);
         }
 
         var applied = await historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
+        var appliedIds = applied.Select(static a => a.ScriptId).ToHashSet();
         try
         {
             var statuses = await scriptStore.BuildStatusItemsAsync(applied, ct).ConfigureAwait(false);
@@ -146,13 +148,14 @@ internal sealed class DoctorDatabaseValidator(
                 Hint: "Fix the runlist errors above or run `db-migrator runlist sync`."));
         }
 
-        return true;
+        return (true, appliedIds);
     }
 
     private async Task CheckPermissionsAsync(
         DbConnection conn,
         string? registryFilter,
         bool historyExists,
+        HashSet<Guid> appliedIds,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {
@@ -167,8 +170,13 @@ internal sealed class DoctorDatabaseValidator(
             }
 
             var requirements = SqlPermissionRequirementExtractor.Create(options, dialect, historyExists);
-            foreach (var (_, _, _, fullPath) in scripts)
+            foreach (var (scriptId, _, _, fullPath) in scripts)
             {
+                if (appliedIds.Contains(scriptId))
+                {
+                    continue;
+                }
+
                 var body = await File.ReadAllTextAsync(fullPath, ct).ConfigureAwait(false);
                 SqlPermissionRequirementExtractor.AddScript(requirements, body, dialect);
             }

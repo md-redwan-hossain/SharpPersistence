@@ -53,6 +53,21 @@ internal static partial class UiDdlCatalogChecker
                 continue;
             }
 
+            if (TryExtractDoBlockBody(noComments, out var doBody))
+            {
+                var doSanitized = SqlDdlPatterns.StripCommentsAndLiterals(doBody, stripDollarQuoted: false);
+                foreach (var part in doSanitized.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var candidate = StripPlPgSqlLeadIn(part);
+                    if (candidate.Length > 0 && TryParseDdl(candidate, trimmed, result.Count, out var innerDto))
+                    {
+                        result.Add(innerDto);
+                    }
+                }
+
+                continue;
+            }
+
             var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(noComments).Trim();
             if (sanitized.Length > 0 && TryParseDdl(sanitized, trimmed, result.Count, out var dto))
             {
@@ -61,6 +76,96 @@ internal static partial class UiDdlCatalogChecker
         }
 
         return result;
+    }
+
+    private static bool TryExtractDoBlockBody(string sql, out string body)
+    {
+        body = string.Empty;
+        var span = sql.AsSpan().TrimStart();
+        if (!span.StartsWith("DO", StringComparison.OrdinalIgnoreCase) ||
+            span.Length < 4 ||
+            !char.IsWhiteSpace(span[2]))
+        {
+            return false;
+        }
+
+        var rest = span[2..].TrimStart();
+        if (rest.Length < 2 || rest[0] != '$')
+        {
+            return false;
+        }
+
+        var tagEnd = 1;
+        while (tagEnd < rest.Length && rest[tagEnd] != '$')
+        {
+            var c = rest[tagEnd];
+            if (!char.IsLetterOrDigit(c) && c != '_')
+            {
+                return false;
+            }
+
+            tagEnd++;
+        }
+
+        if (tagEnd >= rest.Length)
+        {
+            return false;
+        }
+
+        var tag = rest[..(tagEnd + 1)];
+        var afterOpen = rest[(tagEnd + 1)..];
+        var closeIdx = afterOpen.LastIndexOf(tag, StringComparison.Ordinal);
+        if (closeIdx < 0)
+        {
+            return false;
+        }
+
+        body = afterOpen[..closeIdx].ToString();
+        return true;
+    }
+
+    private static string StripPlPgSqlLeadIn(string statement)
+    {
+        var current = statement.Trim();
+        while (current.Length > 0)
+        {
+            if (current.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) &&
+                current.Length > 5 && char.IsWhiteSpace(current[5]))
+            {
+                current = current[5..].TrimStart();
+                continue;
+            }
+
+            if (current.StartsWith("IF ", StringComparison.OrdinalIgnoreCase) ||
+                current.StartsWith("IF\t", StringComparison.OrdinalIgnoreCase) ||
+                current.StartsWith("IF\r", StringComparison.OrdinalIgnoreCase) ||
+                current.StartsWith("IF\n", StringComparison.OrdinalIgnoreCase))
+            {
+                var thenIdx = current.IndexOf("THEN", StringComparison.OrdinalIgnoreCase);
+                if (thenIdx >= 0)
+                {
+                    current = current[(thenIdx + 4)..].TrimStart();
+                    continue;
+                }
+            }
+
+            if (current.StartsWith("ELSE", StringComparison.OrdinalIgnoreCase) &&
+                current.Length > 4 && char.IsWhiteSpace(current[4]))
+            {
+                current = current[4..].TrimStart();
+                continue;
+            }
+
+            if (current.StartsWith("END IF", StringComparison.OrdinalIgnoreCase))
+            {
+                current = current[6..].TrimStart();
+                continue;
+            }
+
+            break;
+        }
+
+        return current;
     }
 
     private static bool TryParseDdl(string clean, string originalSql, int index, [NotNullWhen(true)] out UiDdlStatementDto? dto)

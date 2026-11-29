@@ -11,6 +11,12 @@
         <IsPackable>false</IsPackable>
         <RootNamespace>SharpPersistence.Generators</RootNamespace>
     </PropertyGroup>
+    <ItemGroup>
+        <Compile Include="..\SharpPersistence.Migrator.Generators\EquatableArray.cs"
+                 Link="EquatableArray.cs" />
+        <Compile Include="..\SharpPersistence.Migrator.Generators\SharedRoslynHelpers.cs"
+                 Link="SharedRoslynHelpers.cs" />
+    </ItemGroup>
 
     <ItemGroup>
         <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />

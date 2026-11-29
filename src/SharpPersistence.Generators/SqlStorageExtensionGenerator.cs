@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
+using SharpPersistence.Migrator.Generators;
 
 namespace SharpPersistence.Generators;
 
@@ -83,6 +84,17 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         EquatableArray<SqlBlockRecord> Blocks,
         EquatableArray<SqlDiagnosticRecord> Diagnostics);
 
+    private readonly record struct SqlEmitMethod(
+        string MethodName,
+        string Tag,
+        string SqlPreview,
+        string DisplayPath);
+
+    private sealed record SqlEmitModel(
+        string TargetNamespace,
+        string ClassName,
+        EquatableArray<SqlEmitMethod> Methods);
+
     private sealed class MutableBlockInfo
     {
         public int StartLineIndex { get; set; }
@@ -112,37 +124,34 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         var parsedSqlFiles = context.AdditionalTextsProvider
             .Where(static text => text.Path.EndsWith(".sql", StringComparison.OrdinalIgnoreCase))
             .Select(static (text, ct) => ParseSqlFile(text.Path, text.GetText(ct)?.ToString()))
-            .Collect();
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<ParsedSqlFile>(arr));
 
         var pipeline = parsedSqlFiles
             .Combine(options)
             .Combine(compilationMeta);
 
-        context.RegisterSourceOutput(pipeline, static (spc, input) =>
+        // Diagnostic output (carries line/column spans)
+        var diagnosticOutput = pipeline.Select(static (input, _) =>
         {
             var files = input.Left.Left;
             var opts = input.Left.Right;
             var meta = input.Right;
 
-            if (!opts.IsEnabled || !meta.HasParsedSqlStorage || files.IsDefaultOrEmpty)
+            if (!opts.IsEnabled || !meta.HasParsedSqlStorage || files.Length == 0)
             {
-                return;
+                return EquatableArray<SqlDiagnosticRecord>.Empty;
             }
 
             var sortedFiles = files.OrderBy(static f => f.FilePath, StringComparer.Ordinal).ToList();
-
+            var diags = ImmutableArray.CreateBuilder<SqlDiagnosticRecord>();
             foreach (var file in sortedFiles)
             {
-                foreach (var diag in file.Diagnostics)
-                {
-                    ReportParsedDiagnostic(spc, diag);
-                }
+                diags.AddRange(file.Diagnostics);
             }
 
             var seenTags = new Dictionary<string, SqlBlockRecord>(StringComparer.OrdinalIgnoreCase);
             var seenMethods = new Dictionary<string, SqlBlockRecord>(StringComparer.Ordinal);
-            var validMethods = new List<(string MethodName, SqlBlockRecord Block)>();
-
             foreach (var file in sortedFiles)
             {
                 foreach (var block in file.Blocks)
@@ -150,66 +159,150 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                     if (seenTags.TryGetValue(block.Tag, out var existingTagBlock))
                     {
                         var existingDisplay = GetDisplayPath(existingTagBlock.FilePath, opts.ProjectDir);
-                        spc.ReportDiagnostic(Diagnostic.Create(
-                            DuplicateSqlTag,
-                            CreateLocation(block.FilePath, block.LineIndex, block.StartCol, block.EndCol),
-                            block.Tag,
-                            $"already defined in {existingDisplay}"));
+                        diags.Add(new SqlDiagnosticRecord(
+                            "SPSQL004_CROSS",
+                            $"{block.Tag}\n{existingDisplay}",
+                            block.FilePath,
+                            block.LineIndex,
+                            block.StartCol,
+                            block.EndCol));
                         continue;
                     }
 
                     seenTags[block.Tag] = block;
-
                     var methodName = BuildMethodName(block.Tag);
                     if (seenMethods.TryGetValue(methodName, out var existingMethodBlock))
                     {
-                        spc.ReportDiagnostic(Diagnostic.Create(
-                            DuplicateMethodName,
-                            CreateLocation(block.FilePath, block.LineIndex, block.StartCol, block.EndCol),
-                            existingMethodBlock.Tag,
-                            block.Tag,
-                            methodName));
+                        diags.Add(new SqlDiagnosticRecord(
+                            "SPSQL005",
+                            $"{existingMethodBlock.Tag}\n{block.Tag}\n{methodName}",
+                            block.FilePath,
+                            block.LineIndex,
+                            block.StartCol,
+                            block.EndCol));
                         continue;
                     }
 
                     seenMethods[methodName] = block;
-                    validMethods.Add((methodName, block));
+                }
+            }
+
+            return new EquatableArray<SqlDiagnosticRecord>(diags.ToImmutable());
+        });
+
+        // Code-generation output (no line/column spans so whitespace edits in .sql files stay cached)
+        var emitModel = pipeline.Select(static (input, _) =>
+        {
+            var files = input.Left.Left;
+            var opts = input.Left.Right;
+            var meta = input.Right;
+
+            if (!opts.IsEnabled || !meta.HasParsedSqlStorage || files.Length == 0)
+            {
+                return null;
+            }
+
+            var sortedFiles = files.OrderBy(static f => f.FilePath, StringComparer.Ordinal).ToList();
+            var seenTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenMethods = new HashSet<string>(StringComparer.Ordinal);
+            var validMethods = new List<SqlEmitMethod>();
+
+            foreach (var file in sortedFiles)
+            {
+                foreach (var block in file.Blocks)
+                {
+                    if (!seenTags.Add(block.Tag))
+                    {
+                        continue;
+                    }
+
+                    var methodName = BuildMethodName(block.Tag);
+                    if (!seenMethods.Add(methodName))
+                    {
+                        continue;
+                    }
+
+                    validMethods.Add(new SqlEmitMethod(
+                        methodName,
+                        block.Tag,
+                        block.SqlPreview,
+                        GetDisplayPath(block.FilePath, opts.ProjectDir)));
                 }
             }
 
             if (validMethods.Count == 0)
             {
-                return;
+                return null;
             }
 
             validMethods.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.MethodName, b.MethodName));
+            return new SqlEmitModel(
+                ResolveNamespace(opts.RootNamespace, meta.AssemblyName),
+                $"ParsedSqlStorageExtensions_{SanitizeIdentifier(meta.AssemblyName)}",
+                new EquatableArray<SqlEmitMethod>([.. validMethods]));
+        });
 
-            var targetNamespace = ResolveNamespace(opts.RootNamespace, meta.AssemblyName);
-            var className = $"ParsedSqlStorageExtensions_{SanitizeIdentifier(meta.AssemblyName)}";
-            var sb = new StringBuilder(validMethods.Count * 256);
+        context.RegisterSourceOutput(diagnosticOutput, static (spc, diagnostics) =>
+        {
+            foreach (var diag in diagnostics)
+            {
+                if (diag.DiagnosticId == "SPSQL004_CROSS")
+                {
+                    var parts = diag.Message.Split('\n');
+                    spc.ReportDiagnostic(Diagnostic.Create(
+                        DuplicateSqlTag,
+                        CreateLocation(diag.FilePath, diag.LineIndex, diag.StartCol, diag.EndCol),
+                        parts[0],
+                        $"already defined in {parts[1]}"));
+                }
+                else if (diag.DiagnosticId == "SPSQL005")
+                {
+                    var parts = diag.Message.Split('\n');
+                    spc.ReportDiagnostic(Diagnostic.Create(
+                        DuplicateMethodName,
+                        CreateLocation(diag.FilePath, diag.LineIndex, diag.StartCol, diag.EndCol),
+                        parts[0],
+                        parts[1],
+                        parts[2]));
+                }
+                else
+                {
+                    ReportParsedDiagnostic(spc, diag);
+                }
+            }
+        });
+
+        context.RegisterSourceOutput(emitModel, static (spc, model) =>
+        {
+            if (model is null || model.Methods.Length == 0)
+            {
+                return;
+            }
+
+            var sb = new StringBuilder(model.Methods.Length * 256);
             sb.AppendLine("// <auto-generated/>");
             sb.AppendLine("#nullable enable");
             sb.AppendLine();
 
-            foreach (var (_, block) in validMethods)
+            foreach (var item in model.Methods)
             {
-                var escapedTagMeta = EscapeCSharpString(block.Tag);
+                var escapedTagMeta = EscapeCSharpString(item.Tag);
                 sb.AppendLine($"[assembly: global::System.Reflection.AssemblyMetadata(\"SharpPersistence.SqlTag\", \"{escapedTagMeta}\")]");
             }
 
             sb.AppendLine();
-            sb.AppendLine($"namespace {targetNamespace};");
+            sb.AppendLine($"namespace {model.TargetNamespace};");
             sb.AppendLine();
-            sb.AppendLine($"public static class {className}");
+            sb.AppendLine($"public static class {model.ClassName}");
             sb.AppendLine("{");
 
-            for (var i = 0; i < validMethods.Count; i++)
+            for (var i = 0; i < model.Methods.Length; i++)
             {
-                var (methodName, block) = validMethods[i];
-                var displayPath = EscapeXml(GetDisplayPath(block.FilePath, opts.ProjectDir));
-                var escapedTagXml = EscapeXml(block.Tag);
-                var escapedPreviewXml = EscapeXml(block.SqlPreview);
-                var escapedTagLiteral = EscapeCSharpString(block.Tag);
+                var item = model.Methods[i];
+                var displayPath = EscapeXml(item.DisplayPath);
+                var escapedTagXml = EscapeXml(item.Tag);
+                var escapedPreviewXml = EscapeXml(item.SqlPreview);
+                var escapedTagLiteral = EscapeCSharpString(item.Tag);
 
                 if (i > 0)
                 {
@@ -224,7 +317,7 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                 }
 
                 sb.AppendLine("    /// </summary>");
-                sb.AppendLine($"    public static string {methodName}(this global::{ParsedSqlStorageMetadataName} storage)");
+                sb.AppendLine($"    public static string {item.MethodName}(this global::{ParsedSqlStorageMetadataName} storage)");
                 sb.AppendLine($"        => storage[\"{escapedTagLiteral}\"];");
             }
 
@@ -233,7 +326,6 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             spc.AddSource("ParsedSqlStorageExtensions.g.cs", sb.ToString());
         });
     }
-
     internal static IEnumerable<string> ExtractValidTags(string? content)
     {
         if (string.IsNullOrWhiteSpace(content))
@@ -244,10 +336,20 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         var lines = content!.Split(NewLineSeparators, StringSplitOptions.None);
         string? activeTag = null;
         var activeStartLine = -1;
+        var inSingleQuote = false;
+        var inBlockComment = false;
 
         for (var i = 0; i < lines.Length; i++)
         {
             var lineText = lines[i];
+            var wasInsideLiteralOrBlockComment = inSingleQuote || inBlockComment;
+            AdvanceSqlLexicalState(lineText, ref inSingleQuote, ref inBlockComment);
+
+            if (wasInsideLiteralOrBlockComment || string.IsNullOrWhiteSpace(lineText))
+            {
+                continue;
+            }
+
             if (TryMatchBlockTag(lineText, StartPrefix, out var startTag, out _))
             {
                 if (!string.IsNullOrEmpty(startTag))
@@ -306,10 +408,20 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         var tagOrder = new List<string>();
         var diagnostics = ImmutableArray.CreateBuilder<SqlDiagnosticRecord>();
         string? activeOpenTag = null;
+        var inSingleQuote = false;
+        var inBlockComment = false;
 
         for (var i = 0; i < lines.Length; i++)
         {
             var lineText = lines[i];
+            var wasInsideLiteralOrBlockComment = inSingleQuote || inBlockComment;
+            AdvanceSqlLexicalState(lineText, ref inSingleQuote, ref inBlockComment);
+
+            if (wasInsideLiteralOrBlockComment || string.IsNullOrWhiteSpace(lineText))
+            {
+                continue;
+            }
+
             if (TryMatchBlockTag(lineText, StartPrefix, out var tag, out var col))
             {
                 if (string.IsNullOrEmpty(tag))
@@ -464,6 +576,56 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             filePath,
             new EquatableArray<SqlBlockRecord>(validBlocks.ToImmutable()),
             new EquatableArray<SqlDiagnosticRecord>(diagnostics.ToImmutable()));
+    }
+
+    private static void AdvanceSqlLexicalState(string line, ref bool inSingleQuote, ref bool inBlockComment)
+    {
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+
+            if (inBlockComment)
+            {
+                if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
+                {
+                    inBlockComment = false;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                if (c == '\'')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '\'')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+            }
+            else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
+            {
+                break;
+            }
+            else if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i++;
+            }
+        }
     }
 
     private static bool TryMatchBlockTag(string lineText, string prefix, out string tag, out int col)

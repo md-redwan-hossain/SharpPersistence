@@ -1,23 +1,4 @@
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Text;
-
 namespace SharpPersistence.Migrator.Generators;
-
-internal readonly record struct SourceLocationInfo(string FilePath, TextSpan TextSpan, LinePositionSpan LineSpan)
-{
-    public static SourceLocationInfo? From(Location? location)
-    {
-        if (location is null || !location.IsInSource)
-        {
-            return null;
-        }
-
-        var lineSpan = location.GetLineSpan();
-        return new SourceLocationInfo(lineSpan.Path, location.SourceSpan, lineSpan.Span);
-    }
-
-    public Location ToLocation() => Location.Create(FilePath, TextSpan, LineSpan);
-}
 
 internal sealed record PendingDiagnostic(
     string DiagnosticId,
@@ -100,4 +81,40 @@ internal sealed record BoundDbContextSnapshot
     public required EfCoreProviderKind ProviderKind { get; init; }
     public required EquatableArray<PendingDiagnostic> InitialDiagnostics { get; init; }
     public required bool IsInvalidDeclaration { get; init; }
+}
+
+internal sealed record DbContextEmitModel
+{
+    public required string HintName { get; init; }
+    public required string SimpleName { get; init; }
+    public required string? Namespace { get; init; }
+    public required EquatableArray<string> ContainingTypeDeclarations { get; init; }
+    public required EquatableArray<GeneratedDbContextProperty> Properties { get; init; }
+    public required EquatableArray<string> BoundEntityTypeNames { get; init; }
+    public required bool GenerateConstructor { get; init; }
+    public required bool GenerateOnModelCreating { get; init; }
+    public required string? ExistingSchemaMemberName { get; init; }
+    public required EfCoreProviderKind ProviderKind { get; init; }
+
+    public static DbContextEmitModel? From(DbContextBindingModel model)
+    {
+        if (model.Properties.Length == 0 && !model.GenerateConstructor && !model.GenerateOnModelCreating)
+        {
+            return null;
+        }
+
+        return new DbContextEmitModel
+        {
+            HintName = model.HintName,
+            SimpleName = model.SimpleName,
+            Namespace = model.Namespace,
+            ContainingTypeDeclarations = model.ContainingTypeDeclarations,
+            Properties = model.Properties,
+            BoundEntityTypeNames = model.BoundEntityTypeNames,
+            GenerateConstructor = model.GenerateConstructor,
+            GenerateOnModelCreating = model.GenerateOnModelCreating,
+            ExistingSchemaMemberName = model.ExistingSchemaMemberName,
+            ProviderKind = model.ProviderKind
+        };
+    }
 }

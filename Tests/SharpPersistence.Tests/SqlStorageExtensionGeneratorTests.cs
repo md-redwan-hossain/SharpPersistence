@@ -306,4 +306,49 @@ public sealed class SqlStorageExtensionGeneratorTests
         var generated = string.Concat(runResult.GeneratedTrees.Select(t => t.GetText(TestContext.Current.CancellationToken).ToString()));
         Assert.DoesNotContain("GetOuterQuerySql", generated);
     }
+
+    [Fact]
+    public void SqlStorageExtensionGenerator_WhitespaceShiftInSqlAndUnrelatedCSharpEdit_KeepsEmitStepCached()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+
+        const string sql = """
+            -- #start# get_orders
+            SELECT * FROM orders;
+            -- #end# get_orders
+            """;
+
+        var csTree = CSharpSyntaxTree.ParseText("namespace SqlCacheDemo; public sealed class Helper { public int X => 1; }", parseOptions, path: "Helper.cs", cancellationToken: ct);
+        var compilation = CSharpCompilation.Create(
+            "SqlCacheDemo",
+            [csTree],
+            BaseReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        AdditionalText sqlFile = new InMemoryAdditionalText(@"D:\Repo\App\Orders.sql", sql);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new SqlStorageExtensionGenerator().AsSourceGenerator()],
+            additionalTexts: [sqlFile],
+            parseOptions: parseOptions,
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+
+        driver = driver.RunGenerators(compilation, ct);
+
+        // Shift line numbers in the .sql file AND edit an unrelated C# file
+        AdditionalText shiftedSqlFile = new InMemoryAdditionalText(@"D:\Repo\App\Orders.sql", "\n\n-- leading comment\n" + sql);
+        var updatedCsTree = CSharpSyntaxTree.ParseText("namespace SqlCacheDemo; public sealed class Helper { public int X => 2; }", parseOptions, path: "Helper.cs", cancellationToken: ct);
+        driver = driver.ReplaceAdditionalText(sqlFile, shiftedSqlFile);
+        driver = driver.RunGenerators(compilation.ReplaceSyntaxTree(csTree, updatedCsTree), ct);
+
+        var outputSteps = driver.GetRunResult().Results[0].TrackedOutputSteps["SourceOutput"]
+            .SelectMany(step => step.Outputs)
+            .ToList();
+
+        Assert.NotEmpty(outputSteps);
+        Assert.All(outputSteps, o =>
+            Assert.True(
+                o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged,
+                $"Expected Cached/Unchanged for SqlStorageExtensionGenerator outputs after whitespace shift, got {o.Reason}"));
+    }
 }

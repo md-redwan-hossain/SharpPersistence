@@ -515,4 +515,95 @@ public sealed class EntityRegistryGeneratorTests
         Assert.Contains("registry.Map<global::OneLineDemo.User>();", generated);
         Assert.DoesNotContain("Configure(registry);", generated);
     }
+
+    [Fact]
+    public void EntityRegistryGenerator_WhitespaceShiftAndUnrelatedGroupEdit_KeepsUntouchedRegistryCached()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+
+        const string groupsSource = """
+            using SharpPersistence.Migrator.Abstractions;
+            namespace SplitCacheDemo;
+            public readonly record struct SalesGroup : IEntityGroup;
+            public readonly record struct BillingGroup : IEntityGroup;
+            """;
+
+        const string salesSource = """
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.Configuration;
+            namespace SplitCacheDemo;
+
+            [Entity<SalesGroup>]
+            public sealed class Order { public int Id { get; set; } }
+
+            [EntityConfiguration<Order>]
+            public sealed class OrderConfig : IEntityConfiguration<Order>
+            {
+                public void Configure(EntityBuilder<Order> entity) { }
+            }
+
+            [EntityRegistry<SalesGroup>]
+            public sealed partial class SalesRegistry : IEntityRegistry;
+            """;
+
+        const string billingSource = """
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            namespace SplitCacheDemo;
+
+            [Entity<BillingGroup>]
+            public sealed class Invoice { public int Id { get; set; } }
+
+            [EntityRegistry<BillingGroup>]
+            public sealed partial class BillingRegistry : IEntityRegistry;
+            """;
+
+        var groupsTree = CSharpSyntaxTree.ParseText(groupsSource, parseOptions, path: "Groups.cs", cancellationToken: ct);
+        var salesTree = CSharpSyntaxTree.ParseText(salesSource, parseOptions, path: "Sales.cs", cancellationToken: ct);
+        var billingTree = CSharpSyntaxTree.ParseText(billingSource, parseOptions, path: "Billing.cs", cancellationToken: ct);
+
+        var compilation = CSharpCompilation.Create(
+            "SplitCacheDemo",
+            [groupsTree, salesTree, billingTree],
+            BaseReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new EntityRegistryGenerator().AsSourceGenerator()],
+            parseOptions: parseOptions,
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+
+        driver = driver.RunGenerators(compilation, ct);
+
+        // Edit 1: insert blank lines/comments above [EntityConfiguration] and [EntityRegistry] in Sales.cs
+        var shiftedSalesTree = CSharpSyntaxTree.ParseText("// shift line numbers\n\n\n" + salesSource, parseOptions, path: "Sales.cs", cancellationToken: ct);
+        var shiftedCompilation = compilation.ReplaceSyntaxTree(salesTree, shiftedSalesTree);
+        driver = driver.RunGenerators(shiftedCompilation, ct);
+
+        var shiftSteps = driver.GetRunResult().Results[0].TrackedOutputSteps["SourceOutput"]
+            .SelectMany(step => step.Outputs)
+            .ToList();
+        // Per-registry emit steps and aggregator emit step must be Cached/Unchanged; only the diagnostic output step may re-run on line shifts.
+        var cachedCountAfterShift = shiftSteps.Count(o => o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged);
+        Assert.True(cachedCountAfterShift >= 3, $"Expected at least 3 Cached/Unchanged emit outputs after whitespace shift, got {cachedCountAfterShift}");
+
+        // Edit 2: add a new entity to SalesGroup only -> BillingRegistry + aggregator must stay Cached/Unchanged
+        var extendedSalesTree = CSharpSyntaxTree.ParseText(
+            shiftedSalesTree.ToString() + "\n[Entity<SalesGroup>]\npublic sealed class OrderLine { public int Id { get; set; } }\n",
+            parseOptions,
+            path: "Sales.cs",
+            cancellationToken: ct);
+        var extendedCompilation = shiftedCompilation.ReplaceSyntaxTree(shiftedSalesTree, extendedSalesTree);
+        driver = driver.RunGenerators(extendedCompilation, ct);
+
+        var groupEditSteps = driver.GetRunResult().Results[0].TrackedOutputSteps["SourceOutput"]
+            .SelectMany(step => step.Outputs)
+            .ToList();
+        var cachedCountAfterGroupEdit = groupEditSteps.Count(o => o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged);
+        Assert.True(cachedCountAfterGroupEdit >= 2, $"Expected BillingRegistry + aggregator to stay Cached/Unchanged when only SalesGroup changed, got {cachedCountAfterGroupEdit}");
+    }
 }

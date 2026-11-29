@@ -6,4 +6,6 @@ namespace SharpPersistence.Migrator.EfCore;
 internal interface IEfCoreProviderBridge
 {
     void ConfigureIdentity(PropertyBuilder propertyBuilder, ColumnSchema column);
+
+    void ConfigureIndex(IndexBuilder indexBuilder, IndexSchema index) { }
 }

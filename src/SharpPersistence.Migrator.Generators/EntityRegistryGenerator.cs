@@ -30,6 +30,16 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         public required SourceLocationInfo? Location { get; init; }
     }
 
+    private sealed record RegistryEmitInfo
+    {
+        public required string FullTypeName { get; init; }
+        public required string SimpleName { get; init; }
+        public required string? Namespace { get; init; }
+        public required EquatableArray<string> ContainingTypeDeclarations { get; init; }
+        public required string GroupFullName { get; init; }
+        public required bool HasPublicConfigure { get; init; }
+    }
+
     private readonly record struct ConfigCandidate
     {
         public required string ConfigFullName { get; init; }
@@ -37,6 +47,27 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         public required bool IsValid { get; init; }
         public required SourceLocationInfo? Location { get; init; }
     }
+
+    private readonly record struct ConfigEmitEntry(string EntityFullName, string ConfigFullName);
+
+    private readonly record struct RegistryMapEntry(string EntityFullName, string? ConfigFullName);
+
+    private sealed record RegistryEmitModel
+    {
+        public required string HintName { get; init; }
+        public required string SimpleName { get; init; }
+        public required string? Namespace { get; init; }
+        public required EquatableArray<string> ContainingTypeDeclarations { get; init; }
+        public required bool HasPublicConfigure { get; init; }
+        public required EquatableArray<RegistryMapEntry> Entries { get; init; }
+    }
+
+    private sealed record AggregatorEmitModel(
+        string? AssemblyName,
+        EquatableArray<string> ValidRegistryFullNames);
+
+    private sealed record RootEmitModel(
+        EquatableArray<string> AllRegistryFullNames);
 
     private sealed record CompilationRegistryMeta
     {
@@ -50,12 +81,12 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
     {
         public static readonly ReferencedDiscoveryData Empty = new()
         {
-            ManifestEntries = EquatableArray<EntityGroupEntry>.Empty,
-            AggregatorRegistries = EquatableArray<string>.Empty
+            ManifestEntries = EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty,
+            AggregatorRegistries = EquatableArray<EquatableArray<string>>.Empty
         };
 
-        public required EquatableArray<EntityGroupEntry> ManifestEntries { get; init; }
-        public required EquatableArray<string> AggregatorRegistries { get; init; }
+        public required EquatableArray<EquatableArray<LocalDiscoveredEntity>> ManifestEntries { get; init; }
+        public required EquatableArray<EquatableArray<string>> AggregatorRegistries { get; init; }
     }
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -123,9 +154,16 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             .Collect()
             .Select(static (arr, _) => new EquatableArray<EntityGroupEntry>(arr));
 
-        var needsManifests = defaultRegistries
+        // Location-free projections for code generation so whitespace/line shifts never bust emit caches.
+        var validRegistriesEmit = defaultRegistries
             .Combine(genericRegistries)
-            .Select(static (pair, _) => pair.Left.Length > 0 || pair.Right.Length > 0);
+            .Select(static (pair, _) => ExtractValidRegistriesEmit(pair.Left, pair.Right));
+
+        var validConfigsEmit = configurations
+            .Select(static (cfgs, _) => ExtractValidConfigsEmit(cfgs));
+
+        var needsManifests = validRegistriesEmit
+            .Select(static (regs, _) => regs.Length > 0);
 
         var needsAggregators = isRoot
             .Combine(compilationMeta)
@@ -146,42 +184,266 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 return ExtractReferencedDiscovery(compilation, wantManifests, wantAggregators, ct);
             });
 
-        var pipeline = compilationMeta
-            .Combine(referencedDiscovery)
+        var referencedManifests = referencedDiscovery
+            .Select(static (d, _) => d.ManifestEntries);
+
+        var referencedAggregators = referencedDiscovery
+            .Select(static (d, _) => d.AggregatorRegistries);
+
+        var isEnabled = compilationMeta
+            .Combine(isDisabled)
+            .Select(static (pair, _) => !pair.Right && !pair.Left.HasDisableAttribute && pair.Left.HasMigratorReference);
+
+        // Output 1: Diagnostics only (carries locations, never emits source files).
+        var diagnosticPipeline = isEnabled
+            .Combine(referencedManifests)
             .Combine(defaultRegistries.Combine(genericRegistries).Combine(configurations))
-            .Combine(localDefaultEntities.Combine(localGroupedEntities))
-            .Combine(isRoot)
-            .Combine(isDisabled);
+            .Combine(localDefaultEntities.Combine(localGroupedEntities));
 
-        context.RegisterSourceOutput(pipeline, static (spc, input) =>
+        context.RegisterSourceOutput(diagnosticPipeline, static (spc, input) =>
         {
-            if (input.Right)
+            if (!input.Left.Left.Left)
             {
                 return;
             }
 
-            var meta = input.Left.Left.Left.Left.Left;
-            if (meta.HasDisableAttribute || !meta.HasMigratorReference)
-            {
-                return;
-            }
+            var refManifests = input.Left.Left.Right;
+            var regTuple = input.Left.Right;
+            var localTuple = input.Right;
 
-            var refDiscovery = input.Left.Left.Left.Left.Right;
-            var regTuple = input.Left.Left.Left.Right;
-            var localTuple = input.Left.Left.Right;
-            var rootFlag = input.Left.Right || meta.HasRootAttribute;
-
-            Execute(
+            ReportDiagnostics(
                 spc,
-                meta,
-                refDiscovery,
+                refManifests,
                 regTuple.Left.Left,
                 regTuple.Left.Right,
                 regTuple.Right,
                 localTuple.Left,
-                localTuple.Right,
-                rootFlag);
+                localTuple.Right);
         });
+
+        // Output 2: Per-registry partial class files (independent value-equatable models per registry).
+        var perRegistryModels = isEnabled
+            .Combine(validRegistriesEmit)
+            .Combine(validConfigsEmit)
+            .Combine(localDefaultEntities.Combine(localGroupedEntities))
+            .Combine(referencedManifests)
+            .SelectMany(static (input, _) =>
+            {
+                var enabled = input.Left.Left.Left.Left;
+                var validRegs = input.Left.Left.Left.Right;
+                if (!enabled || validRegs.Length == 0)
+                {
+                    return ImmutableArray<RegistryEmitModel>.Empty;
+                }
+
+                var validConfigs = input.Left.Left.Right;
+                var localDefault = input.Left.Right.Left;
+                var localGrouped = input.Left.Right.Right;
+                var refManifests = input.Right;
+
+                return BuildRegistryEmitModels(validRegs, validConfigs, localDefault, localGrouped, refManifests);
+            });
+
+        context.RegisterSourceOutput(perRegistryModels, static (spc, model) => EmitRegistryPartial(spc, model));
+
+        // Output 3: Project aggregator (depends only on valid registry names, never on entities or configs).
+        var aggregatorModel = compilationMeta
+            .Combine(isDisabled)
+            .Combine(validRegistriesEmit)
+            .Select(static (input, _) =>
+            {
+                var meta = input.Left.Left;
+                var disabled = input.Left.Right;
+                var validRegs = input.Right;
+                if (disabled || meta.HasDisableAttribute || !meta.HasMigratorReference || validRegs.Length == 0)
+                {
+                    return null;
+                }
+
+                var ordered = validRegs
+                    .Select(static r => r.FullTypeName)
+                    .OrderBy(static x => x, StringComparer.Ordinal)
+                    .ToImmutableArray();
+                return new AggregatorEmitModel(meta.AssemblyName, new EquatableArray<string>(ordered));
+            });
+
+        context.RegisterSourceOutput(aggregatorModel, static (spc, model) =>
+        {
+            if (model is not null)
+            {
+                EmitProjectAggregator(spc, model);
+            }
+        });
+
+        // Output 4: Root extension (depends only on valid local + referenced registry names, never on entities or configs).
+        var rootModel = compilationMeta
+            .Combine(isDisabled)
+            .Combine(isRoot)
+            .Combine(validRegistriesEmit)
+            .Combine(referencedAggregators)
+            .Select(static (input, _) =>
+            {
+                var meta = input.Left.Left.Left.Left;
+                var disabled = input.Left.Left.Left.Right;
+                var rootFlag = input.Left.Left.Right || meta.HasRootAttribute;
+                if (disabled || meta.HasDisableAttribute || !meta.HasMigratorReference || !rootFlag)
+                {
+                    return null;
+                }
+
+                var validRegs = input.Left.Right;
+                var refRegs = input.Right;
+                var set = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var r in validRegs)
+                {
+                    set.Add(r.FullTypeName);
+                }
+
+                foreach (var asmRegs in refRegs)
+                {
+                    foreach (var r in asmRegs)
+                    {
+                        set.Add(r);
+                    }
+                }
+
+                var ordered = set.OrderBy(static x => x, StringComparer.Ordinal).ToImmutableArray();
+                return new RootEmitModel(new EquatableArray<string>(ordered));
+            });
+
+        context.RegisterSourceOutput(rootModel, static (spc, model) =>
+        {
+            if (model is not null)
+            {
+                EmitRootExtension(spc, model);
+            }
+        });
+    }
+
+    private static EquatableArray<RegistryEmitInfo> ExtractValidRegistriesEmit(
+        EquatableArray<RegistryCandidate> defaultRegs,
+        EquatableArray<RegistryCandidate> genericRegs)
+    {
+        var builder = ImmutableArray.CreateBuilder<RegistryEmitInfo>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        void Add(EquatableArray<RegistryCandidate> source)
+        {
+            foreach (var reg in source)
+            {
+                if (!seen.Add(reg.FullTypeName))
+                {
+                    continue;
+                }
+
+                if (!reg.IsSealed || !reg.IsPartial || !reg.ImplementsInterface)
+                {
+                    continue;
+                }
+
+                builder.Add(new RegistryEmitInfo
+                {
+                    FullTypeName = reg.FullTypeName,
+                    SimpleName = reg.SimpleName,
+                    Namespace = reg.Namespace,
+                    ContainingTypeDeclarations = reg.ContainingTypeDeclarations,
+                    GroupFullName = reg.GroupFullName,
+                    HasPublicConfigure = reg.HasPublicConfigure
+                });
+            }
+        }
+
+        Add(defaultRegs);
+        Add(genericRegs);
+        return new EquatableArray<RegistryEmitInfo>(builder.ToImmutable());
+    }
+
+    private static EquatableArray<ConfigEmitEntry> ExtractValidConfigsEmit(EquatableArray<ConfigCandidate> candidates)
+    {
+        if (candidates.Length == 0)
+        {
+            return EquatableArray<ConfigEmitEntry>.Empty;
+        }
+
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var firstByEntity = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var cfg in candidates)
+        {
+            if (!cfg.IsValid)
+            {
+                continue;
+            }
+
+            counts.TryGetValue(cfg.EntityFullName, out var count);
+            counts[cfg.EntityFullName] = count + 1;
+            if (count == 0)
+            {
+                firstByEntity[cfg.EntityFullName] = cfg.ConfigFullName;
+            }
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ConfigEmitEntry>();
+        foreach (var kv in firstByEntity.OrderBy(static x => x.Key, StringComparer.Ordinal))
+        {
+            if (counts[kv.Key] == 1)
+            {
+                builder.Add(new ConfigEmitEntry(kv.Key, kv.Value));
+            }
+        }
+
+        return new EquatableArray<ConfigEmitEntry>(builder.ToImmutable());
+    }
+
+    private static ImmutableArray<RegistryEmitModel> BuildRegistryEmitModels(
+        EquatableArray<RegistryEmitInfo> validRegistries,
+        EquatableArray<ConfigEmitEntry> validConfigs,
+        EquatableArray<EntityGroupEntry> localDefault,
+        EquatableArray<EntityGroupEntry> localGrouped,
+        EquatableArray<EquatableArray<LocalDiscoveredEntity>> refManifests)
+    {
+        var configByEntity = new Dictionary<string, string>(validConfigs.Length, StringComparer.Ordinal);
+        foreach (var cfg in validConfigs)
+        {
+            configByEntity[cfg.EntityFullName] = cfg.ConfigFullName;
+        }
+
+        var entitiesByGroup = BuildEntitiesByGroup(refManifests, localDefault, localGrouped);
+        var usedHintNames = new HashSet<string>(StringComparer.Ordinal);
+        var models = ImmutableArray.CreateBuilder<RegistryEmitModel>(validRegistries.Length);
+
+        foreach (var reg in validRegistries)
+        {
+            var entriesBuilder = ImmutableArray.CreateBuilder<RegistryMapEntry>();
+            if (entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched) && matched.Count > 0)
+            {
+                foreach (var entityFullName in matched.OrderBy(static e => e, StringComparer.Ordinal))
+                {
+                    configByEntity.TryGetValue(entityFullName, out var configFullName);
+                    entriesBuilder.Add(new RegistryMapEntry(entityFullName, configFullName));
+                }
+            }
+
+            var cleanName = GeneratorConstants.StripGlobalPrefix(reg.FullTypeName);
+            var baseHint = GeneratorConstants.SanitizeAssemblyName(cleanName);
+            var hintName = $"{baseHint}.g.cs";
+            if (!usedHintNames.Add(hintName))
+            {
+                hintName = $"{baseHint}_{GeneratorConstants.ComputeStableHashHex(cleanName)}.g.cs";
+                usedHintNames.Add(hintName);
+            }
+
+            models.Add(new RegistryEmitModel
+            {
+                HintName = hintName,
+                SimpleName = reg.SimpleName,
+                Namespace = reg.Namespace,
+                ContainingTypeDeclarations = reg.ContainingTypeDeclarations,
+                HasPublicConfigure = reg.HasPublicConfigure,
+                Entries = new EquatableArray<RegistryMapEntry>(entriesBuilder.ToImmutable())
+            });
+        }
+
+        return models.ToImmutable();
     }
 
     private static CompilationRegistryMeta ExtractCompilationMeta(Compilation compilation, CancellationToken cancellationToken)
@@ -207,8 +469,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         bool includeAggregators,
         CancellationToken cancellationToken)
     {
-        var manifestEntries = ImmutableArray.CreateBuilder<EntityGroupEntry>();
-        var aggRegistries = ImmutableArray.CreateBuilder<string>();
+        var manifestEntries = ImmutableArray.CreateBuilder<EquatableArray<LocalDiscoveredEntity>>();
+        var aggRegistries = ImmutableArray.CreateBuilder<EquatableArray<string>>();
 
         var manifestEntryAttr = includeManifests
             ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityIndexAttributeMetadataName)
@@ -222,6 +484,13 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             return ReferencedDiscoveryData.Empty;
         }
 
+        var defaultEntityAttr = includeManifests
+            ? compilation.GetTypeByMetadataName(GeneratorConstants.DefaultEntityAttributeMetadataName)
+            : null;
+        var genericEntityAttr = includeManifests
+            ? compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityAttributeMetadataName)
+            : null;
+
         foreach (var refAsm in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -230,106 +499,34 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var sanitized = GeneratorConstants.SanitizeAssemblyName(refAsm.Name);
-
             if (manifestEntryAttr is not null)
             {
-                var manifestType = refAsm.GetTypeByMetadataName(
-                    $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityIndexPrefix}{sanitized}");
-                if (manifestType is not null)
+                var cachedEntries = ManifestDiscoveryCache.GetEntityEntries(
+                    refAsm,
+                    manifestEntryAttr,
+                    defaultEntityAttr,
+                    genericEntityAttr);
+                if (cachedEntries.Length > 0)
                 {
-                    CollectManifestEntries(manifestType, manifestEntryAttr, manifestEntries);
+                    manifestEntries.Add(cachedEntries);
                 }
             }
 
             if (aggEntryAttr is not null)
             {
-                var aggType = refAsm.GetTypeByMetadataName(
-                    $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityRegistryIndexPrefix}{sanitized}");
-                if (aggType is not null)
+                var cachedRegs = ManifestDiscoveryCache.GetAggregatorRegistries(refAsm, aggEntryAttr);
+                if (cachedRegs.Length > 0)
                 {
-                    CollectAggregatorRegistries(aggType, aggEntryAttr, aggRegistries);
+                    aggRegistries.Add(cachedRegs);
                 }
             }
         }
 
         return new ReferencedDiscoveryData
         {
-            ManifestEntries = new EquatableArray<EntityGroupEntry>(manifestEntries.ToImmutable()),
-            AggregatorRegistries = new EquatableArray<string>(aggRegistries.ToImmutable())
+            ManifestEntries = new EquatableArray<EquatableArray<LocalDiscoveredEntity>>(manifestEntries.ToImmutable()),
+            AggregatorRegistries = new EquatableArray<EquatableArray<string>>(aggRegistries.ToImmutable())
         };
-    }
-
-    private static void CollectManifestEntries(
-        INamedTypeSymbol manifestType,
-        INamedTypeSymbol entryAttrSymbol,
-        ImmutableArray<EntityGroupEntry>.Builder target)
-    {
-        foreach (var attr in manifestType.GetAttributes())
-        {
-            if (!SymbolEqualityComparer.Default.Equals(attr.AttributeClass, entryAttrSymbol) ||
-                attr.ConstructorArguments.Length != 2 ||
-                attr.ConstructorArguments[0].Value is not INamedTypeSymbol groupType)
-            {
-                continue;
-            }
-
-            var groupFullName = groupType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            var secondArg = attr.ConstructorArguments[1];
-            if (secondArg.Kind == TypedConstantKind.Array)
-            {
-                foreach (var item in secondArg.Values)
-                {
-                    if (item.Value is INamedTypeSymbol entityType)
-                    {
-                        target.Add(new EntityGroupEntry
-                        {
-                            GroupFullName = groupFullName,
-                            EntityFullName = entityType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                        });
-                    }
-                }
-            }
-            else if (secondArg.Value is INamedTypeSymbol singleEntity)
-            {
-                target.Add(new EntityGroupEntry
-                {
-                    GroupFullName = groupFullName,
-                    EntityFullName = singleEntity.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                });
-            }
-        }
-    }
-
-    private static void CollectAggregatorRegistries(
-        INamedTypeSymbol aggType,
-        INamedTypeSymbol entryAttrSymbol,
-        ImmutableArray<string>.Builder target)
-    {
-        foreach (var attr in aggType.GetAttributes())
-        {
-            if (!SymbolEqualityComparer.Default.Equals(attr.AttributeClass, entryAttrSymbol) ||
-                attr.ConstructorArguments.Length != 1)
-            {
-                continue;
-            }
-
-            var arg = attr.ConstructorArguments[0];
-            if (arg.Kind == TypedConstantKind.Array)
-            {
-                foreach (var item in arg.Values)
-                {
-                    if (item.Value is INamedTypeSymbol regType)
-                    {
-                        target.Add(regType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-                    }
-                }
-            }
-            else if (arg.Value is INamedTypeSymbol singleReg)
-            {
-                target.Add(singleReg.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-            }
-        }
     }
 
     private static EntityGroupEntry? ExtractDefaultLocalEntity(GeneratorAttributeSyntaxContext ctx)
@@ -463,16 +660,14 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         };
     }
 
-    private static void Execute(
+    private static void ReportDiagnostics(
         SourceProductionContext spc,
-        CompilationRegistryMeta meta,
-        ReferencedDiscoveryData refDiscovery,
+        EquatableArray<EquatableArray<LocalDiscoveredEntity>> refManifests,
         EquatableArray<RegistryCandidate> defaultRegs,
         EquatableArray<RegistryCandidate> genericRegs,
         EquatableArray<ConfigCandidate> configCandidates,
         EquatableArray<EntityGroupEntry> localDefault,
-        EquatableArray<EntityGroupEntry> localGrouped,
-        bool rootMode)
+        EquatableArray<EntityGroupEntry> localGrouped)
     {
         var configsByEntity = new Dictionary<string, List<ConfigCandidate>>(StringComparer.Ordinal);
         foreach (var cfg in configCandidates)
@@ -540,86 +735,74 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             validRegistries.Add(reg);
         }
 
-        if (validRegistries.Count > 0)
+        if (validRegistries.Count == 0)
         {
-            var entitiesByGroup = BuildEntitiesByGroup(refDiscovery.ManifestEntries, localDefault, localGrouped);
-            var registriesByEntity = new Dictionary<string, List<RegistryCandidate>>(StringComparer.Ordinal);
-            var allMatchedEntities = new HashSet<string>(StringComparer.Ordinal);
-
-            foreach (var reg in validRegistries)
-            {
-                if (!entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched))
-                {
-                    continue;
-                }
-
-                foreach (var entity in matched)
-                {
-                    allMatchedEntities.Add(entity);
-                    if (!registriesByEntity.TryGetValue(entity, out var regs))
-                    {
-                        regs = [];
-                        registriesByEntity[entity] = regs;
-                    }
-
-                    regs.Add(reg);
-                }
-            }
-
-            foreach (var kv in registriesByEntity)
-            {
-                if (kv.Value.Count > 1)
-                {
-                    var regNames = string.Join(", ", kv.Value
-                        .Select(r => GeneratorConstants.StripGlobalPrefix(r.FullTypeName))
-                        .OrderBy(x => x, StringComparer.Ordinal));
-                    foreach (var reg in kv.Value)
-                    {
-                        spc.ReportDiagnostic(Diagnostic.Create(
-                            GeneratorConstants.DuplicateEntityAcrossRegistries,
-                            reg.Location?.ToLocation() ?? Location.None,
-                            GeneratorConstants.StripGlobalPrefix(kv.Key),
-                            regNames));
-                    }
-                }
-            }
-
-            foreach (var kv in validConfigByEntity)
-            {
-                if (!allMatchedEntities.Contains(kv.Key))
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        GeneratorConstants.OrphanEntityConfiguration,
-                        kv.Value.Location?.ToLocation() ?? Location.None,
-                        GeneratorConstants.StripGlobalPrefix(kv.Value.ConfigFullName),
-                        GeneratorConstants.StripGlobalPrefix(kv.Key)));
-                }
-            }
-
-            var usedHintNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var reg in validRegistries)
-            {
-                entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched);
-                EmitRegistryPartial(spc, reg, matched, validConfigByEntity, usedHintNames);
-            }
-
-            EmitProjectAggregator(spc, meta.AssemblyName, validRegistries);
+            return;
         }
 
-        if (rootMode)
+        var entitiesByGroup = BuildEntitiesByGroup(refManifests, localDefault, localGrouped);
+        var registriesByEntity = new Dictionary<string, List<RegistryCandidate>>(StringComparer.Ordinal);
+        var allMatchedEntities = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var reg in validRegistries)
         {
-            EmitRootExtension(spc, refDiscovery.AggregatorRegistries, validRegistries);
+            if (!entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched))
+            {
+                continue;
+            }
+
+            foreach (var entity in matched)
+            {
+                allMatchedEntities.Add(entity);
+                if (!registriesByEntity.TryGetValue(entity, out var regs))
+                {
+                    regs = [];
+                    registriesByEntity[entity] = regs;
+                }
+
+                regs.Add(reg);
+            }
+        }
+
+        foreach (var kv in registriesByEntity)
+        {
+            if (kv.Value.Count > 1)
+            {
+                var regNames = string.Join(", ", kv.Value
+                    .Select(r => GeneratorConstants.StripGlobalPrefix(r.FullTypeName))
+                    .OrderBy(x => x, StringComparer.Ordinal));
+                foreach (var reg in kv.Value)
+                {
+                    spc.ReportDiagnostic(Diagnostic.Create(
+                        GeneratorConstants.DuplicateEntityAcrossRegistries,
+                        reg.Location?.ToLocation() ?? Location.None,
+                        GeneratorConstants.StripGlobalPrefix(kv.Key),
+                        regNames));
+                }
+            }
+        }
+
+        foreach (var kv in validConfigByEntity)
+        {
+            if (!allMatchedEntities.Contains(kv.Key))
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(
+                    GeneratorConstants.OrphanEntityConfiguration,
+                    kv.Value.Location?.ToLocation() ?? Location.None,
+                    GeneratorConstants.StripGlobalPrefix(kv.Value.ConfigFullName),
+                    GeneratorConstants.StripGlobalPrefix(kv.Key)));
+            }
         }
     }
 
     private static Dictionary<string, HashSet<string>> BuildEntitiesByGroup(
-        EquatableArray<EntityGroupEntry> referencedEntries,
+        EquatableArray<EquatableArray<LocalDiscoveredEntity>> referencedEntries,
         EquatableArray<EntityGroupEntry> localDefault,
         EquatableArray<EntityGroupEntry> localGrouped)
     {
         var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 
-        void Add(EquatableArray<EntityGroupEntry> entries)
+        void AddLocal(EquatableArray<EntityGroupEntry> entries)
         {
             foreach (var entry in entries)
             {
@@ -633,18 +816,27 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             }
         }
 
-        Add(localDefault);
-        Add(localGrouped);
-        Add(referencedEntries);
+        AddLocal(localDefault);
+        AddLocal(localGrouped);
+
+        foreach (var asmEntries in referencedEntries)
+        {
+            foreach (var entry in asmEntries)
+            {
+                if (!map.TryGetValue(entry.GroupFullName, out var set))
+                {
+                    set = new HashSet<string>(StringComparer.Ordinal);
+                    map[entry.GroupFullName] = set;
+                }
+
+                set.Add(entry.FullTypeName);
+            }
+        }
+
         return map;
     }
 
-    private static void EmitRegistryPartial(
-        SourceProductionContext spc,
-        RegistryCandidate reg,
-        HashSet<string>? matchedEntities,
-        Dictionary<string, ConfigCandidate> validConfigByEntity,
-        HashSet<string> usedHintNames)
+    private static void EmitRegistryPartial(SourceProductionContext spc, RegistryEmitModel reg)
     {
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
@@ -671,18 +863,15 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         sb.AppendLine($"{indent}        global::{GeneratorConstants.IEntityRegistryBuilderMetadataName} registry)");
         sb.AppendLine($"{indent}    {{");
 
-        if (matchedEntities is { Count: > 0 })
+        foreach (var entry in reg.Entries)
         {
-            foreach (var entityFullName in matchedEntities.OrderBy(e => e, StringComparer.Ordinal))
+            if (entry.ConfigFullName is not null)
             {
-                if (validConfigByEntity.TryGetValue(entityFullName, out var config))
-                {
-                    sb.AppendLine($"{indent}        registry.Map<{entityFullName}, {config.ConfigFullName}>();");
-                }
-                else
-                {
-                    sb.AppendLine($"{indent}        registry.Map<{entityFullName}>();");
-                }
+                sb.AppendLine($"{indent}        registry.Map<{entry.EntityFullName}, {entry.ConfigFullName}>();");
+            }
+            else
+            {
+                sb.AppendLine($"{indent}        registry.Map<{entry.EntityFullName}>();");
             }
         }
 
@@ -700,24 +889,12 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             sb.AppendLine($"{indent}}}");
         }
 
-        var cleanName = GeneratorConstants.StripGlobalPrefix(reg.FullTypeName);
-        var baseHint = GeneratorConstants.SanitizeAssemblyName(cleanName);
-        var hintName = $"{baseHint}.g.cs";
-        if (!usedHintNames.Add(hintName))
-        {
-            hintName = $"{baseHint}_{GeneratorConstants.ComputeStableHashHex(cleanName)}.g.cs";
-            usedHintNames.Add(hintName);
-        }
-
-        spc.AddSource(hintName, sb.ToString());
+        spc.AddSource(reg.HintName, sb.ToString());
     }
 
-    private static void EmitProjectAggregator(
-        SourceProductionContext spc,
-        string? assemblyName,
-        List<RegistryCandidate> validRegistries)
+    private static void EmitProjectAggregator(SourceProductionContext spc, AggregatorEmitModel model)
     {
-        var sanitized = GeneratorConstants.SanitizeAssemblyName(assemblyName);
+        var sanitized = GeneratorConstants.SanitizeAssemblyName(model.AssemblyName);
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("#nullable enable");
@@ -725,15 +902,11 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         sb.AppendLine($"namespace {GeneratorConstants.GeneratedNamespace};");
         sb.AppendLine();
 
-        var orderedRegs = validRegistries
-            .OrderBy(r => r.FullTypeName, StringComparer.Ordinal)
-            .ToList();
-
         sb.AppendLine($"[global::{GeneratorConstants.EntityRegistryIndexAttributeMetadataName}(");
-        for (var i = 0; i < orderedRegs.Count; i++)
+        for (var i = 0; i < model.ValidRegistryFullNames.Length; i++)
         {
-            var suffix = i < orderedRegs.Count - 1 ? "," : ")]";
-            sb.AppendLine($"    typeof({orderedRegs[i].FullTypeName}){suffix}");
+            var suffix = i < model.ValidRegistryFullNames.Length - 1 ? "," : ")]";
+            sb.AppendLine($"    typeof({model.ValidRegistryFullNames[i]}){suffix}");
         }
 
         sb.AppendLine($"public static class {GeneratorConstants.EntityRegistryIndexPrefix}{sanitized}");
@@ -743,22 +916,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         spc.AddSource("SharpPersistence.Migrator.EntityRegistryIndex.g.cs", sb.ToString());
     }
 
-    private static void EmitRootExtension(
-        SourceProductionContext spc,
-        EquatableArray<string> referencedRegistries,
-        List<RegistryCandidate> localRegistries)
+    private static void EmitRootExtension(SourceProductionContext spc, RootEmitModel model)
     {
-        var registryFullNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var reg in localRegistries)
-        {
-            registryFullNames.Add(reg.FullTypeName);
-        }
-
-        foreach (var reg in referencedRegistries)
-        {
-            registryFullNames.Add(reg);
-        }
-
         var sb = new StringBuilder();
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("#nullable enable");
@@ -771,7 +930,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         sb.AppendLine("        this global::SharpPersistence.Migrator.Configuration.DbMigratorOptionsBuilder builder)");
         sb.AppendLine("    {");
 
-        foreach (var regFullName in registryFullNames.OrderBy(x => x, StringComparer.Ordinal))
+        foreach (var regFullName in model.AllRegistryFullNames)
         {
             sb.AppendLine($"        builder.AddRegistry<{regFullName}>();");
         }

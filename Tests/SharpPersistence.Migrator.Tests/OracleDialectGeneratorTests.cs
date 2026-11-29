@@ -173,7 +173,7 @@ public sealed class OracleDialectGeneratorTests
     public void GenerateSql_AlterIdentityColumn_DoesNotEmitDefaultClause_AndEmptyComputedIsIgnored()
     {
         var generator = new OracleDialectGenerator(OracleDbCompatibility.Oracle23);
-        var oldId = new ColumnSchema { ColumnName = "ID", SqlType = "NUMBER(10)", IsNullable = false, IsIdentity = false, DefaultValueSql = "0" };
+        var oldId = new ColumnSchema { ColumnName = "ID", SqlType = "NUMBER(10)", IsNullable = false, IsIdentity = true, DefaultValueSql = "0" };
         var newId = new ColumnSchema { ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false, IsIdentity = true, DefaultValueSql = "0" };
         var oldRegular = new ColumnSchema { ColumnName = "AMOUNT", SqlType = "NUMBER(10)", IsNullable = false, ComputedColumnSql = null };
         var newRegular = new ColumnSchema { ColumnName = "AMOUNT", SqlType = "NUMBER(18,2)", IsNullable = false, ComputedColumnSql = "" };
@@ -182,12 +182,6 @@ public sealed class OracleDialectGeneratorTests
             new AlterColumnOp(null, "USERS", oldId, newId),
             new AlterColumnOp(null, "USERS", oldRegular, newRegular)
         ]);
-
-        Assert.DoesNotContain("DEFAULT 0", sql);
-        Assert.Contains("MODIFY (\"ID\" NUMBER(19))", sql);
-        Assert.DoesNotContain("DROP COLUMN \"AMOUNT\"", sql);
-        Assert.Contains("MODIFY (\"AMOUNT\" NUMBER(18,2))", sql);
-    }
 
         Assert.DoesNotContain("DEFAULT 0", sql);
         Assert.Contains("MODIFY (\"ID\" NUMBER(19))", sql);

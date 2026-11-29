@@ -233,7 +233,7 @@ internal sealed class MigrationScriptGenerator(
             {
                 await File.WriteAllTextAsync(snapshotPath, snapshotJson, ct).ConfigureAwait(false);
                 if (renamedFromPath is not null &&
-                    !string.Equals(Path.GetFullPath(renamedFromPath), Path.GetFullPath(snapshotPath), pathComparer) &&
+                    !pathComparer.Equals(Path.GetFullPath(renamedFromPath), Path.GetFullPath(snapshotPath)) &&
                     File.Exists(renamedFromPath))
                 {
                     File.Delete(renamedFromPath);

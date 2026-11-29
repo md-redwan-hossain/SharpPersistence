@@ -13,7 +13,6 @@ internal static class GeneratorConstants
     public const string EntityIndexPrefix = "EntityIndex_";
     public const string EntityRegistryIndexPrefix = "EntityRegistryIndex_";
 
-    public const string EntityGroupInterfaceMetadataName = "SharpPersistence.Abstractions.Attributes.IEntityGroup";
     public const string DefaultEntityAttributeMetadataName = "SharpPersistence.Abstractions.Attributes.EntityAttribute";
     public const string GenericEntityAttributeMetadataName = "SharpPersistence.Abstractions.Attributes.EntityAttribute`1";
     public const string DisableEntityDiscoveryAttributeMetadataName = "SharpPersistence.Abstractions.Attributes.DisableEntityDiscoveryAttribute";
@@ -166,38 +165,15 @@ internal static class GeneratorConstants
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
-    public static bool HasAssemblyAttribute(Compilation compilation, string attributeMetadataName)
-    {
-        var attrSymbol = compilation.GetTypeByMetadataName(attributeMetadataName);
-        if (attrSymbol is null)
-        {
-            return false;
-        }
-
-        foreach (var attr in compilation.Assembly.GetAttributes())
-        {
-            if (SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attrSymbol))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    public static bool HasAssemblyAttribute(Compilation compilation, string attributeMetadataName) =>
+        SharedRoslynHelpers.HasAssemblyAttribute(compilation, attributeMetadataName);
 
     public static string StripGlobalPrefix(string fullTypeName) =>
-        fullTypeName.StartsWith("global::", StringComparison.Ordinal)
-            ? fullTypeName.Substring("global::".Length)
-            : fullTypeName;
+        SharedRoslynHelpers.StripGlobalPrefix(fullTypeName);
 
     public static string EscapeIdentifier(string identifier)
     {
-        if (string.IsNullOrEmpty(identifier))
-        {
-            return identifier;
-        }
-
-        if (identifier[0] == '@')
+        if (string.IsNullOrEmpty(identifier) || identifier[0] == '@')
         {
             return identifier;
         }
@@ -231,85 +207,11 @@ internal static class GeneratorConstants
     }
 
     public static bool IsFrameworkAssemblyName(string? name) =>
-        string.IsNullOrWhiteSpace(name) ||
-        name!.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
-        name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("System", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("netstandard", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase);
+        SharedRoslynHelpers.IsFrameworkAssemblyName(name);
 
-    public static bool IsPubliclyAccessible(INamedTypeSymbol symbol)
-    {
-        var current = symbol;
-        while (current is not null)
-        {
-            if (current.DeclaredAccessibility != Accessibility.Public)
-            {
-                return false;
-            }
+    public static bool IsPubliclyAccessible(INamedTypeSymbol symbol) =>
+        SharedRoslynHelpers.IsPubliclyAccessible(symbol);
 
-            current = current.ContainingType;
-        }
-
-        return true;
-    }
-
-    public static string SanitizeAssemblyName(string? assemblyName)
-    {
-        if (string.IsNullOrWhiteSpace(assemblyName))
-        {
-            return "Unknown";
-        }
-
-        var sb = new StringBuilder(assemblyName!.Length);
-        for (var i = 0; i < assemblyName.Length; i++)
-        {
-            var c = assemblyName[i];
-            if (char.IsLetterOrDigit(c) || c == '_')
-            {
-                if (i == 0 && char.IsDigit(c))
-                {
-                    sb.Append('_');
-                }
-
-                sb.Append(c);
-            }
-            else
-            {
-                sb.Append('_');
-            }
-        }
-
-        return sb.Length == 0 ? "Unknown" : sb.ToString();
-    }
-
-    public static string GetSimpleAttributeName(string metadataName)
-    {
-        var lastDot = metadataName.LastIndexOf('.');
-        var name = lastDot >= 0 ? metadataName.Substring(lastDot + 1) : metadataName;
-        var tick = name.IndexOf('`');
-        if (tick >= 0)
-        {
-            name = name.Substring(0, tick);
-        }
-
-        return name.EndsWith("Attribute", StringComparison.Ordinal)
-            ? name.Substring(0, name.Length - "Attribute".Length)
-            : name;
-    }
-
-    public static string GetAttributeSyntaxSimpleName(Microsoft.CodeAnalysis.CSharp.Syntax.NameSyntax nameSyntax)
-    {
-        var raw = nameSyntax switch
-        {
-            Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax id => id.Identifier.ValueText,
-            Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax q => q.Right.Identifier.ValueText,
-            Microsoft.CodeAnalysis.CSharp.Syntax.AliasQualifiedNameSyntax a => a.Name.Identifier.ValueText,
-            _ => nameSyntax.ToString()
-        };
-
-        return raw.EndsWith("Attribute", StringComparison.Ordinal)
-            ? raw.Substring(0, raw.Length - "Attribute".Length)
-            : raw;
-    }
+    public static string SanitizeAssemblyName(string? assemblyName) =>
+        SharedRoslynHelpers.SanitizeAssemblyName(assemblyName);
 }

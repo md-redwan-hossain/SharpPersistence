@@ -23,10 +23,6 @@ internal sealed class UiDataService
     public UiDataService(LoadedMigrationContext loaded)
     {
         _loaded = loaded;
-        _dependenciesCache = new Lazy<UiDependenciesDto>(
-            () => UiDependencyGraphBuilder.Build(_scannedRegistries, _loaded.Manager.Options));
-        _staticOverviewCache = new Lazy<UiOverviewDto>(BuildStaticOverview);
-        _loaded = loaded;
         var options = loaded.Manager.Options;
         var scannedByRegistry = RegistryDependencyResolver.SortAndScanTopologically(options);
         var scanned = new List<(string, DatabaseModel)>(scannedByRegistry.Count);
@@ -45,6 +41,9 @@ internal sealed class UiDataService
 
         _scannedRegistries = scanned;
         _tableLookup = lookup;
+        _dependenciesCache = new Lazy<UiDependenciesDto>(
+            () => UiDependencyGraphBuilder.Build(_scannedRegistries, _loaded.Manager.Options));
+        _staticOverviewCache = new Lazy<UiOverviewDto>(BuildStaticOverview);
     }
 
     public UiOverviewDto BuildOverview()

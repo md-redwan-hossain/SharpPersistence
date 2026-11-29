@@ -264,9 +264,10 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
 
     private static bool IsPlSqlBlockStart(StringBuilder current, string trimmedLine)
     {
-        var combined = current.Length == 0
+        var rawCombined = current.Length == 0
             ? trimmedLine
             : $"{current} {trimmedLine}".Trim();
+        var combined = Services.SqlDdlPatterns.StripComments(rawCombined).TrimStart();
 
         if (StartsWithKeyword(combined, "BEGIN") || StartsWithKeyword(combined, "DECLARE"))
         {

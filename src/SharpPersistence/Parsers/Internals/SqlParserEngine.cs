@@ -24,7 +24,7 @@ internal sealed class SqlParserEngine
 
         var lineRanges = SplitLineRanges(source);
         var sqlBlocks = new Dictionary<string, SqlBlockInfo>(StringComparer.OrdinalIgnoreCase);
-        var activeTags = new Stack<string>();
+        string? activeTag = null;
         var inSingleQuote = false;
         var inBlockComment = false;
 
@@ -46,10 +46,10 @@ internal sealed class SqlParserEngine
                 var uniqueTag = ExtractUniqueName(ref line, StartPrefix);
                 if (!string.IsNullOrEmpty(uniqueTag))
                 {
-                    if (activeTags.TryPeek(out var parentTag))
+                    if (activeTag is not null)
                     {
                         ValidationErrors.Add(FormatParserExceptionMessage(
-                            $"Nested or overlapping start tag '{{0}}' found before end tag '{parentTag}'.",
+                            $"Nested or overlapping start tag '{{0}}' found before end tag '{activeTag}'.",
                             actualValue: uniqueTag,
                             lineNumber: line.Number,
                             column: GetColumnPosition(line.Text, StartPrefix),
@@ -72,7 +72,7 @@ internal sealed class SqlParserEngine
                             StartLine = line.Number,
                             StartFound = true
                         };
-                        activeTags.Push(uniqueTag);
+                        activeTag = uniqueTag;
                     }
                 }
             }
@@ -92,10 +92,10 @@ internal sealed class SqlParserEngine
                         break;
                     case false when sqlBlocks.TryGetValue(uniqueTag, out var openBlock):
                         sqlBlocks[uniqueTag] = openBlock with { EndLine = line.Number, EndFound = true };
-                        if (activeTags.TryPeek(out var topTag) &&
-                            string.Equals(topTag, uniqueTag, StringComparison.OrdinalIgnoreCase))
+                        if (activeTag is not null &&
+                            string.Equals(activeTag, uniqueTag, StringComparison.OrdinalIgnoreCase))
                         {
-                            activeTags.Pop();
+                            activeTag = null;
                         }
                         break;
                     case false:

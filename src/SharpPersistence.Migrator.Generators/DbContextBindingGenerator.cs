@@ -38,7 +38,7 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
                     GeneratorConstants.DisableEntityDiscoveryAttributeMetadataName);
                 if (disabled || hasDisableAttr || !hasBound)
                 {
-                    return (IsDisabled: disabled || hasDisableAttr, Entities: EquatableArray<LocalDiscoveredEntity>.Empty);
+                    return (IsDisabled: disabled || hasDisableAttr, Entities: EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty);
                 }
 
                 return (
@@ -89,19 +89,26 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
             .Where(static pair => !pair.Right)
             .Select(static (pair, _) => pair.Left);
 
-        context.RegisterSourceOutput(finalizedModels, static (spc, model) =>
+        var emitModels = finalizedModels
+            .Select(static (model, _) => DbContextEmitModel.From(model))
+            .Where(static model => model is not null)
+            .Select(static (model, _) => model!);
+
+        var bindingDiagnostics = finalizedModels
+            .Select(static (model, _) => model.Diagnostics)
+            .Where(static diags => diags.Length > 0);
+
+        context.RegisterSourceOutput(emitModels, static (spc, model) =>
         {
-            foreach (var diag in model.Diagnostics)
+            spc.AddSource(model.HintName, DbContextBindingEmitter.Emit(model));
+        });
+
+        context.RegisterSourceOutput(bindingDiagnostics, static (spc, diagnostics) =>
+        {
+            foreach (var diag in diagnostics)
             {
                 ReportDiagnostic(spc, diag);
             }
-
-            if (model.Properties.Length == 0 && !model.GenerateConstructor && !model.GenerateOnModelCreating)
-            {
-                return;
-            }
-
-            spc.AddSource(model.HintName, DbContextBindingEmitter.Emit(model));
         });
 
         context.RegisterSourceOutput(orphanItemDiagnostics, static (spc, diagnostics) =>

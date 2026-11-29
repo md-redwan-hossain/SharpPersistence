@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Models;
@@ -312,7 +313,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
         }
 
-        return SqlDdlPatterns.StripCommentsAndLiterals(expanded);
+        return SqlDdlPatterns.StripCommentsAndLiterals(expanded, stripDollarQuoted: false);
     }
 
     private static string ExpandExecuteImmediate(string sql)

@@ -19,14 +19,20 @@ internal readonly struct EquatableArray<T>(ImmutableArray<T> array) : IEquatable
         var left = _array.IsDefault ? ImmutableArray<T>.Empty : _array;
         var right = other._array.IsDefault ? ImmutableArray<T>.Empty : other._array;
 
+        if (left == right)
+        {
+            return true;
+        }
+
         if (left.Length != right.Length)
         {
             return false;
         }
 
+        var comparer = EqualityComparer<T>.Default;
         for (var i = 0; i < left.Length; i++)
         {
-            if (!left[i].Equals(right[i]))
+            if (!comparer.Equals(left[i], right[i]))
             {
                 return false;
             }

@@ -566,4 +566,69 @@ public sealed class DbContextBindingGeneratorTests
         Assert.Contains("DbSet<global::MyApp.@event.@in> @in => Set<global::MyApp.@event.@in>();", generated);
         Assert.DoesNotContain("Invoices => Set<", generated);
     }
+
+    [Fact]
+    public void DbContextBindingGenerator_WhitespaceShiftAndUnrelatedEdit_KeepsEmitStepCached()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+
+        const string dbContextSource = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            namespace DbCacheDemo;
+
+            public readonly record struct SalesGroup : IEntityGroup;
+
+            [Entity<SalesGroup>]
+            public sealed class Order { public int Id { get; set; } }
+
+            [EntityRegistry<SalesGroup>]
+            public sealed partial class SalesRegistry : IEntityRegistry;
+
+            [BindEntityRegistry<SalesRegistry>]
+            public sealed partial class SalesDbContext : DbContext
+            {
+            }
+            """;
+
+        const string helperSource = "namespace DbCacheDemo; public sealed class Helper { public int X => 1; }";
+
+        var dbTree = CSharpSyntaxTree.ParseText(dbContextSource, parseOptions, path: "SalesDbContext.cs", cancellationToken: ct);
+        var helperTree = CSharpSyntaxTree.ParseText(helperSource, parseOptions, path: "Helper.cs", cancellationToken: ct);
+
+        var compilation = CSharpCompilation.Create(
+            "DbCacheDemo",
+            [dbTree, helperTree],
+            BaseReferences.Concat([PostgresBridgeReference]),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new DbContextBindingGenerator().AsSourceGenerator()],
+            parseOptions: parseOptions,
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+
+        driver = driver.RunGenerators(compilation, ct);
+
+        var shiftedDbTree = CSharpSyntaxTree.ParseText("// comment\n\n" + dbContextSource, parseOptions, path: "SalesDbContext.cs", cancellationToken: ct);
+        var updatedHelperTree = CSharpSyntaxTree.ParseText("namespace DbCacheDemo; public sealed class Helper { public int X => 2; }", parseOptions, path: "Helper.cs", cancellationToken: ct);
+        var updatedComp = compilation
+            .ReplaceSyntaxTree(dbTree, shiftedDbTree)
+            .ReplaceSyntaxTree(helperTree, updatedHelperTree);
+
+        driver = driver.RunGenerators(updatedComp, ct);
+        var outputSteps = driver.GetRunResult().Results[0].TrackedOutputSteps["SourceOutput"]
+            .SelectMany(step => step.Outputs)
+            .ToList();
+
+        Assert.NotEmpty(outputSteps);
+        Assert.All(outputSteps, o =>
+            Assert.True(
+                o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged,
+                $"Expected Cached/Unchanged for DbContextBindingGenerator emit output, got {o.Reason}"));
+    }
 }

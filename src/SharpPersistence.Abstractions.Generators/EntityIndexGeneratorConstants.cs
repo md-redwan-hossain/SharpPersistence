@@ -1,27 +1,7 @@
-using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Text;
+using SharpPersistence.Migrator.Generators;
 
 namespace SharpPersistence.Abstractions.Generators;
-
-internal sealed record SourceLocationInfo(string FilePath, TextSpan TextSpan, LinePositionSpan LineSpan)
-{
-    public static SourceLocationInfo? From(Location? location)
-    {
-        if (location is null || !location.IsInSource)
-        {
-            return null;
-        }
-
-        var lineSpan = location.GetLineSpan();
-        return new SourceLocationInfo(
-            lineSpan.Path ?? string.Empty,
-            location.SourceSpan,
-            lineSpan.Span);
-    }
-
-    public Location ToLocation() => Location.Create(FilePath, TextSpan, LineSpan);
-}
 
 internal static class EntityIndexGeneratorConstants
 {
@@ -45,72 +25,8 @@ internal static class EntityIndexGeneratorConstants
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
-    public static string StripGlobalPrefix(string typeName) =>
-        typeName.StartsWith("global::", StringComparison.Ordinal)
-            ? typeName.Substring("global::".Length)
-            : typeName;
-
-    public static bool HasAssemblyAttribute(Compilation compilation, string attributeMetadataName)
-    {
-        var attrSymbol = compilation.GetTypeByMetadataName(attributeMetadataName);
-        if (attrSymbol is null)
-        {
-            return false;
-        }
-
-        foreach (var attr in compilation.Assembly.GetAttributes())
-        {
-            if (SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attrSymbol))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    public static bool IsPubliclyAccessible(INamedTypeSymbol symbol)
-    {
-        INamedTypeSymbol? current = symbol;
-        while (current is not null)
-        {
-            if (current.DeclaredAccessibility != Accessibility.Public)
-            {
-                return false;
-            }
-
-            current = current.ContainingType;
-        }
-
-        return true;
-    }
-
-    public static string SanitizeAssemblyName(string? assemblyName)
-    {
-        if (string.IsNullOrWhiteSpace(assemblyName))
-        {
-            return "Unknown";
-        }
-
-        var sb = new StringBuilder(assemblyName!.Length);
-        for (var i = 0; i < assemblyName.Length; i++)
-        {
-            var c = assemblyName[i];
-            if (char.IsLetterOrDigit(c) || c == '_')
-            {
-                if (i == 0 && char.IsDigit(c))
-                {
-                    sb.Append('_');
-                }
-
-                sb.Append(c);
-            }
-            else
-            {
-                sb.Append('_');
-            }
-        }
-
-        return sb.Length == 0 ? "Unknown" : sb.ToString();
-    }
+    public static string StripGlobalPrefix(string typeName) => SharedRoslynHelpers.StripGlobalPrefix(typeName);
+    public static bool HasAssemblyAttribute(Compilation compilation, string attributeMetadataName) => SharedRoslynHelpers.HasAssemblyAttribute(compilation, attributeMetadataName);
+    public static bool IsPubliclyAccessible(INamedTypeSymbol symbol) => SharedRoslynHelpers.IsPubliclyAccessible(symbol);
+    public static string SanitizeAssemblyName(string? assemblyName) => SharedRoslynHelpers.SanitizeAssemblyName(assemblyName);
 }

@@ -35,4 +35,12 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
                 numbersToCache: options.NumbersToCache);
         }
     }
+
+    public void ConfigureIndex(IndexBuilder indexBuilder, IndexSchema index)
+    {
+        if (index.IncludedPropertyNames is { Count: > 0 })
+        {
+            indexBuilder.IncludeProperties([.. index.IncludedPropertyNames]);
+        }
+    }
 }

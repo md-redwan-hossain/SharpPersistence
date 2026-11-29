@@ -206,7 +206,7 @@ internal static class EfCoreModelBridge
                         continue;
                     }
 
-                    ApplyIndexFacets(entity.HasIndex([.. ix.PropertyNames]), ix);
+                    ApplyIndexFacets(entity.HasIndex([.. ix.PropertyNames]), ix, providerBridge);
                 }
                 else if (hasOwned)
                 {
@@ -412,7 +412,7 @@ internal static class EfCoreModelBridge
         {
             foreach (var (localProps, ix) in ownedIndexes)
             {
-                ApplyIndexFacets(ownedBuilder.HasIndex(localProps), ix);
+                ApplyIndexFacets(ownedBuilder.HasIndex(localProps), ix, providerBridge);
             }
         }
 
@@ -523,7 +523,7 @@ internal static class EfCoreModelBridge
         }
     }
 
-    private static void ApplyIndexFacets(IndexBuilder ixBuilder, IndexSchema ix)
+    private static void ApplyIndexFacets(IndexBuilder ixBuilder, IndexSchema ix, IEfCoreProviderBridge providerBridge)
     {
         ixBuilder.HasDatabaseName(ix.Name)
             .IsUnique(ix.IsUnique);
@@ -533,10 +533,7 @@ internal static class EfCoreModelBridge
             ixBuilder.HasFilter(ix.FilterSql);
         }
 
-        if (ix.IncludedPropertyNames is { Count: > 0 })
-        {
-            ixBuilder.IncludeProperties([.. ix.IncludedPropertyNames]);
-        }
+        providerBridge.ConfigureIndex(ixBuilder, ix);
 
         if (ix.IsDescending is { Count: > 0 })
         {

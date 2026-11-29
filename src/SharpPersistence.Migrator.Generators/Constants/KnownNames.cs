@@ -14,7 +14,6 @@ internal static class KnownNames
         internal const string EntityConfiguration = "EntityConfiguration";
         internal const string BindEntityRegistryDisplay = "[BindEntityRegistry]";
         internal const string EntityRegistryItemDisplay = "[EntityRegistryItem]";
-        internal const string AttributeSuffix = "Attribute";
     }
 
     internal static class Methods
@@ -35,7 +34,6 @@ internal static class KnownNames
     internal static class Types
     {
         internal const string EntityRegistryInterface = "IEntityRegistry";
-        internal const string EntityRegistryBuilderInterface = "IEntityRegistryBuilder";
         internal const string EntityConfigurationInterface = "IEntityConfiguration";
         internal const string DbContext = "DbContext";
         internal const string DatabaseModel = "DatabaseModel";

@@ -1,7 +1,10 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
-using Microsoft.CodeAnalysis.Operations;
+using SharpPersistence.Migrator.Generators;
 
 namespace SharpPersistence.Generators;
 
@@ -13,6 +16,8 @@ public sealed class SqlTagUsageAnalyzer : DiagnosticAnalyzer
     private const string AssemblyMetadataAttributeName = "System.Reflection.AssemblyMetadataAttribute";
     private const string SqlTagMetadataKey = "SharpPersistence.SqlTag";
 
+
+
     public static readonly DiagnosticDescriptor UnknownSqlTag = new(
         id: "SPSQL006",
         title: "Unknown SQL tag",
@@ -22,14 +27,6 @@ public sealed class SqlTagUsageAnalyzer : DiagnosticAnalyzer
         isEnabledByDefault: true);
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => [UnknownSqlTag];
-
-    private static bool IsFrameworkAssemblyName(string? name) =>
-        string.IsNullOrWhiteSpace(name) ||
-        name!.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
-        name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("System", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("netstandard", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase);
 
     public override void Initialize(AnalysisContext context)
     {
@@ -61,13 +58,21 @@ public sealed class SqlTagUsageAnalyzer : DiagnosticAnalyzer
                 }
 
                 // 2. Cross-project tags exposed via [assembly: AssemblyMetadata("SharpPersistence.SqlTag", "...")]
+                //    Cached per IAssemblySymbol so unchanged referenced assemblies are O(1) hits per keystroke.
                 foreach (var reference in compilation.References)
                 {
                     if (compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol asm &&
-                        !IsFrameworkAssemblyName(asm.Name) &&
-                        CollectAssemblySqlTags(asm, asmMetaAttr, knownTags))
+                        !SharedRoslynHelpers.IsFrameworkAssemblyName(asm.Name))
                     {
-                        hasAnySqlSource = true;
+                        var refTags = SqlTagAssemblyCache.GetTags(asm, asmMetaAttr, SqlTagMetadataKey);
+                        if (refTags.Length > 0)
+                        {
+                            hasAnySqlSource = true;
+                            foreach (var tag in refTags)
+                            {
+                                knownTags.Add(tag);
+                            }
+                        }
                     }
                 }
             }
@@ -98,33 +103,110 @@ public sealed class SqlTagUsageAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            compilationContext.RegisterOperationAction(opCtx =>
+            // Use SyntaxNodeAction with cheap syntax/constant pre-filters so unrelated indexers and
+            // method calls across 20k-30k classes never allocate IOperation trees or walk AllInterfaces.
+            compilationContext.RegisterSyntaxNodeAction(ctx =>
             {
-                if (opCtx.Operation is IPropertyReferenceOperation propRef)
+                var elementAccess = (ElementAccessExpressionSyntax)ctx.Node;
+                if (elementAccess.ArgumentList.Arguments.Count != 1)
                 {
-                    if (!propRef.Property.IsIndexer ||
-                        propRef.Arguments.Length != 1 ||
-                        !IsParsedSqlStorageType(propRef.Property.ContainingType, storageInterface))
-                    {
-                        return;
-                    }
-
-                    CheckTagArgument(opCtx, propRef.Arguments[0].Value, knownTags);
+                    return;
                 }
-                else if (opCtx.Operation is IInvocationOperation invocation)
+
+                var argExpr = elementAccess.ArgumentList.Arguments[0].Expression;
+                if (!TryGetUnknownStringConstant(ctx, argExpr, knownTags, out var literalTag))
                 {
-                    var method = invocation.TargetMethod;
-                    if (method.Name != "TryGetParsedSql" ||
-                        invocation.Arguments.Length < 1 ||
-                        !IsParsedSqlStorageType(method.ContainingType, storageInterface))
-                    {
-                        return;
-                    }
-
-                    CheckTagArgument(opCtx, invocation.Arguments[0].Value, knownTags);
+                    return;
                 }
-            }, OperationKind.PropertyReference, OperationKind.Invocation);
+
+                var receiverType = ctx.SemanticModel.GetTypeInfo(elementAccess.Expression, ctx.CancellationToken).Type;
+                if (IsParsedSqlStorageType(receiverType, storageInterface))
+                {
+                    ctx.ReportDiagnostic(Diagnostic.Create(UnknownSqlTag, argExpr.GetLocation(), literalTag));
+                }
+            }, SyntaxKind.ElementAccessExpression);
+
+            compilationContext.RegisterSyntaxNodeAction(ctx =>
+            {
+                var elementBinding = (ElementBindingExpressionSyntax)ctx.Node;
+                if (elementBinding.ArgumentList.Arguments.Count != 1 ||
+                    elementBinding.Parent is not ConditionalAccessExpressionSyntax conditional)
+                {
+                    return;
+                }
+
+                var argExpr = elementBinding.ArgumentList.Arguments[0].Expression;
+                if (!TryGetUnknownStringConstant(ctx, argExpr, knownTags, out var literalTag))
+                {
+                    return;
+                }
+
+                var receiverType = ctx.SemanticModel.GetTypeInfo(conditional.Expression, ctx.CancellationToken).Type;
+                if (IsParsedSqlStorageType(receiverType, storageInterface))
+                {
+                    ctx.ReportDiagnostic(Diagnostic.Create(UnknownSqlTag, argExpr.GetLocation(), literalTag));
+                }
+            }, SyntaxKind.ElementBindingExpression);
+
+            compilationContext.RegisterSyntaxNodeAction(ctx =>
+            {
+                var invocation = (InvocationExpressionSyntax)ctx.Node;
+                if (invocation.ArgumentList.Arguments.Count < 1 || !IsTryGetParsedSqlSyntax(invocation.Expression))
+                {
+                    return;
+                }
+
+                var argExpr = invocation.ArgumentList.Arguments[0].Expression;
+                if (!TryGetUnknownStringConstant(ctx, argExpr, knownTags, out var literalTag))
+                {
+                    return;
+                }
+
+                if (ctx.SemanticModel.GetSymbolInfo(invocation, ctx.CancellationToken).Symbol is IMethodSymbol method &&
+                    method.Name == "TryGetParsedSql" &&
+                    IsParsedSqlStorageType(method.ContainingType, storageInterface))
+                {
+                    ctx.ReportDiagnostic(Diagnostic.Create(UnknownSqlTag, argExpr.GetLocation(), literalTag));
+                }
+            }, SyntaxKind.InvocationExpression);
         });
+    }
+
+    private static bool IsTryGetParsedSqlSyntax(ExpressionSyntax expr) => expr switch
+    {
+        MemberAccessExpressionSyntax ma => string.Equals(ma.Name.Identifier.ValueText, "TryGetParsedSql", StringComparison.Ordinal),
+        MemberBindingExpressionSyntax mb => string.Equals(mb.Name.Identifier.ValueText, "TryGetParsedSql", StringComparison.Ordinal),
+        IdentifierNameSyntax id => string.Equals(id.Identifier.ValueText, "TryGetParsedSql", StringComparison.Ordinal),
+        _ => false
+    };
+
+    private static bool TryGetUnknownStringConstant(
+        SyntaxNodeAnalysisContext ctx,
+        ExpressionSyntax argExpr,
+        HashSet<string> knownTags,
+        out string literalTag)
+    {
+        literalTag = string.Empty;
+
+        // Cheap syntax-only reject for obvious non-string literals (e.g., list[0], arr[1])
+        if (argExpr is LiteralExpressionSyntax lit && !lit.IsKind(SyntaxKind.StringLiteralExpression))
+        {
+            return false;
+        }
+
+        var constVal = ctx.SemanticModel.GetConstantValue(argExpr, ctx.CancellationToken);
+        if (constVal is not { HasValue: true, Value: string tag })
+        {
+            return false;
+        }
+
+        if (knownTags.Contains(tag))
+        {
+            return false;
+        }
+
+        literalTag = tag;
+        return true;
     }
 
     private static bool CollectAssemblySqlTags(
@@ -154,26 +236,7 @@ public sealed class SqlTagUsageAnalyzer : DiagnosticAnalyzer
         return found;
     }
 
-    private static void CheckTagArgument(
-        OperationAnalysisContext opCtx,
-        IOperation argValue,
-        HashSet<string> knownTags)
-    {
-        if (argValue.ConstantValue is not { HasValue: true, Value: string literalTag })
-        {
-            return;
-        }
-
-        if (!knownTags.Contains(literalTag))
-        {
-            opCtx.ReportDiagnostic(Diagnostic.Create(
-                UnknownSqlTag,
-                argValue.Syntax.GetLocation(),
-                literalTag));
-        }
-    }
-
-    private static bool IsParsedSqlStorageType(INamedTypeSymbol? type, INamedTypeSymbol storageInterface)
+    private static bool IsParsedSqlStorageType(ITypeSymbol? type, INamedTypeSymbol storageInterface)
     {
         if (type is null)
         {
@@ -194,5 +257,50 @@ public sealed class SqlTagUsageAnalyzer : DiagnosticAnalyzer
         }
 
         return false;
+    }
+}
+internal static class SqlTagAssemblyCache
+{
+    private sealed class AssemblySqlTagsSnapshot
+    {
+        public ImmutableArray<string> Tags;
+    }
+
+    private static readonly ConditionalWeakTable<IAssemblySymbol, AssemblySqlTagsSnapshot> Cache = new();
+
+    public static ImmutableArray<string> GetTags(
+        IAssemblySymbol asm,
+        INamedTypeSymbol asmMetaAttr,
+        string sqlTagMetadataKey)
+    {
+        var snapshot = Cache.GetOrCreateValue(asm);
+        var existing = snapshot.Tags;
+        if (!existing.IsDefault)
+        {
+            return existing;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<string>();
+        foreach (var attr in asm.GetAttributes())
+        {
+            if (!SymbolEqualityComparer.Default.Equals(attr.AttributeClass, asmMetaAttr) ||
+                attr.ConstructorArguments.Length != 2)
+            {
+                continue;
+            }
+
+            if (attr.ConstructorArguments[0].Value is string key &&
+                string.Equals(key, sqlTagMetadataKey, StringComparison.Ordinal) &&
+                attr.ConstructorArguments[1].Value is string tag &&
+                !string.IsNullOrWhiteSpace(tag))
+            {
+                builder.Add(tag);
+            }
+        }
+
+        var computed = builder.ToImmutable();
+        return ImmutableInterlocked.InterlockedInitialize(ref snapshot.Tags, computed)
+            ? computed
+            : snapshot.Tags;
     }
 }

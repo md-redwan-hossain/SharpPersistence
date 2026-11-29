@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 using SharpPersistence.Migrator.Constants;
@@ -37,36 +39,50 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
 
             if (replacementBuilderType is not null || columnBuilderBaseDef is not null)
             {
-                compilationContext.RegisterOperationAction(opCtx =>
+                // Syntax-first pre-filtering avoids building IOperation trees across all 20k-30k classes
+                // when only a tiny fraction of invocations call Replace<TFrom, TTo> or IsRequired inside OwnsOne.
+                compilationContext.RegisterSyntaxNodeAction(syntaxCtx =>
                 {
-                    var invocation = (IInvocationOperation)opCtx.Operation;
-                    var method = invocation.TargetMethod;
+                    var invSyntax = (InvocationExpressionSyntax)syntaxCtx.Node;
+                    var methodName = GetInvokedMethodName(invSyntax.Expression);
+                    if (methodName is null)
+                    {
+                        return;
+                    }
 
                     // SPM015: EntityTypeReplacementBuilder.Replace<TFrom, TTo>()
                     if (replacementBuilderType is not null &&
-                        method.Name == KnownNames.Methods.Replace &&
-                        method.TypeArguments.Length == 2 &&
-                        SymbolEqualityComparer.Default.Equals(method.ContainingType, replacementBuilderType))
+                        string.Equals(methodName, KnownNames.Methods.Replace, StringComparison.Ordinal))
                     {
-                        AnalyzeEntityReplacement(opCtx, invocation, method, defaultEntityAttr, genericEntityAttr);
+                        if (syntaxCtx.SemanticModel.GetSymbolInfo(invSyntax, syntaxCtx.CancellationToken).Symbol is IMethodSymbol method &&
+                            method.TypeArguments.Length == 2 &&
+                            SymbolEqualityComparer.Default.Equals(method.ContainingType, replacementBuilderType))
+                        {
+                            AnalyzeEntityReplacement(syntaxCtx, invSyntax, method, defaultEntityAttr, genericEntityAttr);
+                        }
+
                         return;
                     }
 
                     // SPM014: ColumnBuilderBase<T>.IsRequired(true) inside optional OwnsOne(...)
                     if (columnBuilderBaseDef is not null &&
-                        method.Name == KnownNames.Methods.IsRequired &&
-                        RoslynSymbolHelper.InheritsGenericDefinition(method.ContainingType, columnBuilderBaseDef))
+                        string.Equals(methodName, KnownNames.Methods.IsRequired, StringComparison.Ordinal) &&
+                        HasEnclosingOwnsOneSyntax(invSyntax))
                     {
-                        AnalyzeIsRequiredInsideOwnsOne(opCtx, invocation, entityBuilderDef, ownedBuilderDef);
+                        if (syntaxCtx.SemanticModel.GetOperation(invSyntax, syntaxCtx.CancellationToken) is IInvocationOperation invocation &&
+                            RoslynSymbolHelper.InheritsGenericDefinition(invocation.TargetMethod.ContainingType, columnBuilderBaseDef))
+                        {
+                            AnalyzeIsRequiredInsideOwnsOne(syntaxCtx, invocation, entityBuilderDef, ownedBuilderDef);
+                        }
                     }
-                }, OperationKind.Invocation);
+                }, SyntaxKind.InvocationExpression);
             }
 
             if (registryBuilderInterface is not null && (defaultRegistryAttr is not null || genericRegistryAttr is not null))
             {
                 compilationContext.RegisterSymbolStartAction(symbolStartCtx =>
                 {
-                    if (symbolStartCtx.Symbol is not INamedTypeSymbol registryClass ||
+                    if (symbolStartCtx.Symbol is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false } registryClass ||
                         !TryGetRegistryGroup(registryClass, defaultRegistryAttr, genericRegistryAttr, out var registryGroup))
                     {
                         return;
@@ -88,9 +104,31 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         });
     }
 
+    private static string? GetInvokedMethodName(ExpressionSyntax expr) => expr switch
+    {
+        MemberAccessExpressionSyntax ma => ma.Name.Identifier.ValueText,
+        MemberBindingExpressionSyntax mb => mb.Name.Identifier.ValueText,
+        SimpleNameSyntax sn => sn.Identifier.ValueText,
+        _ => null
+    };
+
+    private static bool HasEnclosingOwnsOneSyntax(InvocationExpressionSyntax invocation)
+    {
+        for (var current = invocation.Parent; current is not null; current = current.Parent)
+        {
+            if (current is InvocationExpressionSyntax enclosing &&
+                string.Equals(GetInvokedMethodName(enclosing.Expression), KnownNames.Methods.OwnsOne, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static void AnalyzeEntityReplacement(
-        OperationAnalysisContext opCtx,
-        IInvocationOperation invocation,
+        SyntaxNodeAnalysisContext syntaxCtx,
+        InvocationExpressionSyntax invSyntax,
         IMethodSymbol method,
         INamedTypeSymbol? defaultEntityAttr,
         INamedTypeSymbol? genericEntityAttr)
@@ -100,9 +138,9 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
 
         if (SymbolEqualityComparer.Default.Equals(sourceType, targetType))
         {
-            opCtx.ReportDiagnostic(Diagnostic.Create(
+            syntaxCtx.ReportDiagnostic(Diagnostic.Create(
                 GeneratorConstants.InvalidEntityReplacement,
-                invocation.Syntax.GetLocation(),
+                invSyntax.GetLocation(),
                 $"Cannot replace entity type '{sourceType.Name}' with itself in ReplaceEntityTypes."));
             return;
         }
@@ -110,15 +148,15 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         if (targetType is INamedTypeSymbol targetNamed &&
             RoslynSymbolHelper.IsMarkedReadOnly(targetNamed, defaultEntityAttr, genericEntityAttr))
         {
-            opCtx.ReportDiagnostic(Diagnostic.Create(
+            syntaxCtx.ReportDiagnostic(Diagnostic.Create(
                 GeneratorConstants.InvalidEntityReplacement,
-                invocation.Syntax.GetLocation(),
+                invSyntax.GetLocation(),
                 $"Cannot replace entity type '{sourceType.Name}' with '{targetType.Name}' because '{targetType.Name}' is marked ReadOnly = true."));
         }
     }
 
     private static void AnalyzeIsRequiredInsideOwnsOne(
-        OperationAnalysisContext opCtx,
+        SyntaxNodeAnalysisContext syntaxCtx,
         IInvocationOperation invocation,
         INamedTypeSymbol? entityBuilderDef,
         INamedTypeSymbol? ownedBuilderDef)
@@ -163,7 +201,7 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
             var navProp = ExtractNavigationProperty(enclosingCall.Arguments[0].Value);
             if (navProp is not null && IsNullableProperty(navProp))
             {
-                opCtx.ReportDiagnostic(Diagnostic.Create(
+                syntaxCtx.ReportDiagnostic(Diagnostic.Create(
                     GeneratorConstants.RequiredColumnInsideOptionalOwnedNavigation,
                     invocation.Syntax.GetLocation(),
                     navProp.Name));

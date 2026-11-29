@@ -60,12 +60,12 @@ internal static partial class SqlDdlPatterns
     internal static partial Regex Tablespace();
 
     internal static string StripComments(string sql) =>
-        SanitizeSql(sql, stripLiterals: false);
+        SanitizeSql(sql, stripLiterals: false, stripDollarQuoted: false);
 
-    internal static string StripCommentsAndLiterals(string sql) =>
-        SanitizeSql(sql, stripLiterals: true);
+    internal static string StripCommentsAndLiterals(string sql, bool stripDollarQuoted = true) =>
+        SanitizeSql(sql, stripLiterals: true, stripDollarQuoted: stripDollarQuoted);
 
-    private static string SanitizeSql(string sql, bool stripLiterals)
+    private static string SanitizeSql(string sql, bool stripLiterals, bool stripDollarQuoted)
     {
         if (string.IsNullOrEmpty(sql))
         {
@@ -166,7 +166,7 @@ internal static partial class SqlDdlPatterns
                 continue;
             }
 
-            if (c == '$' && TryReadDollarTag(sql, i, out var tag))
+            if ((!stripLiterals || stripDollarQuoted) && c == '$' && TryReadDollarTag(sql, i, out var tag))
             {
                 dollarTag = tag;
                 if (!stripLiterals)
