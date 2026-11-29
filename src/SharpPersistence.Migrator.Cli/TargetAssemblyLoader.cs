@@ -67,24 +67,6 @@ internal static class TargetAssemblyLoader
             var alc = new TargetLoadContext(assemblyPath);
             var primary = alc.LoadFromAssemblyPath(assemblyPath);
             hostName = primary.GetName().Name ?? hostName;
-
-            var targetDir = Path.GetDirectoryName(assemblyPath)!;
-            foreach (var providerDll in new[] { "Npgsql.dll", "Oracle.ManagedDataAccess.dll" })
-            {
-                var providerPath = Path.Combine(targetDir, providerDll);
-                if (File.Exists(providerPath))
-                {
-                    try
-                    {
-                        alc.LoadFromAssemblyPath(providerPath);
-                    }
-                    catch
-                    {
-                        // Ignore if already loaded or incompatible
-                    }
-                }
-            }
-
             return primary;
         });
 

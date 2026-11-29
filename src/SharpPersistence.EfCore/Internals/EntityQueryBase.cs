@@ -10,56 +10,31 @@ namespace SharpPersistence.EfCore.Internals;
 /// </summary>
 internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
 {
-    protected IQueryable<T> Query;
-    protected bool Ordered;
+    protected readonly IQueryable<T> Query;
 
     protected EntityQueryBase(IQueryable<T> query)
     {
         Query = query;
     }
 
-    public IProjectedEntityQuery<T> Where(Expression<Func<T, bool>> condition)
-    {
-        Query = Query.Where(condition);
-        return this;
-    }
+    protected abstract IProjectedEntityQuery<T> WithQuery(IQueryable<T> query);
 
-    public IProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector)
-    {
-        if (Ordered && Query is IOrderedQueryable<T> ordered)
-        {
-            Query = ordered.ThenBy(keySelector);
-        }
-        else
-        {
-            Query = Query.OrderBy(keySelector);
-            Ordered = true;
-        }
+    protected abstract IOrderedProjectedEntityQuery<T> WithOrderedQuery(IOrderedQueryable<T> query);
 
-        return this;
-    }
+    public IProjectedEntityQuery<T> Where(Expression<Func<T, bool>> condition) =>
+        WithQuery(Query.Where(condition));
 
-    public IProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector)
-    {
-        if (Ordered && Query is IOrderedQueryable<T> ordered)
-        {
-            Query = ordered.ThenByDescending(keySelector);
-        }
-        else
-        {
-            Query = Query.OrderByDescending(keySelector);
-            Ordered = true;
-        }
+    public IOrderedProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector) =>
+        WithOrderedQuery(Query.OrderBy(keySelector));
 
-        return this;
-    }
+    public IOrderedProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector) =>
+        WithOrderedQuery(Query.OrderByDescending(keySelector));
 
     public IProjectedEntityQuery<T> OffsetPaginate(int page, int limit)
     {
         (page, limit) = NormalizePagination(page, limit);
         var skip = (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
-        Query = Query.Skip(skip).Take(limit);
-        return this;
+        return WithQuery(Query.Skip(skip).Take(limit));
     }
 
     public IProjectedEntityQuery<TResult> Select<TResult>(Expression<Func<T, TResult>> selector)

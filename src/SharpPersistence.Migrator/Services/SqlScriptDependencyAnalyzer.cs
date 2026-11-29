@@ -389,7 +389,7 @@ internal static partial class SqlScriptDependencyAnalyzer
         }
 
         var pattern = $@"(?<![\w""])(?:{string.Join("|", keysByShortName.Keys.Select(Regex.Escape))})(?![\w""])";
-        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase);
 
         foreach (var (scriptId, profile) in profiles)
         {

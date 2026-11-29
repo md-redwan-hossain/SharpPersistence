@@ -12,9 +12,9 @@ public interface IProjectedEntityQuery<T>
 {
     IProjectedEntityQuery<T> Where(Expression<Func<T, bool>> condition);
 
-    IProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector);
+    IOrderedProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector);
 
-    IProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector);
+    IOrderedProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector);
 
     IProjectedEntityQuery<T> OffsetPaginate(int page, int limit);
 

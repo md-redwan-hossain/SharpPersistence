@@ -105,7 +105,8 @@ internal static class SqlTypeResolver
         if (t == typeof(DateTime)) return "TIMESTAMP(7)";
         if (t == typeof(DateTimeOffset)) return "TIMESTAMP(7) WITH TIME ZONE";
         if (t == typeof(DateOnly)) return "DATE";
-        if (t == typeof(TimeOnly) || t == typeof(TimeSpan)) return "INTERVAL DAY(0) TO SECOND(7)";
+        if (t == typeof(TimeOnly)) return "INTERVAL DAY(0) TO SECOND(7)";
+        if (t == typeof(TimeSpan)) return "INTERVAL DAY(8) TO SECOND(7)";
         if (t == typeof(Guid)) return "RAW(16)";
         if (t == typeof(byte[])) return "BLOB";
 

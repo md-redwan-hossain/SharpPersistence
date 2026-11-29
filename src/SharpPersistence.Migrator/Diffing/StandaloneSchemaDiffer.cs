@@ -988,8 +988,12 @@ internal static class StandaloneSchemaDiffer
         IReadOnlyDictionary<string, string>? newParamsInput,
         List<SchemaOperation> ops)
     {
-        var oldParams = oldParamsInput ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var newParams = newParamsInput ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var oldParams = oldParamsInput is not null
+            ? new Dictionary<string, string>(oldParamsInput, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var newParams = newParamsInput is not null
+            ? new Dictionary<string, string>(newParamsInput, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         var toSet = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, val) in newParams.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))

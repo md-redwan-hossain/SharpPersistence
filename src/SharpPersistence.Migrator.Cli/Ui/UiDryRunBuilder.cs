@@ -20,11 +20,12 @@ internal static class UiDryRunBuilder
         var totalAlters = 0;
         var totalDrops = 0;
 
+        var globalSnapshotPath = Path.Combine(stateDir, "_global.json");
+        var hasGlobalSnapshot = File.Exists(globalSnapshotPath);
         if (dialect.SupportsGlobalExtensionsAndEnums &&
-            (options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
+            (hasGlobalSnapshot || options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
         {
-            var globalSnapshotPath = Path.Combine(stateDir, "_global.json");
-            var prevGlobalJson = File.Exists(globalSnapshotPath) ? File.ReadAllText(globalSnapshotPath) : null;
+            var prevGlobalJson = hasGlobalSnapshot ? File.ReadAllText(globalSnapshotPath) : null;
             var globalModel = new DatabaseModel
             {
                 Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,

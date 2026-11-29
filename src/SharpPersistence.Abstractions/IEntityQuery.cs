@@ -9,9 +9,9 @@ public interface IEntityQuery<T> : IProjectedEntityQuery<T>
 {
     new IEntityQuery<T> Where(Expression<Func<T, bool>> condition);
 
-    new IEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector);
+    new IOrderedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector);
 
-    new IEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector);
+    new IOrderedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector);
 
     IEntityQuery<T> EnableTracking();
 

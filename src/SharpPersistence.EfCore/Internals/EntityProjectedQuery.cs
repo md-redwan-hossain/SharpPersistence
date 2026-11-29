@@ -1,8 +1,25 @@
+using System.Linq.Expressions;
+using SharpPersistence.Abstractions;
+
 namespace SharpPersistence.EfCore.Internals;
 
-/// <summary>
-/// Fluent query returned after <see cref="EntityQueryBase{T}.Select{TResult}"/>.
-/// Exposes only <see cref="SharpPersistence.Abstractions.IProjectedEntityQuery{T}"/> so
-/// entity-level operations (<c>EnableTracking</c>, <c>IgnoreQueryFilters</c>) cannot be called after projection.
-/// </summary>
-internal sealed class EntityProjectedQuery<T>(IQueryable<T> query) : EntityQueryBase<T>(query);
+internal class EntityProjectedQuery<T>(IQueryable<T> query) : EntityQueryBase<T>(query)
+{
+    protected override IProjectedEntityQuery<T> WithQuery(IQueryable<T> query) =>
+        new EntityProjectedQuery<T>(query);
+
+    protected override IOrderedProjectedEntityQuery<T> WithOrderedQuery(IOrderedQueryable<T> query) =>
+        new OrderedEntityProjectedQuery<T>(query);
+}
+
+internal sealed class OrderedEntityProjectedQuery<T>(IOrderedQueryable<T> query)
+    : EntityProjectedQuery<T>(query), IOrderedProjectedEntityQuery<T>
+{
+    private readonly IOrderedQueryable<T> _orderedQuery = query;
+
+    public IOrderedProjectedEntityQuery<T> ThenBy<TKey>(Expression<Func<T, TKey>> keySelector) =>
+        new OrderedEntityProjectedQuery<T>(_orderedQuery.ThenBy(keySelector));
+
+    public IOrderedProjectedEntityQuery<T> ThenByDesc<TKey>(Expression<Func<T, TKey>> keySelector) =>
+        new OrderedEntityProjectedQuery<T>(_orderedQuery.ThenByDescending(keySelector));
+}

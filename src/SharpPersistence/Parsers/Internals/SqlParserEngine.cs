@@ -51,7 +51,8 @@ internal sealed class SqlParserEngine
                             column: GetColumnPosition(line.Text, StartPrefix),
                             sqlSource: _sqlSource));
                     }
-                    else if (sqlBlocks.ContainsKey(uniqueTag))
+
+                    if (sqlBlocks.ContainsKey(uniqueTag))
                     {
                         ValidationErrors.Add(FormatParserExceptionMessage(
                             "Duplicate tag '{0}' found. Each tag must be unique.",
@@ -121,11 +122,7 @@ internal sealed class SqlParserEngine
 
             for (var i = blockInfo.StartLine; i < blockInfo.EndLine - 1; i++)
             {
-                var lineText = lines[i].Trim();
-                if (!string.IsNullOrEmpty(lineText))
-                {
-                    sqlContent.AppendLine(lineText);
-                }
+                sqlContent.AppendLine(lines[i]);
             }
 
             var finalSql = sqlContent.ToString().Trim();

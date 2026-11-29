@@ -16,7 +16,7 @@ internal sealed class UiDataService
     private readonly LoadedMigrationContext _loaded;
     private readonly IReadOnlyList<(string RegistryName, DatabaseModel Model)> _scannedRegistries;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
-    private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new();
+    private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
     private UiDependenciesDto? _dependenciesCache;
 
     public UiDataService(LoadedMigrationContext loaded)

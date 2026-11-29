@@ -28,9 +28,9 @@ internal static class ExpressionHelper
             body = unary.Operand;
         }
 
-        if (body is MemberExpression member && member.Member is PropertyInfo prop)
+        if (body is MemberExpression member && TryExtractMemberPath(member, out var path))
         {
-            return [prop.Name];
+            return [path];
         }
 
         if (body is NewExpression newExpr && newExpr.Arguments.Count > 0)
@@ -39,17 +39,55 @@ internal static class ExpressionHelper
             foreach (var arg in newExpr.Arguments)
             {
                 var unwrapped = arg is UnaryExpression u && u.NodeType == ExpressionType.Convert ? u.Operand : arg;
-                if (unwrapped is not MemberExpression m || m.Member is not PropertyInfo p)
+                if (unwrapped is not MemberExpression m || !TryExtractMemberPath(m, out var argPath))
                 {
                     throw new InvalidOperationException($"Unsupported property expression argument: {arg}");
                 }
 
-                props.Add(p.Name);
+                props.Add(argPath);
             }
 
             return props;
         }
 
         throw new InvalidOperationException($"Unsupported property expression: {body}");
+    }
+
+    private static bool TryExtractMemberPath(MemberExpression member, out string path)
+    {
+        var segments = new List<string>(2);
+        Expression? current = member;
+
+        while (current is MemberExpression m)
+        {
+            if (m.Member is not PropertyInfo prop)
+            {
+                path = string.Empty;
+                return false;
+            }
+
+            segments.Add(prop.Name);
+            current = m.Expression;
+            if (current is UnaryExpression u && u.NodeType == ExpressionType.Convert)
+            {
+                current = u.Operand;
+            }
+        }
+
+        if (current is not ParameterExpression || segments.Count == 0)
+        {
+            path = string.Empty;
+            return false;
+        }
+
+        if (segments.Count == 1)
+        {
+            path = segments[0];
+            return true;
+        }
+
+        segments.Reverse();
+        path = string.Join(".", segments);
+        return true;
     }
 }

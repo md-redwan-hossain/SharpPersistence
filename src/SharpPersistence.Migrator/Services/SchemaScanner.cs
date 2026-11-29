@@ -336,7 +336,7 @@ internal static class SchemaScanner
 
         foreach (var prop in entityType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
-            if (!prop.CanRead || !prop.CanWrite || !IsScalarType(prop.PropertyType))
+            if (!prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length > 0 || !IsScalarType(prop.PropertyType))
             {
                 continue;
             }
