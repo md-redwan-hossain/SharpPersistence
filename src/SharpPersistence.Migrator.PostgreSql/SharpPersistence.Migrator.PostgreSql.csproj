@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Version>1.0.0</Version>
+        <Title>SharpPersistence.Migrator.PostgreSql</Title>
+        <PackageTags>sql database migration ddl schema-diff postgresql npgsql</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>PostgreSQL dialect, DDL generator, and fluent schema extensions for SharpPersistence.Migrator.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.Cli" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.EfCore.PostgreSql" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\SharpPersistence.Migrator\SharpPersistence.Migrator.csproj" />
+    </ItemGroup>
+
+</Project>

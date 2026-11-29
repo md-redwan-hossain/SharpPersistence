@@ -530,6 +530,12 @@
           "SharpPersistence.Migrator": "[1.0.0, )"
         }
       },
+      "sharppersistence.migrator.postgresql": {
+        "type": "Project",
+        "dependencies": {
+          "SharpPersistence.Migrator": "[1.0.0, )"
+        }
+      },
       "Humanizer": {
         "type": "CentralTransitive",
         "requested": "[3.0.10, )",
@@ -1104,6 +1110,12 @@
         "dependencies": {
           "Microsoft.EntityFrameworkCore": "[11.0.0, )",
           "Microsoft.EntityFrameworkCore.Relational": "[11.0.0, )",
+          "SharpPersistence.Migrator": "[1.0.0, )"
+        }
+      },
+      "sharppersistence.migrator.postgresql": {
+        "type": "Project",
+        "dependencies": {
           "SharpPersistence.Migrator": "[1.0.0, )"
         }
       },

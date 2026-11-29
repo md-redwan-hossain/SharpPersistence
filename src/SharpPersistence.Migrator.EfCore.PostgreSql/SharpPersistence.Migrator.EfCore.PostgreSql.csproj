@@ -18,6 +18,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
     </ItemGroup>
 
 </Project>

@@ -188,4 +188,54 @@ public sealed class OracleDialectGeneratorTests
         Assert.DoesNotContain("DROP COLUMN \"AMOUNT\"", sql);
         Assert.Contains("MODIFY (\"AMOUNT\" NUMBER(18,2))", sql);
     }
+
+    [Fact]
+    public void GenerateSql_ModifyIdentityOptionsWithoutStartChange_DoesNotResetStartWith_AndDropIdentityIsGuarded()
+    {
+        var generator = new OracleDialectGenerator(OracleDbCompatibility.Oracle19);
+        var oldId = new ColumnSchema
+        {
+            ColumnName = "ID",
+            SqlType = "NUMBER(19)",
+            IsNullable = false,
+            IsIdentity = true,
+            IdentityStrategy = IdentityGenerationStrategy.ByDefault,
+            IdentityOptions = new SharpPersistence.Migrator.Builders.IdentityColumnOptions { StartValue = 1, IncrementBy = 1 }
+        };
+        var newId = new ColumnSchema
+        {
+            ColumnName = "ID",
+            SqlType = "NUMBER(19)",
+            IsNullable = false,
+            IsIdentity = true,
+            IdentityStrategy = IdentityGenerationStrategy.Always,
+            IdentityOptions = new SharpPersistence.Migrator.Builders.IdentityColumnOptions { StartValue = 1, IncrementBy = 2, NumbersToCache = 20 }
+        };
+        var dropOld = new ColumnSchema { ColumnName = "LEGACY_ID", SqlType = "NUMBER(10)", IsNullable = false, IsIdentity = true };
+        var dropNew = new ColumnSchema { ColumnName = "LEGACY_ID", SqlType = "NUMBER(10)", IsNullable = false, IsIdentity = false };
+
+        var sql = generator.GenerateSql([
+            new AlterColumnOp(null, "ORDERS", oldId, newId),
+            new AlterColumnOp(null, "ORDERS", dropOld, dropNew)
+        ]);
+
+        Assert.Contains("GENERATED ALWAYS AS IDENTITY (INCREMENT BY 2 CACHE 20)", sql);
+        Assert.DoesNotContain("START WITH 1", sql);
+        Assert.Contains("USER_TAB_IDENTITY_COLS", sql);
+        Assert.Contains("DROP IDENTITY", sql);
+    }
+
+    [Fact]
+    public void GenerateSql_ConcurrentIndex_ThrowsNotSupportedOnOracle()
+    {
+        var generator = new OracleDialectGenerator(OracleDbCompatibility.Oracle23);
+        var op = new CreateIndexOp(null, "ORDERS", new IndexSchema
+        {
+            Name = "IX_ORDERS_CREATED_AT",
+            ColumnNames = ["CREATED_AT"],
+            IsConcurrent = true
+        });
+
+        Assert.Throws<NotSupportedException>(() => generator.GenerateSql([op]));
+    }
 }

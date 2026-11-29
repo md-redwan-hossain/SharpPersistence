@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Collections.Concurrent;
 using System.Data.Common;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
@@ -54,20 +57,68 @@ internal interface IMigrationDialect : ISqlDialectMetadata
 
 internal static class MigrationDialectRegistry
 {
-    private static readonly PostgresMigrationDialect PostgresInstance = new();
+    private static readonly ConcurrentDictionary<SqlDialect, Func<OracleDbCompatibility, IMigrationDialect>> Providers = new();
+
+    public static void Register(SqlDialect dialect, Func<OracleDbCompatibility, IMigrationDialect> factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        Providers[dialect] = factory;
+    }
 
     public static IMigrationDialect Get(DbMigratorOptions options) =>
         Get(options.Dialect, options.Oracle.Compatibility);
 
     public static IMigrationDialect Get(
         SqlDialect dialect,
-        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19) =>
-        dialect switch
+        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19)
+    {
+        if (Providers.TryGetValue(dialect, out var factory))
         {
-            SqlDialect.PostgreSql => PostgresInstance,
-            SqlDialect.Oracle => new OracleMigrationDialect(oracleCompatibility),
-            _ => throw new NotSupportedException($"SQL dialect '{dialect}' is not supported yet.")
+            return factory(oracleCompatibility);
+        }
+
+        if (TryLoadProviderAssembly(dialect) && Providers.TryGetValue(dialect, out factory))
+        {
+            return factory(oracleCompatibility);
+        }
+
+        var packageHint = dialect switch
+        {
+            SqlDialect.PostgreSql => "Install SharpPersistence.Migrator.PostgreSql and call UsePostgreSql(...).",
+            SqlDialect.Oracle => "Install SharpPersistence.Migrator.Oracle and call UseOracle(...).",
+            _ => $"SQL dialect '{dialect}' is not supported yet."
         };
+        throw new NotSupportedException($"SQL dialect '{dialect}' is not registered. {packageHint}");
+    }
+
+    private const string PostgreSqlProviderAssemblyName = "SharpPersistence.Migrator.PostgreSql";
+    private const string OracleProviderAssemblyName = "SharpPersistence.Migrator.Oracle";
+
+    private static bool TryLoadProviderAssembly(SqlDialect dialect)
+    {
+        var assemblyName = dialect switch
+        {
+            SqlDialect.PostgreSql => PostgreSqlProviderAssemblyName,
+            SqlDialect.Oracle => OracleProviderAssemblyName,
+            _ => null
+        };
+
+        if (assemblyName is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var assembly = Assembly.Load(assemblyName);
+            RuntimeHelpers.RunModuleConstructor(assembly.ManifestModule.ModuleHandle);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     internal static void AddLiveColumn(
         Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>> result,

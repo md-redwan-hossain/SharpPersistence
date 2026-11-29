@@ -375,7 +375,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
         if (dropIdentity)
         {
-            sb.AppendLine($"ALTER TABLE {table} MODIFY ({col} DROP IDENTITY);");
+            AppendCatalogGuardedDdl(
+                sb,
+                BuildIdentityColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
+                executeWhenExists: true,
+                $"ALTER TABLE {table} MODIFY ({col} DROP IDENTITY)");
         }
 
         if (addIdentity)
@@ -386,7 +390,8 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
         if (modifyIdentity)
         {
-            sb.AppendLine($"ALTER TABLE {table} MODIFY ({col} {FormatOracleIdentityClause(alc.NewCol)});");
+            var startValueChanged = (alc.OldCol.IdentityOptions?.StartValue ?? 1) != (alc.NewCol.IdentityOptions?.StartValue ?? 1);
+            sb.AppendLine($"ALTER TABLE {table} MODIFY ({col} {FormatOracleIdentityClause(alc.NewCol, includeStartWith: startValueChanged)});");
         }
 
         var parts = new List<string> { col };
@@ -433,6 +438,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
     private void AppendCreateIndex(StringBuilder sb, CreateIndexOp ci)
     {
+        if (ci.Index.IsConcurrent)
+        {
+            throw new NotSupportedException($"CREATE INDEX CONCURRENTLY on index '{ci.Index.Name}' is PostgreSQL-specific and not supported on Oracle.");
+        }
+
         var unique = ci.Index.IsUnique ? "UNIQUE " : string.Empty;
         var cols = string.Join(", ", ci.Index.ColumnNames.Select((c, idx) =>
         {
@@ -494,6 +504,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         string.IsNullOrWhiteSpace(schema)
             ? $"SELECT COUNT(*) INTO v_cnt FROM USER_SEQUENCES WHERE SEQUENCE_NAME = '{EscapeLiteral(sequenceName)}';"
             : $"SELECT COUNT(*) INTO v_cnt FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = '{EscapeLiteral(schema)}' AND SEQUENCE_NAME = '{EscapeLiteral(sequenceName)}';";
+
+    private static string BuildIdentityColumnExistsQuery(string? schema, string tableName, string columnName) =>
+        string.IsNullOrWhiteSpace(schema)
+            ? $"SELECT COUNT(*) INTO v_cnt FROM USER_TAB_IDENTITY_COLS WHERE TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}';"
+            : $"SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_IDENTITY_COLS WHERE OWNER = '{EscapeLiteral(schema)}' AND TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}';";
 
     private static string BuildColumnNullabilityQuery(string? schema, string tableName, string columnName, string expectedNullable) =>
         string.IsNullOrWhiteSpace(schema)
@@ -568,7 +583,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         return string.Join(" ", parts);
     }
 
-    private static string FormatOracleIdentityClause(ColumnSchema col)
+    private static string FormatOracleIdentityClause(ColumnSchema col, bool includeStartWith = true)
     {
         var baseClause = col.IdentityStrategy == IdentityGenerationStrategy.Always
             ? "GENERATED ALWAYS AS IDENTITY"
@@ -579,11 +594,12 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
             return baseClause;
         }
 
-        var parts = new List<string>(6)
+        var parts = new List<string>(6);
+        if (includeStartWith)
         {
-            $"START WITH {col.IdentityOptions.StartValue}",
-            $"INCREMENT BY {col.IdentityOptions.IncrementBy}"
-        };
+            parts.Add($"START WITH {col.IdentityOptions.StartValue}");
+        }
+        parts.Add($"INCREMENT BY {col.IdentityOptions.IncrementBy}");
 
         if (col.IdentityOptions.MinValue.HasValue) parts.Add($"MINVALUE {col.IdentityOptions.MinValue.Value}");
         if (col.IdentityOptions.MaxValue.HasValue) parts.Add($"MAXVALUE {col.IdentityOptions.MaxValue.Value}");

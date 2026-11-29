@@ -671,4 +671,23 @@ public class SqlCheckConstraintGeneratorTest
                 .When(cc.EqualTo("status", "paid", SqlOperandType.Value), cc.GreaterThan("amount", 0, SqlDataType.Decimal))
                 .EndWithElse(null!));
     }
+
+    [Fact]
+    public void Math_UsesInvariantCulture_EvenUnderCommaDecimalLocale()
+    {
+        var prevCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+#pragma warning disable CS0618
+            var cc = new SqlCheckConstraintGenerator(Rdbms.PostgreSql, SqlNamingConvention.LowerSnakeCase);
+            var sql = cc.Math([("Price", null)], SqlComparisonOperator.GreaterThanOrEqual, 12.5m);
+#pragma warning restore CS0618
+            sql.ShouldBe("\"price\" >= 12.5");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = prevCulture;
+        }
+    }
 }

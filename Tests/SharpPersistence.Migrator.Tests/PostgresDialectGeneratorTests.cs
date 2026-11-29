@@ -403,4 +403,130 @@ public sealed class PostgresDialectGeneratorTests
         Assert.Contains("END $__sp_do__$;", sql);
         Assert.DoesNotContain("SET DEFAULT (1);", sql);
     }
+
+    [Fact]
+    public void GenerateSql_RenameIndexIncludesPartitionedIndexes_AndVirtualComputedPreservesNotNull()
+    {
+        var sql = _generator.GenerateSql([
+            new RenameIndexOp("public", "orders", "ix_orders_old", "ix_orders_new"),
+            new AddColumnOp("public", "orders", new ColumnSchema
+            {
+                ColumnName = "total_cents",
+                SqlType = "bigint",
+                IsNullable = false,
+                ComputedColumnSql = "qty * price",
+                IsComputedStored = false
+            })
+        ]);
+
+        Assert.Contains("i.relkind IN ('i', 'I')", sql);
+        Assert.Contains("GENERATED ALWAYS AS (qty * price) VIRTUAL NOT NULL", sql);
+    }
+
+    [Fact]
+    public void GenerateSql_ConcurrentIndex_EmitsOutsideTransaction_AndSplitsForExecution()
+    {
+        var tableOp = new CreateTableOp(new TableSchema
+        {
+            EntityName = "Order",
+            TableName = "orders",
+            Schema = "public",
+            Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }]
+        });
+        var concurrentIxOp = new CreateIndexOp("public", "orders", new IndexSchema
+        {
+            Name = "ix_orders_created_at",
+            ColumnNames = ["created_at"],
+            IsConcurrent = true
+        });
+
+        // Mixed transactional + concurrent index
+        var mixedSql = _generator.GenerateSql([tableOp, concurrentIxOp]);
+        var commitIdx = mixedSql.IndexOf("COMMIT;", StringComparison.Ordinal);
+        var concurrentIdx = mixedSql.IndexOf("CREATE INDEX CONCURRENTLY IF NOT EXISTS \"ix_orders_created_at\"", StringComparison.Ordinal);
+        Assert.True(commitIdx > 0, "Expected transactional block to close with COMMIT;");
+        Assert.True(concurrentIdx > commitIdx, "Expected CREATE INDEX CONCURRENTLY after COMMIT;");
+
+        // Concurrent-only migration has no BEGIN/COMMIT wrapper
+        var concurrentOnlySql = _generator.GenerateSql([concurrentIxOp]);
+        Assert.DoesNotContain("BEGIN;", concurrentOnlySql);
+        Assert.DoesNotContain("COMMIT;", concurrentOnlySql);
+        Assert.Contains("CREATE INDEX CONCURRENTLY IF NOT EXISTS \"ix_orders_created_at\"", concurrentOnlySql);
+
+        // SplitScriptStatements splits mixed scripts while preserving DO $$ blocks intact
+        var scriptWithDo = mixedSql + "\nDO $$\nBEGIN\n    PERFORM 1;\nEND $$;";
+        var dialect = new PostgresMigrationDialect();
+        var statements = dialect.SplitScriptStatements(scriptWithDo).ToList();
+        Assert.Contains(statements, s => s.StartsWith("CREATE INDEX CONCURRENTLY", StringComparison.Ordinal));
+        Assert.Contains(statements, s => s.StartsWith("DO $$", StringComparison.Ordinal) && s.Contains("PERFORM 1;"));
+    }
+
+    [Fact]
+    public async Task PendingModelChanges_DryRun_DetectsChangesBeforeSnapshot_AndReportsCleanAfterSnapshot()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sp_pending_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var options = new DbMigratorOptionsBuilder()
+                .UsePostgreSql()
+                .UseRootPath(tempDir)
+                .AddRegistry<PendingModelCheckRegistry>()
+                .Build();
+
+            var migrator = new DbMigrator(options, null!);
+
+            // Before any snapshot exists, dry-run must report pending changes and write no files
+            var pendingBefore = await migrator.GenerateAsync(
+                "pending_check",
+                allowEmpty: false,
+                interactiveRenamePrompt: false,
+                dryRun: true,
+                ct: TestContext.Current.CancellationToken);
+            Assert.Contains(pendingBefore, i => !string.IsNullOrWhiteSpace(i.SqlScript));
+            Assert.False(Directory.Exists(Path.Combine(tempDir, "DbMigrator")));
+
+            // Generate the actual migration + snapshot
+            var generated = await migrator.GenerateAsync(
+                "init",
+                allowEmpty: false,
+                interactiveRenamePrompt: false,
+                dryRun: false,
+                ct: TestContext.Current.CancellationToken);
+            Assert.NotEmpty(generated);
+
+            // After snapshot is written, dry-run must report zero pending model changes
+            var pendingAfter = await migrator.GenerateAsync(
+                "pending_check",
+                allowEmpty: false,
+                interactiveRenamePrompt: false,
+                dryRun: true,
+                ct: TestContext.Current.CancellationToken);
+            Assert.DoesNotContain(pendingAfter, i =>
+                !string.IsNullOrWhiteSpace(i.SqlScript) ||
+                !string.IsNullOrWhiteSpace(i.DeferredSqlScript) ||
+                i.RenamedSnapshotFrom is not null);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private sealed class PendingModelCheckEntity
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+    }
+
+    private sealed class PendingModelCheckRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Map<PendingModelCheckEntity>();
+        }
+    }
 }

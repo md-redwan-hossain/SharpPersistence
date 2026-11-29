@@ -144,3 +144,24 @@ internal sealed class TranslateEfConfigsSettings : CommandSettings
             : ValidationResult.Success();
 }
 
+internal sealed class PendingScriptsSettings : SharedSettings
+{
+    [CommandOption("--fail")]
+    [Description("Return exit code 1 if any pending SQL migration scripts exist.")]
+    public bool Fail { get; init; }
+}
+
+internal sealed class PendingModelChangesSettings : SharedSettings
+{
+    [CommandOption("-r|--registry <REGISTRY>")]
+    [Description("Optional registry class name to filter.")]
+    public string? RegistryFilter { get; init; }
+
+    [CommandOption("--show-sql")]
+    [Description("Preview the generated SQL diff for pending model changes.")]
+    public bool ShowSql { get; init; }
+
+    [CommandOption("--fail")]
+    [Description("Return exit code 1 if any un-migrated model changes are detected.")]
+    public bool Fail { get; init; }
+}

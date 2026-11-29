@@ -384,6 +384,7 @@ internal static class SchemaFinalizer
                 ColumnNames = ixCols,
                 PropertyNames = [.. ib.PropertyNames],
                 IsUnique = ib.IsUnique,
+                IsConcurrent = ib.IsConcurrent,
                 FilterSql = filterSql,
                 IncludedColumnNames = incCols is { Count: > 0 } ? incCols : null,
                 IncludedPropertyNames = ib.IncludedPropertyNames is { Count: > 0 } ? [.. ib.IncludedPropertyNames] : null,

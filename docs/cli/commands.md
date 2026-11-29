@@ -182,16 +182,21 @@ db-migrator runlist show --project DbMigrator/DbMigrator.csproj
 db-migrator runlist sync --project DbMigrator/DbMigrator.csproj
 ```
 
-### `status` & `pending`
+### `status`, `pending-scripts`, & `pending-model-changes`
 
-Inspects applied vs. pending migration scripts against the database history table (`status` also checks applied scripts for SHA-256 checksum mismatches; `pending` lists unapplied scripts read-only without reading `.sql` files).
+- **`status`** inspects applied vs. pending migration scripts against the database history table and checks applied scripts for SHA-256 checksum mismatches.
+- **`pending-scripts`** lists `.sql` scripts in the runlist that have not yet been applied to the database (pass `--fail` to return exit code `1` in deploy/CD gates).
+- **`pending-model-changes`** compares compiled C# entity registries against local `DbMigrator/Snapshots/*.json` **offline** (no database connection required) to catch forgotten `db-migrator generate` runs (pass `--fail` for PR CI gates and `--show-sql` to preview the SQL diff).
 
 ```powershell
 # Table showing APPLIED / PENDING / CHECKSUM MISMATCH
 db-migrator status --project DbMigrator/DbMigrator.csproj
 
-# List only pending scripts
-db-migrator pending --project DbMigrator/DbMigrator.csproj
+# List unapplied SQL scripts (fail CI with exit code 1 if any are pending)
+db-migrator pending-scripts --project DbMigrator/DbMigrator.csproj --fail
+
+# Offline CI check: fail build if C# entity models changed without a generated migration
+db-migrator pending-model-changes --no-build --project DbMigrator/DbMigrator.csproj --fail
 ```
 
 ### `translate-ef-configs`

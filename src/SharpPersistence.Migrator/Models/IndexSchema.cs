@@ -13,6 +13,9 @@ internal sealed class IndexSchema
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsUnique { get; set; }
 
+    [JsonIgnore]
+    public bool IsConcurrent { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FilterSql { get; set; }
 

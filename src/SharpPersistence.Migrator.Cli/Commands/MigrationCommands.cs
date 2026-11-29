@@ -259,9 +259,9 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
     }
 }
 
-internal sealed class PendingCommand : AsyncCommand<SharedSettings>
+internal sealed class PendingScriptsCommand : AsyncCommand<PendingScriptsSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, SharedSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, PendingScriptsSettings settings)
     {
         var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
         try
@@ -269,7 +269,7 @@ internal sealed class PendingCommand : AsyncCommand<SharedSettings>
             var pending = await manager.GetPendingMigrationsAsync();
             if (pending.Count == 0)
             {
-                AnsiConsole.MarkupLine("[grey]No pending migrations.[/]");
+                AnsiConsole.MarkupLine("[green]No pending SQL migration scripts.[/]");
                 return 0;
             }
 
@@ -278,7 +278,75 @@ internal sealed class PendingCommand : AsyncCommand<SharedSettings>
                 AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(p)}[/]");
             }
 
-            return 0;
+            return settings.Fail ? 1 : 0;
+        }
+        finally
+        {
+            await TargetAssemblyLoader.DisposeAsync(owner);
+        }
+    }
+}
+
+internal sealed class PendingModelChangesCommand : AsyncCommand<PendingModelChangesSettings>
+{
+    private const string PendingCheckMigrationName = "pending_check";
+
+    public override async Task<int> ExecuteAsync(CommandContext context, PendingModelChangesSettings settings)
+    {
+        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        try
+        {
+            var items = await manager.GenerateAsync(
+                migrationName: PendingCheckMigrationName,
+                registryFilter: settings.RegistryFilter,
+                allowEmpty: false,
+                interactiveRenamePrompt: false,
+                dryRun: true);
+
+            var changed = items
+                .Where(static i =>
+                    !string.IsNullOrWhiteSpace(i.SqlScript) ||
+                    !string.IsNullOrWhiteSpace(i.DeferredSqlScript) ||
+                    i.RenamedSnapshotFrom is not null)
+                .ToList();
+
+            if (changed.Count == 0)
+            {
+                AnsiConsole.MarkupLine("[green]No pending model changes.[/]");
+                return 0;
+            }
+
+            AnsiConsole.MarkupLine($"[yellow]Pending model changes detected in {changed.Count} registry(ies):[/]");
+            foreach (var item in changed)
+            {
+                var detail = item.RenamedSnapshotFrom is not null &&
+                             string.IsNullOrWhiteSpace(item.SqlScript) &&
+                             string.IsNullOrWhiteSpace(item.DeferredSqlScript)
+                    ? "snapshot rename"
+                    : !string.IsNullOrWhiteSpace(item.DeferredSqlScript)
+                        ? "schema + deferred FK changes"
+                        : "schema changes";
+                AnsiConsole.MarkupLine($"  [yellow]*[/] [bold]{Markup.Escape(item.RegistryName)}[/] ({detail})");
+
+                if (settings.ShowSql)
+                {
+                    if (!string.IsNullOrWhiteSpace(item.SqlScript))
+                    {
+                        AnsiConsole.Write(new Panel(Markup.Escape(item.SqlScript))
+                            .Header($"[cyan]{Markup.Escape(item.RegistryName)}[/]")
+                            .Border(BoxBorder.Rounded));
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(item.DeferredSqlScript))
+                    {
+                        AnsiConsole.Write(new Panel(Markup.Escape(item.DeferredSqlScript))
+                            .Header($"[cyan]{Markup.Escape(item.RegistryName)} (deferred)[/]")
+                            .Border(BoxBorder.Rounded));
+                    }
+                }
+            }
+
+            return settings.Fail ? 1 : 0;
         }
         finally
         {

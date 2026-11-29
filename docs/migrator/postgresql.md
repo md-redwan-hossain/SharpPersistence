@@ -48,6 +48,18 @@ builder.HasIndex(x => x.Metadata)
 
 Available `PostgresIndexMethod` values: `BTree`, `Hash`, `Gist`, `SpGist`, `Gin`, `Brin`.
 
+
+## Concurrent Indexes (`CREATE INDEX CONCURRENTLY`)
+
+Mark an index with `.IsConcurrent()` so PostgreSQL builds it without write-locking the table:
+
+```csharp
+builder.HasIndex(x => x.CreatedAt)
+    .HasDatabaseName("ix_orders_created_at")
+    .IsConcurrent();
+```
+
+`PostgresDialectGenerator` automatically emits `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS ...` **outside** the `BEGIN; ... COMMIT;` transaction block, and `PostgresMigrationDialect` executes each statement separately so PostgreSQL never rejects it with `25001`.
 ## Exclusion Constraints (`EXCLUDE USING`)
 
 Create PostgreSQL exclusion constraints fluently with `HasExclusionConstraint(name)`:

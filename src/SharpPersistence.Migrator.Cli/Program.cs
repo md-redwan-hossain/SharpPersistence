@@ -20,8 +20,13 @@ app.Configure(config =>
     config.AddCommand<StatusCommand>("status")
         .WithDescription("Show applied, pending, and checksum-mismatched migration scripts.");
 
-    config.AddCommand<PendingCommand>("pending")
-        .WithDescription("List pending SQL migration scripts.");
+    config.AddCommand<PendingScriptsCommand>("pending-scripts")
+        .WithDescription("List SQL migration scripts in the runlist that have not been applied to the database.")
+        .WithExample("pending-scripts", "--project", "DbMigrator/DbMigrator.csproj", "--fail");
+
+    config.AddCommand<PendingModelChangesCommand>("pending-model-changes")
+        .WithDescription("Check offline whether compiled entity models have un-migrated changes compared to local snapshots.")
+        .WithExample("pending-model-changes", "--no-build", "--project", "DbMigrator/DbMigrator.csproj", "--fail");
 
     config.AddCommand<TranslateEfMigrationCommand>("translate-ef-migrations")
         .WithDescription("Translate existing EF Core C# migrations in a folder 1-to-1 into SQL scripts.")

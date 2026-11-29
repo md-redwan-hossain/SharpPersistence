@@ -555,6 +555,7 @@ internal sealed class IndexDefinition
     public IReadOnlyList<string> PropertyNames { get; }
     public string? IndexName { get; set; }
     public bool IsUnique { get; set; }
+    public bool IsConcurrent { get; set; }
     public string? FilterSql { get; set; }
     public SqlExpressionRenderDelegate? FilterRenderer { get; set; }
     public List<string>? IncludedPropertyNames { get; set; }

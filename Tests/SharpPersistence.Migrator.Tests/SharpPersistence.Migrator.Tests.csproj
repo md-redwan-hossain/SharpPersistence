@@ -35,12 +35,30 @@
         <ProjectReference Include="..\..\src\SharpPersistence.Abstractions\SharpPersistence.Abstractions.csproj" />
         <ProjectReference Include="..\..\src\SharpPersistence.Abstractions.Generators\SharpPersistence.Abstractions.Generators.csproj" />
         <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Cli\SharpPersistence.Migrator.Cli.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
         <ProjectReference Include="..\..\src\SharpPersistence.Migrator.CodeFixes\SharpPersistence.Migrator.CodeFixes.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
         <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
         <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore.Oracle\SharpPersistence.Migrator.EfCore.Oracle.csproj" Condition="'$(TargetFramework)' == 'net10.0'" />
         <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore.PostgreSql\SharpPersistence.Migrator.EfCore.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
         <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Generators\SharpPersistence.Migrator.Generators.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
         <ProjectReference Include="..\..\src\SharpPersistence.Migrator\SharpPersistence.Migrator.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
         <ProjectReference Include="..\..\src\SharpPersistence\SharpPersistence.csproj" />
     </ItemGroup>
 

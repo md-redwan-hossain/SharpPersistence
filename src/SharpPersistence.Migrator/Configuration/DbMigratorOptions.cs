@@ -3,6 +3,7 @@ using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Configuration;
 
@@ -30,4 +31,15 @@ internal sealed class DbMigratorOptions
     public OracleMigratorOptions Oracle { get; } = new();
 
     public void OverrideRootPath(string rootPath) => RootPath = rootPath;
+}
+
+internal sealed class PostgresMigratorOptions
+{
+    public IReadOnlyList<PostgresExtensionSchema> Extensions { get; internal set; } = [];
+    public IReadOnlyList<PostgresEnumSchema> Enums { get; internal set; } = [];
+}
+
+internal sealed class OracleMigratorOptions
+{
+    public OracleDbCompatibility Compatibility { get; internal set; } = OracleDbCompatibility.Oracle19;
 }

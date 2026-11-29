@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Services;
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
@@ -34,7 +35,144 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public IEnumerable<string> SplitScriptStatements(string sql)
     {
-        yield return sql;
+        if (!DbMigrator.ContainsConcurrentlyToken(SqlDdlPatterns.StripCommentsAndLiterals(sql)))
+        {
+            yield return sql;
+            yield break;
+        }
+
+        // PostgreSQL rejects CONCURRENTLY inside multi-statement implicit transaction batches;
+        // split into individual top-level statements respecting comments, strings, and dollar-quoted blocks.
+        var start = 0;
+        var inSingleQuote = false;
+        var inDoubleQuote = false;
+        var inLineComment = false;
+        var blockCommentDepth = 0;
+        string? dollarTag = null;
+
+        for (var i = 0; i < sql.Length; i++)
+        {
+            var c = sql[i];
+
+            if (inLineComment)
+            {
+                if (c == '\n') inLineComment = false;
+                continue;
+            }
+
+            if (blockCommentDepth > 0)
+            {
+                if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+                {
+                    blockCommentDepth++;
+                    i++;
+                }
+                else if (c == '*' && i + 1 < sql.Length && sql[i + 1] == '/')
+                {
+                    blockCommentDepth--;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (dollarTag is not null)
+            {
+                if (c == '$' && sql.AsSpan(i).StartsWith(dollarTag.AsSpan(), StringComparison.Ordinal))
+                {
+                    i += dollarTag.Length - 1;
+                    dollarTag = null;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                if (c == '\'')
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == '\'') i++;
+                    else inSingleQuote = false;
+                }
+
+                continue;
+            }
+
+            if (inDoubleQuote)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == '"') i++;
+                    else inDoubleQuote = false;
+                }
+
+                continue;
+            }
+
+            if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+            {
+                inLineComment = true;
+                i++;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            {
+                blockCommentDepth = 1;
+                i++;
+                continue;
+            }
+
+            if (c == '\'') { inSingleQuote = true; continue; }
+            if (c == '"') { inDoubleQuote = true; continue; }
+
+            if (c == '$' && TryReadDollarTag(sql, i, out var tag))
+            {
+                dollarTag = tag;
+                i += tag.Length - 1;
+                continue;
+            }
+
+            if (c == ';')
+            {
+                var stmt = sql[start..(i + 1)].Trim();
+                if (!string.IsNullOrWhiteSpace(stmt))
+                {
+                    yield return stmt;
+                }
+
+                start = i + 1;
+            }
+        }
+
+        if (start < sql.Length)
+        {
+            var trailing = sql[start..].Trim();
+            if (!string.IsNullOrWhiteSpace(trailing))
+            {
+                yield return trailing;
+            }
+        }
+    }
+
+    private static bool TryReadDollarTag(string sql, int start, out string tag)
+    {
+        tag = string.Empty;
+        if (start >= sql.Length || sql[start] != '$') return false;
+        var end = start + 1;
+        while (end < sql.Length && (char.IsLetterOrDigit(sql[end]) || sql[end] == '_'))
+        {
+            if (end == start + 1 && char.IsDigit(sql[end])) return false;
+            end++;
+        }
+
+        if (end < sql.Length && sql[end] == '$')
+        {
+            tag = sql[start..(end + 1)];
+            return true;
+        }
+
+        return false;
     }
 
     public string FormatEmptyMigration(string migrationName) =>

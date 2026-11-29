@@ -10,7 +10,8 @@ using SharpPersistence.Migrator.Enums;
 
 builder.Services.AddDbMigrator(opt =>
 {
-    opt.UseOracle(connectionString)
+    // Requires package: SharpPersistence.Migrator.Oracle
+opt.UseOracle(connectionString)
         .UseSqlCompatibility(OracleDbCompatibility.Oracle23); // or Oracle19 (default)
 
     opt.AddGeneratedEntityRegistries();

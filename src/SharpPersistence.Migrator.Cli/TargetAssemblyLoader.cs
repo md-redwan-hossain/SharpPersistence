@@ -340,15 +340,27 @@ internal static class TargetAssemblyLoader
         return Path.GetFileNameWithoutExtension(csprojPath);
     }
 
+    private const string SharpPersistenceAssemblyName = "SharpPersistence";
+    private const string SharpPersistenceAbstractionsAssemblyName = "SharpPersistence.Abstractions";
+    private const string SharpPersistenceMigratorAssemblyName = "SharpPersistence.Migrator";
+    private const string SharpPersistenceMigratorPostgreSqlAssemblyName = "SharpPersistence.Migrator.PostgreSql";
+    private const string SharpPersistenceMigratorOracleAssemblyName = "SharpPersistence.Migrator.Oracle";
+    private const string HumanizerAssemblyName = "Humanizer";
+    private const string EfCoreAssemblyName = "Microsoft.EntityFrameworkCore";
+    private const string EfCoreAbstractionsAssemblyName = "Microsoft.EntityFrameworkCore.Abstractions";
+    private const string EfCoreRelationalAssemblyName = "Microsoft.EntityFrameworkCore.Relational";
+
     private static bool IsSharedCliAssembly(string? name) =>
         !string.IsNullOrWhiteSpace(name) &&
-        (name.Equals("SharpPersistence", StringComparison.OrdinalIgnoreCase) ||
-         name.Equals("SharpPersistence.Abstractions", StringComparison.OrdinalIgnoreCase) ||
-         name.Equals("SharpPersistence.Migrator", StringComparison.OrdinalIgnoreCase) ||
-         name.Equals("Humanizer", StringComparison.OrdinalIgnoreCase) ||
-         name.Equals("Microsoft.EntityFrameworkCore", StringComparison.OrdinalIgnoreCase) ||
-         name.Equals("Microsoft.EntityFrameworkCore.Abstractions", StringComparison.OrdinalIgnoreCase) ||
-         name.Equals("Microsoft.EntityFrameworkCore.Relational", StringComparison.OrdinalIgnoreCase));
+        (name.Equals(SharpPersistenceAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(SharpPersistenceAbstractionsAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(SharpPersistenceMigratorAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(SharpPersistenceMigratorPostgreSqlAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(SharpPersistenceMigratorOracleAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(HumanizerAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(EfCoreAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(EfCoreAbstractionsAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+         name.Equals(EfCoreRelationalAssemblyName, StringComparison.OrdinalIgnoreCase));
 
     private sealed class TargetLoadContext : AssemblyLoadContext
     {

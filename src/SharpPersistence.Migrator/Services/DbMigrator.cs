@@ -388,7 +388,7 @@ internal sealed class DbMigrator : IDbMigrator
         return span[start..pos];
     }
 
-    private static bool ContainsConcurrentlyToken(string sanitizedSql)
+    internal static bool ContainsConcurrentlyToken(string sanitizedSql)
     {
         var idx = 0;
         while ((idx = sanitizedSql.IndexOf("CONCURRENTLY", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
@@ -518,5 +518,5 @@ internal sealed class DbMigrator : IDbMigrator
     internal MigrationRunlistManager CreateRunlistManager() => new(_options, _scriptStore);
 
     internal static IEnumerable<string> SplitOracleStatements(string sql) =>
-        OracleMigrationDialect.SplitStatements(sql);
+        MigrationDialectRegistry.Get(SharpPersistence.Enums.SqlDialect.Oracle).SplitScriptStatements(sql);
 }

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using SharpPersistence.Migrator.Generators;
 
@@ -838,7 +839,13 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
 
             if (sb.Length > 0)
             {
-                validSegments.Add(sb.ToString());
+                var segmentText = sb.ToString();
+                if (SyntaxFacts.GetKeywordKind(segmentText) != SyntaxKind.None ||
+                    SyntaxFacts.GetContextualKeywordKind(segmentText) != SyntaxKind.None)
+                {
+                    segmentText = "@" + segmentText;
+                }
+                validSegments.Add(segmentText);
             }
         }
 

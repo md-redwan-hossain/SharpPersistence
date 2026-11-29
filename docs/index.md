@@ -13,7 +13,7 @@
 | `SharpPersistence.Migrator.EfCore.PostgreSql` | Infrastructure (PostgreSQL) | PostgreSQL EF Core runtime model bridge (`ApplyDatabaseModelForPostgreSql`), configuring Npgsql identity columns (`UseIdentityByDefaultColumn`, `UseIdentityAlwaysColumn`, `HasIdentityOptions`). Transitively includes `SharpPersistence.Migrator.EfCore`. |
 | `SharpPersistence.Migrator.EfCore.Oracle` | Infrastructure (Oracle, `net10.0`) | Oracle EF Core runtime model bridge (`ApplyDatabaseModelForOracle`), configuring Oracle identity columns (`UseIdentityColumn`). Transitively includes `SharpPersistence.Migrator.EfCore`. |
 | `SharpPersistence.Migrator.EfCore` | Shared Base (Transitive) | Shared EF Core bridge abstractions (`[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and EF Core `ValueConverter` extensions). Installed automatically by the PostgreSQL or Oracle bridge package. |
-| `SharpPersistence.Migrator.Cli` | Global / Local .NET Tool | `db-migrator` CLI (`config`, `ui`, `doctor`, `generate`, `migrate`, `runlist`, `status`, `pending`, `annotate-entities`, `translate-ef-configs`, `translate-ef-migrations`, `sync-ef-history`). |
+| `SharpPersistence.Migrator.Cli` | Global / Local .NET Tool | `db-migrator` CLI (`config`, `ui`, `doctor`, `generate`, `migrate`, `runlist`, `status`, `pending-scripts`, `pending-model-changes`, `annotate-entities`, `translate-ef-configs`, `translate-ef-migrations`, `sync-ef-history`). |
 
 ## Install NuGet Packages
 
@@ -29,13 +29,13 @@ dotnet add package SharpPersistence.EfCore
 ```
 
 ```powershell [Database Migrator (PostgreSQL)]
-dotnet add package SharpPersistence.Migrator
+dotnet add package SharpPersistence.Migrator.PostgreSql
 # If bridging schemas to EF Core DbContext at runtime:
 dotnet add package SharpPersistence.Migrator.EfCore.PostgreSql
 ```
 
 ```powershell [Database Migrator (Oracle)]
-dotnet add package SharpPersistence.Migrator
+dotnet add package SharpPersistence.Migrator.Oracle
 # If bridging schemas to EF Core DbContext at runtime (net10.0):
 dotnet add package SharpPersistence.Migrator.EfCore.Oracle
 ```

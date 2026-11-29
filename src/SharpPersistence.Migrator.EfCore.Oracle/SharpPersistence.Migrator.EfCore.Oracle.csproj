@@ -19,6 +19,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
     </ItemGroup>
 
 </Project>

@@ -17,5 +17,7 @@
   <Project Path="src/SharpPersistence.Migrator.EfCore.PostgreSql/SharpPersistence.Migrator.EfCore.PostgreSql.csproj" />
   <Project Path="src/SharpPersistence.Migrator.Generators/SharpPersistence.Migrator.Generators.csproj" />
   <Project Path="src/SharpPersistence.Migrator/SharpPersistence.Migrator.csproj" />
+  <Project Path="src/SharpPersistence.Migrator.Oracle/SharpPersistence.Migrator.Oracle.csproj" />
+  <Project Path="src/SharpPersistence.Migrator.PostgreSql/SharpPersistence.Migrator.PostgreSql.csproj" />
   <Project Path="src/SharpPersistence/SharpPersistence.csproj" />
 </Solution>

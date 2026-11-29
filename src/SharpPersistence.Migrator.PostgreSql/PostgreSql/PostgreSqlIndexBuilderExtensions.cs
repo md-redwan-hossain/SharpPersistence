@@ -104,4 +104,13 @@ public static class PostgreSqlIndexBuilderExtensions
         builder.Definition.StorageParameters[name.Trim()] = formatted;
         return (TBuilder)builder;
     }
+
+    public static TBuilder IsConcurrent<TBuilder>(
+        this IndexBuilderBase<TBuilder> builder,
+        bool concurrent = true)
+        where TBuilder : IndexBuilderBase<TBuilder>
+    {
+        builder.Definition.IsConcurrent = concurrent;
+        return (TBuilder)builder;
+    }
 }

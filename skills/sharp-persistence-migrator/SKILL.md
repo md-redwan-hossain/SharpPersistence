@@ -9,7 +9,7 @@ description: >-
 
 # SharpPersistence.Migrator
 
-Use `SharpPersistence.Migrator` (plus `SharpPersistence.Migrator.EfCore.PostgreSql` or `SharpPersistence.Migrator.EfCore.Oracle` when bridging to `DbContext`) for C#-first schema definitions, idempotent SQL migration scripts, and compile-time entity discovery across PostgreSQL and Oracle.
+Use `SharpPersistence.Migrator.PostgreSql` or `SharpPersistence.Migrator.Oracle` (which transitively include `SharpPersistence.Migrator`, plus `SharpPersistence.Migrator.EfCore.PostgreSql` or `SharpPersistence.Migrator.EfCore.Oracle` when bridging to `DbContext`) for C#-first schema definitions, idempotent SQL migration scripts, and compile-time entity discovery across PostgreSQL and Oracle.
 
 ## Dedicated Migrator Project Architecture
 
@@ -187,7 +187,9 @@ public sealed partial class SalesDbContext : DbContext
 - `db-migrator generate --name <Name> [--registry <Name>] [--dry-run] [--ci] [--allow-empty]` - generates idempotent SQL scripts named `{guidN}_{timestamp}_{lower_snake_name}.sql` and appends their 32-char GUIDs to `db-migration-runlist.json`.
 - `db-migrator runlist show [--recent <N>]` & `db-migrator runlist sync [--prune] [--dry-run]` - inspects the effective execution order (including `db-migration-runlist.overrides.json`) or prefixes unprefixed `.sql` files with a 32-char UUIDv7 and repairs `db-migration-runlist.json`.
 - `db-migrator migrate [--dry-run] [--sync-ef-history] [--skip-permission-check]` - runs a read-only database permission preflight against pending scripts by default (failing fast with copy-pasteable `GRANT`/`ALTER USER` hints before any DDL runs), then applies pending scripts under distributed lock.
-- `db-migrator status` / `db-migrator pending` - inspects migration history and pending scripts.
+- db-migrator status - inspects applied, pending, and checksum-mismatched scripts against the database history table.
+- db-migrator pending-scripts [--fail] - lists unapplied SQL migration scripts (returns exit code 1 with --fail).
+- db-migrator pending-model-changes [--registry <Name>] [--show-sql] [--fail] - offline diff of compiled models against local snapshots (returns exit code 1 with --fail for CI gates).
 - `db-migrator annotate-entities --directory <DIR> [--entity-group-name <NAME> --entity-group-namespace <NAMESPACE>] [--read-only] [--dry-run]` - annotates concrete top-level entity classes in a directory with `[Entity]` or `[Entity<TGroup>]`.
 - `db-migrator translate-ef-configs --source-path <DIR> [--output-path <DIR>] [--namespace <NAMESPACE>] [--dry-run] [--no-attribute]` - converts `IEntityTypeConfiguration<T>` to `IEntityConfiguration<T>` without overwriting originals (defaults to `<source-path>/TranslatedEfConfigs`) and automatically rewrites namespaces to match the output folder.
 - `db-migrator translate-ef-migrations --source-path <DIR> [--dry-run]` & `db-migrator sync-ef-history` - translates EF Core migrations 1-to-1 and syncs `__EFMigrationsHistory`.

@@ -17,13 +17,30 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             return string.Empty;
         }
 
-        var sb = new StringBuilder();
-        sb.AppendLine("BEGIN;");
-        sb.AppendLine();
-
-        for (var i = 0; i < ops.Count; i++)
+        var transactionalOps = new List<SchemaOperation>(ops.Count);
+        var concurrentIndexOps = new List<CreateIndexOp>();
+        foreach (var op in ops)
         {
-            var op = ops[i];
+            if (op is CreateIndexOp { Index.IsConcurrent: true } concurrentIx)
+            {
+                concurrentIndexOps.Add(concurrentIx);
+            }
+            else
+            {
+                transactionalOps.Add(op);
+            }
+        }
+
+        var sb = new StringBuilder();
+        if (transactionalOps.Count > 0)
+        {
+            sb.AppendLine("BEGIN;");
+            sb.AppendLine();
+        }
+
+        for (var i = 0; i < transactionalOps.Count; i++)
+        {
+            var op = transactionalOps[i];
             switch (op)
             {
                 case EnsureExtensionOp ext:
@@ -48,7 +65,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     sb.AppendLine(
                         $"ALTER TYPE {Qualify(aev.Schema, aev.EnumName)} ADD VALUE IF NOT EXISTS '{EscapeLiteral(aev.Value)}';");
                     sb.AppendLine();
-                    if (i + 1 < ops.Count && ops[i + 1] is not AddEnumValueOp)
+                    if (i + 1 < transactionalOps.Count && transactionalOps[i + 1] is not AddEnumValueOp)
                     {
                         // PostgreSQL requires newly added enum values to be committed before they can be used in defaults, constraints, or indexes.
                         sb.AppendLine("COMMIT;");
@@ -112,40 +129,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case CreateIndexOp ci:
-                    var unique = ci.Index.IsUnique ? "UNIQUE " : string.Empty;
-                    var usingClause = string.IsNullOrWhiteSpace(ci.Index.Method)
-                        ? string.Empty
-                        : $" USING {ci.Index.Method}";
-                    var cols = string.Join(", ", ci.Index.ColumnNames.Select((c, idx) =>
-                    {
-                        var colExpr = Quote(c);
-                        if (ci.Index.OperatorsByColumn is not null &&
-                            ci.Index.OperatorsByColumn.TryGetValue(c, out var opClass) &&
-                            !string.IsNullOrWhiteSpace(opClass))
-                        {
-                            colExpr = $"{colExpr} {opClass}";
-                        }
-
-                        var isDesc = ci.Index.IsDescending is not null &&
-                                     (ci.Index.IsDescending.Count == 1
-                                         ? ci.Index.IsDescending[0]
-                                         : idx < ci.Index.IsDescending.Count && ci.Index.IsDescending[idx]);
-                        return isDesc ? $"{colExpr} DESC" : colExpr;
-                    }));
-                    var includeClause = ci.Index.IncludedColumnNames is { Count: > 0 }
-                        ? $" INCLUDE ({string.Join(", ", ci.Index.IncludedColumnNames.Select(Quote))})"
-                        : string.Empty;
-                    var indexWithClause = ci.Index.StorageParameters is { Count: > 0 }
-                        ? $" WITH ({string.Join(", ", ci.Index.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key} = {kv.Value}"))})"
-                        : string.Empty;
-                    var indexTablespace = string.IsNullOrWhiteSpace(ci.Index.Tablespace)
-                        ? string.Empty
-                        : $" TABLESPACE {Quote(ci.Index.Tablespace)}";
-                    var filter = string.IsNullOrWhiteSpace(ci.Index.FilterSql)
-                        ? string.Empty
-                        : $" WHERE {ci.Index.FilterSql}";
-                    sb.AppendLine(
-                        $"CREATE {unique}INDEX IF NOT EXISTS {Quote(ci.Index.Name)} ON {Qualify(ci.Schema, ci.TableName)}{usingClause} ({cols}){includeClause}{indexWithClause}{indexTablespace}{filter};");
+                    AppendCreateIndex(sb, ci);
                     sb.AppendLine();
                     break;
 
@@ -310,8 +294,65 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             }
         }
 
-        sb.AppendLine("COMMIT;");
+        if (transactionalOps.Count > 0)
+        {
+            sb.AppendLine("COMMIT;");
+        }
+
+        if (concurrentIndexOps.Count > 0)
+        {
+            if (transactionalOps.Count > 0)
+            {
+                sb.AppendLine();
+            }
+
+            foreach (var ci in concurrentIndexOps)
+            {
+                AppendCreateIndex(sb, ci);
+                sb.AppendLine();
+            }
+        }
+
         return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendCreateIndex(StringBuilder sb, CreateIndexOp ci)
+    {
+        var unique = ci.Index.IsUnique ? "UNIQUE " : string.Empty;
+        var concurrent = ci.Index.IsConcurrent ? "CONCURRENTLY " : string.Empty;
+        var usingClause = string.IsNullOrWhiteSpace(ci.Index.Method)
+            ? string.Empty
+            : $" USING {ci.Index.Method}";
+        var cols = string.Join(", ", ci.Index.ColumnNames.Select((c, idx) =>
+        {
+            var colExpr = Quote(c);
+            if (ci.Index.OperatorsByColumn is not null &&
+                ci.Index.OperatorsByColumn.TryGetValue(c, out var opClass) &&
+                !string.IsNullOrWhiteSpace(opClass))
+            {
+                colExpr = $"{colExpr} {opClass}";
+            }
+
+            var isDesc = ci.Index.IsDescending is not null &&
+                         (ci.Index.IsDescending.Count == 1
+                             ? ci.Index.IsDescending[0]
+                             : idx < ci.Index.IsDescending.Count && ci.Index.IsDescending[idx]);
+            return isDesc ? $"{colExpr} DESC" : colExpr;
+        }));
+        var includeClause = ci.Index.IncludedColumnNames is { Count: > 0 }
+            ? $" INCLUDE ({string.Join(", ", ci.Index.IncludedColumnNames.Select(Quote))})"
+            : string.Empty;
+        var indexWithClause = ci.Index.StorageParameters is { Count: > 0 }
+            ? $" WITH ({string.Join(", ", ci.Index.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key} = {kv.Value}"))})"
+            : string.Empty;
+        var indexTablespace = string.IsNullOrWhiteSpace(ci.Index.Tablespace)
+            ? string.Empty
+            : $" TABLESPACE {Quote(ci.Index.Tablespace)}";
+        var filter = string.IsNullOrWhiteSpace(ci.Index.FilterSql)
+            ? string.Empty
+            : $" WHERE {ci.Index.FilterSql}";
+        sb.AppendLine(
+            $"CREATE {unique}INDEX {concurrent}IF NOT EXISTS {Quote(ci.Index.Name)} ON {Qualify(ci.Schema, ci.TableName)}{usingClause} ({cols}){includeClause}{indexWithClause}{indexTablespace}{filter};");
     }
 
     private static void AppendDoBlock(StringBuilder sb, string innerBody)
@@ -589,11 +630,11 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         inner.AppendLine("    IF EXISTS (");
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{oldIx}' AND i.relkind = 'i'");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{oldIx}' AND i.relkind IN ('i', 'I')");
         inner.AppendLine("    ) AND NOT EXISTS (");
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{newIx}' AND i.relkind = 'i'");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{newIx}' AND i.relkind IN ('i', 'I')");
         inner.AppendLine("    ) THEN");
         inner.AppendLine($"        ALTER INDEX {qualifiedOld} RENAME TO {Quote(ri.NewName)};");
         inner.AppendLine("    END IF;");
@@ -769,7 +810,8 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                 return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) STORED {nullClause}";
             }
 
-            return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL";
+            var virtualNullClause = col.IsNullable ? string.Empty : " NOT NULL";
+            return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL{virtualNullClause}";
         }
 
         var defaultClause = col.IsIdentity || string.IsNullOrWhiteSpace(col.DefaultValueSql)
