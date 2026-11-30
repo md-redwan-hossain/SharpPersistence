@@ -121,6 +121,8 @@ internal sealed class DbMigrator : IDbMigrator
             return await GetPendingMigrationsAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
+
         await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
         IAsyncDisposable? migrationLock = null;
 
@@ -132,11 +134,6 @@ internal sealed class DbMigrator : IDbMigrator
                 ? await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false)
                 : [];
             var appliedMap = applied.ToDictionary(a => a.ScriptId);
-
-            if (!dryRun)
-            {
-                MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
-            }
 
             var scripts = _scriptStore.DiscoverScripts();
             var checksumMismatches = new List<string>();
@@ -199,30 +196,29 @@ internal sealed class DbMigrator : IDbMigrator
             {
                 var checksum = MigrationScriptStore.ComputeSha256(sql);
 
-                if (_dialect.TryStripOuterTransaction(sql, out var innerSql) &&
-                    !ContainsNonOuterTransactionalControl(innerSql))
-                {
-                    await ExecuteInTransactionAsync(conn, innerSql, scriptId, relativeScriptName, checksum, cancellationToken).ConfigureAwait(false);
-                }
-                else if (_dialect.SupportsTransactionalDdl && !ContainsNonOuterTransactionalControl(sql))
-                {
-                    await ExecuteInTransactionAsync(conn, sql, scriptId, relativeScriptName, checksum, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    await ExecuteMixedOrNonTransactionalScriptAsync(conn, sql, cancellationToken).ConfigureAwait(false);
+                await ExecuteScriptWithHistoryActionAsync(
+                    conn,
+                    sql,
+                    async (tx, token) =>
+                    {
+                        if (tx is not null)
+                        {
+                            await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, token, tx).ConfigureAwait(false);
+                            return;
+                        }
 
-                    try
-                    {
-                        await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        throw new InvalidOperationException(
-                            $"Migration '{relativeScriptName}' executed on the database, but recording it in the migration history table failed: {ex.Message}",
-                            ex);
-                    }
-                }
+                        try
+                        {
+                            await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, token).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            throw new InvalidOperationException(
+                                $"Migration '{relativeScriptName}' executed on the database, but recording it in the migration history table failed: {ex.Message}",
+                                ex);
+                        }
+                    },
+                    cancellationToken).ConfigureAwait(false);
 
                 executed.Add(relativeScriptName);
             }
@@ -263,21 +259,6 @@ internal sealed class DbMigrator : IDbMigrator
             await historyAction(null, cancellationToken).ConfigureAwait(false);
         }
     }
-
-    private Task ExecuteInTransactionAsync(
-        DbConnection conn,
-        string sqlToExecute,
-        Guid scriptId,
-        string relativeScriptName,
-        string checksum,
-        CancellationToken cancellationToken) =>
-        ExecuteWithLockRetryAsync(
-            ct => ExecuteStatementsWithHistoryInTransactionOnceAsync(
-                conn,
-                sqlToExecute,
-                (tx, token) => _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, token, tx),
-                ct),
-            cancellationToken);
 
     private async Task ExecuteStatementsWithHistoryInTransactionOnceAsync(
         DbConnection conn,

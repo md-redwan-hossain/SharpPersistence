@@ -558,7 +558,9 @@ internal sealed partial class MigrationUndoService
                 continue;
             }
 
-            var sanitizedSql = StripSqlCommentsAndSingleQuotedStrings(File.ReadAllText(script.FullPath));
+            var sanitizedSql = SqlDdlPatterns.StripCommentsAndLiterals(
+                File.ReadAllText(script.FullPath),
+                stripDollarQuoted: false);
             var scriptLabel = $"{script.RegistryName}/{script.ScriptName}";
 
             foreach (var (table, undoneBy, matcher) in tableMatchers)
@@ -654,67 +656,6 @@ internal sealed partial class MigrationUndoService
         {
             Directory.Delete(dir);
         }
-    }
-
-    private static string StripSqlCommentsAndSingleQuotedStrings(string sql)
-    {
-        var sb = new System.Text.StringBuilder(sql.Length);
-        var i = 0;
-        while (i < sql.Length)
-        {
-            if (sql[i] == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
-            {
-                i += 2;
-                while (i < sql.Length && sql[i] != '\n')
-                {
-                    i++;
-                }
-
-                continue;
-            }
-
-            if (sql[i] == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
-            {
-                i += 2;
-                while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/'))
-                {
-                    i++;
-                }
-
-                i = Math.Min(i + 2, sql.Length);
-                sb.Append(' ');
-                continue;
-            }
-
-            if (sql[i] == '\'')
-            {
-                i++;
-                while (i < sql.Length)
-                {
-                    if (sql[i] == '\'' && i + 1 < sql.Length && sql[i + 1] == '\'')
-                    {
-                        i += 2;
-                        continue;
-                    }
-
-                    if (sql[i] == '\'')
-                    {
-                        i++;
-                        break;
-                    }
-
-                    i++;
-                }
-
-                sb.Append("''");
-                continue;
-            }
-
-            sb.Append(sql[i]);
-            i++;
-        }
-
-        return sb.ToString();
     }
 
     private static string NormalizeMatchName(string schema, string name)

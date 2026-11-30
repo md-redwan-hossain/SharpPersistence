@@ -417,7 +417,7 @@ internal static class SchemaScanner
         }
 
         var unwrapped = Nullable.GetUnderlyingType(clrType) ?? clrType;
-        var columnBuilder = new ColumnBuilder(col);
+        ColumnBuilder? columnBuilder = null;
 
         foreach (var rule in conventions)
         {
@@ -427,6 +427,7 @@ internal static class SchemaScanner
 
             if (matches)
             {
+                columnBuilder ??= new ColumnBuilder(col);
                 rule.Configure(columnBuilder);
             }
         }
