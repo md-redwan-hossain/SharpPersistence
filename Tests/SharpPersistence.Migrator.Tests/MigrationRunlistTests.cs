@@ -67,20 +67,13 @@ public sealed class MigrationRunlistTests : IDisposable
     }
 
     [Fact]
-    public void StampHeader_IsIdempotent_AndUsesUuidV7()
+    public void FormatScriptFileName_AndTryParseIdFromFileName_RoundTrip()
     {
-        var (stamped, id, alreadyHad) = MigrationScriptHeader.StampHeader("BEGIN;\nCOMMIT;\n");
-        Assert.False(alreadyHad);
-        Assert.NotEqual(Guid.Empty, id);
-        Assert.StartsWith("-- migration-script-id: ", stamped, StringComparison.Ordinal);
-
-        Assert.True(MigrationScriptHeader.TryParseId(stamped, out var parsed));
+        var id = Guid.CreateVersion7();
+        var fileName = MigrationScriptHeader.FormatScriptFileName(id, "20261130120000", "AddOrdersTable");
+        Assert.Equal($"{id:N}_20261130120000_add_orders_table.sql", fileName);
+        Assert.True(MigrationScriptHeader.TryParseIdFromFileName(fileName, out var parsed));
         Assert.Equal(id, parsed);
-
-        var (second, secondId, alreadyHadSecond) = MigrationScriptHeader.StampHeader(stamped);
-        Assert.True(alreadyHadSecond);
-        Assert.Equal(id, secondId);
-        Assert.Equal(stamped, second);
     }
 
     [Fact]
@@ -100,22 +93,28 @@ public sealed class MigrationRunlistTests : IDisposable
 
         var runlist = manager.CreateRunlistManager();
         Assert.True(File.Exists(runlist.RunlistPath));
-        var runlistJson = await File.ReadAllTextAsync(runlist.RunlistPath, TestContext.Current.CancellationToken);
-        Assert.DoesNotContain("-", runlistJson, StringComparison.Ordinal);
+        var runlistJsonc = await File.ReadAllTextAsync(runlist.RunlistPath, TestContext.Current.CancellationToken);
+        var idLines = runlistJsonc.Split('\n', StringSplitOptions.TrimEntries)
+            .Where(l => l.StartsWith('"'))
+            .ToList();
+        Assert.Equal(2, idLines.Count);
+        Assert.All(idLines, l => Assert.DoesNotContain("-", l, StringComparison.Ordinal));
+        Assert.Contains("// UsersRegistry [add_trading_type] [", runlistJsonc, StringComparison.Ordinal);
+        Assert.Contains("// OrdersRegistry [add_trading_type] [", runlistJsonc, StringComparison.Ordinal);
 
         var effective = runlist.ResolveEffectiveOrder();
         Assert.Equal(2, effective.Count);
         Assert.Equal("UsersRegistry", effective[0].RegistryName);
         Assert.Equal("OrdersRegistry", effective[1].RegistryName);
 
-        // Deleting db-migrator-runlist.json must fail (no fallback ordering)
+        // Deleting db-migrator-runlist.jsonc must fail (no fallback ordering)
         File.Delete(runlist.RunlistPath);
         var ex = Assert.Throws<InvalidOperationException>(() => runlist.ResolveEffectiveOrder());
-        Assert.Contains("db-migrator-runlist.json", ex.Message);
+        Assert.Contains("db-migrator-runlist.jsonc", ex.Message);
 
         // doctor also reports missing runlist as an error
         var checks = runlist.Validate();
-        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("db-migrator-runlist.json"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("db-migrator-runlist.jsonc"));
 
         // runlist sync regenerates it
         var syncResult = await runlist.SyncAsync(ct: TestContext.Current.CancellationToken);
@@ -197,18 +196,15 @@ public sealed class MigrationRunlistTests : IDisposable
     }
 
     [Fact]
-    public void ComputeSha256_IgnoresMigrationScriptIdHeader_AndNormalizesLineEndings()
+    public void ComputeSha256_NormalizesLineEndingsAndBom()
     {
-        const string legacySql = "BEGIN;\r\nCREATE TABLE users (id bigint);\r\nCOMMIT;\r\n";
-        var (stampedSql, _, _) = MigrationScriptHeader.StampHeader(legacySql);
-        var unixStampedSql = stampedSql.Replace("\r\n", "\n", StringComparison.Ordinal);
+        const string crlfSql = "\uFEFFBEGIN;\r\nCREATE TABLE users (id bigint);\r\nCOMMIT;\r\n";
+        const string lfSql = "BEGIN;\nCREATE TABLE users (id bigint);\nCOMMIT;\n";
 
-        var legacyHash = MigrationScriptStore.ComputeSha256(legacySql);
-        var stampedHash = MigrationScriptStore.ComputeSha256(stampedSql);
-        var unixStampedHash = MigrationScriptStore.ComputeSha256(unixStampedSql);
+        var crlfHash = MigrationScriptStore.ComputeSha256(crlfSql);
+        var lfHash = MigrationScriptStore.ComputeSha256(lfSql);
 
-        Assert.Equal(legacyHash, stampedHash);
-        Assert.Equal(legacyHash, unixStampedHash);
+        Assert.Equal(crlfHash, lfHash);
     }
 
     [Fact]
@@ -374,5 +370,90 @@ public sealed class MigrationRunlistTests : IDisposable
         };
 
         Assert.Empty(SqlScriptDependencyAnalyzer.ValidateOrder(entries));
+    }
+
+    [Fact]
+    public async Task RunlistJsonc_WritesRegistryNameTimestampComments_WithBlankLines_AndSpecialFolders()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager();
+        var runlist = manager.CreateRunlistManager();
+        var scriptsDir = Path.GetDirectoryName(runlist.RunlistPath)!;
+
+        var idCore = Guid.CreateVersion7();
+        var idTranslated = Guid.CreateVersion7();
+        var idDeferred = Guid.CreateVersion7();
+        var idCustom = Guid.CreateVersion7();
+
+        var coreDir = Path.Combine(scriptsDir, "UsersRegistry");
+        var translatedDir = Path.Combine(scriptsDir, "_translated", "AppDbContext");
+        var deferredDir = Path.Combine(scriptsDir, "_deferred");
+        Directory.CreateDirectory(coreDir);
+        Directory.CreateDirectory(translatedDir);
+        Directory.CreateDirectory(deferredDir);
+
+        await File.WriteAllTextAsync(Path.Combine(coreDir, $"{idCore:N}_20261130142205_initial_schema.sql"), "SELECT 1;", ct);
+        await File.WriteAllTextAsync(Path.Combine(translatedDir, $"{idTranslated:N}_20261130142310_legacy_init.sql"), "SELECT 1;", ct);
+        await File.WriteAllTextAsync(Path.Combine(deferredDir, $"{idDeferred:N}_20261130150140_drop_legacy_enum.sql"), "SELECT 1;", ct);
+        await File.WriteAllTextAsync(Path.Combine(coreDir, $"{idCustom:N}_seed_roles.sql"), "SELECT 1;", ct);
+
+        await runlist.SyncAsync(ct: ct);
+
+        var content = await File.ReadAllTextAsync(runlist.RunlistPath, ct);
+        Assert.Contains($"  // UsersRegistry [initial_schema] [2026-11-30 14:22:05 UTC]{Environment.NewLine}  \"{idCore:N}\"", content, StringComparison.Ordinal);
+        Assert.Contains($"  // _translated/AppDbContext [legacy_init] [2026-11-30 14:23:10 UTC]{Environment.NewLine}  \"{idTranslated:N}\"", content, StringComparison.Ordinal);
+        Assert.Contains($"  // _deferred [drop_legacy_enum] [2026-11-30 15:01:40 UTC]{Environment.NewLine}  \"{idDeferred:N}\"", content, StringComparison.Ordinal);
+        Assert.Contains($"  // UsersRegistry [seed_roles]{Environment.NewLine}  \"{idCustom:N}\"", content, StringComparison.Ordinal);
+        Assert.Contains($",{Environment.NewLine}{Environment.NewLine}  // ", content, StringComparison.Ordinal);
+
+        // Round-trip read works cleanly with comments
+        var resolved = runlist.ResolveEffectiveOrder();
+        Assert.Equal(4, resolved.Count);
+    }
+
+    [Fact]
+    public async Task Overrides_AcceptsBothJsoncAndJson_AndRejectsWhenBothExist()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager();
+        await manager.GenerateAsync("Initial", ct: ct);
+
+        var runlist = manager.CreateRunlistManager();
+        var baseOrder = runlist.ResolveEffectiveOrder();
+        Assert.Equal(2, baseOrder.Count);
+
+        var first = baseOrder[0].Id;
+        var second = baseOrder[1].Id;
+        var scriptsDir = Path.GetDirectoryName(runlist.RunlistPath)!;
+        var jsonOverridesPath = Path.Combine(scriptsDir, "db-migrator-runlist.overrides.json");
+        var jsoncOverridesPath = runlist.OverridesPath;
+
+        // 1. Plain .json overrides file is accepted (with comments & trailing commas)
+        await File.WriteAllTextAsync(jsonOverridesPath, $$"""
+            [
+              // reverse order via .json
+              ["{{second:N}}", "{{first:N}}",],
+            ]
+            """, ct);
+
+        var orderedFromJson = runlist.ResolveEffectiveOrder();
+        Assert.Equal([second, first], orderedFromJson.Select(e => e.Id).ToArray());
+
+        // 2. Having both .json and .jsonc overrides files simultaneously is rejected
+        await File.WriteAllTextAsync(jsoncOverridesPath, $$"""
+            [
+              ["{{second:N}}", "{{first:N}}"]
+            ]
+            """, ct);
+
+        var conflictEx = Assert.Throws<InvalidOperationException>(() => runlist.ResolveEffectiveOrder());
+        Assert.Contains("Keep only one overrides file", conflictEx.Message);
+        var conflictChecks = runlist.Validate();
+        Assert.Contains(conflictChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("Keep only one overrides file"));
+
+        // 3. Keeping only .jsonc works
+        File.Delete(jsonOverridesPath);
+        var orderedFromJsonc = runlist.ResolveEffectiveOrder();
+        Assert.Equal([second, first], orderedFromJsonc.Select(e => e.Id).ToArray());
     }
 }

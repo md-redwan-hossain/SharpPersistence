@@ -485,13 +485,10 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         }
 
         var unique = ci.Index.IsUnique ? "UNIQUE " : string.Empty;
-        var cols = string.Join(", ", ci.Index.ColumnNames.Select((c, idx) =>
+        var cols = string.Join(", ", ci.Index.Keys.Select(key =>
         {
-            var isDesc = ci.Index.IsDescending is not null &&
-                         (ci.Index.IsDescending.Count == 1
-                             ? ci.Index.IsDescending[0]
-                             : idx < ci.Index.IsDescending.Count && ci.Index.IsDescending[idx]);
-            return isDesc ? $"{Quote(c)} DESC" : Quote(c);
+            var keyExpr = key.IsExpression ? key.ExpressionSql! : Quote(key.ColumnName!);
+            return key.IsDescending ? $"{keyExpr} DESC" : keyExpr;
         }));
 
         var ifNotExists = SupportsIfExists ? "IF NOT EXISTS " : string.Empty;

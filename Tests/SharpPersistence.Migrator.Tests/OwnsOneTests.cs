@@ -122,7 +122,7 @@ public sealed class OwnsOneTests
         // Index on owned property
         var zipIx = Assert.Single(order.Indexes);
         Assert.Equal("ix_orders_billing_zip", zipIx.Name);
-        Assert.Equal(["billing_address_zip_code"], zipIx.ColumnNames);
+        Assert.Equal(["billing_address_zip_code"], zipIx.Keys.Select(k => k.ColumnName));
 
         // SQL generation emits all owned columns and index cleanly
         var diff = StandaloneSchemaDiffer.GenerateDiff(model, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);

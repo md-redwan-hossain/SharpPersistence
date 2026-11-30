@@ -232,7 +232,7 @@ public sealed class OracleDialectGeneratorTests
         var op = new CreateIndexOp(null, "ORDERS", new IndexSchema
         {
             Name = "IX_ORDERS_CREATED_AT",
-            ColumnNames = ["CREATED_AT"],
+            Keys = [new IndexKeySchema { ColumnName = "CREATED_AT" }],
             IsCreatedConcurrently = true
         });
 

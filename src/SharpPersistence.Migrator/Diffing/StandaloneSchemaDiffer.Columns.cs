@@ -483,9 +483,16 @@ internal static partial class StandaloneSchemaDiffer
         IndexSchema index,
         IReadOnlySet<string> columnNames)
     {
-        foreach (var col in index.ColumnNames)
+        foreach (var key in index.Keys)
         {
-            if (columnNames.Contains(col))
+            if (key.IsExpression)
+            {
+                if (ExpressionReferencesAnyColumn(key.ExpressionSql, columnNames))
+                {
+                    return true;
+                }
+            }
+            else if (key.ColumnName is not null && columnNames.Contains(key.ColumnName))
             {
                 return true;
             }

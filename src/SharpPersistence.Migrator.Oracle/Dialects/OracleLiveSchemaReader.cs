@@ -136,7 +136,7 @@ internal static class OracleLiveSchemaReader
         {
             var idxOwnerFilter = $"i.TABLE_OWNER IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o)}'"))})";
             cmd.CommandText = $"""
-                SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME
+                SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME
                 FROM ALL_INDEXES i
                 JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
                 WHERE i.INDEX_TYPE <> 'LOB'
@@ -150,7 +150,7 @@ internal static class OracleLiveSchemaReader
                   )
                 ORDER BY i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, ic.COLUMN_POSITION
                 """;
-            var idxMap = new Dictionary<(string Schema, string Table, string Name), (bool IsUnique, List<string> Cols)>();
+            var idxMap = new Dictionary<(string Schema, string Table, string Name), (bool IsUnique, bool HasExpressionKey, List<string> Cols)>();
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
@@ -158,14 +158,16 @@ internal static class OracleLiveSchemaReader
                 if (!idxMap.TryGetValue(key, out var entry))
                 {
                     var isUnique = string.Equals(reader.GetString(3), "UNIQUE", StringComparison.OrdinalIgnoreCase);
-                    entry = (isUnique, []);
+                    var hasExpressionKey = !reader.IsDBNull(4) &&
+                                           reader.GetString(4).Contains("FUNCTION-BASED", StringComparison.OrdinalIgnoreCase);
+                    entry = (isUnique, hasExpressionKey, []);
                     idxMap[key] = entry;
                 }
-                entry.Cols.Add(reader.GetString(4));
+                entry.Cols.Add(reader.GetString(5));
             }
             foreach (var ((schema, table, name), entry) in idxMap)
             {
-                GetOrAdd(result, schema, table).Indexes[name] = new LiveIndexInfo(name, entry.Cols, entry.IsUnique, false);
+                GetOrAdd(result, schema, table).Indexes[name] = new LiveIndexInfo(name, entry.Cols, entry.IsUnique, entry.HasExpressionKey);
             }
         }
 

@@ -311,7 +311,8 @@ internal sealed class SchemaDriftVerifier
         foreach (var idx in table.Indexes)
         {
             var idxLabel = $"INDEX: {idx.Name}";
-            var expectedDesc = FormatIndexDescription(idx.IsUnique, idx.ColumnNames);
+            var expectedKeyDisplay = idx.Keys.Select(static k => k.DisplayText).ToList();
+            var expectedDesc = FormatIndexDescription(idx.IsUnique, expectedKeyDisplay);
 
             if (!liveObjects.Indexes.TryGetValue(idx.Name, out var liveIdx))
             {
@@ -330,8 +331,8 @@ internal sealed class SchemaDriftVerifier
             matchedLiveNames.Add(liveIdx.Name);
 
             var uniquenessMatches = idx.IsUnique == liveIdx.IsUnique;
-            var columnsMatch = liveIdx.HasExpressionKey ||
-                idx.ColumnNames.SequenceEqual(liveIdx.KeyColumns, StringComparer.OrdinalIgnoreCase);
+            var columnsMatch = (idx.HasExpressionKeys && liveIdx.HasExpressionKey) ||
+                expectedKeyDisplay.SequenceEqual(liveIdx.KeyColumns, StringComparer.OrdinalIgnoreCase);
 
             if (!uniquenessMatches || !columnsMatch)
             {

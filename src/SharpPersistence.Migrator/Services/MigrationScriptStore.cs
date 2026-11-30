@@ -55,7 +55,7 @@ internal sealed class MigrationScriptStore
 
     public static string ComputeSha256(string content)
     {
-        var body = MigrationScriptHeader.StripHeader(content)
+        var body = content
             .TrimStart('\uFEFF')
             .Replace("\r\n", "\n", StringComparison.Ordinal)
             .Replace("\r", "\n", StringComparison.Ordinal);

@@ -54,12 +54,12 @@ internal static class UiSchemaSearcher
                     }
 
                     if (ix.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        ix.ColumnNames.Any(col => col.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                        ix.Keys.Any(k => k.DisplayText.Contains(q, StringComparison.OrdinalIgnoreCase)))
                     {
                         hits.Add(new UiSearchHitDto(
                             Kind: "Index",
                             Name: ix.Name,
-                            Detail: $"{(ix.IsUnique ? "UNIQUE " : string.Empty)}({string.Join(", ", ix.ColumnNames)})",
+                            Detail: $"{(ix.IsUnique ? "UNIQUE " : string.Empty)}({string.Join(", ", ix.Keys.Select(static k => k.DisplayText))})",
                             RegistryName: registryName,
                             EntityName: t.EntityName,
                             ShortEntityName: shortEntity,

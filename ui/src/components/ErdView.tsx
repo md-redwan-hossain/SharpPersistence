@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { Loader2, Mouse, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
   fetchValidatedJson,
@@ -175,6 +175,8 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const didDragRef = useRef(false);
 
+  const [wheelZoomEnabled, setWheelZoomEnabled] = useState(false);
+
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
@@ -184,6 +186,15 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
 
+    return () => {
+      ro.disconnect();
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || !wheelZoomEnabled) return;
+
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const delta = e.deltaY < 0 ? 0.08 : -0.08;
@@ -192,10 +203,9 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     el.addEventListener("wheel", onWheel, { passive: false });
 
     return () => {
-      ro.disconnect();
       el.removeEventListener("wheel", onWheel);
     };
-  }, []);
+  }, [wheelZoomEnabled]);
 
   const registryColorMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -416,6 +426,16 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
               title="Reset view"
             >
               <RotateCcw className="w-3.5 h-3.5" />
+            </Button>
+            <Button
+              variant={wheelZoomEnabled ? "default" : "outline"}
+              size="sm"
+              onClick={() => setWheelZoomEnabled((v) => !v)}
+              aria-pressed={wheelZoomEnabled}
+              title={wheelZoomEnabled ? "Disable mouse wheel zoom" : "Enable mouse wheel zoom"}
+            >
+              <Mouse className="w-3.5 h-3.5" />
+              <span>Wheel Zoom: {wheelZoomEnabled ? "On" : "Off"}</span>
             </Button>
           </div>
         </div>

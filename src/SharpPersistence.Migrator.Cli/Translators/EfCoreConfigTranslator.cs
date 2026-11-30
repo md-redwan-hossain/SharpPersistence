@@ -58,10 +58,26 @@ internal static class EfCoreConfigTranslator
         IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes = null)
     {
         ArgumentNullException.ThrowIfNull(sourceCode);
+        var root = CSharpSyntaxTree.ParseText(sourceCode).GetCompilationUnitRoot();
+        return TranslateParsedSource(
+            sourceCode,
+            root,
+            sourceFilePath,
+            relativePath,
+            addEntityConfigurationAttribute,
+            namespaceTransform,
+            entityPropertyTypes);
+    }
 
-        var tree = CSharpSyntaxTree.ParseText(sourceCode);
-        var root = tree.GetCompilationUnitRoot();
-
+    private static TranslatedEfCoreConfig? TranslateParsedSource(
+        string sourceCode,
+        CompilationUnitSyntax root,
+        string sourceFilePath,
+        string? relativePath,
+        bool addEntityConfigurationAttribute,
+        Func<string, string>? namespaceTransform,
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes)
+    {
         var hasConfigClass = root.DescendantNodes()
             .OfType<ClassDeclarationSyntax>()
             .Any(c => TryFindEfConfigEntityName(c, out _));
@@ -124,7 +140,7 @@ internal static class EfCoreConfigTranslator
             + Path.DirectorySeparatorChar;
 
         var files = SourceFileEnumerator.EnumerateFiles(fullInput, "*.cs", fullOutputPrefix).ToList();
-        var configSources = new ConcurrentBag<(string FilePath, string Source)>();
+        var configSources = new ConcurrentBag<(string FilePath, string Source, CompilationUnitSyntax Root)>();
         var targetEntities = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
 
         Parallel.ForEach(files, file =>
@@ -135,8 +151,8 @@ internal static class EfCoreConfigTranslator
                 return;
             }
 
-            configSources.Add((file, source));
             var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
+            configSources.Add((file, source, root));
             foreach (var cls in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
             {
                 if (TryFindEfConfigEntityName(cls, out var entityName))
@@ -153,10 +169,11 @@ internal static class EfCoreConfigTranslator
 
         Parallel.ForEach(configSources, item =>
         {
-            var (file, source) = item;
+            var (file, source, root) = item;
             var relative = Path.GetRelativePath(fullInput, file);
-            var translated = TranslateSource(
+            var translated = TranslateParsedSource(
                 source,
+                root,
                 file,
                 relative,
                 addEntityConfigurationAttribute,
@@ -771,7 +788,8 @@ internal static class EfCoreConfigTranslator
                     return visited.WithExpression(newMember);
                 }
 
-                if (string.Equals(methodName, "HasAnnotation", StringComparison.Ordinal))
+                if (string.Equals(methodName, "HasAnnotation", StringComparison.Ordinal) &&
+                    visited.ArgumentList.Arguments.Count == 2)
                 {
                     var newMember = member.WithName(SyntaxFactory.IdentifierName("SetAnnotation"));
                     return visited.WithExpression(newMember);
@@ -1164,17 +1182,25 @@ internal static class EfCoreConfigTranslator
             }
 
             var innerStatements = lambda.Block is not null
-                ? lambda.Block.Statements.OfType<ExpressionStatementSyntax>().ToList()
+                ? lambda.Block.Statements.ToList()
                 : (lambda.ExpressionBody is ExpressionSyntax bodyExpr
                     ? [SyntaxFactory.ExpressionStatement(bodyExpr)]
-                    : []);
+                    : new List<StatementSyntax>());
 
             foreach (var inner in innerStatements)
             {
-                var visitedInner = (ExpressionStatementSyntax)Visit(inner);
-                var innerText = ReplaceLeadingIdentifier(visitedInner.Expression.ToString(), tableParam, builderParam);
-                var parsed = (ExpressionStatementSyntax)SyntaxFactory.ParseStatement($"{indent}{innerText};{newline}");
-                output.Add(FlagEfOnlyCalls(parsed));
+                if (inner is ExpressionStatementSyntax innerExprStmt)
+                {
+                    var visitedInner = (ExpressionStatementSyntax)Visit(innerExprStmt);
+                    var innerText = ReplaceLeadingIdentifier(visitedInner.Expression.ToString(), tableParam, builderParam);
+                    var parsed = (ExpressionStatementSyntax)SyntaxFactory.ParseStatement($"{indent}{innerText};{newline}");
+                    output.Add(FlagEfOnlyCalls(parsed));
+                }
+                else
+                {
+                    var visitedOther = (StatementSyntax)Visit(inner);
+                    output.Add(visitedOther);
+                }
             }
 
             return true;
@@ -1275,28 +1301,28 @@ internal static class EfCoreConfigTranslator
             }
 
             var refExpr = string.IsNullOrWhiteSpace(principalKeyExpr) ? "p => p.Id" : principalKeyExpr;
-            sb.AppendLine($"{builderParam}.HasForeignKey({fkExpr})");
+            sb.Append($"{builderParam}.HasForeignKey({fkExpr}){newline}");
             sb.Append($"{indent}    .References<{principalType}>({refExpr})");
 
             if (isOneToOne)
             {
-                sb.AppendLine();
+                sb.Append(newline);
                 sb.Append($"{indent}    .IsOneToOne()");
             }
 
             if (!string.IsNullOrWhiteSpace(constraintNameExpr))
             {
-                sb.AppendLine();
+                sb.Append(newline);
                 sb.Append($"{indent}    .HasConstraintName({constraintNameExpr})");
             }
 
             if (!string.IsNullOrWhiteSpace(onDeleteExpr))
             {
-                sb.AppendLine();
+                sb.Append(newline);
                 sb.Append($"{indent}    .OnDelete({onDeleteExpr})");
             }
 
-            sb.AppendLine(";");
+            sb.Append($";{newline}");
             var leadingTrivia = stmt.GetLeadingTrivia();
             if (todoComments is not null)
             {

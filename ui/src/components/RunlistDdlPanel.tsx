@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Code2, Loader2, RefreshCw, X, XCircle } from "lucide-react";
+import { Code2, Loader2, RefreshCw, X } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
   fetchValidatedJson,
@@ -16,6 +16,39 @@ import { SqlCodeBlock } from "./ui/sql-code-block";
 
 interface Props {
   scriptId: string;
+}
+
+function getDdlStatusBadge(
+  action: string,
+  res: UiDdlCheckResult
+): { label: string; className: string } {
+  if (res.error) {
+    return {
+      label: "Check Failed",
+      className: "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25",
+    };
+  }
+
+  const normalized = action.trim().toUpperCase();
+  const applied = res.passed;
+  const className = applied
+    ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25"
+    : "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25";
+
+  switch (normalized) {
+    case "CREATE":
+      return { label: applied ? "Already Created" : "Not Created", className };
+    case "ADD":
+      return { label: applied ? "Already Added" : "Not Added", className };
+    case "DROP":
+      return { label: applied ? "Already Dropped" : "Still Exists", className };
+    case "RENAME":
+      return { label: applied ? "Already Renamed" : "Not Renamed", className };
+    case "ALTER":
+    case "MODIFY":
+    default:
+      return { label: applied ? "Already Applied" : "Not Applied", className };
+  }
 }
 
 export function RunlistDdlPanel({ scriptId }: Props) {
@@ -208,15 +241,17 @@ export function RunlistDdlPanel({ scriptId }: Props) {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  {res && (
-                    <span title={res.error ?? res.detail} className="inline-flex items-center">
-                      {res.passed ? (
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                      ) : (
-                        <XCircle className="w-4 h-4 text-rose-500" />
-                      )}
-                    </span>
-                  )}
+                  {res && (() => {
+                    const status = getDdlStatusBadge(stmt.action, res);
+                    return (
+                      <span
+                        title={res.error ?? res.detail}
+                        className={`inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full border whitespace-nowrap ${status.className}`}
+                      >
+                        {status.label}
+                      </span>
+                    );
+                  })()}
                   <Button variant="ghost" size="sm" onClick={() => setModalStmt(stmt)}>
                     <Code2 className="w-3.5 h-3.5" />
                     SQL

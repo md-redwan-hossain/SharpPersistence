@@ -297,6 +297,45 @@ internal sealed class TableDefinition
         return idx;
     }
 
+    public IndexDefinition AddFunctionalIndex(string indexName, IReadOnlyList<IndexKeyDefinition> keys)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
+        if (keys.Count == 0)
+        {
+            throw new ArgumentException("Functional index must contain at least one column or expression key.", nameof(keys));
+        }
+
+        var trimmedName = indexName.Trim();
+        var existing = Indexes.FirstOrDefault(ix =>
+            ix.IsFromConvention &&
+            string.Equals(ix.IndexName, trimmedName, StringComparison.OrdinalIgnoreCase));
+
+        if (existing is not null)
+        {
+            if (!_isApplyingEntityConventions)
+            {
+                existing.IsFromConvention = false;
+            }
+
+            existing.FunctionalKeys = [.. keys];
+            return existing;
+        }
+
+        var propNames = keys
+            .Where(static k => !string.IsNullOrWhiteSpace(k.PropertyName))
+            .Select(static k => k.PropertyName!)
+            .ToList();
+
+        var idx = new IndexDefinition(propNames)
+        {
+            IndexName = trimmedName,
+            FunctionalKeys = [.. keys],
+            IsFromConvention = _isApplyingEntityConventions
+        };
+        Indexes.Add(idx);
+        return idx;
+    }
+
     public void AddCheckConstraint(string name, string sql) =>
         CheckConstraints[name] = new CheckConstraintDefinition(name, rawSql: sql, sqlRenderer: null);
 
@@ -555,9 +594,18 @@ internal sealed class ColumnDefinition
     }
 }
 
+internal sealed class IndexKeyDefinition
+{
+    public string? PropertyName { get; set; }
+    public SqlExpressionRenderDelegate? ExpressionRenderer { get; set; }
+    public bool IsDescending { get; set; }
+    public string? OperatorClass { get; set; }
+}
+
 internal sealed class IndexDefinition
 {
     public IReadOnlyList<string> PropertyNames { get; }
+    public List<IndexKeyDefinition>? FunctionalKeys { get; set; }
     public string? IndexName { get; set; }
     public bool IsUnique { get; set; }
     public bool IsCreatedConcurrently { get; set; }

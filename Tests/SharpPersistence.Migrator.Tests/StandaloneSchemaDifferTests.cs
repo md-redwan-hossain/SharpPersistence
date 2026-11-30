@@ -56,7 +56,7 @@ public sealed class StandaloneSchemaDifferTests
             [registry]);
 
         var profile = schema.Tables.Single(t => t.TableName == "profiles");
-        Assert.Single(profile.Indexes, ix => ix.IsUnique && ix.ColumnNames.SequenceEqual(["account_id"]));
+        Assert.Single(profile.Indexes, ix => ix.IsUnique && ix.Keys.Select(k => k.ColumnName).SequenceEqual(["account_id"]));
 
         var diff = StandaloneSchemaDiffer.GenerateDiff(schema, null, SqlDialect.PostgreSql,
             interactiveRenamePrompt: false);
@@ -539,7 +539,7 @@ public sealed class StandaloneSchemaDifferTests
                     ],
                     Indexes =
                     [
-                        new IndexSchema { Name = "ix_lines_total", ColumnNames = ["total"], PropertyNames = ["Total"] }
+                        new IndexSchema { Name = "ix_lines_total", Keys = [new IndexKeySchema { ColumnName = "total" }], PropertyNames = ["Total"] }
                     ]
                 }
             ]
@@ -567,7 +567,7 @@ public sealed class StandaloneSchemaDifferTests
                     ],
                     Indexes =
                     [
-                        new IndexSchema { Name = "ix_lines_total", ColumnNames = ["total"], PropertyNames = ["Total"] }
+                        new IndexSchema { Name = "ix_lines_total", Keys = [new IndexKeySchema { ColumnName = "total" }], PropertyNames = ["Total"] }
                     ]
                 }
             ]
@@ -706,7 +706,7 @@ public sealed class StandaloneSchemaDifferTests
                     Schema = "public",
                     Tablespace = "fast_ssd",
                     Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }],
-                    Indexes = [new IndexSchema { Name = "ix_logs_id", ColumnNames = ["id"], PropertyNames = ["Id"], Tablespace = "fast_ssd" }]
+                    Indexes = [new IndexSchema { Name = "ix_logs_id", Keys = [new IndexKeySchema { ColumnName = "id" }], PropertyNames = ["Id"], Tablespace = "fast_ssd" }]
                 }
             ]
         };
@@ -722,7 +722,7 @@ public sealed class StandaloneSchemaDifferTests
                     Schema = "public",
                     Tablespace = null,
                     Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }],
-                    Indexes = [new IndexSchema { Name = "ix_logs_id", ColumnNames = ["id"], PropertyNames = ["Id"], Tablespace = null }]
+                    Indexes = [new IndexSchema { Name = "ix_logs_id", Keys = [new IndexKeySchema { ColumnName = "id" }], PropertyNames = ["Id"], Tablespace = null }]
                 }
             ]
         };

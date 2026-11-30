@@ -78,3 +78,37 @@ builder.HasIndex(x => new { x.TenantId, x.CreatedAt })
 | `HasMethod(...)` | PostgreSQL index method (`BTree`, `Gin`, `Gist`, `Hash`, etc.) |
 | `UseTablespace(name)` | PostgreSQL index tablespace |
 | `HasStorageParameter(...)` | PostgreSQL index `WITH (...)` parameters |
+
+## Functional / Expression Indexes (`HasFunctionalIndex`)
+
+Create PostgreSQL expression indexes and Oracle function-based indexes using the type-safe `ISqlExpressionBuilder<TEntity>` syntax. Functional indexes require an explicit index name as the first parameter and support all standard index modifiers (`IsUnique`, `HasFilter`, `IncludeProperties`, `HasMethod`, `IsCreatedConcurrently`, `IsDroppedConcurrently`, `AreNullsDistinct`, `UseTablespace`, `HasStorageParameter`).
+
+```csharp
+// Single expression (e.g. case-insensitive unique email)
+builder.HasFunctionalIndex("ix_users_lower_email",
+        expr => expr.Column(x => x.Email).Lower())
+    .IsUnique()
+    .IsCreatedConcurrently();
+
+// Mixed columns + expressions (statement block)
+builder.HasFunctionalIndex("ix_orders_tenant_code_total", ix =>
+{
+    ix.Column(x => x.TenantId);
+    ix.Expression(expr => expr.Column(x => x.Code).Trim().Upper()).Descending();
+    ix.Expression(expr => expr.Column(x => x.UnitPrice).Math().MultiplyBy(x => x.Quantity));
+})
+.IncludeProperties(x => x.Status)
+.HasFilter(expr => expr.Column(x => x.IsDeleted).EqualTo(false));
+
+// PostgreSQL trigram / operator class on an expression
+builder.HasFunctionalIndex("ix_users_lower_name_trgm", ix =>
+{
+    ix.Expression(expr => expr.Column(x => x.FullName).Lower())
+      .HasOperator("gin_trgm_ops");
+})
+.HasMethod(PostgresIndexMethod.Gin);
+```
+
+::: tip EF Core Bridge & Drift Checks
+Functional indexes are skipped automatically by the EF Core runtime model bridge (EF Core does not support expression indexes) and are verified by name and uniqueness during `db-migrator doctor --check-db`.
+:::

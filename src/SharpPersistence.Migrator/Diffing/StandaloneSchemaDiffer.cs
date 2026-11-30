@@ -11,14 +11,7 @@ namespace SharpPersistence.Migrator.Diffing;
 
 internal static partial class StandaloneSchemaDiffer
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        Converters = { new JsonStringEnumConverter() }
-    };
+    private static readonly JsonSerializerOptions JsonOptions = SnapshotJsonSerializer.Options;
 
     internal static DatabaseModel? DeserializeSnapshot(string? snapshotJson, SqlDialect? expectedDialect = null)
     {
@@ -79,7 +72,7 @@ internal static partial class StandaloneSchemaDiffer
         var sql = mainOps.Count > 0 ? generator.GenerateSql(mainOps) : string.Empty;
         var deferredSql = deferredOps.Count > 0 ? generator.GenerateSql(deferredOps) : string.Empty;
         var canonical = CanonicalizeForSnapshot(migratableCurrent, sqlDialect);
-        var updatedJson = JsonSerializer.Serialize(canonical, JsonOptions);
+        var updatedJson = SnapshotJsonSerializer.SerializeSnapshot(canonical);
 
         return new SchemaDiffResult(true, sql, deferredSql, updatedJson, operations);
     }
@@ -151,17 +144,21 @@ internal static partial class StandaloneSchemaDiffer
                 .Select(i => new IndexSchema
                 {
                     Name = i.Name,
-                    ColumnNames = [.. i.ColumnNames],
+                    Keys = i.Keys.Select(k => new IndexKeySchema
+                    {
+                        ColumnName = k.ColumnName,
+                        ExpressionSql = k.ExpressionSql,
+                        OperatorClass = k.OperatorClass,
+                        IsDescending = k.IsDescending
+                    }).ToList(),
                     IsUnique = i.IsUnique,
                     IsDroppedConcurrently = i.IsDroppedConcurrently,
                     AreNullsDistinct = i.AreNullsDistinct,
                     FilterSql = i.FilterSql,
                     IncludedColumnNames = i.IncludedColumnNames is { Count: > 0 } ? [.. i.IncludedColumnNames] : null,
-                    IsDescending = i.IsDescending is { Count: > 0 } ? [.. i.IsDescending] : null,
                     Method = i.Method,
                     Tablespace = i.Tablespace,
-                    StorageParameters = SortDictionary(i.StorageParameters),
-                    OperatorsByColumn = SortDictionary(i.OperatorsByColumn)
+                    StorageParameters = SortDictionary(i.StorageParameters)
                 })
                 .ToList(),
             CheckConstraints = t.CheckConstraints.OrderBy(c => c.Name, StringComparer.Ordinal).ToList(),

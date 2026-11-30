@@ -117,6 +117,20 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
+    public DbMigratorOptionsBuilder AllowMigrationUndoIf(Func<bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        State.Options.AllowMigrationUndoPredicate = _ => predicate();
+        return this;
+    }
+
+    public DbMigratorOptionsBuilder AllowMigrationUndoIf(Func<IServiceProvider, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        State.Options.AllowMigrationUndoPredicate = predicate;
+        return this;
+    }
+
     public DbMigratorOptionsBuilder AddRegistry<TRegistry>()
         where TRegistry : class, IEntityRegistry, new()
     {

@@ -228,30 +228,92 @@ db-migrator migrate --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 
 Below is a quick hands-on tour of every feature in `SharpPersistence.Migrator` with a concrete example and a link to its full guide.
 
-### Global Conventions & Entity Replacements
+### Global SQL Expression Builder Configuration
 
-Apply property defaults across your entire solution (`ConfigureProperties<T>`), run `Before`/`After` entity conventions (`ConfigureEntities`), customize table naming, or swap shared entity types across modules (`ReplaceEntityTypes`). See [Global Conventions & Entity Replacements](/migrator/conventions-and-entity-replacements).
+Configure identifier quoting and owned/nested column separators once for all typed `HasCheckConstraint`, `HasFilter`, `HasComputedColumnSql`, `HasFunctionalIndex`, and `HasExclusionConstraint` expressions (with optional per-constraint overrides). See [Setup, DI & Runtime](/migrator/setup-and-di#global-sql-expression-builder-configuration).
 
 ```csharp
-opt.ConfigureProperties<string>(c => c.HasMaxLength(255))
+opt.ConfigureSqlExpressionBuilder(expr => expr
+    .UseDelimitedIdentifiers(true)   // default: true ("order_code")
+    .UseNestedColumnSeparator("_")); // default: "_" ("shipping_address_city")
+
+// Optional per-constraint override in IEntityConfiguration<Order>:
+builder.HasCheckConstraint("ck_orders_zip",
+        expr => expr.NestedColumn(x => x.ShippingAddress.ZipCode).IsNotNull())
+    .UseDelimitedIdentifiers(true)
+    .UseNestedColumnSeparator("__");
+```
+
+### Migration Timeouts, Lock Retries & Zero-Downtime DDL
+
+Prevent waiting DDL from blocking live traffic (PostgreSQL `lock_timeout` / `statement_timeout`) or failing on transient DML locks (Oracle `DDL_LOCK_TIMEOUT` / `ORA-00054`), combine with distributed locks (`pg_advisory_lock` / `DBMS_LOCK`), concurrent index create/drop, and two-phase `NOT VALID` / `ENABLE NOVALIDATE` constraint validation. See [Setup, DI & Runtime](/migrator/setup-and-di#migration-execution-timeouts-lock-retries) and [PostgreSQL Features](/migrator/postgresql).
+
+```csharp
+opt.ConfigureMigrationExecution(exec => exec
+    .WithLockWaitTimeout(TimeSpan.FromSeconds(5))
+    .WithStatementTimeout(TimeSpan.FromMinutes(2))
+    .WithMaxLockRetries(3)
+    .WithInitialRetryDelay(TimeSpan.FromSeconds(2)));
+
+// Zero-downtime constraints & concurrent indexes in IEntityConfiguration<Order>:
+builder.UseConcurrentIndexDropStrategy();
+builder.HasIndex(x => x.CustomerId).IsCreatedConcurrently().IsDroppedConcurrently();
+builder.HasForeignKey(x => x.CustomerId)
+    .References<Customer>(c => c.Id)
+    .ValidateExistingRows(false); // PG: NOT VALID + VALIDATE | Oracle: ENABLE NOVALIDATE + VALIDATE
+```
+
+### Runtime Migrations (`IDbMigrator`) & Design-Time Guard
+
+Run migrations programmatically on startup with built-in distributed locking and permission preflight, while skipping runtime execution when invoked by `db-migrator` CLI via `DbMigratorState.IsDesignTime`. See [Setup, DI & Runtime](/migrator/setup-and-di).
+
+```csharp
+if (!DbMigratorState.IsDesignTime)
+{
+    var migrator = host.Services.GetRequiredService<IDbMigrator>();
+    if (await migrator.CanConnectToDatabaseAsync(ct) &&
+        await migrator.HasPendingMigrationAsync(ct))
+    {
+        await migrator.MigrateAsync(cancellationToken: ct);
+    }
+}
+```
+
+### Global Conventions & Entity Replacements
+
+Apply property defaults across your entire solution (`ConfigureProperties<T>`), run `Before`/`After` entity conventions (`ConfigureEntities`), customize table naming (`MapTableNames`), or swap shared `Ref*` entity types across modules (`ReplaceEntityTypes`). See [Global Conventions & Entity Replacements](/migrator/conventions-and-entity-replacements).
+
+```csharp
+opt.MapTableNames((entityType, defaultName) =>
+        typeof(ILookupEntity).IsAssignableFrom(entityType) ? $"lk_{defaultName}" : defaultName)
+    .ConfigureProperties<string>(c => c.HasMaxLength(255))
     .ConfigureProperties<DateTime>(c => c.HasDefaultValueSql("NOW()"))
     .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
     {
         m.Entity<ISoftDeletable>(e =>
             e.Property(x => x.IsSoftDeleted).HasDefaultValue(false));
     })
-    .ReplaceEntityTypes(r => r.Replace<LegacyUser, CoreUser>());
+    .ReplaceEntityTypes(r =>
+    {
+        r.Replace<LegacyUser, CoreUser>();
+        r.Replace<RefCompany, Company>();
+    });
 ```
 
-### Read-Only External Tables, Owned Types & Computed Columns
+### Read-Only External Tables, Owned Types, Identity, Renames & Computed Columns
 
-Reference tables owned by another module without generating DDL (`ReadOnly = true`), flatten owned value objects (`OwnsOne`), or define stored/virtual computed columns. See [Entities and Configurations](/migrator/entities-and-configurations).
+Reference tables owned by another module without generating DDL (`ReadOnly = true`), flatten owned value objects (`OwnsOne`), configure identity sequences, track renames (`HasPreviousTableName` / `HasPreviousColumnName`), or define stored/virtual computed columns. See [Entities and Configurations](/migrator/entities-and-configurations).
 
 ```csharp
 [Entity<SalesModule>(ReadOnly = true)]
 public sealed class ExternalCustomer { public Guid Id { get; set; } }
 
 // Inside IEntityConfiguration<Order>:
+builder.ToTable("orders").HasPreviousTableName("legacy_orders");
+builder.Property(x => x.Id)
+    .UseIdentityAlwaysColumn()
+    .HasIdentityOptions(new IdentityColumnOptions { StartValue = 1000, IncrementBy = 1 });
+builder.Property(x => x.Code).HasPreviousColumnName("order_ref");
 builder.OwnsOne(x => x.ShippingAddress, addr =>
 {
     addr.Property(a => a.City).HasMaxLength(100);
@@ -261,9 +323,9 @@ builder.Property(x => x.LineTotal)
     .IsStored();
 ```
 
-### Composite & Filtered Indexes, Foreign Keys
+### Composite, Filtered & Functional Indexes, Foreign Keys
 
-Build composite, descending, unique, or partial (`HasFilter`) indexes with `IncludeProperties`, operator classes, and tablespace/storage options, plus cross-registry foreign keys (automatically topologically ordered). See [Relationships & Indexes](/migrator/relationships-and-indexes).
+Build composite, descending, unique, partial (`HasFilter`), or functional/expression (`HasFunctionalIndex`) indexes with `IncludeProperties`, operator classes, and tablespace/storage options, plus cross-registry, 1-to-1 (`IsOneToOne`), and circular (`IsCircular`) foreign keys. See [Relationships & Indexes](/migrator/relationships-and-indexes).
 
 ```csharp
 builder.HasIndex(x => new { x.TenantId, x.CreatedAtUtc })
@@ -271,6 +333,21 @@ builder.HasIndex(x => new { x.TenantId, x.CreatedAtUtc })
     .IncludeProperties(x => x.Status)
     .HasFilter(expr => expr.Column(x => x.IsDeleted).EqualTo(false))
     .HasDatabaseName("ix_orders_tenant_created");
+
+// Functional / expression indexes (PostgreSQL & Oracle)
+builder.HasFunctionalIndex("ix_users_lower_email",
+        expr => expr.Column(x => x.Email).Lower())
+    .IsUnique();
+
+builder.HasFunctionalIndex("ix_orders_tenant_upper_code", ix =>
+{
+    ix.Column(x => x.TenantId);
+    ix.Expression(expr => expr.Column(x => x.Code).Trim().Upper()).Descending();
+});
+
+// 1-to-1 and circular foreign keys
+builder.HasForeignKey(x => x.InvoiceId).References<Invoice>(i => i.Id).IsOneToOne();
+builder.HasForeignKey(x => x.ParentOrderId).References<Order>(o => o.Id).IsCircular();
 ```
 
 ### Check Constraints & Sequences
@@ -290,10 +367,10 @@ builder.HasSequence<long>("order_number_seq", schema: "sales")
 
 ### Runlist & Manual Overrides
 
-Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.json` (32-char UUIDv7 IDs). Add `DbMigrator/Scripts/db-migrator-runlist.overrides.json` (JSONC) to enforce custom ordering—such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
+Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom ordering—such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
 
 ```jsonc
-// DbMigrator/Scripts/db-migrator-runlist.overrides.json
+// DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc
 [
   // Run expand script -> manual backfill -> contract script
   [
@@ -302,6 +379,34 @@ Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jso
     "019ac0f991007c339988776655443322"
   ]
 ]
+```
+
+### Dev-Time Undo Migrations
+
+Every `generate` automatically creates a side-by-side idempotent `*.undo.sql` (excluded from publish output) and an alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` snapshot patch. Undo is **disabled by default**—enable it explicitly with a predicate via `AllowMigrationUndoIf(...)`:
+
+```csharp
+services.AddDbMigrator(opt =>
+{
+    opt.UsePostgreSql(() => new NpgsqlConnection(cs));
+    opt.AllowMigrationUndoIf(() => builder.Environment.IsDevelopment());
+});
+```
+
+Use the interactive `db-migrator undo` CLI command (always scoped to a required `--registry`) to cleanly cut local branch migrations before pulling another developer's changes or collapsing local iterations:
+
+```bash
+# Undo the last 2 migrations in SalesRegistry (DB, __db_migrator_logs, snapshot, files, and runlist)
+db-migrator undo --registry SalesRegistry --steps 2
+
+# Undo all SalesRegistry migrations after a stable base script ID (before pulling main)
+db-migrator undo --registry SalesRegistry --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01
+
+# Preview without modifying DB or files
+db-migrator undo --registry SalesRegistry --steps 2 --dry-run
+
+# Resume if a previous undo was interrupted (recovers from DbMigrator/.undo.lock)
+db-migrator undo --resume
 ```
 
 ### PostgreSQL-Specific Features

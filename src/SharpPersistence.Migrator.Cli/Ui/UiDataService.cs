@@ -387,19 +387,31 @@ internal sealed class UiDataService
         }
 
         var indexes = table.Indexes
-            .Select(ix => new UiIndexDto(
-                Name: ix.Name,
-                Columns: [.. ix.ColumnNames],
-                Properties: ix.ColumnNames.Select(c => colToProp.GetValueOrDefault(c, string.Empty)).ToList(),
-                IsDescending: ix.IsDescending is null ? null : [.. ix.IsDescending],
-                IsUnique: ix.IsUnique,
-                FilterSql: ix.FilterSql,
-                IncludedColumns: ix.IncludedColumnNames is null ? null : [.. ix.IncludedColumnNames],
-                IncludedProperties: ix.IncludedPropertyNames is null ? null : [.. ix.IncludedPropertyNames],
-                OperatorsByColumn: ix.OperatorsByColumn,
-                Method: ix.Method,
-                Tablespace: ix.Tablespace,
-                StorageParameters: ix.StorageParameters))
+            .Select(ix =>
+            {
+                var operatorsByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var k in ix.Keys)
+                {
+                    if (!string.IsNullOrWhiteSpace(k.OperatorClass))
+                    {
+                        operatorsByKey.TryAdd(k.DisplayText, k.OperatorClass);
+                    }
+                }
+
+                return new UiIndexDto(
+                    Name: ix.Name,
+                    Columns: ix.Keys.Select(static k => k.DisplayText).ToList(),
+                    Properties: ix.Keys.Select(k => k.IsExpression ? string.Empty : colToProp.GetValueOrDefault(k.ColumnName ?? string.Empty, string.Empty)).ToList(),
+                    IsDescending: ix.Keys.Any(static k => k.IsDescending) ? ix.Keys.Select(static k => k.IsDescending).ToList() : null,
+                    IsUnique: ix.IsUnique,
+                    FilterSql: ix.FilterSql,
+                    IncludedColumns: ix.IncludedColumnNames is null ? null : [.. ix.IncludedColumnNames],
+                    IncludedProperties: ix.IncludedPropertyNames is null ? null : [.. ix.IncludedPropertyNames],
+                    OperatorsByColumn: operatorsByKey.Count > 0 ? operatorsByKey : null,
+                    Method: ix.Method,
+                    Tablespace: ix.Tablespace,
+                    StorageParameters: ix.StorageParameters);
+            })
             .ToList();
 
         var checks = table.CheckConstraints

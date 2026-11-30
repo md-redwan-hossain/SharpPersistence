@@ -12,6 +12,7 @@ namespace SharpPersistence.Migrator.EfCore;
 internal static class EfCoreModelBridge
 {
     private static readonly ConcurrentDictionary<Type, string[]> OwnedClrPropertyCache = new();
+    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PublicInstancePropertyCache = new();
 
     internal static void ApplyDatabaseModel(
         this ModelBuilder modelBuilder,
@@ -122,7 +123,10 @@ internal static class EfCoreModelBridge
 
             if (includedSet is not null)
             {
-                foreach (var propInfo in clrType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                var props = PublicInstancePropertyCache.GetOrAdd(
+                    clrType,
+                    static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
+                foreach (var propInfo in props)
                 {
                     if (propInfo.GetIndexParameters().Length > 0 || table.IgnoredProperties.Contains(propInfo.Name))
                     {
@@ -192,7 +196,7 @@ internal static class EfCoreModelBridge
             Dictionary<string, List<(string[] LocalProps, IndexSchema Index)>>? ownedIndexesByOwner = null;
             foreach (var ix in table.Indexes)
             {
-                if (ix.PropertyNames.Count == 0)
+                if (ix.HasExpressionKeys || ix.PropertyNames.Count == 0)
                 {
                     continue;
                 }
@@ -535,9 +539,9 @@ internal static class EfCoreModelBridge
 
         providerBridge.ConfigureIndex(ixBuilder, ix);
 
-        if (ix.IsDescending is { Count: > 0 })
+        if (ix.Keys.Any(static k => k.IsDescending))
         {
-            ixBuilder.IsDescending([.. ix.IsDescending]);
+            ixBuilder.IsDescending(ix.Keys.Select(static k => k.IsDescending).ToArray());
         }
     }
 

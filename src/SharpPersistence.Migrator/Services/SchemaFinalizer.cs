@@ -350,10 +350,6 @@ internal static class SchemaFinalizer
     {
         foreach (var ib in tb.Indexes)
         {
-            var ixCols = ib.PropertyNames
-                .Select(p => ResolveColumnName(tb, p, "Index"))
-                .ToList();
-
             var incCols = ib.IncludedPropertyNames?
                 .Select(p => ResolveColumnName(tb, p, "Index Include"))
                 .ToList();
@@ -372,6 +368,66 @@ internal static class SchemaFinalizer
                 }
             }
 
+            List<IndexKeySchema> keys;
+            List<string> resolvedColsForNaming;
+
+            if (ib.FunctionalKeys is { Count: > 0 })
+            {
+                keys = new List<IndexKeySchema>(ib.FunctionalKeys.Count);
+                resolvedColsForNaming = [];
+                for (var i = 0; i < ib.FunctionalKeys.Count; i++)
+                {
+                    var fk = ib.FunctionalKeys[i];
+                    var isDesc = fk.IsDescending || ResolveDescendingAt(ib.IsDescending, i);
+                    if (fk.ExpressionRenderer is not null)
+                    {
+                        var exprSql = fk.ExpressionRenderer(
+                            tb.Dialect,
+                            tb.IdentifierCase,
+                            tb.SqlExpressionOptions.DelimitIdentifiers,
+                            tb.SqlExpressionOptions.NestedColumnSeparator,
+                            tb.ResolveMappedColumnName);
+
+                        keys.Add(new IndexKeySchema
+                        {
+                            ExpressionSql = exprSql,
+                            OperatorClass = fk.OperatorClass,
+                            IsDescending = isDesc
+                        });
+                    }
+                    else if (!string.IsNullOrWhiteSpace(fk.PropertyName))
+                    {
+                        var colName = ResolveColumnName(tb, fk.PropertyName, "Index");
+                        resolvedColsForNaming.Add(colName);
+                        var opClass = fk.OperatorClass ?? operatorsByCol?.GetValueOrDefault(colName);
+                        keys.Add(new IndexKeySchema
+                        {
+                            ColumnName = colName,
+                            OperatorClass = opClass,
+                            IsDescending = isDesc
+                        });
+                    }
+                }
+            }
+            else
+            {
+                resolvedColsForNaming = ib.PropertyNames
+                    .Select(p => ResolveColumnName(tb, p, "Index"))
+                    .ToList();
+
+                keys = new List<IndexKeySchema>(resolvedColsForNaming.Count);
+                for (var i = 0; i < resolvedColsForNaming.Count; i++)
+                {
+                    var colName = resolvedColsForNaming[i];
+                    keys.Add(new IndexKeySchema
+                    {
+                        ColumnName = colName,
+                        OperatorClass = operatorsByCol?.GetValueOrDefault(colName),
+                        IsDescending = ResolveDescendingAt(ib.IsDescending, i)
+                    });
+                }
+            }
+
             var filterSql = ib.FilterRenderer is not null
                 ? ib.FilterRenderer(
                     tb.Dialect,
@@ -383,8 +439,8 @@ internal static class SchemaFinalizer
 
             table.Indexes.Add(new IndexSchema
             {
-                Name = tb.ResolveIndexName(ib, ixCols),
-                ColumnNames = ixCols,
+                Name = tb.ResolveIndexName(ib, resolvedColsForNaming),
+                Keys = keys,
                 PropertyNames = [.. ib.PropertyNames],
                 IsUnique = ib.IsUnique,
                 IsCreatedConcurrently = ib.IsCreatedConcurrently,
@@ -393,7 +449,6 @@ internal static class SchemaFinalizer
                 FilterSql = filterSql,
                 IncludedColumnNames = incCols is { Count: > 0 } ? incCols : null,
                 IncludedPropertyNames = ib.IncludedPropertyNames is { Count: > 0 } ? [.. ib.IncludedPropertyNames] : null,
-                IsDescending = ib.IsDescending is { Count: > 0 } ? [.. ib.IsDescending] : null,
                 Method = ib.Method,
                 Tablespace = ib.Tablespace,
                 StorageParameters = ib.StorageParameters is { Count: > 0 }
@@ -401,11 +456,16 @@ internal static class SchemaFinalizer
                         .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
                         .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
                     : null,
-                OperatorsByColumn = operatorsByCol,
                 OperatorsByProperty = operatorsByProp
             });
         }
     }
+
+    private static bool ResolveDescendingAt(IReadOnlyList<bool>? isDescending, int idx) =>
+        isDescending is not null &&
+        (isDescending.Count == 1
+            ? isDescending[0]
+            : idx < isDescending.Count && isDescending[idx]);
 
     private static void BuildCheckConstraints(TableSchema table, TableDefinition tb)
     {
@@ -577,7 +637,7 @@ internal static class SchemaFinalizer
                 table.Indexes.Add(new IndexSchema
                 {
                     Name = autoIxName,
-                    ColumnNames = depCols,
+                    Keys = depCols.Select(static c => new IndexKeySchema { ColumnName = c }).ToList(),
                     PropertyNames = [.. fk.DependentProps],
                     IsUnique = true
                 });

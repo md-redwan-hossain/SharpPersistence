@@ -38,7 +38,7 @@ sharp_persistence_sql_files/<AssemblyName>/<RelativePath>/<File>.sql
 
 You do **not** need to configure `Directory.Build.props` or set `CopyToOutputDirectory` on individual `.sql` files.
 
-- **Migrator coexistence:** `DbMigrator/Scripts/` and any folder containing `db-migrator-runlist.json` are automatically excluded so migration scripts are not copied into `sharp_persistence_sql_files/`.
+- **Migrator coexistence:** `DbMigrator/Scripts/` and any folder containing `db-migrator-runlist.jsonc` are automatically excluded so migration scripts are not copied into `sharp_persistence_sql_files/`.
 - **Embedded resources:** `.sql` files explicitly marked as `<EmbeddedResource>` are left untouched.
 - **Customization / opt-out:** Set MSBuild properties in your `.csproj` or `Directory.Build.props` if you need to override the defaults:
 

@@ -109,7 +109,7 @@ internal sealed class DoctorSettings : SharedSettings
     public bool CheckDb { get; init; }
 
     [CommandOption("--runlist")]
-    [Description("Run a focused check on db-migrator-runlist.json, overrides, script IDs, and SQL DDL dependencies.")]
+    [Description("Run a focused check on db-migrator-runlist.jsonc, overrides, script IDs, and SQL DDL dependencies.")]
     public bool RunlistOnly { get; init; }
 }
 
@@ -123,12 +123,35 @@ internal sealed class RunlistShowSettings : SharedSettings
 internal sealed class RunlistSyncSettings : SharedSettings
 {
     [CommandOption("--prune")]
-    [Description("Remove orphaned script IDs from db-migrator-runlist.json whose .sql files were deleted.")]
+    [Description("Remove orphaned script IDs from db-migrator-runlist.jsonc whose .sql files were deleted.")]
     public bool Prune { get; init; }
 
     [CommandOption("--dry-run")]
     [Description("Preview header stamps and runlist updates without writing files.")]
     public bool DryRun { get; init; }
+}
+
+internal sealed class UndoSettings : SharedSettings
+{
+    [CommandOption("-r|--registry <REGISTRY>")]
+    [Description("Target registry name (or '_global' / '_deferred') to undo (required unless --resume is specified).")]
+    public string? Registry { get; init; }
+
+    [CommandOption("--steps <COUNT>")]
+    [Description("Number of most recent migrations in the target registry to undo.")]
+    public int? Steps { get; init; }
+
+    [CommandOption("--to <SCRIPT_ID>")]
+    [Description("Undo all migrations in the target registry after this stable base script ID.")]
+    public string? ToScriptId { get; init; }
+
+    [CommandOption("--dry-run")]
+    [Description("Preview undo SQL, DB status, and affected snapshots without modifying DB or files.")]
+    public bool DryRun { get; init; }
+
+    [CommandOption("--resume")]
+    [Description("Resume an interrupted undo operation recorded in DbMigrator/.undo.lock.")]
+    public bool Resume { get; init; }
 }
 
 internal sealed class TranslateEfConfigsSettings : CommandSettings

@@ -119,7 +119,7 @@ internal static class UiDryRunBuilder
         DropPrimaryKeyOp pk => new("Drop", "PrimaryKey", Qualify(pk.Schema, pk.TableName), $"Drop PK {pk.Name}"),
         AddForeignKeyOp fk => new("Add", "ForeignKey", Qualify(fk.Schema, fk.TableName), $"{fk.ForeignKey.Name} -> {Qualify(fk.ForeignKey.PrincipalSchema, fk.ForeignKey.PrincipalTable)}{(fk.ForeignKey.IsCircular ? " (deferred)" : string.Empty)}"),
         DropForeignKeyOp fk => new("Drop", "ForeignKey", Qualify(fk.Schema, fk.TableName), $"Drop FK {fk.Name}"),
-        CreateIndexOp ix => new("Add", "Index", Qualify(ix.Schema, ix.TableName), $"{ix.Index.Name} ({string.Join(", ", ix.Index.ColumnNames)})"),
+        CreateIndexOp ix => new("Add", "Index", Qualify(ix.Schema, ix.TableName), $"{ix.Index.Name} ({string.Join(", ", ix.Index.Keys.Select(static k => k.DisplayText))})"),
         DropIndexOp ix => new("Drop", "Index", Qualify(ix.Schema, ix.TableName), $"Drop index {ix.Name}"),
         RenameIndexOp ix => new("Alter", "Index", Qualify(ix.Schema, ix.TableName), $"Rename index {ix.OldName} -> {ix.NewName}"),
         AddCheckConstraintOp ck => new("Add", "Check", Qualify(ck.Schema, ck.TableName), $"{ck.Constraint.Name}: {ck.Constraint.Sql}"),

@@ -74,6 +74,12 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         string checksum,
         CancellationToken ct,
         DbTransaction? transaction = null);
+    Task DeleteAppliedAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        Guid scriptId,
+        CancellationToken ct,
+        DbTransaction? transaction = null);
     Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(DbConnection conn, string? schemaFilter, string? tableFilter, CancellationToken ct);
     Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
         DbConnection conn,

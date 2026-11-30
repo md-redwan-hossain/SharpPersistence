@@ -572,7 +572,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 new CreateIndexOp("public", "zd_items", new IndexSchema
                 {
                     Name = "ix_zd_items_new_code",
-                    ColumnNames = ["code"],
+                    Keys = [new IndexKeySchema { ColumnName = "code" }],
                     IsUnique = true,
                     AreNullsDistinct = false,
                     IsCreatedConcurrently = true
@@ -675,7 +675,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 new CreateIndexOp("public", "lock_retry_items", new IndexSchema
                 {
                     Name = "ix_lock_retry_new",
-                    ColumnNames = ["code"],
+                    Keys = [new IndexKeySchema { ColumnName = "code" }],
                     IsCreatedConcurrently = true
                 })
             ]);

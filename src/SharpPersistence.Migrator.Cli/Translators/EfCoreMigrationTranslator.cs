@@ -296,7 +296,7 @@ internal static partial class EfCoreMigrationTranslator
                         pendingSchemaOps.Add(new CreateIndexOp(ctSchema, ctName, new IndexSchema
                         {
                             Name = GetRequiredString(uc, "Name"),
-                            ColumnNames = [.. ucCols],
+                            Keys = ucCols.Select(static c => new IndexKeySchema { ColumnName = c }).ToList(),
                             PropertyNames = [.. ucCols],
                             IsUnique = true
                         }));
@@ -397,18 +397,22 @@ internal static partial class EfCoreMigrationTranslator
 
                 case "CreateIndexOperation":
                     var ciCols = GetStringArray(op, "Columns");
+                    var ciDesc = GetProp<bool[]>(op, "IsDescending");
                     pendingSchemaOps.Add(new CreateIndexOp(
                         GetProp<string>(op, "Schema"),
                         GetRequiredString(op, "Table"),
                         new IndexSchema
                         {
                             Name = GetRequiredString(op, "Name"),
-                            ColumnNames = [.. ciCols],
+                            Keys = ciCols.Select((c, idx) => new IndexKeySchema
+                            {
+                                ColumnName = c,
+                                IsDescending = ciDesc is not null && (ciDesc.Length == 1 ? ciDesc[0] : idx < ciDesc.Length && ciDesc[idx])
+                            }).ToList(),
                             PropertyNames = [.. ciCols],
                             IsUnique = GetValueProp(op, "IsUnique", false),
                             FilterSql = GetProp<string>(op, "Filter"),
                             IncludedColumnNames = GetAnnotation(op, "Npgsql:IndexInclude") is IEnumerable<string> inc ? [.. inc] : null,
-                            IsDescending = GetProp<bool[]>(op, "IsDescending")?.ToList(),
                             Method = GetAnnotation(op, "Npgsql:IndexMethod")?.ToString()
                         }));
                     break;

@@ -26,14 +26,30 @@ public static class DbMigratorConsts
     public const string SnapshotsDirectoryName = "Snapshots";
 
     /// <summary>
-    /// File name of the primary migration execution runlist JSON stored in the scripts directory.
+    /// File name of the primary migration execution runlist JSONC stored in the scripts directory.
     /// </summary>
-    public const string RunlistFileName = "db-migrator-runlist.json";
+    public const string RunlistFileName = "db-migrator-runlist.jsonc";
 
     /// <summary>
-    /// File name of the optional user-maintained runlist overrides JSON stored in the scripts directory.
+    /// File name of the optional user-maintained runlist overrides JSONC stored in the scripts directory
+    /// (plain <c>.json</c> is also accepted).
     /// </summary>
-    public const string RunlistOverridesFileName = "db-migrator-runlist.overrides.json";
+    public const string RunlistOverridesFileName = "db-migrator-runlist.overrides.jsonc";
+
+    /// <summary>
+    /// File suffix for companion dev-time undo SQL scripts (e.g. <c>&lt;id&gt;_&lt;ts&gt;_&lt;name&gt;.undo.sql</c>).
+    /// </summary>
+    public const string UndoScriptSuffix = ".undo.sql";
+
+    /// <summary>
+    /// Subdirectory name under <see cref="SnapshotsDirectoryName"/> storing per-script undo snapshot patches.
+    /// </summary>
+    public const string UndoSnapshotsDirectoryName = "_undo";
+
+    /// <summary>
+    /// Lock and crash-recovery file name stored under <see cref="BaseDirectory"/> during an undo operation.
+    /// </summary>
+    public const string UndoLockFileName = ".undo.lock";
 
     /// <summary>
     /// Default relative path to the generated SQL migration scripts directory (<c>DbMigrator/Scripts</c>).

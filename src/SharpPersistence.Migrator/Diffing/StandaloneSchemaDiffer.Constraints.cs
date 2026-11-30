@@ -483,7 +483,7 @@ internal static partial class StandaloneSchemaDiffer
             }
 
             var ix = newList[j];
-            var key = (ix.IsUnique, ix.ColumnNames.Count, (ix.Method ?? string.Empty).ToUpperInvariant());
+            var key = (ix.IsUnique, ix.Keys.Count, (ix.Method ?? string.Empty).ToUpperInvariant());
             if (!unmatchedNewByShape.TryGetValue(key, out var bucket))
             {
                 bucket = [];
@@ -501,7 +501,7 @@ internal static partial class StandaloneSchemaDiffer
             }
 
             var o = oldList[i];
-            var key = (o.IsUnique, o.ColumnNames.Count, (o.Method ?? string.Empty).ToUpperInvariant());
+            var key = (o.IsUnique, o.Keys.Count, (o.Method ?? string.Empty).ToUpperInvariant());
             if (!unmatchedNewByShape.TryGetValue(key, out var candidates))
             {
                 continue;
@@ -662,44 +662,55 @@ internal static partial class StandaloneSchemaDiffer
         return columns.Select(c => renameMap.TryGetValue(c, out var mapped) ? mapped : c).ToList();
     }
 
-    private static IReadOnlyDictionary<string, string>? MapOperatorKeys(
-        IReadOnlyDictionary<string, string>? operatorsByColumn,
-        IReadOnlyDictionary<string, string>? renameMap)
-    {
-        if (operatorsByColumn is null or { Count: 0 } || renameMap is null or { Count: 0 })
-        {
-            return operatorsByColumn;
-        }
-
-        var mapped = new Dictionary<string, string>(operatorsByColumn.Count, StringComparer.Ordinal);
-        foreach (var (col, op) in operatorsByColumn)
-        {
-            var targetCol = renameMap.TryGetValue(col, out var renamed) ? renamed : col;
-            mapped[targetCol] = op;
-        }
-
-        return mapped;
-    }
-
     private static bool IndexDefinitionEquals(
         IndexSchema a,
         IndexSchema b,
         IReadOnlyDictionary<string, string> colRenameMap)
     {
-        var aCols = MapColumns(a.ColumnNames, colRenameMap);
+        if (a.Keys.Count != b.Keys.Count ||
+            a.IsUnique != b.IsUnique ||
+            (a.AreNullsDistinct ?? true) != (b.AreNullsDistinct ?? true) ||
+            !string.Equals(a.FilterSql, b.FilterSql, StringComparison.Ordinal) ||
+            !string.Equals(a.Method, b.Method, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Keys.Count; i++)
+        {
+            var ka = a.Keys[i];
+            var kb = b.Keys[i];
+            if (ka.IsExpression != kb.IsExpression ||
+                ka.IsDescending != kb.IsDescending ||
+                !string.Equals(ka.OperatorClass, kb.OperatorClass, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (ka.IsExpression)
+            {
+                if (!string.Equals(ka.ExpressionSql, kb.ExpressionSql, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                var mappedCol = ka.ColumnName is not null && colRenameMap.TryGetValue(ka.ColumnName, out var renamed)
+                    ? renamed
+                    : ka.ColumnName;
+                if (!string.Equals(mappedCol, kb.ColumnName, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+        }
+
         var aIncluded = a.IncludedColumnNames is { Count: > 0 }
             ? MapColumns(a.IncludedColumnNames, colRenameMap)
             : a.IncludedColumnNames;
-        var aOperators = MapOperatorKeys(a.OperatorsByColumn, colRenameMap);
 
-        return a.IsUnique == b.IsUnique
-               && (a.AreNullsDistinct ?? true) == (b.AreNullsDistinct ?? true)
-               && string.Equals(a.FilterSql, b.FilterSql, StringComparison.Ordinal)
-               && string.Equals(a.Method, b.Method, StringComparison.OrdinalIgnoreCase)
-               && aCols.SequenceEqual(b.ColumnNames, StringComparer.Ordinal)
-               && NullableSequenceEqual(aIncluded, b.IncludedColumnNames)
-               && NullableBoolSequenceEqual(a.IsDescending, b.IsDescending)
-               && NullableDictionaryEqual(aOperators, b.OperatorsByColumn);
+        return NullableSequenceEqual(aIncluded, b.IncludedColumnNames);
     }
 
     private static bool NullableDictionaryEqual(
@@ -736,10 +747,6 @@ internal static partial class StandaloneSchemaDiffer
     private static bool NullableSequenceEqual(IReadOnlyList<string>? a, IReadOnlyList<string>? b) =>
         (a is null or { Count: 0 } && b is null or { Count: 0 }) ||
         (a is not null && b is not null && a.SequenceEqual(b, StringComparer.Ordinal));
-
-    private static bool NullableBoolSequenceEqual(IReadOnlyList<bool>? a, IReadOnlyList<bool>? b) =>
-        (a is null or { Count: 0 } && b is null or { Count: 0 }) ||
-        (a is not null && b is not null && a.SequenceEqual(b));
 
     private static bool ForeignKeyEquals(
         ForeignKeySchema a,

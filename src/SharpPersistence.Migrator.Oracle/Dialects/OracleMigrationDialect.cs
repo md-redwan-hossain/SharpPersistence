@@ -453,6 +453,31 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
+    public async Task DeleteAppliedAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        Guid scriptId,
+        CancellationToken ct,
+        DbTransaction? transaction = null)
+    {
+        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
+        OracleCommandHelper.EnableBindByName(cmd);
+        cmd.CommandText = $"""
+            DELETE FROM {table}
+            WHERE "script_id" = :id
+            """;
+
+        var p1 = cmd.CreateParameter();
+        p1.ParameterName = "id";
+        p1.Value = scriptId.ToString("N");
+        cmd.Parameters.Add(p1);
+
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
     public Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
         DbConnection conn,
         string? schemaFilter,

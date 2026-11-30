@@ -20,4 +20,12 @@ public interface IDbMigrator
         bool dryRun = false,
         bool skipPermissionCheck = false,
         CancellationToken cancellationToken = default);
+
+    Task<UndoMigrationResult> UndoAsync(
+        string? registryName,
+        int? steps = null,
+        Guid? toScriptId = null,
+        bool dryRun = false,
+        bool resume = false,
+        CancellationToken cancellationToken = default);
 }

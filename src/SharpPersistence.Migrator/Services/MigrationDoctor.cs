@@ -158,6 +158,14 @@ internal sealed class MigrationDoctor
                 ct).ConfigureAwait(false);
         }
 
+        if (MigrationUndoService.HasActiveUndoLock(_scriptStore))
+        {
+            migrationCoverageChecks.Add(new DoctorCheckItem(
+                DoctorSeverity.Error,
+                $"Interrupted undo lock file found at '{MigrationUndoService.ResolveLockPath(_scriptStore)}'.",
+                Hint: "Run 'db-migrator undo --resume' to finish recovering the interrupted undo operation."));
+        }
+
         var runlistChecks = new MigrationRunlistManager(_options, _scriptStore).Validate();
         migrationCoverageChecks.AddRange(runlistChecks);
 

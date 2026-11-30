@@ -27,11 +27,15 @@ internal sealed class DbMigratorOptions
     public IReadOnlyDictionary<Type, Type> EntityReplacements { get; internal set; } = new Dictionary<Type, Type>();
     public SqlExpressionBuilderOptions SqlExpressionOptions { get; } = new();
     public MigrationExecutionOptions Execution { get; } = new();
+    public Func<IServiceProvider, bool>? AllowMigrationUndoPredicate { get; internal set; }
 
     public PostgresMigratorOptions PostgreSql { get; } = new();
     public OracleMigratorOptions Oracle { get; } = new();
 
     public void OverrideRootPath(string rootPath) => RootPath = rootPath;
+
+    public bool IsMigrationUndoAllowed(IServiceProvider serviceProvider) =>
+        AllowMigrationUndoPredicate is not null && AllowMigrationUndoPredicate(serviceProvider);
 }
 
 internal sealed class PostgresMigratorOptions

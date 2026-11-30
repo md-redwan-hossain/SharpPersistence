@@ -5,6 +5,7 @@ import {
   Layers,
   Link2,
   Loader2,
+  Mouse,
   Network,
   RotateCcw,
   Table2,
@@ -42,13 +43,14 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
+  const [wheelZoomEnabled, setWheelZoomEnabled] = useState(false);
   const [pan, setPan] = useState({ x: 32, y: 32 });
   const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const el = canvasRef.current;
-    if (!el) return;
+    if (!el || !wheelZoomEnabled) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const delta = e.deltaY < 0 ? 0.1 : -0.1;
@@ -56,7 +58,7 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [dependencies]);
+  }, [dependencies, wheelZoomEnabled]);
 
   useEffect(() => {
     if (dependencies !== null) return;
@@ -191,6 +193,16 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
               title="Reset view"
             >
               <RotateCcw className="w-3.5 h-3.5" />
+            </Button>
+            <Button
+              variant={wheelZoomEnabled ? "default" : "outline"}
+              size="sm"
+              onClick={() => setWheelZoomEnabled((v) => !v)}
+              aria-pressed={wheelZoomEnabled}
+              title={wheelZoomEnabled ? "Disable mouse wheel zoom" : "Enable mouse wheel zoom"}
+            >
+              <Mouse className="w-3.5 h-3.5" />
+              <span>Wheel Zoom: {wheelZoomEnabled ? "On" : "Off"}</span>
             </Button>
           </div>
         </div>

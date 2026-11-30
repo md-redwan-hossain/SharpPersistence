@@ -54,8 +54,12 @@ public static class EntityRegistryIndex_MyApp_Billing_Infrastructure
 In the dedicated migrator console project marked with `[assembly: EntityRegistryRoot]` (or `<EntityRegistryRoot>true</EntityRegistryRoot>`), `EntityRegistryGenerator` looks up `EntityRegistryIndex_<AssemblyName>` in each referenced assembly and emits `GeneratedEntityRegistryExtensions.AddGeneratedEntityRegistries()`.
 
 ::: info Framework Assembly Filtering & Scoped Analyzers
-Both `EntityRegistryGenerator` and `SqlTagUsageAnalyzer` skip framework assemblies (`System.*`, `Microsoft.*`, `netstandard`, `mscorlib`) when inspecting references. `MigratorUsageAnalyzer` uses `RegisterSymbolStartAction` on `SymbolKind.NamedType` so Roslyn only builds `IOperation` blocks for `[EntityRegistry]` types rather than every method in the solution.
+Both `EntityRegistryGenerator` and `SqlTagUsageAnalyzer` skip framework assemblies (`System.*`, `Microsoft.*`, `netstandard`, `mscorlib`) when inspecting references, and `ManifestDiscoveryCache` caches decoded cross-assembly manifests per `IAssemblySymbol` via `ConditionalWeakTable`. Both `SqlTagUsageAnalyzer` and `MigratorUsageAnalyzer` use syntax-first `RegisterSyntaxNodeAction` pre-filtering so Roslyn never allocates `IOperation` trees for unrelated methods across 30,000–40,000+ classes.
 :::
+
+## Dev-Time Undo Artifacts & Crash Recovery
+
+Every `db-migrator generate` emits side-by-side idempotent `*.undo.sql` scripts (excluded from `bin/` and `publish/` via `SharpPersistence.Migrator.targets`) and compact, alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` patches containing only touched schema objects plus `generatedUpChecksum` and `postSnapshotChecksum`. During `db-migrator undo`, an exclusive `DbMigrator/.undo.lock` file tracks stage progress (`DbPending` → `DbCommitted` → `SnapshotRestored` → `RunlistUpdated`) so interrupted undos can be resumed cleanly with `db-migrator undo --resume`.
 
 ## Optional `Configure(...)` on Generated Registries
 

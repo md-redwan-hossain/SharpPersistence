@@ -4,7 +4,7 @@
 
 `SharpPersistence.Migrator` follows the **DbUp-style** single-project model: keep migrations in a **small, dedicated console project** (e.g., `src/DbMigrator` or `src/AppToolbox`) rather than embedding migration scripts in your Web API or splitting startup and destination projects.
 
-- **One home for migrations:** That console project holds `[assembly: EntityRegistryRoot]`, `AddDbMigrator(...)` (or `IDesignTimeDbMigratorFactory`), references your module assemblies, and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `db-migrator-runlist.json`).
+- **One home for migrations:** That console project holds `[assembly: EntityRegistryRoot]`, `AddDbMigrator(...)` (or `IDesignTimeDbMigratorFactory`), references your module assemblies, and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `db-migrator-runlist.jsonc`).
 - **Clean runtime hosts & CI/CD:** Your Web API stays focused on serving traffic, while deployments, CI pipelines, and local dev run migrations from the lightweight console app (or via `db-migrator --project <PATH>`).
 - **Single-project CLI:** `db-migrator` targets this single migrator project directly (saved as `defaultProject` in `db-migrator-config.json`), with no separate startup vs. destination split.
 
@@ -69,7 +69,8 @@ builder.Services.AddDbMigrator(opt =>
 | `ConfigureProperties<T>(action)` | — | Global CLR-type conventions (e.g. all `string` max length `255`, or `Enum`) |
 | `ConfigureEntities(phase, action)` | — | Global entity/interface conventions (e.g. shared audit FKs, keys, schemas) |
 | `ReplaceEntityTypes(cfg)` | — | Replaces cross-module `Ref*` types with their owning entity (`r.Replace<RefUser, User>()`) |
-| `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, and `HasComputedColumnSql` |
+| `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, `HasComputedColumnSql`, and `HasFunctionalIndex` |
+| `AllowMigrationUndoIf(predicate)` | Disallowed (fail-closed) | Enables dev-time `db-migrator undo` and `IDbMigrator.UndoAsync` only when the predicate returns `true` (`Func<bool>` or `Func<IServiceProvider, bool>`) |
 | `AddRegistry<T>()` | — | Manually register an `IEntityRegistry` (prefer `AddGeneratedEntityRegistries()`) |
 
 ## Migration Execution Timeouts & Lock Retries
@@ -88,6 +89,30 @@ builder.Services.AddDbMigrator(opt =>
         .WithMaxLockRetries(3)                            // Retries PG 55P03 / Oracle ORA-00054
         .WithInitialRetryDelay(TimeSpan.FromSeconds(2))); // Optional (defaults to 2s, exponential backoff + jitter)
 });
+```
+
+## Global SQL Expression Builder Configuration
+
+Control how typed SQL expressions (`HasCheckConstraint`, `HasFilter`, `HasComputedColumnSql`, `HasFunctionalIndex`, and `HasExclusionConstraint`) quote identifiers and join owned/nested column names globally via `ConfigureSqlExpressionBuilder(...)`:
+
+```csharp
+builder.Services.AddDbMigrator(opt =>
+{
+    opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
+        .ConfigureSqlExpressionBuilder(expr => expr
+            .UseDelimitedIdentifiers(true)   // Quote column identifiers ("order_code"); default: true
+            .UseNestedColumnSeparator("_"))  // Owned/nested separator ("shipping_address_city"); default: "_"
+        .AddGeneratedEntityRegistries();
+});
+```
+
+You can also override these defaults per check constraint when needed:
+
+```csharp
+builder.HasCheckConstraint("ck_orders_zip",
+        expr => expr.NestedColumn(x => x.ShippingAddress.ZipCode).IsNotNull())
+    .UseDelimitedIdentifiers(true)
+    .UseNestedColumnSeparator("__");
 ```
 
 ## Global Property Conventions
@@ -167,10 +192,30 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 | `DbMigratorConsts.SnapshotsDirectoryName` | `"Snapshots"` |
 | `DbMigratorConsts.ScriptsDirectory` | `Path.Combine("DbMigrator", "Scripts")` |
 | `DbMigratorConsts.SnapshotsDirectory` | `Path.Combine("DbMigrator", "Snapshots")` |
-| `DbMigratorConsts.RunlistFileName` | `"db-migrator-runlist.json"` |
-| `DbMigratorConsts.RunlistOverridesFileName` | `"db-migrator-runlist.overrides.json"` |
+| `DbMigratorConsts.RunlistFileName` | `"db-migrator-runlist.jsonc"` |
+| `DbMigratorConsts.RunlistOverridesFileName` | `"db-migrator-runlist.overrides.jsonc"` |
+| `DbMigratorConsts.UndoScriptSuffix` | `".undo.sql"` |
+| `DbMigratorConsts.UndoSnapshotsDirectoryName` | `"_undo"` |
+| `DbMigratorConsts.UndoLockFileName` | `".undo.lock"` |
 
-See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for a detailed guide and examples of reordering scripts with `db-migrator-runlist.overrides.json`.
+See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for a detailed guide and examples of reordering scripts with `db-migrator-runlist.overrides.jsonc`.
+
+## Dev-Time Undo Guard (`AllowMigrationUndoIf`)
+
+Migration undo (`db-migrator undo` and `IDbMigrator.UndoAsync`) is **fail-closed by default**. To enable undo in local/dev environments, register a predicate via `AllowMigrationUndoIf(...)`:
+
+```csharp
+services.AddDbMigrator(opt =>
+{
+    opt.UsePostgreSql(() => new NpgsqlConnection(cs));
+
+    // Plain predicate (zero framework/environment dependency inside SharpPersistence.Migrator)
+    opt.AllowMigrationUndoIf(() => builder.Environment.IsDevelopment());
+
+    // Or resolve a service from DI
+    // opt.AllowMigrationUndoIf(sp => sp.GetRequiredService<MySettings>().AllowDbUndo);
+});
+```
 
 ## Runtime `IDbMigrator`
 

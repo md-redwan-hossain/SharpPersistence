@@ -241,10 +241,6 @@ export function App() {
               <Table2 className="w-3.5 h-3.5" />
               Entities
             </TabsTrigger>
-            <TabsTrigger value="erd">
-              <GitFork className="w-3.5 h-3.5" />
-              ERD
-            </TabsTrigger>
             <TabsTrigger value="dependencies">
               <Network className="w-3.5 h-3.5" />
               Dependencies
@@ -266,6 +262,10 @@ export function App() {
                   {doctor.warningCount}
                 </Badge>
               )}
+            </TabsTrigger>
+            <TabsTrigger value="erd">
+              <GitFork className="w-3.5 h-3.5" />
+              ERD
             </TabsTrigger>
           </TabsList>
         </Tabs>

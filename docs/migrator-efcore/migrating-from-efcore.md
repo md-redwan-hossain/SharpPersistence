@@ -44,7 +44,7 @@ db-migrator translate-ef-migrations --source-path src/Modules/SalesModule/Migrat
 
 ::: important User Responsibilities for Legacy EF Migrations
 * **Translate legacy scripts first:** Run `translate-ef-migrations` at the very start of your migration to `SharpPersistence.Migrator`, before generating any new `SharpPersistence.Migrator` scripts.
-* **Translate multi-`DbContext` projects in dependency order:** Each invocation appends to `db-migrator-runlist.json` in order. It is your responsibility to run `translate-ef-migrations` for parent/shared `DbContext` projects before dependent ones (and use `db-migrator-runlist.overrides.json` + `db-migrator doctor --runlist` for any interleaved cross-`DbContext` dependencies).
+* **Translate multi-`DbContext` projects in dependency order:** Each invocation appends to `db-migrator-runlist.jsonc` in order. It is your responsibility to run `translate-ef-migrations` for parent/shared `DbContext` projects before dependent ones (and use `db-migrator-runlist.overrides.jsonc` + `db-migrator doctor --runlist` for any interleaved cross-`DbContext` dependencies).
 * **Review and fix translated SQL before syncing or migrating:** Translating and verifying historical scripts is your responsibility. If any translated script contains skipped/custom EF operations (`-- Unsupported EF Core operation skipped`) or provider-specific quirks, edit the `.sql` file(s) under `DbMigrator/Scripts/_translated/<DbContextName>/` and verify them **before** running `sync-ef-history` or `migrate` (since both lock in each file's SHA-256 checksum in `__db_migrator_logs`).
 :::
 
@@ -54,7 +54,7 @@ db-migrator translate-ef-migrations --source-path src/Modules/SalesModule/Migrat
 
 ### Why It's Needed
 
-After Step 2, your historical migrations live as `.sql` files in `DbMigrator/Scripts/_translated/` and are listed in `db-migrator-runlist.json`:
+After Step 2, your historical migrations live as `.sql` files in `DbMigrator/Scripts/_translated/` and are listed in `db-migrator-runlist.jsonc`:
 
 * **Brand-new empty databases** (fresh dev machines, CI test databases, new tenants) need those `_translated/*.sql` scripts to **actually run** during `db-migrator migrate` to build the schema from scratch.
 * **Existing databases** (dev, staging, production) already have those tables and columns because EF Core ran them earlier and recorded their IDs in `__EFMigrationsHistory`—but `SharpPersistence.Migrator`'s own history table (`__db_migrator_logs`) is still empty. Without `sync-ef-history`, `db-migrator migrate` would treat all `_translated/*.sql` scripts as pending and try to execute them again.

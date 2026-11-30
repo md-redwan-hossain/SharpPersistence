@@ -18,6 +18,19 @@ public static class PostgreSqlIndexBuilderExtensions
         string operatorClass)
         where TBuilder : IndexBuilderBase<TBuilder>
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operatorClass);
+        if (builder.Definition.FunctionalKeys is { Count: > 0 } functionalKeys)
+        {
+            if (functionalKeys.Count != 1)
+            {
+                throw new InvalidOperationException(
+                    "Configure per-key operators via ix.Column(...).HasOperator(...) or ix.Expression(...).HasOperator(...) on composite functional indexes.");
+            }
+
+            functionalKeys[0].OperatorClass = operatorClass.Trim();
+            return (TBuilder)builder;
+        }
+
         if (builder.Definition.PropertyNames.Count != 1)
         {
             throw new InvalidOperationException(
@@ -25,7 +38,7 @@ public static class PostgreSqlIndexBuilderExtensions
         }
 
         builder.Definition.OperatorsByProperty ??= new Dictionary<string, string>(StringComparer.Ordinal);
-        builder.Definition.OperatorsByProperty[builder.Definition.PropertyNames[0]] = operatorClass;
+        builder.Definition.OperatorsByProperty[builder.Definition.PropertyNames[0]] = operatorClass.Trim();
         return (TBuilder)builder;
     }
 

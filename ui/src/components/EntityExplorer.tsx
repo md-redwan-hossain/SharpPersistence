@@ -455,32 +455,34 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                       </span>
                     </div>
 
-                    {/* Row 2: Tablespace & Storage Parameters Pills */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted border border-border text-xs text-muted-foreground max-w-full">
-                        <HardDrive className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                        <span className="inline-flex items-baseline gap-1.5 leading-none">
-                          <span>Tablespace:</span>
-                          <span className="font-mono font-medium text-foreground">
-                            {activeDetail.tablespace ?? "default"}
-                          </span>
-                        </span>
-                      </span>
-
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted border border-border text-xs text-muted-foreground max-w-full">
-                        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                        <span className="inline-flex flex-wrap items-baseline gap-1.5 leading-none">
-                          <span>Storage Parameters:</span>
-                          {tableStorageEntries.length > 0 ? (
-                            <span className="font-mono font-medium text-foreground break-words">
-                              {tableStorageEntries.map(([k, v]) => `${k}=${v}`).join(", ")}
+                    {/* Row 2: Tablespace & Storage Parameters Pills (only when configured) */}
+                    {(Boolean(activeDetail.tablespace?.trim()) || tableStorageEntries.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {Boolean(activeDetail.tablespace?.trim()) && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted border border-border text-xs text-muted-foreground max-w-full">
+                            <HardDrive className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                            <span className="inline-flex items-baseline gap-1.5 leading-none">
+                              <span>Tablespace:</span>
+                              <span className="font-mono font-medium text-foreground">
+                                {activeDetail.tablespace}
+                              </span>
                             </span>
-                          ) : (
-                            <span className="font-mono font-medium text-foreground">none</span>
-                          )}
-                        </span>
-                      </span>
-                    </div>
+                          </span>
+                        )}
+
+                        {tableStorageEntries.length > 0 && (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted border border-border text-xs text-muted-foreground max-w-full">
+                            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            <span className="inline-flex flex-wrap items-baseline gap-1.5 leading-none">
+                              <span>Storage Parameters:</span>
+                              <span className="font-mono font-medium text-foreground break-words">
+                                {tableStorageEntries.map(([k, v]) => `${k}=${v}`).join(", ")}
+                              </span>
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-col items-end gap-2 shrink-0">

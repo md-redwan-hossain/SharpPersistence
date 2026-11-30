@@ -70,6 +70,13 @@ internal sealed class MigrationHistoryStore
         DbTransaction? transaction = null) =>
         _dialect.RecordAppliedAsync(conn, _options, scriptId, scriptName, checksum, ct, transaction);
 
+    public Task DeleteAppliedAsync(
+        DbConnection conn,
+        Guid scriptId,
+        CancellationToken ct,
+        DbTransaction? transaction = null) =>
+        _dialect.DeleteAppliedAsync(conn, _options, scriptId, ct, transaction);
+
     public Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
         DbConnection conn,
         string? schemaFilter,

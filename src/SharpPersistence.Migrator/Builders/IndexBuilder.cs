@@ -62,13 +62,15 @@ public sealed class IndexBuilder : IndexBuilderBase<IndexBuilder>
     }
 }
 
-public sealed class IndexBuilder<TEntity, TKey> : IndexBuilderBase<IndexBuilder<TEntity, TKey>> where TEntity : class
+public abstract class IndexBuilderBase<TEntity, TBuilder> : IndexBuilderBase<TBuilder>
+    where TEntity : class
+    where TBuilder : IndexBuilderBase<TEntity, TBuilder>
 {
-    internal IndexBuilder(IndexDefinition definition) : base(definition)
+    internal IndexBuilderBase(IndexDefinition definition) : base(definition)
     {
     }
 
-    public IndexBuilder<TEntity, TKey> HasFilter(
+    public TBuilder HasFilter(
         Func<ISqlPredicateBuilder<TEntity>, SqlPredicate> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
@@ -87,12 +89,86 @@ public sealed class IndexBuilder<TEntity, TKey> : IndexBuilderBase<IndexBuilder<
                     $"Index filter on entity '{typeof(TEntity).Name}' returned null.");
             return result.ToString();
         };
+        return (TBuilder)this;
+    }
+
+    public TBuilder IncludeProperties(Expression<Func<TEntity, object?>> includeExpression)
+    {
+        Definition.IncludedPropertyNames = [.. ExpressionHelper.ExtractPropertyNames(includeExpression)];
+        return (TBuilder)this;
+    }
+}
+
+public sealed class IndexBuilder<TEntity, TKey> : IndexBuilderBase<TEntity, IndexBuilder<TEntity, TKey>>
+    where TEntity : class
+{
+    internal IndexBuilder(IndexDefinition definition) : base(definition)
+    {
+    }
+}
+
+public sealed class FunctionalIndexBuilder<TEntity> : IndexBuilderBase<TEntity, FunctionalIndexBuilder<TEntity>>
+    where TEntity : class
+{
+    internal FunctionalIndexBuilder(IndexDefinition definition) : base(definition)
+    {
+    }
+}
+
+public sealed class IndexKeyItemBuilder
+{
+    private readonly IndexKeyDefinition _key;
+
+    internal IndexKeyItemBuilder(IndexKeyDefinition key) => _key = key;
+
+    public IndexKeyItemBuilder Descending(bool descending = true)
+    {
+        _key.IsDescending = descending;
         return this;
     }
 
-    public IndexBuilder<TEntity, TKey> IncludeProperties(Expression<Func<TEntity, object?>> includeExpression)
+    public IndexKeyItemBuilder HasOperator(string operatorClass)
     {
-        Definition.IncludedPropertyNames = [.. ExpressionHelper.ExtractPropertyNames(includeExpression)];
+        ArgumentException.ThrowIfNullOrWhiteSpace(operatorClass);
+        _key.OperatorClass = operatorClass.Trim();
         return this;
+    }
+}
+
+public sealed class IndexKeyBuilder<TEntity> where TEntity : class
+{
+    internal List<IndexKeyDefinition> Keys { get; } = [];
+
+    public IndexKeyItemBuilder Column<TProp>(Expression<Func<TEntity, TProp>> propertyExpression)
+    {
+        ArgumentNullException.ThrowIfNull(propertyExpression);
+        var propName = ExpressionHelper.ExtractSinglePropertyName(propertyExpression);
+        var key = new IndexKeyDefinition { PropertyName = propName };
+        Keys.Add(key);
+        return new IndexKeyItemBuilder(key);
+    }
+
+    public IndexKeyItemBuilder Expression(Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression> expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        var key = new IndexKeyDefinition
+        {
+            ExpressionRenderer = (dialect, identifierCase, delimitIdentifiers, nestedSeparator, resolveColumnName) =>
+            {
+                ISqlExpressionBuilder<TEntity> builder = SqlExpressionBuilderFactory.Create<TEntity>(
+                    dialect,
+                    identifierCase,
+                    delimitIdentifiers,
+                    nestedSeparator,
+                    resolveColumnName);
+
+                var result = expression(builder)
+                    ?? throw new InvalidOperationException(
+                        $"Functional index expression on entity '{typeof(TEntity).Name}' returned null.");
+                return result.ToString();
+            }
+        };
+        Keys.Add(key);
+        return new IndexKeyItemBuilder(key);
     }
 }

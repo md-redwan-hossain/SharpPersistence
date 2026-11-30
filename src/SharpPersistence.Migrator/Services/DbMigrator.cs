@@ -10,6 +10,7 @@ namespace SharpPersistence.Migrator.Services;
 internal sealed class DbMigrator : IDbMigrator
 {
     private readonly DbMigratorOptions _options;
+    private readonly IServiceProvider _serviceProvider;
     private readonly IMigrationDialect _dialect;
     private readonly MigrationConnectionOpener _connectionOpener;
     private readonly MigrationScriptStore _scriptStore;
@@ -19,6 +20,7 @@ internal sealed class DbMigrator : IDbMigrator
     public DbMigrator(DbMigratorOptions options, IServiceProvider serviceProvider)
     {
         _options = options;
+        _serviceProvider = serviceProvider;
         _dialect = MigrationDialectRegistry.Get(options);
         _connectionOpener = new MigrationConnectionOpener(options, serviceProvider);
         _scriptStore = new MigrationScriptStore(options);
@@ -131,6 +133,11 @@ internal sealed class DbMigrator : IDbMigrator
                 : [];
             var appliedMap = applied.ToDictionary(a => a.ScriptId);
 
+            if (!dryRun)
+            {
+                MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
+            }
+
             var scripts = _scriptStore.DiscoverScripts();
             var checksumMismatches = new List<string>();
             var pendingScripts = new List<(Guid ScriptId, string RelativeScriptName, string Sql)>();
@@ -231,6 +238,32 @@ internal sealed class DbMigrator : IDbMigrator
         }
     }
 
+    internal async Task ExecuteScriptWithHistoryActionAsync(
+        DbConnection conn,
+        string sql,
+        Func<DbTransaction?, CancellationToken, Task> historyAction,
+        CancellationToken cancellationToken)
+    {
+        if (_dialect.TryStripOuterTransaction(sql, out var innerSql) &&
+            !ContainsNonOuterTransactionalControl(innerSql))
+        {
+            await ExecuteWithLockRetryAsync(
+                ct => ExecuteStatementsWithHistoryInTransactionOnceAsync(conn, innerSql, historyAction, ct),
+                cancellationToken).ConfigureAwait(false);
+        }
+        else if (_dialect.SupportsTransactionalDdl && !ContainsNonOuterTransactionalControl(sql))
+        {
+            await ExecuteWithLockRetryAsync(
+                ct => ExecuteStatementsWithHistoryInTransactionOnceAsync(conn, sql, historyAction, ct),
+                cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await ExecuteMixedOrNonTransactionalScriptAsync(conn, sql, cancellationToken).ConfigureAwait(false);
+            await historyAction(null, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private Task ExecuteInTransactionAsync(
         DbConnection conn,
         string sqlToExecute,
@@ -239,15 +272,17 @@ internal sealed class DbMigrator : IDbMigrator
         string checksum,
         CancellationToken cancellationToken) =>
         ExecuteWithLockRetryAsync(
-            ct => ExecuteInTransactionOnceAsync(conn, sqlToExecute, scriptId, relativeScriptName, checksum, ct),
+            ct => ExecuteStatementsWithHistoryInTransactionOnceAsync(
+                conn,
+                sqlToExecute,
+                (tx, token) => _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, token, tx),
+                ct),
             cancellationToken);
 
-    private async Task ExecuteInTransactionOnceAsync(
+    private async Task ExecuteStatementsWithHistoryInTransactionOnceAsync(
         DbConnection conn,
         string sqlToExecute,
-        Guid scriptId,
-        string relativeScriptName,
-        string checksum,
+        Func<DbTransaction?, CancellationToken, Task> historyAction,
         CancellationToken cancellationToken)
     {
         await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
@@ -269,7 +304,7 @@ internal sealed class DbMigrator : IDbMigrator
                 await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, cancellationToken, tx).ConfigureAwait(false);
+            await historyAction(tx, cancellationToken).ConfigureAwait(false);
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
@@ -616,6 +651,7 @@ internal sealed class DbMigrator : IDbMigrator
         var legacyScripts = new Dictionary<string, List<(Guid ScriptId, string RelativeName, string FullPath)>>(StringComparer.OrdinalIgnoreCase);
         var translatedCount = 0;
         foreach (var path in Directory.GetFiles(translatedDir, "*.sql", SearchOption.AllDirectories)
+                     .Where(p => !p.EndsWith(DbMigratorConsts.UndoScriptSuffix, StringComparison.OrdinalIgnoreCase))
                      .OrderBy(p => Path.GetRelativePath(translatedDir, p).Replace('\\', '/'), StringComparer.Ordinal))
         {
             var stem = Path.GetFileNameWithoutExtension(path);
@@ -772,6 +808,43 @@ internal sealed class DbMigrator : IDbMigrator
     internal string ResolveMigrationsDirectory() => _scriptStore.ResolveMigrationsDirectory();
 
     internal MigrationRunlistManager CreateRunlistManager() => new(_options, _scriptStore);
+
+    internal Task<UndoMigrationPlan> PlanUndoAsync(
+        string? registryName,
+        int? steps = null,
+        Guid? toScriptId = null,
+        bool resume = false,
+        CancellationToken cancellationToken = default) =>
+        CreateUndoService().PlanUndoAsync(registryName, steps, toScriptId, resume, cancellationToken);
+
+    internal Task<UndoMigrationResult> ExecuteUndoAsync(
+        UndoMigrationPlan plan,
+        CancellationToken cancellationToken = default) =>
+        CreateUndoService().ExecuteUndoAsync(plan, cancellationToken);
+
+    public async Task<UndoMigrationResult> UndoAsync(
+        string? registryName,
+        int? steps = null,
+        Guid? toScriptId = null,
+        bool dryRun = false,
+        bool resume = false,
+        CancellationToken cancellationToken = default)
+    {
+        var service = CreateUndoService();
+        var plan = await service.PlanUndoAsync(registryName, steps, toScriptId, resume, cancellationToken).ConfigureAwait(false);
+        if (dryRun)
+        {
+            return new UndoMigrationResult(
+                plan.RegistryName,
+                plan.Items.Select(i => $"{i.RegistryName}/{i.ScriptName}").ToList(),
+                plan.Items.SelectMany(i => i.Warnings).ToList());
+        }
+
+        return await service.ExecuteUndoAsync(plan, cancellationToken).ConfigureAwait(false);
+    }
+
+    private MigrationUndoService CreateUndoService() =>
+        new(_options, _serviceProvider, _dialect, _scriptStore, _historyStore, ExecuteScriptWithHistoryActionAsync);
 
     internal static IEnumerable<string> SplitOracleStatements(string sql) =>
         MigrationDialectRegistry.Get(SharpPersistence.Enums.SqlDialect.Oracle).SplitScriptStatements(sql);

@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Models;
@@ -15,12 +17,9 @@ internal sealed record RunlistSyncResult(
 
 internal sealed class MigrationRunlistManager
 {
-    private static readonly JsonSerializerOptions WriteJsonOptions = new()
-    {
-        WriteIndented = true
-    };
+    private const string OverridesJsonFallbackFileName = "db-migrator-runlist.overrides.json";
 
-    private static readonly JsonSerializerOptions ReadOverridesJsonOptions = new()
+    private static readonly JsonSerializerOptions ReadJsoncOptions = new()
     {
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true
@@ -37,6 +36,27 @@ internal sealed class MigrationRunlistManager
 
     public string RunlistPath => Path.Combine(_scriptStore.ResolveMigrationsDirectory(), DbMigratorConsts.RunlistFileName);
     public string OverridesPath => Path.Combine(_scriptStore.ResolveMigrationsDirectory(), DbMigratorConsts.RunlistOverridesFileName);
+    private string OverridesJsonFallbackPath => Path.Combine(_scriptStore.ResolveMigrationsDirectory(), OverridesJsonFallbackFileName);
+
+    private string? ResolveOverridesPath()
+    {
+        var jsoncExists = File.Exists(OverridesPath);
+        var jsonExists = File.Exists(OverridesJsonFallbackPath);
+
+        if (jsoncExists && jsonExists)
+        {
+            throw new InvalidOperationException(
+                $"Both '{DbMigratorConsts.RunlistOverridesFileName}' and '{OverridesJsonFallbackFileName}' exist in '{_scriptStore.ResolveMigrationsDirectory()}'. " +
+                "Keep only one overrides file.");
+        }
+
+        if (jsoncExists)
+        {
+            return OverridesPath;
+        }
+
+        return jsonExists ? OverridesJsonFallbackPath : null;
+    }
 
     public IReadOnlyList<RunlistScriptEntry> ResolveEffectiveOrder()
     {
@@ -131,28 +151,65 @@ internal sealed class MigrationRunlistManager
             }
         }
 
-        var dir = Path.GetDirectoryName(RunlistPath);
-        if (!string.IsNullOrWhiteSpace(dir))
+        var (scriptsById, _, _) = ScanDiskScripts();
+        await WriteRunlistAsync(updated, scriptsById, ct).ConfigureAwait(false);
+    }
+
+    public async Task RemoveScriptIdsAsync(IReadOnlyCollection<Guid> idsToRemove, CancellationToken ct)
+    {
+        if (idsToRemove.Count == 0 || !File.Exists(RunlistPath))
         {
-            Directory.CreateDirectory(dir);
+            return;
         }
 
-        var json = JsonSerializer.Serialize(updated.Select(id => id.ToString("N")).ToList(), WriteJsonOptions);
-        var tempPath = $"{RunlistPath}.{Guid.NewGuid():N}.tmp";
-        try
+        var existingIds = ReadRunlistIds(RunlistPath);
+        var removeSet = idsToRemove.ToHashSet();
+        var updated = existingIds.Where(id => !removeSet.Contains(id)).ToList();
+
+        var (scriptsById, _, _) = ScanDiskScripts();
+        await WriteRunlistAsync(updated, scriptsById, ct).ConfigureAwait(false);
+    }
+
+    public List<Guid> FindReferencedOverrideIds(IReadOnlyCollection<Guid> targetIds)
+    {
+        if (targetIds.Count == 0)
         {
-            await File.WriteAllTextAsync(tempPath, json, ct).ConfigureAwait(false);
-            File.Move(tempPath, RunlistPath, overwrite: true);
+            return [];
         }
-        catch
+
+        var overridesPath = ResolveOverridesPath();
+        if (overridesPath is null)
         {
-            if (File.Exists(tempPath))
+            return [];
+        }
+
+        var json = File.ReadAllText(overridesPath);
+        var rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadJsoncOptions);
+        if (rawSequences is null)
+        {
+            return [];
+        }
+
+        var targetSet = targetIds.ToHashSet();
+        var referenced = new List<Guid>();
+        var seen = new HashSet<Guid>();
+        foreach (var seq in rawSequences)
+        {
+            if (seq is null)
             {
-                File.Delete(tempPath);
+                continue;
             }
 
-            throw;
+            foreach (var rawId in seq)
+            {
+                if (Guid.TryParse(rawId, out var id) && targetSet.Contains(id) && seen.Add(id))
+                {
+                    referenced.Add(id);
+                }
+            }
         }
+
+        return referenced;
     }
 
     public async Task<RunlistSyncResult> SyncAsync(
@@ -160,6 +217,11 @@ internal sealed class MigrationRunlistManager
         bool dryRun = false,
         CancellationToken ct = default)
     {
+        if (!dryRun)
+        {
+            MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
+        }
+
         var diskFiles = EnumerateSqlFiles();
         var stampedCount = 0;
         var stampedFiles = new List<string>();
@@ -173,10 +235,7 @@ internal sealed class MigrationRunlistManager
 
             if (!MigrationScriptHeader.TryParseIdFromFileName(fullPath, out var id))
             {
-                if (!MigrationScriptHeader.TryParseIdFromFile(fullPath, out id))
-                {
-                    id = Guid.CreateVersion7();
-                }
+                id = Guid.CreateVersion7();
 
                 stampedCount++;
                 var dir = Path.GetDirectoryName(fullPath)!;
@@ -244,28 +303,7 @@ internal sealed class MigrationRunlistManager
 
         if (!dryRun && (finalIds.Count > 0 || File.Exists(RunlistPath)))
         {
-            var dir = Path.GetDirectoryName(RunlistPath);
-            if (!string.IsNullOrWhiteSpace(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            var json = JsonSerializer.Serialize(finalIds.Select(id => id.ToString("N")).ToList(), WriteJsonOptions);
-            var tempPath = $"{RunlistPath}.{Guid.NewGuid():N}.tmp";
-            try
-            {
-                await File.WriteAllTextAsync(tempPath, json, ct).ConfigureAwait(false);
-                File.Move(tempPath, RunlistPath, overwrite: true);
-            }
-            catch
-            {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
-
-                throw;
-            }
+            await WriteRunlistAsync(finalIds, scriptsById, ct).ConfigureAwait(false);
         }
 
         var staleOverrideIds = FindStaleOverrideIds(scriptsById);
@@ -280,17 +318,118 @@ internal sealed class MigrationRunlistManager
             stampedFiles);
     }
 
+    private async Task WriteRunlistAsync(
+        IReadOnlyList<Guid> ids,
+        IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById,
+        CancellationToken ct)
+    {
+        var dir = Path.GetDirectoryName(RunlistPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var content = FormatRunlistJsonc(ids, scriptsById);
+        var tempPath = $"{RunlistPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, content, ct).ConfigureAwait(false);
+            File.Move(tempPath, RunlistPath, overwrite: true);
+        }
+        catch
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+
+            throw;
+        }
+    }
+
+    private static string FormatRunlistJsonc(
+        IReadOnlyList<Guid> ids,
+        IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
+    {
+        if (ids.Count == 0)
+        {
+            return "[]" + Environment.NewLine;
+        }
+
+        var sb = new StringBuilder(ids.Count * 96);
+        sb.AppendLine("[");
+        for (var i = 0; i < ids.Count; i++)
+        {
+            if (i > 0)
+            {
+                sb.AppendLine();
+            }
+
+            var id = ids[i];
+            if (scriptsById.TryGetValue(id, out var entry))
+            {
+                sb.Append("  // ").AppendLine(FormatEntryComment(entry));
+            }
+
+            sb.Append("  \"").Append(id.ToString("N")).Append('"');
+            if (i < ids.Count - 1)
+            {
+                sb.Append(',');
+            }
+
+            sb.AppendLine();
+        }
+
+        sb.AppendLine("]");
+        return sb.ToString();
+    }
+
+    private static string FormatEntryComment(RunlistScriptEntry entry)
+    {
+        var relDir = Path.GetDirectoryName(entry.ScriptName)?.Replace('\\', '/');
+        var registryLabel = string.IsNullOrEmpty(relDir)
+            ? entry.RegistryName
+            : $"{entry.RegistryName}/{relDir}";
+
+        var stem = MigrationScriptHeader.StripIdPrefix(Path.GetFileNameWithoutExtension(entry.ScriptName));
+        if (stem.Length >= 15 &&
+            stem[14] == '_' &&
+            DateTime.TryParseExact(
+                stem.AsSpan(0, 14),
+                "yyyyMMddHHmmss",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.None,
+                out var timestamp))
+        {
+            var migrationName = stem[15..];
+            var formattedTimestamp = timestamp.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture);
+            return $"{registryLabel} [{migrationName}] [{formattedTimestamp}]";
+        }
+
+        return $"{registryLabel} [{stem}]";
+    }
+
     private List<Guid> FindStaleOverrideIds(IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
     {
-        if (!File.Exists(OverridesPath))
+        string? overridesPath;
+        try
+        {
+            overridesPath = ResolveOverridesPath();
+        }
+        catch
+        {
+            return [];
+        }
+
+        if (overridesPath is null)
         {
             return [];
         }
 
         try
         {
-            var json = File.ReadAllText(OverridesPath);
-            var rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadOverridesJsonOptions);
+            var json = File.ReadAllText(overridesPath);
+            var rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadJsoncOptions);
             if (rawSequences is null)
             {
                 return [];
@@ -440,7 +579,7 @@ internal sealed class MigrationRunlistManager
                             checks.Add(new DoctorCheckItem(
                                 DoctorSeverity.Warning,
                                 $"Already-applied script '{s.RegistryName}/{s.ScriptName}' is ordered after unapplied script '{firstUnapplied}'.",
-                                Hint: "Review db-migrator-runlist.overrides.json so new migrations are not inserted before applied ones."));
+                                Hint: $"Review {DbMigratorConsts.RunlistOverridesFileName} so new migrations are not inserted before applied ones."));
                             break;
                         }
                     }
@@ -509,6 +648,7 @@ internal sealed class MigrationRunlistManager
         {
             var folder = Path.GetFileName(dir);
             var files = Directory.GetFiles(dir, "*.sql", SearchOption.AllDirectories)
+                .Where(f => !f.EndsWith(DbMigratorConsts.UndoScriptSuffix, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(f => Path.GetRelativePath(dir, f).Replace('\\', '/'), StringComparer.Ordinal);
             foreach (var file in files)
             {
@@ -523,7 +663,7 @@ internal sealed class MigrationRunlistManager
     private static List<Guid> ReadRunlistIds(string path)
     {
         var json = File.ReadAllText(path);
-        var raw = JsonSerializer.Deserialize<List<string>>(json)
+        var raw = JsonSerializer.Deserialize<List<string>>(json, ReadJsoncOptions)
             ?? throw new InvalidOperationException($"'{DbMigratorConsts.RunlistFileName}' must be a JSON array of script GUIDs.");
 
         var ids = new List<Guid>(raw.Count);
@@ -550,14 +690,16 @@ internal sealed class MigrationRunlistManager
 
     private List<List<Guid>> ReadAndValidateOverrides(IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
     {
-        if (!File.Exists(OverridesPath))
+        var overridesPath = ResolveOverridesPath();
+        if (overridesPath is null)
         {
             return [];
         }
 
-        var json = File.ReadAllText(OverridesPath);
-        var rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadOverridesJsonOptions)
-            ?? throw new InvalidOperationException($"'{DbMigratorConsts.RunlistOverridesFileName}' must be a JSON array of ID sequences.");
+        var fileName = Path.GetFileName(overridesPath);
+        var json = File.ReadAllText(overridesPath);
+        var rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadJsoncOptions)
+            ?? throw new InvalidOperationException($"'{fileName}' must be a JSON array of ID sequences.");
 
         var parsed = new List<List<Guid>>(rawSequences.Count);
         for (var seqIdx = 0; seqIdx < rawSequences.Count; seqIdx++)
@@ -566,7 +708,7 @@ internal sealed class MigrationRunlistManager
             if (seq is null || seq.Count < 2)
             {
                 throw new InvalidOperationException(
-                    $"Override sequence at index {seqIdx} in '{DbMigratorConsts.RunlistOverridesFileName}' must contain at least 2 script IDs.");
+                    $"Override sequence at index {seqIdx} in '{fileName}' must contain at least 2 script IDs.");
             }
 
             var guidSeq = new List<Guid>(seq.Count);
@@ -577,19 +719,19 @@ internal sealed class MigrationRunlistManager
                 if (!Guid.TryParse(rawId, out var id) || id == Guid.Empty)
                 {
                     throw new InvalidOperationException(
-                        $"Invalid migration-script-id '{rawId}' in override sequence [{seqIdx}][{itemIdx}] of '{DbMigratorConsts.RunlistOverridesFileName}'.");
+                        $"Invalid migration-script-id '{rawId}' in override sequence [{seqIdx}][{itemIdx}] of '{fileName}'.");
                 }
 
                 if (!scriptsById.ContainsKey(id))
                 {
                     throw new InvalidOperationException(
-                        $"Override sequence [{seqIdx}][{itemIdx}] in '{DbMigratorConsts.RunlistOverridesFileName}' references non-existent script ID '{id}'.");
+                        $"Override sequence [{seqIdx}][{itemIdx}] in '{fileName}' references non-existent script ID '{id}'.");
                 }
 
                 if (!seenInSeq.Add(id))
                 {
                     throw new InvalidOperationException(
-                        $"Override sequence [{seqIdx}] in '{DbMigratorConsts.RunlistOverridesFileName}' contains duplicate script ID '{id}'.");
+                        $"Override sequence [{seqIdx}] in '{fileName}' contains duplicate script ID '{id}'.");
                 }
 
                 guidSeq.Add(id);

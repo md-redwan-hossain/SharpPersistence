@@ -260,4 +260,163 @@ public sealed class OracleIntegrationTests
     {
         public object? GetService(Type serviceType) => null;
     }
+
+    private const string UndoTable = $"SP_IT_{TfmTag}_UNDO";
+    private const string UndoFuncIx = $"IX_SP_IT_{TfmTag}_UNDO_LCODE";
+
+    private sealed class OraUndoEntityV1
+    {
+        public long Id { get; set; }
+        public string Code { get; set; } = string.Empty;
+    }
+
+    private sealed class OraUndoEntityV2
+    {
+        public long Id { get; set; }
+        public string Code { get; set; } = string.Empty;
+        public string? Note { get; set; }
+    }
+
+    private static bool _useUndoV2;
+
+    private sealed class OraUndoEntityV1Config : IEntityConfiguration<OraUndoEntityV1>
+    {
+        public void Configure(EntityBuilder<OraUndoEntityV1> builder)
+        {
+            builder.ToTable(UndoTable);
+            builder.Property(x => x.Code).HasMaxLength(64);
+        }
+    }
+
+    private sealed class OraUndoEntityV2Config : IEntityConfiguration<OraUndoEntityV2>
+    {
+        public void Configure(EntityBuilder<OraUndoEntityV2> builder)
+        {
+            builder.ToTable(UndoTable);
+            builder.Property(x => x.Code).HasMaxLength(64);
+            builder.Property(x => x.Note).HasMaxLength(200);
+            builder.HasFunctionalIndex(UndoFuncIx, expr => expr.Column(x => x.Code).Lower());
+        }
+    }
+
+    private sealed class OraUndoRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder)
+        {
+            if (!_useUndoV2)
+            {
+                builder.Map<OraUndoEntityV1, OraUndoEntityV1Config>();
+            }
+            else
+            {
+                builder.Map<OraUndoEntityV2, OraUndoEntityV2Config>();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task LiveOracle_FunctionalIndex_And_Undo_EndToEnd()
+    {
+        var connStr = RequireOracleConnectionString();
+        var ct = TestContext.Current.CancellationToken;
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sp_ora_undo_it_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var generatedIds = new List<Guid>();
+
+        DbMigrator BuildMgr()
+        {
+            var options = new DbMigratorOptionsBuilder()
+                .UseOracle(() => new OracleConnection(connStr))
+                .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
+                .AllowMigrationUndoIf(() => true)
+                .AddRegistry<OraUndoRegistry>()
+                .Build();
+            options.OverrideRootPath(tempDir);
+            return new DbMigrator(options, new EmptyServiceProvider());
+        }
+
+        async Task CleanupUndoAsync()
+        {
+            try
+            {
+                await using var conn = new OracleConnection(connStr);
+                await conn.OpenAsync();
+                await using (var dropCmd = conn.CreateCommand())
+                {
+                    dropCmd.CommandText = $"BEGIN EXECUTE IMMEDIATE 'DROP TABLE \"{UndoTable}\" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;";
+                    await dropCmd.ExecuteNonQueryAsync();
+                }
+
+                foreach (var id in generatedIds)
+                {
+                    await using var delCmd = conn.CreateCommand();
+                    delCmd.BindByName = true;
+                    delCmd.CommandText = $"BEGIN DELETE FROM \"{DbMigratorConsts.HistoryTableName}\" WHERE \"script_id\" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;";
+                    delCmd.Parameters.Add("id", id.ToString("N"));
+                    await delCmd.ExecuteNonQueryAsync();
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup for external sandbox DB.
+            }
+        }
+
+        try
+        {
+            await CleanupUndoAsync();
+
+            // Step 1: Generate & migrate V1 table
+            _useUndoV2 = false;
+            var mgr1 = BuildMgr();
+            var gen1 = await mgr1.GenerateAsync("InitUndoOracle", interactiveRenamePrompt: false, ct: ct);
+            var id1 = MigrationScriptHeader.TryParseIdFromFileName(gen1[0].ScriptPath!, out var parsed1) ? parsed1 : Guid.Empty;
+            generatedIds.Add(id1);
+            await mgr1.MigrateAsync(cancellationToken: ct);
+
+            // Step 2: Generate & migrate V2 (adds Note column + LOWER(CODE) functional index)
+            await Task.Delay(1100, ct);
+            _useUndoV2 = true;
+            var mgr2 = BuildMgr();
+            var gen2 = await mgr2.GenerateAsync("AddNoteAndFuncIdx", interactiveRenamePrompt: false, ct: ct);
+            var id2 = MigrationScriptHeader.TryParseIdFromFileName(gen2[0].ScriptPath!, out var parsed2) ? parsed2 : Guid.Empty;
+            generatedIds.Add(id2);
+            await mgr2.MigrateAsync(cancellationToken: ct);
+
+            // Verify live Oracle drift check passes with functional index present
+            var doctorV2 = await mgr2.DiagnoseAsync(checkDatabase: true, ct: ct);
+            Assert.False(doctorV2.HasErrors, string.Join(Environment.NewLine, doctorV2.DatabaseChecks.Select(c => $"{c.Severity}: {c.Message}")));
+
+            // Step 3: Undo V2 -> drops Note column, drops functional index, deletes history row for id2
+            var undo2 = await mgr2.UndoAsync(nameof(OraUndoRegistry), steps: 1, cancellationToken: ct);
+            Assert.Single(undo2.UndoneScripts);
+
+            var appliedAfterUndo2 = await mgr1.GetAppliedMigrationsAsync(ct);
+            Assert.Contains(appliedAfterUndo2, a => a.ScriptId == id1);
+            Assert.DoesNotContain(appliedAfterUndo2, a => a.ScriptId == id2);
+
+            // Step 4: Undo V1 -> drops UndoTable, deletes history row for id1
+            var undo1 = await mgr1.UndoAsync(nameof(OraUndoRegistry), steps: 1, cancellationToken: ct);
+            Assert.Single(undo1.UndoneScripts);
+
+            var appliedAfterUndo1 = await mgr1.GetAppliedMigrationsAsync(ct);
+            Assert.DoesNotContain(appliedAfterUndo1, a => a.ScriptId == id1);
+
+            await using var checkConn = new OracleConnection(connStr);
+            await checkConn.OpenAsync(ct);
+            await using var checkCmd = checkConn.CreateCommand();
+            checkCmd.CommandText = $"SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = '{UndoTable}'";
+            var tableCount = Convert.ToInt32(await checkCmd.ExecuteScalarAsync(ct));
+            Assert.Equal(0, tableCount);
+        }
+        finally
+        {
+            _useUndoV2 = false;
+            await CleanupUndoAsync();
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

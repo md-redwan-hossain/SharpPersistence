@@ -437,7 +437,7 @@ public sealed class PostgresDialectGeneratorTests
         var concurrentIxOp = new CreateIndexOp("public", "orders", new IndexSchema
         {
             Name = "ix_orders_created_at",
-            ColumnNames = ["created_at"],
+            Keys = [new IndexKeySchema { ColumnName = "created_at" }],
             IsCreatedConcurrently = true
         });
 
@@ -599,7 +599,7 @@ public sealed class PostgresDialectGeneratorTests
         var uniqueNullsNotDistinct = new CreateIndexOp("public", "users", new IndexSchema
         {
             Name = "ix_users_tenant_deleted",
-            ColumnNames = ["tenant_id", "deleted_at"],
+            Keys = [new IndexKeySchema { ColumnName = "tenant_id" }, new IndexKeySchema { ColumnName = "deleted_at" }],
             IsUnique = true,
             AreNullsDistinct = false
         });
@@ -611,7 +611,7 @@ public sealed class PostgresDialectGeneratorTests
         var nonUnique = new CreateIndexOp("public", "users", new IndexSchema
         {
             Name = "ix_users_bad",
-            ColumnNames = ["deleted_at"],
+            Keys = [new IndexKeySchema { ColumnName = "deleted_at" }],
             IsUnique = false,
             AreNullsDistinct = false
         });
@@ -677,7 +677,7 @@ public sealed class PostgresDialectGeneratorTests
                     ],
                     Indexes =
                     [
-                        new IndexSchema { Name = "ix_orders_code", ColumnNames = ["code"], IsUnique = true, AreNullsDistinct = false }
+                        new IndexSchema { Name = "ix_orders_code", Keys = [new IndexKeySchema { ColumnName = "code" }], IsUnique = true, AreNullsDistinct = false }
                     ]
                 }
             ]
@@ -712,7 +712,7 @@ public sealed class PostgresDialectGeneratorTests
         var createOp = new CreateIndexOp("sales", "orders", new IndexSchema
         {
             Name = "ix_orders_new_code",
-            ColumnNames = ["code"],
+            Keys = [new IndexKeySchema { ColumnName = "code" }],
             IsCreatedConcurrently = true
         });
 
@@ -754,7 +754,7 @@ public sealed class PostgresDialectGeneratorTests
                     TableName = "orders",
                     Schema = "sales",
                     Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
-                    Indexes = [new IndexSchema { Name = "ix_orders_legacy", ColumnNames = ["code"] }]
+                    Indexes = [new IndexSchema { Name = "ix_orders_legacy", Keys = [new IndexKeySchema { ColumnName = "code" }] }]
                 }
             ]
         };
@@ -789,7 +789,7 @@ public sealed class PostgresDialectGeneratorTests
                     TableName = "orders",
                     Schema = "sales",
                     Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
-                    Indexes = [new IndexSchema { Name = "ix_orders_hot", ColumnNames = ["code"], IsDroppedConcurrently = true }]
+                    Indexes = [new IndexSchema { Name = "ix_orders_hot", Keys = [new IndexKeySchema { ColumnName = "code" }], IsDroppedConcurrently = true }]
                 }
             ]
         };
@@ -827,7 +827,7 @@ public sealed class PostgresDialectGeneratorTests
                     TableName = "orders",
                     Schema = "public",
                     Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
-                    Indexes = [new IndexSchema { Name = "ix_orders_hot", ColumnNames = ["code"], IsDroppedConcurrently = true }]
+                    Indexes = [new IndexSchema { Name = "ix_orders_hot", Keys = [new IndexKeySchema { ColumnName = "code" }], IsDroppedConcurrently = true }]
                 }
             ]
         };

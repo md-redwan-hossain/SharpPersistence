@@ -110,6 +110,30 @@ public sealed class EntityBuilder<TEntity> where TEntity : class
         return new IndexBuilder<TEntity, TKey>(Definition.AddIndex(propNames));
     }
 
+    public FunctionalIndexBuilder<TEntity> HasFunctionalIndex(
+        string indexName,
+        Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression> expression)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
+        ArgumentNullException.ThrowIfNull(expression);
+
+        var keyBuilder = new IndexKeyBuilder<TEntity>();
+        keyBuilder.Expression(expression);
+        return new FunctionalIndexBuilder<TEntity>(Definition.AddFunctionalIndex(indexName, keyBuilder.Keys));
+    }
+
+    public FunctionalIndexBuilder<TEntity> HasFunctionalIndex(
+        string indexName,
+        Action<IndexKeyBuilder<TEntity>> configureKeys)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(indexName);
+        ArgumentNullException.ThrowIfNull(configureKeys);
+
+        var keyBuilder = new IndexKeyBuilder<TEntity>();
+        configureKeys(keyBuilder);
+        return new FunctionalIndexBuilder<TEntity>(Definition.AddFunctionalIndex(indexName, keyBuilder.Keys));
+    }
+
     public EntityBuilder<TEntity> HasCheckConstraint(string constraintName, string sqlExpression)
     {
         Definition.AddCheckConstraint(constraintName, sqlExpression);

@@ -350,7 +350,7 @@ public sealed class EntityConventionTests
         Assert.Equal(75, autoTable.Columns.Single(c => c.PropertyName == nameof(IOptionalCode.Code)).MaxLength);
         var autoIdx = Assert.Single(autoTable.Indexes);
         Assert.True(autoIdx.IsUnique);
-        Assert.Equal("varchar_pattern_ops", autoIdx.OperatorsByColumn?["code"]);
+        Assert.Equal("varchar_pattern_ops", autoIdx.Keys.Single(k => k.ColumnName == "code").OperatorClass);
 
         var skippedTable = schema.Tables.Single(t => t.TableName == "product_skipping_code_index");
         Assert.Equal(75, skippedTable.Columns.Single(c => c.PropertyName == nameof(IOptionalCode.Code)).MaxLength);

@@ -345,21 +345,18 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var usingClause = string.IsNullOrWhiteSpace(ci.Index.Method)
             ? string.Empty
             : $" USING {ci.Index.Method}";
-        var cols = string.Join(", ", ci.Index.ColumnNames.Select((c, idx) =>
+        var cols = string.Join(", ", ci.Index.Keys.Select(key =>
         {
-            var colExpr = Quote(c);
-            if (ci.Index.OperatorsByColumn is not null &&
-                ci.Index.OperatorsByColumn.TryGetValue(c, out var opClass) &&
-                !string.IsNullOrWhiteSpace(opClass))
+            var keyExpr = key.IsExpression
+                ? $"({key.ExpressionSql})"
+                : Quote(key.ColumnName!);
+
+            if (!string.IsNullOrWhiteSpace(key.OperatorClass))
             {
-                colExpr = $"{colExpr} {opClass}";
+                keyExpr = $"{keyExpr} {key.OperatorClass}";
             }
 
-            var isDesc = ci.Index.IsDescending is not null &&
-                         (ci.Index.IsDescending.Count == 1
-                             ? ci.Index.IsDescending[0]
-                             : idx < ci.Index.IsDescending.Count && ci.Index.IsDescending[idx]);
-            return isDesc ? $"{colExpr} DESC" : colExpr;
+            return key.IsDescending ? $"{keyExpr} DESC" : keyExpr;
         }));
         if (ci.Index.AreNullsDistinct == false && !ci.Index.IsUnique)
         {
