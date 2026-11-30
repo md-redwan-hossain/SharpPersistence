@@ -27,6 +27,188 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
     public string NormalizeSchemaName(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? string.Empty : schema.Trim();
 
+    public async Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
+        DbConnection conn,
+        IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
+        CancellationToken ct)
+    {
+        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>();
+        var explicitSchemas = expectedTables
+            .Where(t => !string.IsNullOrWhiteSpace(t.Table.Schema))
+            .Select(t => t.Table.Schema!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var hasUnqualified = expectedTables.Any(t => string.IsNullOrWhiteSpace(t.Table.Schema));
+
+        string currentUser = string.Empty;
+        if (hasUnqualified)
+        {
+            await using var userCmd = conn.CreateCommand();
+            userCmd.CommandText = "SELECT USER FROM DUAL";
+            currentUser = Convert.ToString(await userCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) ?? string.Empty;
+        }
+
+        var owners = new List<string>(explicitSchemas);
+        if (hasUnqualified && !string.IsNullOrWhiteSpace(currentUser) && !owners.Contains(currentUser, StringComparer.OrdinalIgnoreCase))
+        {
+            owners.Add(currentUser);
+        }
+
+        if (owners.Count == 0)
+        {
+            return result;
+        }
+
+        var ownerFilter = $"c.OWNER IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o)}'"))})";
+        string NormalizeOwner(string owner) =>
+            hasUnqualified && string.Equals(owner, currentUser, StringComparison.OrdinalIgnoreCase) &&
+            !explicitSchemas.Contains(owner, StringComparer.Ordinal)
+                ? string.Empty
+                : owner;
+
+        static LiveTableObjects GetOrAdd(Dictionary<(string, string), LiveTableObjects> map, string schema, string table)
+        {
+            var key = (schema, table);
+            if (!map.TryGetValue(key, out var objs))
+            {
+                objs = new LiveTableObjects();
+                map[key] = objs;
+            }
+            return objs;
+        }
+
+        // 1. Primary keys
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"""
+                SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME
+                FROM ALL_CONSTRAINTS c
+                JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
+                WHERE c.CONSTRAINT_TYPE = 'P'
+                  AND {ownerFilter}
+                ORDER BY c.OWNER, c.TABLE_NAME, cc.POSITION
+                """;
+            var pkCols = new Dictionary<(string Schema, string Table, string Name), List<string>>();
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var key = (NormalizeOwner(reader.GetString(0)), reader.GetString(1), reader.GetString(2));
+                if (!pkCols.TryGetValue(key, out var cols))
+                {
+                    cols = [];
+                    pkCols[key] = cols;
+                }
+                cols.Add(reader.GetString(3));
+            }
+            foreach (var ((schema, table, name), cols) in pkCols)
+            {
+                GetOrAdd(result, schema, table).PrimaryKey = new LivePrimaryKeyInfo(name, cols);
+            }
+        }
+
+        // 2. Foreign keys
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"""
+                SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME,
+                       r.OWNER, r.TABLE_NAME, rcc.COLUMN_NAME,
+                       c.DELETE_RULE, c.VALIDATED
+                FROM ALL_CONSTRAINTS c
+                JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
+                JOIN ALL_CONSTRAINTS r ON r.OWNER = c.R_OWNER AND r.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME
+                JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.POSITION = cc.POSITION
+                WHERE c.CONSTRAINT_TYPE = 'R'
+                  AND {ownerFilter}
+                ORDER BY c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.POSITION
+                """;
+            var fkMap = new Dictionary<(string Schema, string Table, string Name), (List<string> DepCols, string PrinSchema, string PrinTable, List<string> PrinCols, DbReferentialAction OnDelete, bool Validated)>();
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var key = (NormalizeOwner(reader.GetString(0)), reader.GetString(1), reader.GetString(2));
+                if (!fkMap.TryGetValue(key, out var entry))
+                {
+                    var delRule = reader.IsDBNull(7) ? "NO ACTION" : reader.GetString(7);
+                    var onDelete = delRule.ToUpperInvariant() switch
+                    {
+                        "CASCADE" => DbReferentialAction.Cascade,
+                        "SET NULL" => DbReferentialAction.SetNull,
+                        _ => DbReferentialAction.NoAction
+                    };
+                    var validated = !reader.IsDBNull(8) && string.Equals(reader.GetString(8), "VALIDATED", StringComparison.OrdinalIgnoreCase);
+                    entry = ([], NormalizeOwner(reader.GetString(4)), reader.GetString(5), [], onDelete, validated);
+                    fkMap[key] = entry;
+                }
+                entry.DepCols.Add(reader.GetString(3));
+                entry.PrinCols.Add(reader.GetString(6));
+            }
+            foreach (var ((schema, table, name), entry) in fkMap)
+            {
+                GetOrAdd(result, schema, table).ForeignKeys[name] = new LiveForeignKeyInfo(
+                    name, entry.DepCols, entry.PrinSchema, entry.PrinTable, entry.PrinCols, entry.OnDelete, entry.Validated);
+            }
+        }
+
+        // 3. Indexes (excluding primary-key and LOB indexes)
+        await using (var cmd = conn.CreateCommand())
+        {
+            var idxOwnerFilter = $"i.TABLE_OWNER IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o)}'"))})";
+            cmd.CommandText = $"""
+                SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, ic.COLUMN_NAME
+                FROM ALL_INDEXES i
+                JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
+                WHERE i.INDEX_TYPE <> 'LOB'
+                  AND {idxOwnerFilter}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ALL_CONSTRAINTS pk
+                      WHERE pk.OWNER = i.TABLE_OWNER
+                        AND pk.TABLE_NAME = i.TABLE_NAME
+                        AND pk.CONSTRAINT_TYPE = 'P'
+                        AND pk.INDEX_NAME = i.INDEX_NAME
+                  )
+                ORDER BY i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, ic.COLUMN_POSITION
+                """;
+            var idxMap = new Dictionary<(string Schema, string Table, string Name), (bool IsUnique, List<string> Cols)>();
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var key = (NormalizeOwner(reader.GetString(0)), reader.GetString(1), reader.GetString(2));
+                if (!idxMap.TryGetValue(key, out var entry))
+                {
+                    var isUnique = string.Equals(reader.GetString(3), "UNIQUE", StringComparison.OrdinalIgnoreCase);
+                    entry = (isUnique, []);
+                    idxMap[key] = entry;
+                }
+                entry.Cols.Add(reader.GetString(4));
+            }
+            foreach (var ((schema, table, name), entry) in idxMap)
+            {
+                GetOrAdd(result, schema, table).Indexes[name] = new LiveIndexInfo(name, entry.Cols, entry.IsUnique, false);
+            }
+        }
+
+        // 4. User-defined check constraints (excluding system-generated NOT NULL constraints)
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"""
+                SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, c.VALIDATED
+                FROM ALL_CONSTRAINTS c
+                WHERE c.CONSTRAINT_TYPE = 'C'
+                  AND c.GENERATED = 'USER NAME'
+                  AND {ownerFilter}
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var objs = GetOrAdd(result, NormalizeOwner(reader.GetString(0)), reader.GetString(1));
+                var ckName = reader.GetString(2);
+                var validated = !reader.IsDBNull(3) && string.Equals(reader.GetString(3), "VALIDATED", StringComparison.OrdinalIgnoreCase);
+                objs.CheckConstraints[ckName] = new LiveCheckConstraintInfo(ckName, validated);
+            }
+        }
+
+        return result;
+    }
     public bool AreSqlTypesCompatible(string depSqlType, string prinSqlType) =>
         string.Equals(depSqlType, prinSqlType, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(NormalizeTypeName(depSqlType), NormalizeTypeName(prinSqlType), StringComparison.OrdinalIgnoreCase);
@@ -448,30 +630,92 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public async Task<IReadOnlyList<string>> ReadEfCoreMigrationIdsAsync(DbConnection conn, CancellationToken ct)
+    public async Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
+        DbConnection conn,
+        string? schemaFilter,
+        string? tableFilter,
+        CancellationToken ct)
     {
-        await using (var existsCmd = conn.CreateCommand())
+        var historyTables = new List<(string Owner, string Table, string Column)>();
+        await using (var discoverCmd = conn.CreateCommand())
         {
-            existsCmd.CommandText = "SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = '__EFMigrationsHistory'";
-            var count = Convert.ToInt32(await existsCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
-            if (count == 0)
+            var schemaPredicate = string.IsNullOrWhiteSpace(schemaFilter)
+                ? "1 = 1"
+                : "UPPER(t.OWNER) = UPPER(:schemaFilter)";
+            var tablePredicate = string.IsNullOrWhiteSpace(tableFilter)
+                ? "UPPER(t.TABLE_NAME) IN ('__EFMIGRATIONSHISTORY', '__EF_MIGRATIONS_HISTORY')"
+                : "UPPER(t.TABLE_NAME) = UPPER(:tableFilter)";
+
+            discoverCmd.CommandText = $"""
+                SELECT t.OWNER, t.TABLE_NAME, c.COLUMN_NAME
+                FROM ALL_TABLES t
+                INNER JOIN ALL_TAB_COLUMNS c
+                    ON c.OWNER = t.OWNER
+                   AND c.TABLE_NAME = t.TABLE_NAME
+                WHERE {schemaPredicate}
+                  AND {tablePredicate}
+                  AND UPPER(c.COLUMN_NAME) IN ('MIGRATIONID', 'MIGRATION_ID')
+                ORDER BY t.OWNER, t.TABLE_NAME
+                """;
+
+            if (!string.IsNullOrWhiteSpace(schemaFilter))
             {
-                return [];
+                var pSchema = discoverCmd.CreateParameter();
+                pSchema.ParameterName = "schemaFilter";
+                pSchema.Value = schemaFilter.Trim();
+                discoverCmd.Parameters.Add(pSchema);
+            }
+
+            if (!string.IsNullOrWhiteSpace(tableFilter))
+            {
+                var pTable = discoverCmd.CreateParameter();
+                pTable.ParameterName = "tableFilter";
+                pTable.Value = tableFilter.Trim();
+                discoverCmd.Parameters.Add(pTable);
+            }
+
+            await using var discoverReader = await discoverCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await discoverReader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                historyTables.Add((
+                    discoverReader.GetString(0),
+                    discoverReader.GetString(1),
+                    discoverReader.GetString(2)));
             }
         }
 
-        var ids = new List<string>();
-        await using var readCmd = conn.CreateCommand();
-        readCmd.CommandText = """SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId" """;
-        await using var reader = await readCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        if (historyTables.Count == 0)
         {
-            ids.Add(reader.GetString(0));
+            return new EfCoreHistoryReadResult([], []);
         }
 
-        return ids;
-    }
+        var discoveredNames = historyTables
+            .Select(t => $"{t.Owner}.{t.Table}")
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (owner, table, column) in historyTables)
+        {
+            await using var readCmd = conn.CreateCommand();
+            var quotedOwner = $"\"{owner.Replace("\"", "\"\"")}\"";
+            var quotedTable = $"\"{table.Replace("\"", "\"\"")}\"";
+            var quotedCol = $"\"{column.Replace("\"", "\"\"")}\"";
+            readCmd.CommandText = $"SELECT {quotedCol} FROM {quotedOwner}.{quotedTable} ORDER BY {quotedCol}";
+            await using var reader = await readCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (!reader.IsDBNull(0))
+                {
+                    ids.Add(reader.GetString(0));
+                }
+            }
+        }
+
+        return new EfCoreHistoryReadResult(
+            discoveredNames,
+            ids.OrderBy(id => id, StringComparer.Ordinal).ToList());
+    }
     public async Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
         DbConnection conn,
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
@@ -480,8 +724,8 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         var result = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>();
         var hasUnqualified = expectedTables.Any(t => string.IsNullOrWhiteSpace(t.Table.Schema));
         var explicitSchemas = expectedTables
-            .Select(t => t.Table.Schema)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Where(t => !string.IsNullOrWhiteSpace(t.Table.Schema))
+            .Select(t => t.Table.Schema!)
             .Distinct(StringComparer.Ordinal)
             .ToList();
 

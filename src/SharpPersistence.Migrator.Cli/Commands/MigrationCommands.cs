@@ -394,22 +394,56 @@ internal sealed class TranslateEfMigrationCommand : AsyncCommand<TranslateEfSett
     }
 }
 
-internal sealed class SyncEfCoreHistoryCommand : AsyncCommand<DryRunSettings>
+internal sealed class SyncEfCoreHistoryCommand : AsyncCommand<SyncEfCoreHistorySettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, DryRunSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, SyncEfCoreHistorySettings settings)
     {
         var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
         try
         {
-            var synced = await manager.SyncEfCoreHistoryAsync(dryRun: settings.DryRun);
-            if (synced.Count == 0)
+            var result = await manager.SyncEfCoreHistoryDetailedAsync(
+                dryRun: settings.DryRun,
+                schema: settings.Schema,
+                efHistoryTable: settings.EfHistoryTable);
+
+            if (result.SyncedScripts.Count == 0)
             {
-                AnsiConsole.MarkupLine("[grey]No EF Core history entries to sync.[/]");
+                if (result.TranslatedScriptCount == 0)
+                {
+                    AnsiConsole.MarkupLine("[grey]No translated EF Core scripts found under DbMigrator/Scripts/_translated.[/]");
+                }
+                else if (result.DiscoveredTables.Count == 0)
+                {
+                    AnsiConsole.MarkupLine(
+                        "[yellow]No EF Core history tables found[/] " +
+                        "[grey](checked __EFMigrationsHistory and __ef_migrations_history across user schemas). " +
+                        "Pass --ef-history-table <NAME> if your project uses a custom history table name.[/]");
+                }
+                else if (result.TotalEfCoreMigrationIds == 0)
+                {
+                    AnsiConsole.MarkupLine(
+                        $"[grey]Found EF Core history table(s) ({Markup.Escape(string.Join(", ", result.DiscoveredTables))}), but they contain 0 migration rows.[/]");
+                }
+                else if (result.AlreadySyncedCount > 0)
+                {
+                    AnsiConsole.MarkupLine(
+                        $"[grey]All {result.AlreadySyncedCount} matching EF Core migration(s) from {Markup.Escape(string.Join(", ", result.DiscoveredTables))} are already recorded in {DbMigratorConsts.HistoryTableName}.[/]");
+                }
+                else
+                {
+                    AnsiConsole.MarkupLine(
+                        $"[yellow]Found {result.TotalEfCoreMigrationIds} EF Core migration ID(s)[/] in " +
+                        $"{Markup.Escape(string.Join(", ", result.DiscoveredTables))}, " +
+                        $"but none matched the {result.TranslatedScriptCount} script(s) in DbMigrator/Scripts/_translated.");
+                }
+
                 return 0;
             }
 
+            AnsiConsole.MarkupLine(
+                $"[grey]Discovered EF Core history table(s): {Markup.Escape(string.Join(", ", result.DiscoveredTables))}[/]");
             var prefix = settings.DryRun ? "[yellow][[DRY-RUN]] Would mark applied[/]" : "[green]Marked applied[/]";
-            foreach (var entry in synced)
+            foreach (var entry in result.SyncedScripts)
             {
                 AnsiConsole.MarkupLine($"{prefix}: {Markup.Escape(entry)}");
             }

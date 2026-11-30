@@ -54,6 +54,7 @@ export default defineConfig({
           { text: 'Entities and Configurations', link: '/migrator/entities-and-configurations' },
           { text: 'Relationships & Indexes', link: '/migrator/relationships-and-indexes' },
           { text: 'Constraints & Sequences', link: '/migrator/constraints-and-sequences' },
+          { text: 'Runlist & Overrides', link: '/migrator/runlist-and-overrides' },
           { text: 'PostgreSQL Features', link: '/migrator/postgresql' },
           { text: 'Oracle Features', link: '/migrator/oracle' },
           { text: 'Implementation Details', link: '/migrator/implementation-details' }

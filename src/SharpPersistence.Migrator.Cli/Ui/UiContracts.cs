@@ -218,9 +218,11 @@ internal sealed record UiDependencyFkDto(
     string FromEntity,
     string FromTable,
     IReadOnlyList<string> FromColumns,
+    IReadOnlyList<string> FromProperties,
     string ToEntity,
     string ToTable,
     IReadOnlyList<string> ToColumns,
+    IReadOnlyList<string> ToProperties,
     string OnDelete,
     bool IsCircular);
 

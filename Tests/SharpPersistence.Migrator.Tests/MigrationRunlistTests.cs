@@ -108,14 +108,14 @@ public sealed class MigrationRunlistTests : IDisposable
         Assert.Equal("UsersRegistry", effective[0].RegistryName);
         Assert.Equal("OrdersRegistry", effective[1].RegistryName);
 
-        // Deleting db-migration-runlist.json must fail (no fallback ordering)
+        // Deleting db-migrator-runlist.json must fail (no fallback ordering)
         File.Delete(runlist.RunlistPath);
         var ex = Assert.Throws<InvalidOperationException>(() => runlist.ResolveEffectiveOrder());
-        Assert.Contains("db-migration-runlist.json", ex.Message);
+        Assert.Contains("db-migrator-runlist.json", ex.Message);
 
         // doctor also reports missing runlist as an error
         var checks = runlist.Validate();
-        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("db-migration-runlist.json"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("db-migrator-runlist.json"));
 
         // runlist sync regenerates it
         var syncResult = await runlist.SyncAsync(ct: TestContext.Current.CancellationToken);

@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Builders;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using SharpPersistence.Migrator.Abstractions;
@@ -734,6 +735,199 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task SyncEfCoreHistory_DiscoversMultiSchemaAndSnakeCaseTables_AndSupportsCustomTableFilter()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connStr = await fixture.CreateIsolatedDatabaseAsync(ct);
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-sync-ef-{Guid.NewGuid():N}");
+        var translatedDir = Path.Combine(tempRoot, DbMigratorConsts.ScriptsDirectory, "_translated");
+        Directory.CreateDirectory(translatedDir);
+
+        try
+        {
+            await using (var setupConn = new NpgsqlConnection(connStr))
+            {
+                await setupConn.OpenAsync(ct);
+                await using var cmd = setupConn.CreateCommand();
+                cmd.CommandText = """
+                    CREATE SCHEMA module_a;
+                    CREATE TABLE module_a."__EFMigrationsHistory" (
+                        "MigrationId" varchar(150) NOT NULL PRIMARY KEY,
+                        "ProductVersion" varchar(32) NOT NULL
+                    );
+                    INSERT INTO module_a."__EFMigrationsHistory" ("MigrationId", "ProductVersion")
+                    VALUES ('20260107112354_InitialModuleA', '11.0.0');
+
+                    CREATE SCHEMA module_b;
+                    CREATE TABLE module_b.__ef_migrations_history (
+                        migration_id varchar(150) NOT NULL PRIMARY KEY,
+                        product_version varchar(32) NOT NULL
+                    );
+                    INSERT INTO module_b.__ef_migrations_history (migration_id, product_version)
+                    VALUES ('20260726050844_UpdatedModuleB', '11.0.0');
+
+                    CREATE TABLE module_b.custom_ef_history (
+                        "MigrationId" varchar(150) NOT NULL PRIMARY KEY
+                    );
+                    INSERT INTO module_b.custom_ef_history ("MigrationId")
+                    VALUES ('20261108154654_CustomTableEntry');
+                    """;
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            var idA = Guid.CreateVersion7();
+            var idB = Guid.CreateVersion7();
+            var idCustom = Guid.CreateVersion7();
+            await File.WriteAllTextAsync(Path.Combine(translatedDir, $"{idA:N}_20260107112354_initial_module_a.sql"), "SELECT 1;", ct);
+            await File.WriteAllTextAsync(Path.Combine(translatedDir, $"{idB:N}_20260726050844_updated_module_b.sql"), "SELECT 2;", ct);
+            await File.WriteAllTextAsync(Path.Combine(translatedDir, $"{idCustom:N}_20261108154654_custom_table_entry.sql"), "SELECT 3;", ct);
+
+            var options = new DbMigratorOptionsBuilder()
+                .UsePostgreSql(() => new NpgsqlConnection(connStr))
+                .UseRootPath(tempRoot)
+                .Build();
+            var migrator = new DbMigrator(options, new EmptyServiceProvider());
+
+            // Dry-run discovers both module_a."__EFMigrationsHistory" and module_b.__ef_migrations_history
+            var dryResult = await migrator.SyncEfCoreHistoryDetailedAsync(dryRun: true, ct: ct);
+            dryResult.DiscoveredTables.Count.ShouldBe(2);
+            dryResult.SyncedScripts.Count.ShouldBe(2);
+            dryResult.SyncedScripts.ShouldContain($"_translated/{idA:N}_20260107112354_initial_module_a.sql");
+            dryResult.SyncedScripts.ShouldContain($"_translated/{idB:N}_20260726050844_updated_module_b.sql");
+
+            // Real sync records both and is idempotent on re-run
+            var realResult = await migrator.SyncEfCoreHistoryDetailedAsync(dryRun: false, ct: ct);
+            realResult.SyncedScripts.Count.ShouldBe(2);
+
+            var rerunResult = await migrator.SyncEfCoreHistoryDetailedAsync(dryRun: false, ct: ct);
+            rerunResult.SyncedScripts.Count.ShouldBe(0);
+            rerunResult.AlreadySyncedCount.ShouldBe(2);
+
+            // Explicit custom history table + schema filter picks up the 3rd script
+            var customResult = await migrator.SyncEfCoreHistoryDetailedAsync(
+                dryRun: false,
+                schema: "module_b",
+                efHistoryTable: "custom_ef_history",
+                ct: ct);
+            customResult.DiscoveredTables.ShouldBe(["module_b.custom_ef_history"]);
+            customResult.SyncedScripts.ShouldBe([$"_translated/{idCustom:N}_20261108154654_custom_table_entry.sql"]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+    private sealed class DriftParentEntity
+    {
+        public long Id { get; set; }
+        public string Code { get; set; } = string.Empty;
+    }
+
+    private sealed class DriftChildEntity
+    {
+        public long Id { get; set; }
+        public long ParentId { get; set; }
+        public decimal Amount { get; set; }
+        public string Tag { get; set; } = string.Empty;
+    }
+
+    private sealed class DriftParentConfig : IEntityConfiguration<DriftParentEntity>
+    {
+        public void Configure(EntityBuilder<DriftParentEntity> builder)
+        {
+            builder.ToTable("drift_parents");
+            builder.HasKey(x => x.Id);
+            builder.Property(x => x.Code).HasMaxLength(64).IsRequired();
+            builder.HasIndex(x => x.Code).IsUnique().HasDatabaseName("ux_drift_parents_code");
+        }
+    }
+
+    private sealed class DriftChildConfig : IEntityConfiguration<DriftChildEntity>
+    {
+        public void Configure(EntityBuilder<DriftChildEntity> builder)
+        {
+            builder.ToTable("drift_children");
+            builder.HasKey(x => x.Id);
+            builder.Property(x => x.Tag).HasMaxLength(50).IsRequired();
+            builder.HasForeignKey(x => x.ParentId)
+                .References<DriftParentEntity>(p => p.Id)
+                .HasConstraintName("fk_drift_children_parent_id")
+                .OnDelete(DbReferentialAction.Restrict);
+            builder.HasIndex(x => x.Tag).HasDatabaseName("ix_drift_children_tag");
+            builder.HasCheckConstraint("ck_drift_children_amount_pos", "amount >= 0");
+        }
+    }
+
+    private sealed class DriftObjectRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder)
+        {
+            builder.Entity<DriftParentEntity>(e => new DriftParentConfig().Configure(e));
+            builder.Entity<DriftChildEntity>(e => new DriftChildConfig().Configure(e));
+        }
+    }
+
+    [Fact]
+    public async Task DoctorSchemaDrift_DetectsMissingAndExtraForeignKeysIndexesAndCheckConstraints()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connStr = await fixture.CreateIsolatedDatabaseAsync(ct);
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-drift-objs-{Guid.NewGuid():N}");
+
+        try
+        {
+            var options = new DbMigratorOptionsBuilder()
+                .UsePostgreSql(() => new NpgsqlConnection(connStr))
+                .UseRootPath(tempRoot)
+                .AddRegistry(new DriftObjectRegistry())
+                .Build();
+
+            var migrator = new DbMigrator(options, new EmptyServiceProvider());
+            await migrator.GenerateAsync("initial_drift_objs", interactiveRenamePrompt: false, ct: ct);
+            await migrator.MigrateAsync(cancellationToken: ct);
+
+            // 1. Clean migrated DB must report ZERO drift (no false positives on PK, FK, indexes, or check constraints)
+            var cleanReport = await migrator.DiagnoseAsync(checkDatabase: true, ct: ct);
+            cleanReport.DatabaseChecks
+                .Where(c => c.Severity == DoctorSeverity.Error)
+                .ShouldBeEmpty();
+
+            // 2. Manually mutate the DB: drop FK, drop index, add extra index, drop check, add extra check
+            await using (var conn = new NpgsqlConnection(connStr))
+            {
+                await conn.OpenAsync(ct);
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    ALTER TABLE public.drift_children DROP CONSTRAINT fk_drift_children_parent_id;
+                    DROP INDEX public.ix_drift_children_tag;
+                    CREATE INDEX ix_drift_children_rogue ON public.drift_children (amount);
+                    ALTER TABLE public.drift_children DROP CONSTRAINT ck_drift_children_amount_pos;
+                    ALTER TABLE public.drift_children ADD CONSTRAINT ck_drift_children_rogue CHECK (amount < 999999);
+                    """;
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            var driftReport = await migrator.DiagnoseAsync(checkDatabase: true, ct: ct);
+            var driftErrors = driftReport.DatabaseChecks.Where(c => c.Severity == DoctorSeverity.Error).ToList();
+
+            driftErrors.ShouldContain(c => c.ColumnName == "FK: fk_drift_children_parent_id" && c.Actual == "Missing");
+            driftErrors.ShouldContain(c => c.ColumnName == "INDEX: ix_drift_children_tag" && c.Actual == "Missing");
+            driftErrors.ShouldContain(c => c.ColumnName == "INDEX: ix_drift_children_rogue" && c.Expected == "Not mapped");
+            driftErrors.ShouldContain(c => c.ColumnName == "CHECK: ck_drift_children_amount_pos" && c.Actual == "Missing");
+            driftErrors.ShouldContain(c => c.ColumnName == "CHECK: ck_drift_children_rogue" && c.Expected == "Not mapped");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
     private sealed class EmptyServiceProvider : IServiceProvider
     {
         public object? GetService(Type serviceType) => null;

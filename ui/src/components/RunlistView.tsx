@@ -161,10 +161,10 @@ export function RunlistView() {
                       {s.isOverridden && <Badge variant="warning">override</Badge>}
                     </div>
                   </div>
-                  <div className="mt-1 text-xs font-mono font-medium truncate text-foreground">
+                  <div className="mt-1 text-xs font-mono font-medium break-all whitespace-normal leading-snug text-foreground">
                     {s.scriptName}
                   </div>
-                  <div className="mt-0.5 text-[11px] font-mono text-muted-foreground truncate">{s.id}</div>
+                  <div className="mt-0.5 text-[11px] font-mono text-muted-foreground break-all whitespace-normal">{s.id}</div>
                 </button>
               );
             })
@@ -182,9 +182,9 @@ export function RunlistView() {
           <>
             <div className="px-4 sm:px-5 py-3 border-b border-border bg-card flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs font-mono font-semibold truncate">
+                <div className="flex items-start gap-2 text-xs font-mono font-semibold min-w-0">
                   <FileCode2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span className="truncate">
+                  <span className="break-all whitespace-normal leading-snug">
                     {activeScript.registryName}/{activeScript.scriptName}
                   </span>
                 </div>

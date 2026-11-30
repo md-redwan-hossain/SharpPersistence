@@ -4,7 +4,7 @@
 
 `SharpPersistence.Migrator` follows the **DbUp-style** single-project model: keep migrations in a **small, dedicated console project** (e.g., `src/DbMigrator` or `src/AppToolbox`) rather than embedding migration scripts in your Web API or splitting startup and destination projects.
 
-- **One home for migrations:** That console project holds `[assembly: EntityRegistryRoot]`, `AddDbMigrator(...)` (or `IDesignTimeDbMigratorFactory`), references your module assemblies, and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `db-migration-runlist.json`).
+- **One home for migrations:** That console project holds `[assembly: EntityRegistryRoot]`, `AddDbMigrator(...)` (or `IDesignTimeDbMigratorFactory`), references your module assemblies, and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `db-migrator-runlist.json`).
 - **Clean runtime hosts & CI/CD:** Your Web API stays focused on serving traffic, while deployments, CI pipelines, and local dev run migrations from the lightweight console app (or via `db-migrator --project <PATH>`).
 - **Single-project CLI:** `db-migrator` targets this single migrator project directly (saved as `defaultProject` in `db-migrator-config.json`), with no separate startup vs. destination split.
 
@@ -167,8 +167,10 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 | `DbMigratorConsts.SnapshotsDirectoryName` | `"Snapshots"` |
 | `DbMigratorConsts.ScriptsDirectory` | `Path.Combine("DbMigrator", "Scripts")` |
 | `DbMigratorConsts.SnapshotsDirectory` | `Path.Combine("DbMigrator", "Snapshots")` |
-| `DbMigratorConsts.RunlistFileName` | `"db-migration-runlist.json"` |
-| `DbMigratorConsts.RunlistOverridesFileName` | `"db-migration-runlist.overrides.json"` |
+| `DbMigratorConsts.RunlistFileName` | `"db-migrator-runlist.json"` |
+| `DbMigratorConsts.RunlistOverridesFileName` | `"db-migrator-runlist.overrides.json"` |
+
+See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for a detailed guide and examples of reordering scripts with `db-migrator-runlist.overrides.json`.
 
 ## Runtime `IDbMigrator`
 

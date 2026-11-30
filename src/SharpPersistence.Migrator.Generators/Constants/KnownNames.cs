@@ -41,7 +41,8 @@ internal static class KnownNames
 
     internal static class Fields
     {
-        internal const string SharpPersistenceSchema = "_sharpPersistenceSchema";
+        internal const string DbModel = "____dbModel";
+        internal const string BoundEntityTypes = "____boundEntityTypes";
     }
 
     internal static class Namespaces

@@ -24,13 +24,13 @@ db-migrator translate-ef-configs --source-path src/Infrastructure/Configurations
 
 ### What It Rewrites Automatically
 
-* `IEntityTypeConfiguration<T>` → `IEntityConfiguration<T>`, `EntityTypeBuilder<T>` → `EntityBuilder<T>`, adds `sealed` and `[EntityConfiguration<T>]`
-* `builder.ToTable("orders", "sales")` → `builder.ToTable("orders").HasSchema("sales")`, and `builder.Metadata.HasSchema("sales")` / `SetSchema("sales")` → `builder.HasSchema("sales")`
-* `...Metadata.SetAnnotation(...)` and `...HasAnnotation(...)` → `...SetAnnotation(...)` (on both entities and properties)
+* `IEntityTypeConfiguration<T>` -> `IEntityConfiguration<T>`, `EntityTypeBuilder<T>` -> `EntityBuilder<T>`, adds `sealed` and `[EntityConfiguration<T>]`
+* `builder.ToTable("orders", "sales")` -> `builder.ToTable("orders").HasSchema("sales")`, and `builder.Metadata.HasSchema("sales")` / `SetSchema("sales")` -> `builder.HasSchema("sales")`
+* `...Metadata.SetAnnotation(...)` and `...HasAnnotation(...)` -> `...SetAnnotation(...)` (on both entities and properties)
 * Flattens `builder.ToTable("orders", t => { t.HasCheckConstraint(...); t.ExcludeFromMigrations(); })`
-* Rewrites `HasOne<TPrincipal>().WithMany()/WithOne().HasForeignKey(...).HasConstraintName(...).OnDelete(DeleteBehavior.X)` → `HasForeignKey(...).References<TPrincipal>(...).IsOneToOne().HasConstraintName(...).OnDelete(DbReferentialAction.X)`
-* Rewrites `HasMethod("gin")` → `HasMethod(PostgresIndexMethod.Gin)`
-* Rewrites `HasIdentityOptions(...)` → `HasIdentityOptions(new IdentityColumnOptions { ... })`
+* Rewrites `HasOne<TPrincipal>().WithMany()/WithOne().HasForeignKey(...).HasConstraintName(...).OnDelete(DeleteBehavior.X)` -> `HasForeignKey(...).References<TPrincipal>(...).IsOneToOne().HasConstraintName(...).OnDelete(DbReferentialAction.X)`
+* Rewrites `HasMethod("gin")` -> `HasMethod(PostgresIndexMethod.Gin)`
+* Rewrites `HasIdentityOptions(...)` -> `HasIdentityOptions(new IdentityColumnOptions { ... })`
 * Updates `using` directives and flags EF-only calls (`OwnsOne`, `HasData`, `HasTrigger`, etc.) with `// TODO(SharpPersistence.Migrator): ...` comments
 
 ## Step 2: Translate Existing EF Core Migrations to SQL
@@ -43,14 +43,32 @@ db-migrator translate-ef-migrations --source-path src/Infrastructure/Migrations 
 
 ## Step 3: Sync `__EFMigrationsHistory`
 
-Mark already-applied `_translated` scripts as applied in `__db_migrator_logs` so `migrate` won't re-run historical scripts:
+`sync-ef-history` is a **one-time bridge for existing databases** so `SharpPersistence.Migrator` does not re-execute historical EF Core migrations that EF Core already applied.
+
+### Why It's Needed
+
+After Step 2, your historical migrations live as `.sql` files in `DbMigrator/Scripts/_translated/` and are listed in `db-migrator-runlist.json`:
+
+* **Brand-new empty databases** (fresh dev machines, CI test databases, new tenants) need those `_translated/*.sql` scripts to **actually run** during `db-migrator migrate` to build the schema from scratch.
+* **Existing databases** (dev, staging, production) already have those tables and columns because EF Core ran them earlier and recorded their IDs in `__EFMigrationsHistory`—but `SharpPersistence.Migrator`'s own history table (`__db_migrator_logs`) is still empty. Without `sync-ef-history`, `db-migrator migrate` would treat all `_translated/*.sql` scripts as pending and try to execute them again.
+
+### What `sync-ef-history` Does
+
+1. **Auto-discovers EF Core history tables** across all user schemas (`__EFMigrationsHistory` and `__ef_migrations_history`, matching both `MigrationId` and `migration_id` columns—ideal for multi-schema modular monoliths).
+2. **Matches each applied EF Core `MigrationId`** to the corresponding translated file in `DbMigrator/Scripts/_translated/`.
+3. **Records each match in `__db_migrator_logs`** with its script ID and SHA-256 checksum **without executing any SQL**.
+
+Once synced, `db-migrator migrate` skips those historical `_translated/*.sql` scripts on that database and only executes new `SharpPersistence.Migrator` scripts going forward.
 
 ```powershell
-# Preview what will be synced
+# Preview which _translated scripts will be marked as applied (no DB writes)
 db-migrator sync-ef-history --project src/DbMigrator/DbMigrator.csproj --dry-run
 
-# Sync history
+# Sync EF Core history into __db_migrator_logs
 db-migrator sync-ef-history --project src/DbMigrator/DbMigrator.csproj
+
+# Optional: restrict to a single schema or specify a custom EF Core history table name
+db-migrator sync-ef-history --project src/DbMigrator/DbMigrator.csproj --schema sales_module --ef-history-table custom_ef_history
 ```
 
 Finally, run `db-migrator doctor --check-db` to confirm your translated configs, registries, and live database match.

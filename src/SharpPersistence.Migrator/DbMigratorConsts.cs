@@ -28,12 +28,12 @@ public static class DbMigratorConsts
     /// <summary>
     /// File name of the primary migration execution runlist JSON stored in the scripts directory.
     /// </summary>
-    public const string RunlistFileName = "db-migration-runlist.json";
+    public const string RunlistFileName = "db-migrator-runlist.json";
 
     /// <summary>
     /// File name of the optional user-maintained runlist overrides JSON stored in the scripts directory.
     /// </summary>
-    public const string RunlistOverridesFileName = "db-migration-runlist.overrides.json";
+    public const string RunlistOverridesFileName = "db-migrator-runlist.overrides.json";
 
     /// <summary>
     /// Default relative path to the generated SQL migration scripts directory (<c>DbMigrator/Scripts</c>).

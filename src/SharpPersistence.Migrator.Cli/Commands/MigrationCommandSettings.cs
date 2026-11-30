@@ -83,6 +83,21 @@ internal sealed class DryRunSettings : SharedSettings
     public bool DryRun { get; init; }
 }
 
+internal sealed class SyncEfCoreHistorySettings : SharedSettings
+{
+    [CommandOption("--dry-run")]
+    [Description("Preview without writing changes.")]
+    public bool DryRun { get; init; }
+
+    [CommandOption("--schema <SCHEMA>")]
+    [Description("Optional database schema to limit EF Core history table discovery.")]
+    public string? Schema { get; init; }
+
+    [CommandOption("--ef-history-table <NAME>")]
+    [Description("Optional custom EF Core history table name (defaults to auto-discovering __EFMigrationsHistory and __ef_migrations_history across all user schemas).")]
+    public string? EfHistoryTable { get; init; }
+}
+
 internal sealed class DoctorSettings : SharedSettings
 {
     [CommandOption("-r|--registry <REGISTRY>")]
@@ -94,7 +109,7 @@ internal sealed class DoctorSettings : SharedSettings
     public bool CheckDb { get; init; }
 
     [CommandOption("--runlist")]
-    [Description("Run a focused check on db-migration-runlist.json, overrides, script IDs, and SQL DDL dependencies.")]
+    [Description("Run a focused check on db-migrator-runlist.json, overrides, script IDs, and SQL DDL dependencies.")]
     public bool RunlistOnly { get; init; }
 }
 
@@ -108,7 +123,7 @@ internal sealed class RunlistShowSettings : SharedSettings
 internal sealed class RunlistSyncSettings : SharedSettings
 {
     [CommandOption("--prune")]
-    [Description("Remove orphaned script IDs from db-migration-runlist.json whose .sql files were deleted.")]
+    [Description("Remove orphaned script IDs from db-migrator-runlist.json whose .sql files were deleted.")]
     public bool Prune { get; init; }
 
     [CommandOption("--dry-run")]
@@ -131,7 +146,7 @@ internal sealed class TranslateEfConfigsSettings : CommandSettings
     public string? Namespace { get; init; }
 
     [CommandOption("--no-attribute")]
-    [Description("Do not add [EntityConfiguration<T>] attributes to translated classes.")]
+    [Description("Do not add [[EntityConfiguration<T>]] attributes to translated classes.")]
     public bool NoAttribute { get; init; }
 
     [CommandOption("--dry-run")]

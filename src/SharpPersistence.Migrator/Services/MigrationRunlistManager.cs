@@ -440,7 +440,7 @@ internal sealed class MigrationRunlistManager
                             checks.Add(new DoctorCheckItem(
                                 DoctorSeverity.Warning,
                                 $"Already-applied script '{s.RegistryName}/{s.ScriptName}' is ordered after unapplied script '{firstUnapplied}'.",
-                                Hint: "Review db-migration-runlist.overrides.json so new migrations are not inserted before applied ones."));
+                                Hint: "Review db-migrator-runlist.overrides.json so new migrations are not inserted before applied ones."));
                             break;
                         }
                     }

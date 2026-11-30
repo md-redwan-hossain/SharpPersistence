@@ -11,7 +11,7 @@ internal sealed class AnnotateEntitiesSettings : CommandSettings
     public string Directory { get; init; } = string.Empty;
 
     [CommandOption("--entity-group-name <NAME>")]
-    [Description("Optional IEntityGroup struct name to emit [Entity<TGroup>]. Defaults to [Entity].")]
+    [Description("Optional IEntityGroup struct name to emit [[Entity<TGroup>]]. Defaults to [[Entity]].")]
     public string? EntityGroupName { get; init; }
 
     [CommandOption("--entity-group-namespace <NAMESPACE>")]
@@ -19,7 +19,7 @@ internal sealed class AnnotateEntitiesSettings : CommandSettings
     public string? EntityGroupNamespace { get; init; }
 
     [CommandOption("--read-only")]
-    [Description("Emit ReadOnly = true on the marker attribute (e.g. [Entity(ReadOnly = true)]).")]
+    [Description("Emit ReadOnly = true on the marker attribute (e.g. [[Entity(ReadOnly = true)]]).")]
     public bool ReadOnly { get; init; }
 
     [CommandOption("--dry-run")]

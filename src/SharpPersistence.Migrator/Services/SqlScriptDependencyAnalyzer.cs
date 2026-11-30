@@ -78,7 +78,7 @@ internal static partial class SqlScriptDependencyAnalyzer
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Script '{script.RegistryName}/{script.ScriptName}' ({script.Id}) references table '{reqTable}' after it was dropped by an earlier script.",
-                        Hint: "Reorder the scripts using db-migration-runlist.overrides.json."));
+                        Hint: "Reorder the scripts using db-migrator-runlist.overrides.json."));
                 }
                 else if (allCreatedTables.Contains(reqTable) &&
                          !activeTables.Contains(reqTable) &&
@@ -87,7 +87,7 @@ internal static partial class SqlScriptDependencyAnalyzer
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Script '{script.RegistryName}/{script.ScriptName}' ({script.Id}) references or alters table '{reqTable}' before it is created.",
-                        Hint: "Check db-migration-runlist.overrides.json or run 'db-migrator runlist sync'."));
+                        Hint: "Check db-migrator-runlist.overrides.json or run 'db-migrator runlist sync'."));
                 }
             }
 
@@ -100,7 +100,7 @@ internal static partial class SqlScriptDependencyAnalyzer
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Script '{script.RegistryName}/{script.ScriptName}' ({script.Id}) uses object '{reqObj}' before it is created.",
-                        Hint: "Check db-migration-runlist.overrides.json or run 'db-migrator runlist sync'."));
+                        Hint: "Check db-migrator-runlist.overrides.json or run 'db-migrator runlist sync'."));
                 }
             }
 

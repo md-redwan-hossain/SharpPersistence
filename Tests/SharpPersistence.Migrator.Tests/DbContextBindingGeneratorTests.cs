@@ -162,7 +162,10 @@ public sealed class DbContextBindingGeneratorTests
         // Generated constructor + scoped OnModelCreating + OnModelCreatingPartial
         Assert.Contains("public BillingDbContext(", generated);
         Assert.Contains("using SharpPersistence.Migrator.EfCore.PostgreSql;", generated);
-        Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(_sharpPersistenceSchema, _sharpPersistenceBoundEntityTypes);", generated);
+        Assert.Contains("private readonly global::SharpPersistence.Migrator.Models.DatabaseModel? ____dbModel;", generated);
+        Assert.Contains(": this(options)", generated);
+        Assert.Contains("if (____dbModel is not null)", generated);
+        Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(____dbModel, ____boundEntityTypes);", generated);
         Assert.Contains("partial void OnModelCreatingPartial(ModelBuilder modelBuilder);", generated);
 
         // DbSet vs IQueryable precedence
@@ -228,7 +231,7 @@ public sealed class DbContextBindingGeneratorTests
         var generated = bindingTree.GetText(TestContext.Current.CancellationToken).ToString();
 
         Assert.DoesNotContain("public AppDbContext(", generated);
-        Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(_mySchema, _sharpPersistenceBoundEntityTypes);", generated);
+        Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(_mySchema, ____boundEntityTypes);", generated);
         Assert.Contains("public DbSet<global::CustomCtorDemo.Order> Orders => Set<global::CustomCtorDemo.Order>();", generated);
     }
 
@@ -447,7 +450,7 @@ public sealed class DbContextBindingGeneratorTests
         var generated = bindingTree.GetText(TestContext.Current.CancellationToken).ToString();
 
         Assert.Contains("using SharpPersistence.Migrator.EfCore.Oracle;", generated);
-        Assert.Contains("modelBuilder.ApplyDatabaseModelForOracle(_sharpPersistenceSchema, _sharpPersistenceBoundEntityTypes);", generated);
+        Assert.Contains("modelBuilder.ApplyDatabaseModelForOracle(____dbModel, ____boundEntityTypes);", generated);
     }
 
     [Fact]

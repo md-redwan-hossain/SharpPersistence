@@ -177,8 +177,8 @@ public sealed class MigrationDoctorTests
         DbMigratorConsts.BaseDirectory.ShouldBe("DbMigrator");
         DbMigratorConsts.ScriptsDirectoryName.ShouldBe("Scripts");
         DbMigratorConsts.SnapshotsDirectoryName.ShouldBe("Snapshots");
-        DbMigratorConsts.RunlistFileName.ShouldBe("db-migration-runlist.json");
-        DbMigratorConsts.RunlistOverridesFileName.ShouldBe("db-migration-runlist.overrides.json");
+        DbMigratorConsts.RunlistFileName.ShouldBe("db-migrator-runlist.json");
+        DbMigratorConsts.RunlistOverridesFileName.ShouldBe("db-migrator-runlist.overrides.json");
         DbMigratorConsts.ScriptsDirectory.ShouldBe(Path.Combine("DbMigrator", "Scripts"));
         DbMigratorConsts.SnapshotsDirectory.ShouldBe(Path.Combine("DbMigrator", "Snapshots"));
     }

@@ -51,7 +51,7 @@ internal static class DbContextBindingEmitter
 
         if (model.GenerateOnModelCreating && model.BoundEntityTypeNames.Length > 0)
         {
-            sb.AppendLine($"{memberIndent}private static readonly global::System.Type[] _sharpPersistenceBoundEntityTypes =");
+            sb.AppendLine($"{memberIndent}private static readonly global::System.Type[] {KnownNames.Fields.BoundEntityTypes} =");
             sb.AppendLine($"{memberIndent}[");
             for (var i = 0; i < model.BoundEntityTypeNames.Length; i++)
             {
@@ -70,14 +70,19 @@ internal static class DbContextBindingEmitter
                 sb.AppendLine();
             }
 
-            sb.AppendLine($"{memberIndent}private readonly global::{GeneratorConstants.DatabaseModelMetadataName} _sharpPersistenceSchema;");
+            sb.AppendLine($"{memberIndent}private readonly global::{GeneratorConstants.DatabaseModelMetadataName}? {KnownNames.Fields.DbModel};");
+            sb.AppendLine();
+            sb.AppendLine($"{memberIndent}public {safeClassName}(DbContextOptions<{safeClassName}> options)");
+            sb.AppendLine($"{memberIndent}    : base(options)");
+            sb.AppendLine($"{memberIndent}{{");
+            sb.AppendLine($"{memberIndent}}}");
             sb.AppendLine();
             sb.AppendLine($"{memberIndent}public {safeClassName}(");
             sb.AppendLine($"{memberIndent}    DbContextOptions<{safeClassName}> options,");
-            sb.AppendLine($"{memberIndent}    global::{GeneratorConstants.DatabaseModelMetadataName} schema)");
-            sb.AppendLine($"{memberIndent}    : base(options)");
+            sb.AppendLine($"{memberIndent}    global::{GeneratorConstants.DatabaseModelMetadataName}? dbModel)");
+            sb.AppendLine($"{memberIndent}    : this(options)");
             sb.AppendLine($"{memberIndent}{{");
-            sb.AppendLine($"{memberIndent}    _sharpPersistenceSchema = schema;");
+            sb.AppendLine($"{memberIndent}    {KnownNames.Fields.DbModel} = dbModel;");
             sb.AppendLine($"{memberIndent}}}");
             needsSeparator = true;
         }
@@ -115,7 +120,7 @@ internal static class DbContextBindingEmitter
             }
 
             var schemaRef = model.GenerateConstructor
-                ? "_sharpPersistenceSchema"
+                ? KnownNames.Fields.DbModel
                 : GeneratorConstants.EscapeIdentifier(model.ExistingSchemaMemberName!);
 
             var applyMethodName = model.ProviderKind == EfCoreProviderKind.Oracle
@@ -125,14 +130,17 @@ internal static class DbContextBindingEmitter
             sb.AppendLine($"{memberIndent}protected override void OnModelCreating(ModelBuilder modelBuilder)");
             sb.AppendLine($"{memberIndent}{{");
             sb.AppendLine($"{memberIndent}    base.OnModelCreating(modelBuilder);");
+            sb.AppendLine($"{memberIndent}    if ({schemaRef} is not null)");
+            sb.AppendLine($"{memberIndent}    {{");
             if (model.BoundEntityTypeNames.Length > 0)
             {
-                sb.AppendLine($"{memberIndent}    modelBuilder.{applyMethodName}({schemaRef}, _sharpPersistenceBoundEntityTypes);");
+                sb.AppendLine($"{memberIndent}        modelBuilder.{applyMethodName}({schemaRef}, {KnownNames.Fields.BoundEntityTypes});");
             }
             else
             {
-                sb.AppendLine($"{memberIndent}    modelBuilder.{applyMethodName}({schemaRef}, global::System.Array.Empty<global::System.Type>());");
+                sb.AppendLine($"{memberIndent}        modelBuilder.{applyMethodName}({schemaRef}, global::System.Array.Empty<global::System.Type>());");
             }
+            sb.AppendLine($"{memberIndent}    }}");
 
             sb.AppendLine($"{memberIndent}    OnModelCreatingPartial(modelBuilder);");
             sb.AppendLine($"{memberIndent}}}");

@@ -1,0 +1,177 @@
+# Runlist & Execution Order Overrides
+
+SharpPersistence.Migrator executes SQL scripts in an explicit, deterministic order governed by two files in `DbMigrator/Scripts/`:
+
+| File | Constant | Managed By | Purpose |
+| :--- | :--- | :--- | :--- |
+| `db-migrator-runlist.json` | `DbMigratorConsts.RunlistFileName` | CLI (`generate`, `runlist sync`) | Primary ordered list of all migration script IDs. |
+| `db-migrator-runlist.overrides.json` | `DbMigratorConsts.RunlistOverridesFileName` | You (optional, manual) | Explicit ordering constraints applied on top of the base runlist. |
+
+Both file names and their location (`DbMigrator/Scripts/`) are fixed by convention. `db-migrator generate` and `db-migrator runlist sync` update `db-migrator-runlist.json` automatically and **never modify or overwrite** `db-migrator-runlist.overrides.json`.
+
+---
+
+## Why Execution Order Overrides Exist
+
+In small single-branch repos, chronological append order in `db-migrator-runlist.json` is usually enough. In production modular monoliths with multiple teams and zero-downtime deployments, you regularly need to override the default order without renaming files or editing auto-generated runlist arrays:
+
+- **Expand → Backfill → Contract deployments:** You generate a schema expansion script, then write a custom `--allow-empty` data backfill script later, and need the backfill to run *before* a subsequent `NOT NULL` or `DROP COLUMN` script.
+- **Parallel feature branches:** Two developers generate migrations on separate branches; after merging, Module B's migration depends on a table, column, or schema created by Module A's slightly newer script.
+- **Custom SQL prerequisites:** A manual SQL script (creating an extension, custom type, or lookup seed) must execute ahead of a generated DDL script that references it.
+
+Keeping those ordering rules in `db-migrator-runlist.overrides.json` isolates human intent from auto-generated runlist diffs and prevents merge conflicts in `db-migrator-runlist.json`.
+
+---
+
+## File Format & Rules
+
+Create `DbMigrator/Scripts/db-migrator-runlist.overrides.json` as a JSON array of **ordered script-ID sequences** (`string[][]`). Each inner array declares that its scripts must execute in that exact order (`seq[0]` before `seq[1]`, `seq[1]` before `seq[2]`, and so on).
+
+The parser supports **JSONC** (`//` line comments, `/* ... */` block comments, and trailing commas), so you should annotate every GUID with its script name for PR readability:
+
+```jsonc
+[
+  // Sequence 1: Ensure backfill runs between adding the new column and dropping the legacy column
+  [
+    "019ac0e8b3a27f1d9c4e5b2a1f8d3c01", // add_normalized_code_column
+    "019ac0e8b3a57f1d9c4e5b2a1f8d3c05", // backfill_normalized_code (created later via --allow-empty)
+    "019ac0e8b3a37f1d9c4e5b2a1f8d3c02", // enforce_normalized_code_not_null
+  ],
+
+  // Sequence 2: Independent cross-module dependency after a branch merge
+  [
+    "019ac0e8b3a67f1d9c4e5b2a1f8d3c06", // create_shared_currency_table
+    "019ac0e8b3a47f1d9c4e5b2a1f8d3c04", // add_invoice_currency_fk
+  ],
+]
+```
+
+### Validation Rules
+
+Every sequence in `db-migrator-runlist.overrides.json` must satisfy all of the following:
+
+1. **Minimum length of 2:** Every inner array must contain at least 2 script IDs.
+2. **Valid, non-empty GUIDs:** Every entry must parse as a valid non-empty `Guid` (32-character lowercase hex without hyphens matching the script filename prefix is recommended, though hyphenated GUIDs also parse).
+3. **Existing scripts only:** Every referenced script ID must exist as a `.sql` file in `DbMigrator/Scripts/`.
+4. **No duplicates within a sequence:** A script ID cannot appear twice in the same inner array.
+5. **Acyclic across all sequences:** Combined sequences must not form a cycle (for example, `[A, B]` together with `[B, A]`, or `[A, B]`, `[B, C]`, `[C, A]`).
+
+---
+
+## How Effective Order Is Resolved (Detailed Breakdown)
+
+At runtime (`MigrateAsync`) and in the CLI (`runlist show`, `doctor`, `ui`), `MigrationRunlistManager` computes the effective execution order in four deterministic steps:
+
+1. **Load base order:** Reads all script IDs from `db-migrator-runlist.json` in order (`index 0 .. n-1`).
+2. **Add strict override edges:** For every sequence `[S0, S1, S2, ...]` in `db-migrator-runlist.overrides.json`, adds a mandatory directed dependency edge `S0 -> S1 -> S2 -> ...` and marks each participating script as **Overridden**.
+3. **Preserve base order wherever possible:** For each adjacent pair `(base[i], base[i + 1])` in `db-migrator-runlist.json`, adds the soft edge `base[i] -> base[i + 1]` **only if** `base[i + 1]` cannot already reach `base[i]` via the override edges. This keeps unrelated scripts in their original order while allowing overrides to move constrained scripts cleanly.
+4. **Deterministic topological sort:** Runs Kahn's algorithm using a priority queue ordered by each script's original index in `db-migrator-runlist.json`. If any cycle exists, resolution fails fast with an error before any SQL executes.
+
+### Concrete Walkthrough
+
+Suppose `db-migrator-runlist.json` has five scripts in the order they were generated:
+
+```json
+[
+  "019ac0e8000100000000000000000001",
+  "019ac0e8000200000000000000000002",
+  "019ac0e8000300000000000000000003",
+  "019ac0e8000400000000000000000004",
+  "019ac0e8000500000000000000000005"
+]
+```
+
+| Index | Short Name | Script |
+| :---: | :--- | :--- |
+| 0 | `S1` | `019ac0e80001..._create_customers.sql` |
+| 1 | `S2` | `019ac0e80002..._add_email_nullable.sql` |
+| 2 | `S3` | `019ac0e80003..._set_email_not_null.sql` |
+| 3 | `S4` | `019ac0e80004..._create_orders.sql` |
+| 4 | `S5` | `019ac0e80005..._backfill_customer_emails.sql` *(added later with `--allow-empty`)* |
+
+Running in base order would fail at `S3` (`SET NOT NULL`) because `S5` hasn't backfilled existing rows yet. Add `DbMigrator/Scripts/db-migrator-runlist.overrides.json`:
+
+```jsonc
+[
+  [
+    "019ac0e8000200000000000000000002", // S2: add_email_nullable
+    "019ac0e8000500000000000000000005", // S5: backfill_customer_emails
+    "019ac0e8000300000000000000000003"  // S3: set_email_not_null
+  ]
+]
+```
+
+**How the engine resolves it:**
+- Strict override edges: `S2 -> S5` and `S5 -> S3`.
+- Base edges kept: `S1 -> S2`, `S3 -> S4`.
+- Base edges skipped (would conflict with overrides): `S2 -> S3` (redundant with `S2 -> S5 -> S3`) and `S4 -> S5` (because `S5 -> S3 -> S4` already reaches `S4`, so `S4 -> S5` would create a cycle).
+- **Resulting effective execution order:**
+
+| Order | Short Name | Script | Overridden |
+| :---: | :--- | :--- | :---: |
+| 1 | `S1` | `create_customers.sql` | No |
+| 2 | `S2` | `add_email_nullable.sql` | **Yes** |
+| 3 | `S5` | `backfill_customer_emails.sql` | **Yes** |
+| 4 | `S3` | `set_email_not_null.sql` | **Yes** |
+| 5 | `S4` | `create_orders.sql` | No |
+
+Notice that `S1` stays first, `S4` stays after `S3`, and `S5` moves cleanly into the exact slot between `S2` and `S3`.
+
+---
+
+## CLI Commands & UI Inspection
+
+### Preview Effective Order (`runlist show`)
+
+Always verify the resolved order after editing `db-migrator-runlist.overrides.json`:
+
+```powershell
+# Show the full effective execution order (highlighting overridden scripts)
+db-migrator runlist show
+
+# Show only the last 20 scripts in effective order
+db-migrator runlist show --recent 20
+```
+
+### Repair & Check for Stale Overrides (`runlist sync`)
+
+```powershell
+# Prefix unprefixed .sql files, update db-migrator-runlist.json, and warn about stale override IDs
+db-migrator runlist sync
+
+# Also remove entries from db-migrator-runlist.json whose .sql files were deleted
+db-migrator runlist sync --prune
+```
+
+`runlist sync` never edits `db-migrator-runlist.overrides.json` automatically; if a deleted script ID is still referenced in your overrides file, it reports the stale IDs so you can clean them up deliberately.
+
+### Validate Overrides & Production History (`doctor`)
+
+```powershell
+# Offline check: validates runlist, override syntax, missing IDs, duplicates, and cycles
+db-migrator doctor --runlist
+
+# Live DB check: also warns if an already-applied script is ordered after an unapplied script
+db-migrator doctor --check-db
+```
+
+::: warning Never Insert Unapplied Scripts Before Already-Applied Production Scripts
+If `S3` has already been applied to your staging or production database, adding an override that places a brand-new unapplied script `S5` before `S3` will trigger a `doctor --check-db` warning:
+
+> `Already-applied script '...' is ordered after unapplied script '...'`
+
+Treat applied migrations as immutable history—use overrides only among **unapplied** migrations before they are deployed.
+:::
+
+### Visual Inspection (`db-migrator ui`)
+
+In `db-migrator ui`, open **Migrations → Runlist** to inspect the resolved execution order, see which scripts are marked as overridden, and preview each script's syntax-highlighted SQL before running `migrate`.
+
+---
+
+## Best Practices
+
+- **Keep sequences minimal:** Only include the exact scripts that have a real dependency (usually 2–3 IDs). Do not copy the entire runlist into `db-migrator-runlist.overrides.json`.
+- **Comment every GUID:** Add `// script_name` next to every ID so code reviewers can verify the dependency at a glance.
+- **Verify in CI:** Run `db-migrator doctor --runlist` in pull request checks to catch typos, missing IDs, or conflicting override cycles before merging.
+- **Clean up stale IDs if you delete unapplied local scripts:** If you discard an unapplied local migration script before pushing, remove its ID from `db-migrator-runlist.overrides.json` and run `db-migrator runlist sync --prune`.

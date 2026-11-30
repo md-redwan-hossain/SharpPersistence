@@ -12,6 +12,33 @@ namespace SharpPersistence.Migrator.Dialects;
 
 internal readonly record struct LiveColumnInfo(bool IsNullable, string SqlType);
 
+internal sealed record LivePrimaryKeyInfo(string Name, IReadOnlyList<string> Columns);
+
+internal sealed record LiveForeignKeyInfo(
+    string Name,
+    IReadOnlyList<string> DependentColumns,
+    string PrincipalSchema,
+    string PrincipalTable,
+    IReadOnlyList<string> PrincipalColumns,
+    DbReferentialAction OnDelete,
+    bool IsValidated);
+
+internal sealed record LiveIndexInfo(
+    string Name,
+    IReadOnlyList<string> KeyColumns,
+    bool IsUnique,
+    bool HasExpressionKey);
+
+internal sealed record LiveCheckConstraintInfo(string Name, bool IsValidated);
+
+internal sealed class LiveTableObjects
+{
+    public LivePrimaryKeyInfo? PrimaryKey { get; set; }
+    public Dictionary<string, LiveForeignKeyInfo> ForeignKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, LiveIndexInfo> Indexes { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, LiveCheckConstraintInfo> CheckConstraints { get; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 internal interface ISqlDialectMetadata
 {
     SqlDialect Dialect { get; }
@@ -47,11 +74,16 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         string checksum,
         CancellationToken ct,
         DbTransaction? transaction = null);
-    Task<IReadOnlyList<string>> ReadEfCoreMigrationIdsAsync(DbConnection conn, CancellationToken ct);
+    Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(DbConnection conn, string? schemaFilter, string? tableFilter, CancellationToken ct);
     Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
         DbConnection conn,
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct);
+    Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
+        DbConnection conn,
+        IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
+        CancellationToken ct) =>
+        Task.FromResult(new Dictionary<(string Schema, string Table), LiveTableObjects>());
     IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(string? serverVersion, IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models) => [];
     Task<IReadOnlyList<DoctorCheckItem>> CheckServerFeatureCompatibilityAsync(
         DbConnection conn,
@@ -157,3 +189,5 @@ internal sealed class AsyncDisposableAction(Func<Task> disposeAsync) : IAsyncDis
 {
     public ValueTask DisposeAsync() => new(disposeAsync());
 }
+
+internal sealed record EfCoreHistoryReadResult(IReadOnlyList<string> DiscoveredTables, IReadOnlyList<string> MigrationIds);

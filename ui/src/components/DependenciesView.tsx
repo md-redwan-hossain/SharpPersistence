@@ -456,10 +456,16 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
                       {fk.isCircular && <Badge variant="warning" className="ml-1.5">DEFERRED</Badge>}
                     </TableCell>
                     <TableCell className="font-mono">
-                      {fk.fromTable}({fk.fromColumns.join(", ")})
+                      <div>{fk.fromTable}({fk.fromColumns.join(", ")})</div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        {fk.fromEntity}{fk.fromProperties.length > 0 ? `.${fk.fromProperties.join(", ")}` : ""}
+                      </div>
                     </TableCell>
-                    <TableCell className="font-mono text-sky-700 dark:text-sky-400">
-                      {fk.toTable}({fk.toColumns.join(", ")})
+                    <TableCell className="font-mono">
+                      <div className="text-sky-700 dark:text-sky-400">{fk.toTable}({fk.toColumns.join(", ")})</div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        {fk.toEntity}{fk.toProperties.length > 0 ? `.${fk.toProperties.join(", ")}` : ""}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline">{fk.onDelete.toUpperCase()}</Badge>

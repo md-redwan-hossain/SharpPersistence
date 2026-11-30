@@ -229,9 +229,11 @@ export const UiDependencyFkSchema = z.object({
   fromEntity: z.string(),
   fromTable: z.string(),
   fromColumns: z.array(z.string()),
+  fromProperties: z.array(z.string()).default([]),
   toEntity: z.string(),
   toTable: z.string(),
   toColumns: z.array(z.string()),
+  toProperties: z.array(z.string()).default([]),
   onDelete: z.string(),
   isCircular: z.boolean(),
 });

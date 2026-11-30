@@ -563,12 +563,24 @@ internal sealed class DbMigrator : IDbMigrator
 
     public async Task<IReadOnlyList<string>> SyncEfCoreHistoryAsync(
         bool dryRun = false,
+        string? schema = null,
+        string? efHistoryTable = null,
+        CancellationToken ct = default)
+    {
+        var result = await SyncEfCoreHistoryDetailedAsync(dryRun, schema, efHistoryTable, ct).ConfigureAwait(false);
+        return result.SyncedScripts;
+    }
+
+    internal async Task<EfCoreHistorySyncResult> SyncEfCoreHistoryDetailedAsync(
+        bool dryRun = false,
+        string? schema = null,
+        string? efHistoryTable = null,
         CancellationToken ct = default)
     {
         var translatedDir = Path.Combine(_scriptStore.ResolveMigrationsDirectory(), "_translated");
         if (!Directory.Exists(translatedDir))
         {
-            return [];
+            return new EfCoreHistorySyncResult([], 0, [], 0, 0);
         }
 
         var legacyScripts = new Dictionary<string, (Guid ScriptId, string ScriptName, string FullPath)>(StringComparer.OrdinalIgnoreCase);
@@ -588,7 +600,7 @@ internal sealed class DbMigrator : IDbMigrator
 
         if (legacyScripts.Count == 0)
         {
-            return [];
+            return new EfCoreHistorySyncResult([], 0, [], 0, 0);
         }
 
         await using var conn = await _connectionOpener.OpenAsync(ct).ConfigureAwait(false);
@@ -601,10 +613,10 @@ internal sealed class DbMigrator : IDbMigrator
                 await _historyStore.EnsureHistoryTableAsync(conn, ct).ConfigureAwait(false);
             }
 
-            var efAppliedIds = await _historyStore.ReadEfCoreMigrationIdsAsync(conn, ct).ConfigureAwait(false);
-            if (efAppliedIds.Count == 0)
+            var efHistory = await _historyStore.ReadEfCoreMigrationIdsAsync(conn, schema, efHistoryTable, ct).ConfigureAwait(false);
+            if (efHistory.MigrationIds.Count == 0)
             {
-                return [];
+                return new EfCoreHistorySyncResult([], legacyScripts.Count, efHistory.DiscoveredTables, 0, 0);
             }
 
             HashSet<Guid> existingApplied;
@@ -620,13 +632,19 @@ internal sealed class DbMigrator : IDbMigrator
             }
 
             var synced = new List<string>();
-            foreach (var migrationId in efAppliedIds)
+            var alreadySyncedCount = 0;
+            foreach (var migrationId in efHistory.MigrationIds)
             {
                 var normalizedId = MigrationScriptHeader.NormalizeScriptName(migrationId);
-                if ((!legacyScripts.TryGetValue(migrationId, out var match) &&
-                     !legacyScripts.TryGetValue(normalizedId, out match)) ||
-                    existingApplied.Contains(match.ScriptId))
+                if (!legacyScripts.TryGetValue(migrationId, out var match) &&
+                    !legacyScripts.TryGetValue(normalizedId, out match))
                 {
+                    continue;
+                }
+
+                if (existingApplied.Contains(match.ScriptId))
+                {
+                    alreadySyncedCount++;
                     continue;
                 }
 
@@ -641,7 +659,12 @@ internal sealed class DbMigrator : IDbMigrator
                 synced.Add(relativeScriptName);
             }
 
-            return synced;
+            return new EfCoreHistorySyncResult(
+                synced,
+                legacyScripts.Count,
+                efHistory.DiscoveredTables,
+                efHistory.MigrationIds.Count,
+                alreadySyncedCount);
         }
         finally
         {
@@ -651,7 +674,6 @@ internal sealed class DbMigrator : IDbMigrator
             }
         }
     }
-
     public Task<DoctorReport> DiagnoseAsync(
         string? registryFilter = null,
         bool checkDatabase = false,
@@ -674,3 +696,5 @@ internal sealed class DbMigrator : IDbMigrator
     internal static IEnumerable<string> SplitOracleStatements(string sql) =>
         MigrationDialectRegistry.Get(SharpPersistence.Enums.SqlDialect.Oracle).SplitScriptStatements(sql);
 }
+
+internal sealed record EfCoreHistorySyncResult(IReadOnlyList<string> SyncedScripts, int TranslatedScriptCount, IReadOnlyList<string> DiscoveredTables, int TotalEfCoreMigrationIds, int AlreadySyncedCount);

@@ -249,13 +249,13 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         {
             updated = updated.WithParameterList(updated.ParameterList.AddParameters(param));
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.SharpPersistenceSchema} = schema;")!;
+                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel} = schema;")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
         else if (updated.Members.OfType<ConstructorDeclarationSyntax>().FirstOrDefault(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)) is { } ctor)
         {
             var newCtor = ctor.AddParameterListParameters(param);
-            var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.SharpPersistenceSchema} = schema;");
+            var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = schema;");
             if (newCtor.Body is not null)
             {
                 newCtor = newCtor.WithBody(newCtor.Body.AddStatements(assign));
@@ -275,7 +275,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             }
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.SharpPersistenceSchema};")!;
+                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
 
             updated = updated.ReplaceNode(ctor, newCtor);
             updated = updated.WithMembers(updated.Members.Insert(0, field));
