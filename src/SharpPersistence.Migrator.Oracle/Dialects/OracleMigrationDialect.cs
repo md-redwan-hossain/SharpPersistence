@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -641,7 +641,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 items.Add(new DoctorCheckItem(
                     DoctorSeverity.Error,
                     $"Configured Oracle compatibility is {configuredCompatibility} (requires Oracle {requiredMajor}+), but the connected database effective version is {effectiveMajor}.{effectiveMinor} ({versionSummary}).",
-                    Hint: $"Use .UseSqlCompatibility(OracleDbCompatibility.{suggestedCompat}) or upgrade the Oracle database and its COMPATIBLE parameter to {requiredMajor}.0.0+."));
+                    Hint: $"Use .WithCompatibility(OracleDbCompatibility.{suggestedCompat}) or upgrade the Oracle database and its COMPATIBLE parameter to {requiredMajor}.0.0+."));
             }
         }
 

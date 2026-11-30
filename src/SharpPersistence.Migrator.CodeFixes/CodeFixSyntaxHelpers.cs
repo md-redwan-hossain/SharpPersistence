@@ -7,15 +7,18 @@ namespace SharpPersistence.Migrator.CodeFixes;
 
 internal static class CodeFixSyntaxHelpers
 {
-    public static ClassDeclarationSyntax EnsureModifiers(
-        ClassDeclarationSyntax classDecl,
+    public static TType EnsureModifiers<TType>(
+        TType typeDecl,
         bool makeSealed = false,
         bool makePartial = false,
         bool makePublic = false)
+        where TType : TypeDeclarationSyntax
     {
-        var existing = classDecl.Modifiers.ToList();
-        var leadingTrivia = classDecl.GetLeadingTrivia();
-        var hasLeading = classDecl.Modifiers.Count > 0;
+        var existing = typeDecl.Modifiers.ToList();
+        var hasModifiers = typeDecl.Modifiers.Count > 0;
+        var leadingTrivia = hasModifiers
+            ? typeDecl.Modifiers[0].LeadingTrivia
+            : typeDecl.Keyword.LeadingTrivia;
 
         if (makePublic)
         {
@@ -54,57 +57,35 @@ internal static class CodeFixSyntaxHelpers
             .Select(t => SyntaxFactory.Token(t.Kind()).WithTrailingTrivia(SyntaxFactory.Space))
             .ToList();
 
-        if (normalized.Count > 0 && hasLeading)
+        if (normalized.Count > 0)
         {
             normalized[0] = normalized[0].WithLeadingTrivia(leadingTrivia);
         }
 
-        var updated = classDecl.WithModifiers(SyntaxFactory.TokenList(normalized));
-        if (!hasLeading && normalized.Count > 0)
+        var updated = (TType)typeDecl.WithModifiers(SyntaxFactory.TokenList(normalized));
+        if (!hasModifiers && normalized.Count > 0)
         {
-            updated = updated
-                .WithKeyword(updated.Keyword.WithLeadingTrivia(SyntaxTriviaList.Empty))
-                .WithLeadingTrivia(leadingTrivia);
+            updated = (TType)updated.WithKeyword(updated.Keyword.WithLeadingTrivia(SyntaxTriviaList.Empty));
         }
 
         return updated.WithAdditionalAnnotations(Formatter.Annotation);
     }
 
-    public static TypeDeclarationSyntax EnsurePublic(TypeDeclarationSyntax typeDecl)
+    public static TypeDeclarationSyntax EnsurePublic(TypeDeclarationSyntax typeDecl) =>
+        EnsureModifiers(typeDecl, makePublic: true);
+
+    public static ClassDeclarationSyntax EnsureBracedBody(ClassDeclarationSyntax classDecl)
     {
-        var existing = typeDecl.Modifiers.ToList();
-        var leadingTrivia = typeDecl.GetLeadingTrivia();
-        var hasLeading = typeDecl.Modifiers.Count > 0;
-
-        existing.RemoveAll(m =>
-            m.IsKind(SyntaxKind.PrivateKeyword) ||
-            m.IsKind(SyntaxKind.ProtectedKeyword) ||
-            m.IsKind(SyntaxKind.InternalKeyword) ||
-            m.IsKind(SyntaxKind.FileKeyword));
-
-        if (!existing.Any(m => m.IsKind(SyntaxKind.PublicKeyword)))
+        if (!classDecl.SemicolonToken.IsKind(SyntaxKind.SemicolonToken))
         {
-            existing.Insert(0, SyntaxFactory.Token(SyntaxKind.PublicKeyword));
+            return classDecl;
         }
 
-        var normalized = existing
-            .Select(t => SyntaxFactory.Token(t.Kind()).WithTrailingTrivia(SyntaxFactory.Space))
-            .ToList();
-
-        if (normalized.Count > 0 && hasLeading)
-        {
-            normalized[0] = normalized[0].WithLeadingTrivia(leadingTrivia);
-        }
-
-        var updated = typeDecl.WithModifiers(SyntaxFactory.TokenList(normalized));
-        if (!hasLeading && normalized.Count > 0)
-        {
-            updated = updated
-                .WithKeyword(updated.Keyword.WithLeadingTrivia(SyntaxTriviaList.Empty))
-                .WithLeadingTrivia(leadingTrivia);
-        }
-
-        return updated.WithAdditionalAnnotations(Formatter.Annotation);
+        return classDecl
+            .WithSemicolonToken(default)
+            .WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
+            .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken))
+            .WithAdditionalAnnotations(Formatter.Annotation);
     }
 
     public static ClassDeclarationSyntax EnsureBaseType(

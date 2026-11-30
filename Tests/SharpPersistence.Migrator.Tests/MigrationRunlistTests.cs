@@ -343,4 +343,36 @@ public sealed class MigrationRunlistTests : IDisposable
         Assert.Equal([idType, idTable], ordered.Select(s => s.Id).ToArray());
         Assert.Empty(SqlScriptDependencyAnalyzer.ValidateOrder(ordered));
     }
+
+    [Fact]
+    public async Task ValidateOrder_ColumnSharingNameWithLaterEnumType_DoesNotReportFalseDependency()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var root = Path.Combine(_tempDir, "enum_col_name_collision");
+        Directory.CreateDirectory(root);
+
+        var tablePath = Path.Combine(root, "01_orders.sql");
+        var enumPath = Path.Combine(root, "02_enum.sql");
+
+        await File.WriteAllTextAsync(tablePath, """
+            CREATE TABLE "sales"."orders" (
+                "id" bigint PRIMARY KEY,
+                "status" varchar(32) NOT NULL
+            );
+            """, ct);
+
+        await File.WriteAllTextAsync(enumPath, """
+            CREATE TYPE "status" AS ENUM ('open', 'closed');
+            """, ct);
+
+        var idTable = Guid.CreateVersion7();
+        var idEnum = Guid.CreateVersion7();
+        var entries = new[]
+        {
+            new RunlistScriptEntry(idTable, "SalesRegistry", "01_orders.sql", tablePath),
+            new RunlistScriptEntry(idEnum, "_global", "02_enum.sql", enumPath)
+        };
+
+        Assert.Empty(SqlScriptDependencyAnalyzer.ValidateOrder(entries));
+    }
 }

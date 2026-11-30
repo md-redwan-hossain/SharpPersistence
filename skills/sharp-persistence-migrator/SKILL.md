@@ -39,7 +39,7 @@ builder.Services.AddDbMigrator(opt =>
         .HasPostgresEnum<BookingStatus>("booking_status");
 
     // Or Oracle (defaults: UpperSnakeCase, Oracle19)
-    // opt.UseOracle(() => new OracleConnection(connectionString)).UseSqlCompatibility(OracleDbCompatibility.Oracle23);
+    // opt.UseOracle(() => new OracleConnection(connectionString)).WithCompatibility(OracleDbCompatibility.Oracle23);
 
     opt.UseHistorySchema("public")
         .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -47,10 +47,13 @@ builder.Services.AddDbMigrator(opt =>
         .MapTableNames((entityType, defaultName) =>
             typeof(ILookupEntity).IsAssignableFrom(entityType) ? $"lk_{defaultName}" : defaultName)
         .ConfigureProperties<string>(c => c.HasMaxLength(200))
-        .ConfigureEntities<ICreateTracking>(e =>
-            e.HasForeignKey(x => x.CreatedByUserId)
-                .References<RefUser>(u => u.Id)
-                .OnDelete(DbReferentialAction.Restrict))
+        .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
+        {
+            m.Entity<ICreateTracking>(e =>
+                e.HasForeignKey(x => x.CreatedByUserId)
+                    .References<RefUser>(u => u.Id)
+                    .OnDelete(DbReferentialAction.Restrict));
+        })
         .ReplaceEntityTypes(r => r.Replace<RefUser, User>())
         .ConfigureSqlExpressionBuilder(expr => expr
             .UseDelimitedIdentifiers(true)
@@ -80,7 +83,8 @@ public sealed class BookingConfiguration : IEntityConfiguration<Booking>
         builder.Property(x => x.Code).HasMaxLength(32).IsRequired();
         builder.Property(x => x.Total)
             .HasPrecision(18, 2)
-            .HasComputedColumnSql(expr => expr.Column(x => x.Amount).Math().Plus(x => x.Tax), stored: true);
+            .HasComputedColumnSql(expr => expr.Column(x => x.Amount).Math().Plus(x => x.Tax))
+            .IsStored();
         builder.Ignore(x => x.ComputedLabel);
 
         builder.HasForeignKey(x => x.CustomerId)
@@ -104,7 +108,7 @@ public sealed class BookingConfiguration : IEntityConfiguration<Booking>
         builder.HasExclusionConstraint("excl_bookings_room_slot")
             .HasMethod(PostgresIndexMethod.Gist)
             .WithElement(x => x.RoomId, PostgresExclusionOperator.Equals)
-            .WithRange(x => x.StartsAt, x => x.EndsAt, PostgresRangeBounds.InclusiveLowerExclusiveUpper);
+            .WithRange(x => x.StartsAt, x => x.EndsAt, PostgresExclusionOperator.Overlaps, PostgresRangeBounds.InclusiveLowerExclusiveUpper);
     }
 }
 
@@ -174,7 +178,7 @@ public sealed partial class SalesDbContext : DbContext
 
 - **Public constants (`DbMigratorConsts`)**: All fixed convention names and paths are exposed on `SharpPersistence.Migrator.DbMigratorConsts` (`HistoryTableName`, `BaseDirectory`, `ScriptsDirectoryName`, `SnapshotsDirectoryName`, `ScriptsDirectory`, `SnapshotsDirectory`, `RunlistFileName`, `RunlistOverridesFileName`).
 - **Convention folders (`DbMigrator/`)**: Generated SQL scripts and runlists always live in `DbMigrator/Scripts/`, and `camelCase` SQL-first per-registry JSON snapshots (`snapshotVersion`, `dialect`, SQL DDL + `entityName`/`propertyName` rename anchors, sorted deterministically) live in `DbMigrator/Snapshots/`. `generate` interactively prompts to rename orphaned snapshots on registry renames (failing fast in `--ci`), aborts on cross-registry table moves before writing files, and reports all script/snapshot/runlist side effects in both real and `--dry-run` modes.
-- **Script filenames**: Every generated `.sql` file (registry, `_global`, and `_deferred`) uses `{guid_without_hyphens}_{yyyyMMddHHmmss}_{lower_snake_name}.sql` (e.g., `019ac0e8b3a27f1d9c4e5b2a1f8d3c01_20261126062500_add_trading_type.sql`).
+- **Script filenames**: Every generated `.sql` file (registry, `_global` for `CREATE`/`ALTER` extensions and enums, and `_deferred` for circular FKs and `DROP EXTENSION`/`DROP TYPE`) uses `{guid_without_hyphens}_{yyyyMMddHHmmss}_{lower_snake_name}.sql` (e.g., `019ac0e8b3a27f1d9c4e5b2a1f8d3c01_20261126062500_add_trading_type.sql`).
   - Prefix is a 32-char lowercase hex UUIDv7 (`Guid.CreateVersion7().ToString("N")`) with no hyphens, so files sort chronologically and script IDs are read directly from filenames without opening `.sql` files.
   - Migration names are normalized to `lower_snake_case` (spaces, hyphens, and PascalCase become `_`).
   - Translated EF Core scripts in `_translated/` use `{guid_without_hyphens}_{normalized_ef_migration_id}.sql`.

@@ -128,12 +128,41 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             return document;
         }
 
+        var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+        var alreadyDerivesFromDbContext = DerivesFromDbContext(semanticModel, classDecl);
+
         var updated = CodeFixSyntaxHelpers.EnsureModifiers(classDecl, makeSealed: true, makePartial: true);
-        updated = CodeFixSyntaxHelpers.EnsureBaseType(updated, KnownNames.Types.DbContext, insertFirst: true);
+        if (!alreadyDerivesFromDbContext)
+        {
+            updated = CodeFixSyntaxHelpers.EnsureBaseType(updated, KnownNames.Types.DbContext, insertFirst: true);
+        }
 
         var newRoot = root.ReplaceNode(classDecl, updated);
-        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.EntityFrameworkCore);
+        if (!alreadyDerivesFromDbContext)
+        {
+            newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.EntityFrameworkCore);
+        }
+
         return document.WithSyntaxRoot(newRoot);
+    }
+
+    private static bool DerivesFromDbContext(SemanticModel? semanticModel, ClassDeclarationSyntax classDecl)
+    {
+        if (semanticModel?.GetDeclaredSymbol(classDecl) is not INamedTypeSymbol symbol)
+        {
+            return false;
+        }
+
+        for (var current = symbol.BaseType; current is not null; current = current.BaseType)
+        {
+            if (string.Equals(current.Name, KnownNames.Types.DbContext, StringComparison.Ordinal) &&
+                string.Equals(current.ContainingNamespace?.ToDisplayString(), KnownNames.Namespaces.EntityFrameworkCore, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static async Task<Document> FilterItemAttributeArgsAsync(
@@ -247,7 +276,8 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         var updated = classDecl;
         if (updated.ParameterList is not null)
         {
-            updated = updated.WithParameterList(updated.ParameterList.AddParameters(param));
+            updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
+            updated = updated.WithParameterList(updated.ParameterList!.AddParameters(param));
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
                 $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel} = schema;")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));

@@ -191,9 +191,11 @@ public sealed class EntityTypeReplacementTests
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
-            .ReplaceEntityTypes(r => r
-                .Replace<RefUserAlias, RefUser>()
-                .Replace<RefUser, UnregisteredOwner>())
+            .ReplaceEntityTypes(r =>
+            {
+                r.Replace<RefUserAlias, RefUser>();
+                r.Replace<RefUser, UnregisteredOwner>();
+            })
             .AddRegistry<AccessControlRegistry>()
             .AddRegistry<CommonStubRegistry>();
 

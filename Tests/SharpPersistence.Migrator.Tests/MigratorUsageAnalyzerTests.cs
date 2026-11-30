@@ -131,10 +131,12 @@ public sealed class MigratorUsageAnalyzerTests
             {
                 public static void Setup(DbMigratorOptionsBuilder opt)
                 {
-                    opt.ReplaceEntityTypes(r => r
-                        .Replace<RefUser, User>()         // valid
-                        .Replace<User, User>()            // SPM015: self-replace
-                        .Replace<RefUser, AnotherRef>()); // SPM015: target is ReadOnly
+                    opt.ReplaceEntityTypes(r =>
+                    {
+                        r.Replace<RefUser, User>();         // valid
+                        r.Replace<User, User>();            // SPM015: self-replace
+                        r.Replace<RefUser, AnotherRef>();   // SPM015: target is ReadOnly
+                    });
                 }
             }
             """;

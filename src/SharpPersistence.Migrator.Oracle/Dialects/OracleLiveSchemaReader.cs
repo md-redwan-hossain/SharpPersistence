@@ -334,24 +334,35 @@ internal static class OracleLiveSchemaReader
 
         foreach (var owner in explicitSchemas)
         {
-            await using var cmd = conn.CreateCommand();
-            OracleCommandHelper.EnableBindByName(cmd);
-            cmd.CommandText = "SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE OWNER = :owner";
-            var p = cmd.CreateParameter();
-            p.ParameterName = "owner";
-            p.Value = owner;
-            cmd.Parameters.Add(p);
+            var ownerTables = expectedTables
+                .Where(t => string.Equals(t.Table.Schema, owner, StringComparison.Ordinal))
+                .Select(t => t.Table.TableName)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
 
-            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            foreach (var chunk in ownerTables.Chunk(1000))
             {
-                MigrationDialectRegistry.AddLiveColumn(
-                    result,
-                    reader.GetString(0),
-                    reader.GetString(1),
-                    reader.GetString(2),
-                    string.Equals(reader.GetString(3), "Y", StringComparison.OrdinalIgnoreCase),
-                    FormatOracleLiveType(reader, 4));
+                await using var cmd = conn.CreateCommand();
+                OracleCommandHelper.EnableBindByName(cmd);
+                var inClause = string.Join(", ", chunk.Select(t => $"'{EscapeLiteral(t)}'"));
+                cmd.CommandText =
+                    $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE OWNER = :owner AND TABLE_NAME IN ({inClause})";
+                var p = cmd.CreateParameter();
+                p.ParameterName = "owner";
+                p.Value = owner;
+                cmd.Parameters.Add(p);
+
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    MigrationDialectRegistry.AddLiveColumn(
+                        result,
+                        reader.GetString(0),
+                        reader.GetString(1),
+                        reader.GetString(2),
+                        string.Equals(reader.GetString(3), "Y", StringComparison.OrdinalIgnoreCase),
+                        FormatOracleLiveType(reader, 4));
+                }
             }
         }
 

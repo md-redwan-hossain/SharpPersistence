@@ -22,7 +22,7 @@ builder.Services.AddDbMigrator(opt =>
 });
 ```
 
-Global extensions and enums are emitted into `DbMigrator/Scripts/_global/` before registry tables are created.
+Global `CREATE`/`ALTER` statements for extensions and enums are emitted into `DbMigrator/Scripts/_global/` before registry tables are created, while `DROP EXTENSION` and `DROP TYPE` are deferred to `DbMigrator/Scripts/_deferred/` so dependent tables, columns, and indexes drop first.
 
 ## Tables: Unlogged, Tablespace & Storage Parameters
 
@@ -85,7 +85,7 @@ Create PostgreSQL exclusion constraints fluently with `HasExclusionConstraint(na
 builder.HasExclusionConstraint("excl_bookings_room_slot")
     .HasMethod(PostgresIndexMethod.Gist)
     .WithElement(x => x.RoomId, PostgresExclusionOperator.Equals)
-    .WithRange(x => x.StartsAt, x => x.EndsAt, PostgresRangeBounds.InclusiveLowerExclusiveUpper)
+    .WithRange(x => x.StartsAt, x => x.EndsAt, PostgresExclusionOperator.Overlaps, PostgresRangeBounds.InclusiveLowerExclusiveUpper)
     .IncludeProperties(x => x.CustomerId)
     .HasFilter(expr => expr.Column(x => x.IsCancelled).EqualTo(false))
     .HasStorageParameter(PostgresIndexStorageParameter.FillFactor, 90)

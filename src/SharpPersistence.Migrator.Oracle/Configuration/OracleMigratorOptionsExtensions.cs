@@ -25,7 +25,7 @@ public sealed class OracleOptionsBuilder : DbMigratorOptionsBuilder
     {
     }
 
-    public OracleOptionsBuilder UseSqlCompatibility(OracleDbCompatibility compatibility)
+    public OracleOptionsBuilder WithCompatibility(OracleDbCompatibility compatibility)
     {
         State.Options.Oracle.Compatibility = compatibility;
         return this;

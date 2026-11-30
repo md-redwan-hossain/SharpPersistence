@@ -9,7 +9,7 @@ public sealed class EntityTypeReplacementBuilder
         _replacements = replacements;
     }
 
-    public EntityTypeReplacementBuilder Replace<TFrom, TTo>()
+    public void Replace<TFrom, TTo>()
         where TFrom : class
         where TTo : class
     {
@@ -21,6 +21,5 @@ public sealed class EntityTypeReplacementBuilder
         }
 
         _replacements[typeof(TFrom)] = typeof(TTo);
-        return this;
     }
 }

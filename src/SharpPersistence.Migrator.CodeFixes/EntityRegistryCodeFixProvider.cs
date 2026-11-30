@@ -136,8 +136,9 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
                 updated = updated.ReplaceNode(existingParamless, publicCtor);
             }
         }
-        else if (updated.ParameterList is not { Parameters.Count: 0 })
+        else if (ctors.Count > 0 || updated.ParameterList is { Parameters.Count: > 0 })
         {
+            updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             var ctor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.ValueText)
                 .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
                 .WithBody(SyntaxFactory.Block())

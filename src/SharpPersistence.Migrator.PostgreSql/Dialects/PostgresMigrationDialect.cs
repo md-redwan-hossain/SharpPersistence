@@ -633,22 +633,43 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         var resetLock = false;
         var resetStmt = false;
 
-        if (execution.LockWaitTimeout is { } lockTimeout)
+        try
         {
-            var ms = Math.Max(1L, (long)Math.Ceiling(lockTimeout.TotalMilliseconds));
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"SET lock_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            resetLock = true;
-        }
+            if (execution.LockWaitTimeout is { } lockTimeout)
+            {
+                var ms = Math.Max(1L, (long)Math.Ceiling(lockTimeout.TotalMilliseconds));
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"SET lock_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                resetLock = true;
+            }
 
-        if (execution.StatementTimeout is { } stmtTimeout && !isConcurrentStatement)
+            if (execution.StatementTimeout is { } stmtTimeout && !isConcurrentStatement)
+            {
+                var ms = Math.Max(1L, (long)Math.Ceiling(stmtTimeout.TotalMilliseconds));
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"SET statement_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                resetStmt = true;
+            }
+        }
+        catch
         {
-            var ms = Math.Max(1L, (long)Math.Ceiling(stmtTimeout.TotalMilliseconds));
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"SET statement_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            resetStmt = true;
+            if (resetLock)
+            {
+                try
+                {
+                    await using var resetCmd = conn.CreateCommand();
+                    resetCmd.CommandText = "RESET lock_timeout;";
+                    await resetCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Session settings automatically clear when the connection closes.
+                }
+            }
+
+            throw;
         }
 
         if (!resetLock && !resetStmt)

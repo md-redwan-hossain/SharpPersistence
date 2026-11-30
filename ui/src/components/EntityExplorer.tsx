@@ -101,31 +101,51 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
   const activeKey = activeSummary ? tableKey(activeSummary) : null;
   const activeDetail = activeKey ? detailCache[activeKey] ?? null : null;
   const activeProvenance = activeKey ? provenanceCache[activeKey] ?? null : null;
+  const hasCachedDetail = Boolean(activeDetail);
+  const hasCachedProvenance = Boolean(activeProvenance);
+
+  useEffect(() => {
+    setProvenanceTarget(null);
+    setProvenanceError(null);
+    setLoadingProvenance(false);
+  }, [activeKey]);
+
+  useEffect(() => {
+    if (!provenanceTarget || !activeSummary || !activeKey) return;
+    if (hasCachedProvenance) {
+      setProvenanceError(null);
+      setLoadingProvenance(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoadingProvenance(true);
+    setProvenanceError(null);
+    const key = activeKey;
+
+    fetchValidatedJson(
+      API_ROUTES.tableProvenance(activeSummary.registryName, activeSummary.entityName),
+      UiEntityProvenanceSchema,
+      controller.signal
+    )
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setProvenanceCache((prev) => ({ ...prev, [key]: data }));
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setProvenanceError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingProvenance(false);
+      });
+
+    return () => controller.abort();
+  }, [provenanceTarget, activeSummary, activeKey, hasCachedProvenance]);
 
   const openProvenance = (target: ProvenanceTarget) => {
     if (!activeSummary || !activeKey) return;
     setProvenanceTarget(target);
-    if (provenanceCache[activeKey]) {
-      setProvenanceError(null);
-      return;
-    }
-
-    setLoadingProvenance(true);
-    setProvenanceError(null);
-    const key = activeKey;
-    fetchValidatedJson(
-      API_ROUTES.tableProvenance(activeSummary.registryName, activeSummary.entityName),
-      UiEntityProvenanceSchema
-    )
-      .then((data) => {
-        setProvenanceCache((prev) => ({ ...prev, [key]: data }));
-      })
-      .catch((err: unknown) => {
-        setProvenanceError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        setLoadingProvenance(false);
-      });
   };
 
   const columnIndexesMap = useMemo(() => {
@@ -156,7 +176,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
 
   useEffect(() => {
     if (!activeSummary || !activeKey) return;
-    if (detailCache[activeKey]) {
+    if (hasCachedDetail) {
       setDetailError(null);
       return;
     }
@@ -168,6 +188,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
     const url = API_ROUTES.tableDetail(activeSummary.registryName, activeSummary.entityName);
     fetchValidatedJson(url, UiTableDetailSchema, controller.signal)
       .then((detail) => {
+        if (controller.signal.aborted) return;
         setDetailCache((prev) => ({ ...prev, [activeKey]: detail }));
       })
       .catch((err: unknown) => {
@@ -179,7 +200,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
       });
 
     return () => controller.abort();
-  }, [activeSummary, activeKey, detailCache]);
+  }, [activeSummary, activeKey, hasCachedDetail]);
 
   const jumpToTarget = (principalTable: string, principalSchema: string | null, principalEntity: string) => {
     const target =

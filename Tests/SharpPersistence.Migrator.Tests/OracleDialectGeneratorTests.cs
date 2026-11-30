@@ -160,7 +160,7 @@ public sealed class OracleDialectGeneratorTests
     {
         var options = new DbMigratorOptionsBuilder()
             .UseOracle()
-            .UseSqlCompatibility(OracleDbCompatibility.Oracle23)
+            .WithCompatibility(OracleDbCompatibility.Oracle23)
             .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
             .Build();
 

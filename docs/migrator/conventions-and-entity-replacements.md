@@ -109,8 +109,8 @@ builder.Services.AddDbMigrator(opt =>
 
     opt.ReplaceEntityTypes(r =>
     {
-        r.Replace<RefUser, User>()
-         .Replace<RefCompany, Company>();
+        r.Replace<RefUser, User>();
+        r.Replace<RefCompany, Company>();
     });
 
     opt.AddGeneratedEntityRegistries();

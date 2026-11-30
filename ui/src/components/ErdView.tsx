@@ -205,8 +205,11 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     return map;
   }, [overview.registries]);
 
+  const erd = erdCache[activeRegistry] ?? null;
+  const hasCachedErd = Boolean(erd);
+
   useEffect(() => {
-    if (erdCache[activeRegistry]) {
+    if (hasCachedErd) {
       setError(null);
       return;
     }
@@ -217,7 +220,10 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     const url = API_ROUTES.erd(activeRegistry);
 
     fetchValidatedJson(url, UiErdSchema, controller.signal)
-      .then((data) => setErdCache((prev) => ({ ...prev, [activeRegistry]: data })))
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setErdCache((prev) => ({ ...prev, [activeRegistry]: data }));
+      })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : String(err));
@@ -227,9 +233,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       });
 
     return () => controller.abort();
-  }, [activeRegistry, erdCache]);
-
-  const erd = erdCache[activeRegistry] ?? null;
+  }, [activeRegistry, hasCachedErd]);
 
   const { modeCounts, filteredTotalCount, registryFilteredCounts } = useMemo(() => {
     const regCounts = new Map<string, number>();

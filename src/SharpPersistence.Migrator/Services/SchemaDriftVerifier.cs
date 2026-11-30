@@ -119,7 +119,9 @@ internal sealed class SchemaDriftVerifier
                 continue;
             }
 
-            if (liveCol.IsNullable != col.IsNullable)
+            var isOracleVirtualComputed = _options.Dialect == SqlDialect.Oracle &&
+                                          !string.IsNullOrWhiteSpace(col.ComputedColumnSql);
+            if (!isOracleVirtualComputed && liveCol.IsNullable != col.IsNullable)
             {
                 var expectedNullText = col.IsNullable ? "NULL" : "NOT NULL";
                 var liveNullText = liveCol.IsNullable ? "NULL" : "NOT NULL";

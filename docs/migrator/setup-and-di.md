@@ -43,7 +43,7 @@ builder.Services.AddDbMigrator(opt =>
 {
     var connectionString = builder.Configuration.GetConnectionString("Oracle")!;
     opt.UseOracle(() => new OracleConnection(connectionString))
-        .UseSqlCompatibility(OracleDbCompatibility.Oracle23);
+        .WithCompatibility(OracleDbCompatibility.Oracle23);
 
     opt.UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
         .PluralizeTableNames()
@@ -116,8 +116,8 @@ opt.ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
 
 opt.ReplaceEntityTypes(r =>
 {
-    r.Replace<RefUser, User>()
-     .Replace<RefCompany, Company>();
+    r.Replace<RefUser, User>();
+    r.Replace<RefCompany, Company>();
 });
 ```
 

@@ -52,12 +52,15 @@ export function RunlistDdlPanel({ scriptId }: Props) {
     };
   }, [scriptId]);
 
+  const hasCachedDdls = ddlCache[scriptId] !== undefined;
+
   useEffect(() => {
-    if (ddlCache[scriptId] !== undefined) return;
+    if (hasCachedDdls) return;
 
     const controller = new AbortController();
     fetchValidatedJson(API_ROUTES.runlistDdls(scriptId), UiScriptDdlsSchema, controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return;
         setDdlCache((prev) => ({ ...prev, [scriptId]: data.statements }));
       })
       .catch((err: unknown) => {
@@ -66,7 +69,7 @@ export function RunlistDdlPanel({ scriptId }: Props) {
       });
 
     return () => controller.abort();
-  }, [scriptId, ddlCache]);
+  }, [scriptId, hasCachedDdls]);
 
   useEffect(() => {
     if (!modalStmt) return;
@@ -109,7 +112,7 @@ export function RunlistDdlPanel({ scriptId }: Props) {
         [stmt.index]: { index: stmt.index, target: stmt.target, passed: false, existsInDb: false, detail: msg, error: msg },
       }));
     } finally {
-      if (activeScriptRef.current === targetScriptId) {
+      if (!controller.signal.aborted && activeScriptRef.current === targetScriptId) {
         setCheckingRow((prev) => ({ ...prev, [stmt.index]: false }));
       }
     }
@@ -145,7 +148,7 @@ export function RunlistDdlPanel({ scriptId }: Props) {
       if (controller.signal.aborted || activeScriptRef.current !== targetScriptId) return;
       setAllError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (activeScriptRef.current === targetScriptId) {
+      if (!controller.signal.aborted && activeScriptRef.current === targetScriptId) {
         setCheckingAll(false);
       }
     }

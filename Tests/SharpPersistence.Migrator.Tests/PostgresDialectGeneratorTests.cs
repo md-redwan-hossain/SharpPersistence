@@ -813,4 +813,46 @@ public sealed class PostgresDialectGeneratorTests
         var indexDropDiff = StandaloneSchemaDiffer.GenerateDiff(removedMarkedModel, markedInit.UpdatedSnapshotJson, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
         Assert.Contains("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_hot";""", indexDropDiff.SqlScript);
     }
+
+    [Fact]
+    public void ConcurrentIndexDrop_DuringTableSchemaMove_TargetsOldSchemaBeforeBegin()
+    {
+        var initialModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Order",
+                    TableName = "orders",
+                    Schema = "public",
+                    Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
+                    Indexes = [new IndexSchema { Name = "ix_orders_hot", ColumnNames = ["code"], IsDroppedConcurrently = true }]
+                }
+            ]
+        };
+        var init = StandaloneSchemaDiffer.GenerateDiff(initialModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+
+        var movedModel = new DatabaseModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Order",
+                    TableName = "orders",
+                    Schema = "sales",
+                    Columns = [new ColumnSchema { ColumnName = "code", SqlType = "text" }],
+                    Indexes = []
+                }
+            ]
+        };
+
+        var diff = StandaloneSchemaDiffer.GenerateDiff(movedModel, init.UpdatedSnapshotJson, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+        var dropPos = diff.SqlScript.IndexOf("""DROP INDEX CONCURRENTLY IF EXISTS "public"."ix_orders_hot";""", StringComparison.Ordinal);
+        var beginPos = diff.SqlScript.IndexOf("BEGIN;", StringComparison.Ordinal);
+        Assert.True(dropPos >= 0, $"Expected concurrent drop in old schema 'public', got:\n{diff.SqlScript}");
+        Assert.True(beginPos > dropPos, $"Expected concurrent drop before BEGIN;, got:\n{diff.SqlScript}");
+        Assert.DoesNotContain("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_hot";""", diff.SqlScript);
+    }
 }

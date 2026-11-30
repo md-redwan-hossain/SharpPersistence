@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Lightbulb, Loader2, RefreshCw, X, XCircle } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
@@ -39,8 +39,23 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   const [loading, setLoading] = useState(doctor === null);
   const [error, setError] = useState<string | null>(null);
   const [activeRegistryTab, setActiveRegistryTab] = useState<string>("");
+  const manualAbortRef = useRef<AbortController | null>(null);
 
-  const runCheck = async (checkDb: boolean, signal?: AbortSignal) => {
+  useEffect(() => {
+    return () => {
+      manualAbortRef.current?.abort();
+    };
+  }, []);
+
+  const runCheck = async (checkDb: boolean, externalSignal?: AbortSignal) => {
+    let signal = externalSignal;
+    if (!signal) {
+      manualAbortRef.current?.abort();
+      const controller = new AbortController();
+      manualAbortRef.current = controller;
+      signal = controller.signal;
+    }
+
     setLoading(true);
     setError(null);
     try {
@@ -49,12 +64,13 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
         UiDoctorSchema,
         signal
       );
+      if (signal.aborted) return;
       onDoctorLoaded(data);
     } catch (err: unknown) {
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 

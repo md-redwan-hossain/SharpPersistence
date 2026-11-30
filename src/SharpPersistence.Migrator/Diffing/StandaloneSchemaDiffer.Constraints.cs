@@ -540,7 +540,9 @@ internal static partial class StandaloneSchemaDiffer
                 var isConcurrentDrop = newTable.UseConcurrentIndexDropStrategy
                     || oldList[i].IsDroppedConcurrently
                     || (newConcurrentDropNames is not null && newConcurrentDropNames.Contains(oldList[i].Name));
-                ops.Add(new DropIndexOp(newTable.Schema, newTable.TableName, oldList[i].Name, isConcurrentDrop));
+                var dropSchema = isConcurrentDrop ? oldTable.Schema : newTable.Schema;
+                var dropTable = isConcurrentDrop ? oldTable.TableName : newTable.TableName;
+                ops.Add(new DropIndexOp(dropSchema, dropTable, oldList[i].Name, isConcurrentDrop));
             }
         }
 

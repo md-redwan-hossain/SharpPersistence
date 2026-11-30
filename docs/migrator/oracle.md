@@ -13,7 +13,7 @@ builder.Services.AddDbMigrator(opt =>
 {
     // Requires package: SharpPersistence.Migrator.Oracle
     opt.UseOracle(() => new OracleConnection(connectionString))
-        .UseSqlCompatibility(OracleDbCompatibility.Oracle23); // Oracle19 (default), Oracle21, or Oracle23
+        .WithCompatibility(OracleDbCompatibility.Oracle23); // Oracle19 (default), Oracle21, or Oracle23
 
     opt.AddGeneratedEntityRegistries();
 });

@@ -198,4 +198,78 @@ public sealed class MigratorCodeFixTests
         var result = await ApplyCodeFixAsync(new MigratorUsageCodeFixProvider(), source, "SPM015", "Replace<User, User>()");
         result.ShouldNotContain("Replace<User, User>");
     }
+
+    [Fact]
+    public async Task Spm013_SemicolonPrimaryConstructorDbContext_ConvertsToBracedBody()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+
+            public sealed partial class SalesDbContext(DbContextOptions<SalesDbContext> options) : DbContext(options);
+            """;
+
+        var result = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), source, "SPM013", "SalesDbContext");
+        var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(result, cancellationToken: ct);
+        Assert.DoesNotContain(tree.GetDiagnostics(ct), d => d.Severity == DiagnosticSeverity.Error);
+        result.ShouldContain("DatabaseModel schema");
+        result.ShouldContain("= schema;");
+    }
+
+    [Fact]
+    public async Task Spm008_CustomBaseDbContext_DoesNotAddDuplicateDbContextBaseClass()
+    {
+        const string source = """
+            namespace Microsoft.EntityFrameworkCore { public class DbContext { } }
+            namespace App
+            {
+                using Microsoft.EntityFrameworkCore;
+
+                public abstract class AppBaseDbContext : DbContext { }
+                public class SalesDbContext : AppBaseDbContext { }
+            }
+            """;
+
+        var result = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), source, "SPM008", "SalesDbContext");
+        result.ShouldContain("public sealed partial class SalesDbContext : AppBaseDbContext");
+        result.ShouldNotContain(": DbContext, AppBaseDbContext");
+    }
+
+    [Fact]
+    public async Task Spm001_DocCommentAboveAttribute_DoesNotDuplicateTrivia()
+    {
+        const string source = """
+            using SharpPersistence.Migrator.Attributes;
+
+            /// <summary>Sales registry docs.</summary>
+            [EntityRegistry]
+            public class SalesRegistry { }
+            """;
+
+        var result = await ApplyCodeFixAsync(new EntityRegistryCodeFixProvider(), source, "SPM001", "SalesRegistry");
+        var count = result.Split("Sales registry docs.").Length - 1;
+        Assert.Equal(1, count);
+    }
+
+    [Fact]
+    public async Task Spm002_NonSealedConfigWithDefaultConstructor_DoesNotInjectEmptyConstructor()
+    {
+        const string source = """
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.Builders;
+
+            public sealed class Order { }
+
+            [EntityConfiguration<Order>]
+            public class OrderConfig : IEntityConfiguration<Order>
+            {
+                public void Configure(EntityBuilder<Order> builder) { }
+            }
+            """;
+
+        var result = await ApplyCodeFixAsync(new EntityRegistryCodeFixProvider(), source, "SPM002", "OrderConfig");
+        result.ShouldContain("public sealed class OrderConfig");
+        result.ShouldNotContain("public OrderConfig()");
+    }
 }

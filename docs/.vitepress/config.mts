@@ -21,9 +21,9 @@ export default defineConfig({
   themeConfig: {
     nav: [
       { text: 'Getting Started', link: '/' },
-      { text: 'Core & EF Core', link: '/core/abstractions' },
       { text: 'Migrator', link: '/migrator/setup-and-di' },
       { text: 'EF Bridge', link: '/migrator-efcore/model-bridge' },
+      { text: 'Core & EF Core', link: '/core/abstractions' },
       { text: 'CLI', link: '/cli/commands' }
     ],
 
@@ -32,18 +32,9 @@ export default defineConfig({
         text: 'Getting Started',
         items: [
           { text: 'Installation & Packages', link: '/' },
-          { text: 'Quick Start: Repositories & Unit of Work', link: '/getting-started/quick-start-repositories' },
+          { text: 'Quick Start: Database Migrator', link: '/getting-started/quick-start-migrator' },
           { text: 'Quick Start: SQL Expressions', link: '/getting-started/quick-start-expressions' },
-          { text: 'Quick Start: Database Migrator', link: '/getting-started/quick-start-migrator' }
-        ]
-      },
-      {
-        text: 'Core & Persistence',
-        items: [
-          { text: 'Abstractions & Domain Markers', link: '/core/abstractions' },
-          { text: 'EF Core Repositories & Unit of Work', link: '/core/efcore-repositories' },
-          { text: 'SQL Expression & Check Builders', link: '/core/check-constraint-builder' },
-          { text: 'SQL Parser & ParsedSqlStorage', link: '/core/sql-parser' }
+          { text: 'Quick Start: Repositories & Unit of Work', link: '/getting-started/quick-start-repositories' }
         ]
       },
       {
@@ -65,6 +56,15 @@ export default defineConfig({
         items: [
           { text: 'Runtime Model Bridge', link: '/migrator-efcore/model-bridge' },
           { text: 'Migrating from EF Core', link: '/migrator-efcore/migrating-from-efcore' }
+        ]
+      },
+      {
+        text: 'Core & Persistence',
+        items: [
+          { text: 'Abstractions & Domain Markers', link: '/core/abstractions' },
+          { text: 'EF Core Repositories & Unit of Work', link: '/core/efcore-repositories' },
+          { text: 'SQL Expression & Check Builders', link: '/core/check-constraint-builder' },
+          { text: 'SQL Parser & ParsedSqlStorage', link: '/core/sql-parser' }
         ]
       },
       {

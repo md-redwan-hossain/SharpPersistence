@@ -440,8 +440,18 @@ internal static partial class SqlScriptDependencyAnalyzer
             return;
         }
 
-        var pattern = $@"(?<![\w""])(?:""?(?<schema>[A-Za-z_][\w$]*)""?\s*\.\s*)?""?(?<name>{string.Join("|", keysByShortName.Keys.Select(Regex.Escape))})""?(?![\w""])";
-        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase);
+        var typeNames = string.Join("|", keysByShortName.Keys.Select(Regex.Escape));
+        var typeRef = $@"(?:""?(?<schema>[A-Za-z_][\w$]*)""?\s*\.\s*)?""?(?<name>{typeNames})""?(?![\w""])";
+        var pattern =
+            $@"(?:" +
+            @"\btype\s+(?:if\s+exists\s+)?|" +
+            @"::\s*|" +
+            @"\bas\s+|" +
+            @"(?:^\s*|[(,]\s*|\badd\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?)" +
+            @"(?!constraint\b|table\b|index\b|schema\b|sequence\b|extension\b|column\b|references\b|from\b|join\b|on\b|into\b|primary\b|unique\b|foreign\b|check\b|exclude\b)" +
+            @"(?:""[A-Za-z_][\w$]*""|[A-Za-z_][\w$]*)\s+" +
+            $@"){typeRef}";
+        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.Multiline);
 
         foreach (var (scriptId, profile) in profiles)
         {
