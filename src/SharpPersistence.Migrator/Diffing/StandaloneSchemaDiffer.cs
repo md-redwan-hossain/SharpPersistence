@@ -293,12 +293,13 @@ internal static partial class StandaloneSchemaDiffer
 
         var oldExts = (oldSchema.Extensions ?? []).ToDictionary(e => e.Name, StringComparer.Ordinal);
         var newExts = (newSchema.Extensions ?? []).ToDictionary(e => e.Name, StringComparer.Ordinal);
+        var droppedExtensions = new List<DropExtensionOp>();
 
         foreach (var (name, _) in oldExts)
         {
             if (!newExts.ContainsKey(name))
             {
-                ops.Add(new DropExtensionOp(name));
+                droppedExtensions.Add(new DropExtensionOp(name));
             }
         }
 
@@ -582,6 +583,16 @@ internal static partial class StandaloneSchemaDiffer
                 dialect));
         }
 
+        // Drop FKs on removed tables first so dropping parent + child tables in any order (including cycles)
+        // never fails with a foreign-key dependency error on PostgreSQL or Oracle.
+        foreach (var dropped in unmatchedOld)
+        {
+            foreach (var fk in dropped.ForeignKeys)
+            {
+                ops.Add(new DropForeignKeyOp(dropped.Schema, dropped.TableName, fk.Name));
+            }
+        }
+
         // Drop all removed tables before renames, creates, or surviving table diffs (avoids Oracle constraint-name
         // collisions and dependent-FK errors when altering surviving parent PKs).
         foreach (var dropped in unmatchedOld)
@@ -657,6 +668,7 @@ internal static partial class StandaloneSchemaDiffer
         ops.AddRange(pendingForeignKeys);
         ops.AddRange(droppedSeqs);
         ops.AddRange(droppedEnums);
+        ops.AddRange(droppedExtensions);
 
         return ops;
     }

@@ -15,7 +15,7 @@ using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Cli.Translators;
 
-internal sealed record TranslatedEfCoreMigration(string MigrationId, string SqlScript);
+internal sealed record TranslatedEfCoreMigration(string MigrationId, string SqlScript, string? DbContextName = null);
 
 internal static partial class EfCoreMigrationTranslator
 {
@@ -24,6 +24,7 @@ internal static partial class EfCoreMigrationTranslator
     private const string EfCoreMigrationBaseTypeName = "Microsoft.EntityFrameworkCore.Migrations.Migration";
     private const string EfCoreMigrationAttributeTypeName = "Microsoft.EntityFrameworkCore.Migrations.MigrationAttribute";
     private const string EfCoreMigrationBuilderTypeName = "Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder";
+    private const string EfCoreDbContextAttributeTypeName = "Microsoft.EntityFrameworkCore.Infrastructure.DbContextAttribute";
 
     [GeneratedRegex(@"\[Migration\(""([^""]+)""\)\]", RegexOptions.CultureInvariant)]
     private static partial Regex MigrationAttrRegex();
@@ -144,7 +145,7 @@ internal static partial class EfCoreMigrationTranslator
 
             var operations = GetEnumerable(builder, "Operations").ToList();
             var sql = TranslateOperations(migrationId, operations, dialect, sqlDialect);
-            results.Add(new TranslatedEfCoreMigration(migrationId, sql));
+            results.Add(new TranslatedEfCoreMigration(migrationId, sql, GetDbContextName(migrationType)));
         }
 
         return results;
@@ -163,6 +164,18 @@ internal static partial class EfCoreMigrationTranslator
         return null;
     }
 
+    private static string? GetDbContextName(Type type)
+    {
+        foreach (var attr in type.GetCustomAttributes(inherit: true))
+        {
+            if (string.Equals(attr.GetType().FullName, EfCoreDbContextAttributeTypeName, StringComparison.Ordinal))
+            {
+                return GetProp<Type>(attr, "ContextType")?.Name;
+            }
+        }
+
+        return null;
+    }
     private static string? GetMigrationAttributeId(Type type)
     {
         foreach (var attr in type.GetCustomAttributes(inherit: true))

@@ -2,6 +2,7 @@ using SharpPersistence.Migrator.Enums;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using SharpPersistence.Migrator.Models;
+using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Cli.Ui;
@@ -18,8 +19,10 @@ internal sealed class UiDataService
     private readonly IReadOnlyList<(string RegistryName, DatabaseModel Model)> _scannedRegistries;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
+    private readonly ConcurrentDictionary<(string Registry, string Entity), EntityProvenanceReport?> _provenanceCache = new(TupleKeyComparer.Instance);
     private readonly Lazy<UiDependenciesDto> _dependenciesCache;
     private readonly Lazy<UiOverviewDto> _staticOverviewCache;
+    private readonly Lazy<DoctorNamingLookup> _doctorLookupCache;
 
     public UiDataService(LoadedMigrationContext loaded)
     {
@@ -45,6 +48,7 @@ internal sealed class UiDataService
         _dependenciesCache = new Lazy<UiDependenciesDto>(
             () => UiDependencyGraphBuilder.Build(_scannedRegistries, _loaded.Manager.Options));
         _staticOverviewCache = new Lazy<UiOverviewDto>(BuildStaticOverview);
+        _doctorLookupCache = new Lazy<DoctorNamingLookup>(BuildDoctorNamingLookup);
     }
 
     public UiOverviewDto BuildOverview()
@@ -136,6 +140,35 @@ internal sealed class UiDataService
             _ => MapTableDetail(registryName, table));
     }
 
+    public EntityProvenanceReport? GetEntityProvenance(string registryName, string entityName) =>
+        _provenanceCache.GetOrAdd((registryName, entityName), key => ComputeEntityProvenance(key.Registry, key.Entity));
+
+    private EntityProvenanceReport? ComputeEntityProvenance(string registryName, string entityName)
+    {
+        var options = _loaded.Manager.Options;
+        var registry = options.Registries.FirstOrDefault(r =>
+            string.Equals(r.GetType().Name, registryName, StringComparison.OrdinalIgnoreCase));
+        if (registry is null)
+        {
+            return null;
+        }
+
+        var evaluated = EntityRegistryBuilder.Evaluate(registry);
+        foreach (var (entityType, configType) in evaluated.Mappings)
+        {
+            var fullName = entityType.FullName ?? entityType.Name;
+            if (string.Equals(fullName, entityName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(entityType.Name, entityName, StringComparison.OrdinalIgnoreCase))
+            {
+                _tableLookup.TryGetValue((registryName, fullName), out var finalizedTable);
+                finalizedTable ??= _tableLookup.GetValueOrDefault((registryName, entityName));
+                return EntityProvenanceAnalyzer.Analyze(registry, entityType, configType, options, finalizedTable);
+            }
+        }
+
+        return null;
+    }
+
     public UiErdDto BuildErd(string? registryFilter)
     {
         var selectedRegistries = string.IsNullOrWhiteSpace(registryFilter) ||
@@ -161,6 +194,7 @@ internal sealed class UiDataService
                     .Take(12)
                     .Select(c => new UiErdColumnDto(
                         c.ColumnName,
+                        c.PropertyName,
                         c.SqlType,
                         pkCols.Contains(c.ColumnName),
                         fkCols.Contains(c.ColumnName),
@@ -279,14 +313,14 @@ internal sealed class UiDataService
             ErrorCount: report.ErrorCount,
             WiringChecks: MapDoctorItems(report.WiringChecks),
             RegistryReports: report.RegistryReports
-                .Select(static r => new UiDoctorRegistryDto(
+                .Select(r => new UiDoctorRegistryDto(
                     r.RegistryName,
                     r.EntityCount,
                     r.ExcludedEntityCount,
                     r.ColumnCount,
                     r.ForeignKeyCount,
                     r.ConstraintCount,
-                    MapDoctorItems(r.Items)))
+                    MapDoctorItems(r.Items, r.RegistryName)))
                 .ToList(),
             CrossRegistryChecks: MapDoctorItems(report.CrossRegistryChecks),
             MigrationCoverageChecks: MapDoctorItems(report.MigrationCoverageChecks),
@@ -346,10 +380,17 @@ internal sealed class UiDataService
                 IsCircular: fk.IsCircular))
             .ToList();
 
+        var colToProp = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in table.Columns)
+        {
+            colToProp.TryAdd(c.ColumnName, c.PropertyName);
+        }
+
         var indexes = table.Indexes
-            .Select(static ix => new UiIndexDto(
+            .Select(ix => new UiIndexDto(
                 Name: ix.Name,
                 Columns: [.. ix.ColumnNames],
+                Properties: ix.ColumnNames.Select(c => colToProp.GetValueOrDefault(c, string.Empty)).ToList(),
                 IsDescending: ix.IsDescending is null ? null : [.. ix.IsDescending],
                 IsUnique: ix.IsUnique,
                 FilterSql: ix.FilterSql,
@@ -403,17 +444,115 @@ internal sealed class UiDataService
     internal static string GetShortName(string fullEntityName) =>
         SchemaDriftVerifier.GetShortEntityName(fullEntityName);
 
-    private static List<UiDoctorItemDto> MapDoctorItems(IReadOnlyList<DoctorCheckItem> items) =>
-        items.Select(static i => new UiDoctorItemDto(
-            Severity: i.Severity.ToString(),
-            Message: i.Message,
-            Hint: i.Hint,
-            EntityName: i.EntityName,
-            RegistryName: i.RegistryName,
-            TableName: i.TableName,
-            ColumnName: i.ColumnName,
-            Expected: i.Expected,
-            Actual: i.Actual)).ToList();
+    private sealed record DoctorNamingLookup(
+        Dictionary<string, TableSchema> TableByQualified,
+        Dictionary<string, TableSchema> TableByName,
+        Dictionary<(string Registry, string Entity), TableSchema> TableByRegEntity,
+        Dictionary<string, TableSchema> TableByEntity);
+
+    private DoctorNamingLookup BuildDoctorNamingLookup()
+    {
+        var tableByQualified = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
+        var tableByName = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
+        var tableByRegEntity = new Dictionary<(string Registry, string Entity), TableSchema>(TupleKeyComparer.Instance);
+        var tableByEntity = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (regName, model) in _scannedRegistries)
+        {
+            foreach (var t in model.Tables)
+            {
+                var shortName = GetShortName(t.EntityName);
+                tableByQualified.TryAdd(t.QualifiedName, t);
+                tableByName.TryAdd(t.TableName, t);
+                tableByRegEntity.TryAdd((regName, shortName), t);
+                tableByRegEntity.TryAdd((regName, t.EntityName), t);
+                tableByEntity.TryAdd(shortName, t);
+                tableByEntity.TryAdd(t.EntityName, t);
+            }
+        }
+
+        return new DoctorNamingLookup(tableByQualified, tableByName, tableByRegEntity, tableByEntity);
+    }
+
+    private List<UiDoctorItemDto> MapDoctorItems(IReadOnlyList<DoctorCheckItem> items, string? defaultRegistryName = null)
+    {
+        if (items.Count == 0)
+        {
+            return [];
+        }
+
+        var lookup = _doctorLookupCache.Value;
+        var result = new List<UiDoctorItemDto>(items.Count);
+        foreach (var i in items)
+        {
+            var regName = i.RegistryName ?? defaultRegistryName;
+            TableSchema? matchedTable = null;
+
+            if (!string.IsNullOrWhiteSpace(i.TableName))
+            {
+                lookup.TableByQualified.TryGetValue(i.TableName, out matchedTable);
+                matchedTable ??= lookup.TableByName.GetValueOrDefault(i.TableName);
+            }
+
+            if (matchedTable is null && !string.IsNullOrWhiteSpace(i.EntityName))
+            {
+                var shortEntity = GetShortName(i.EntityName);
+                if (!string.IsNullOrWhiteSpace(regName))
+                {
+                    lookup.TableByRegEntity.TryGetValue((regName, shortEntity), out matchedTable);
+                    matchedTable ??= lookup.TableByRegEntity.GetValueOrDefault((regName, i.EntityName));
+                }
+
+                matchedTable ??= lookup.TableByEntity.GetValueOrDefault(shortEntity);
+                matchedTable ??= lookup.TableByEntity.GetValueOrDefault(i.EntityName);
+            }
+
+            var entityName = !string.IsNullOrWhiteSpace(i.EntityName)
+                ? i.EntityName
+                : matchedTable is not null
+                    ? GetShortName(matchedTable.EntityName)
+                    : null;
+
+            var tableName = !string.IsNullOrWhiteSpace(i.TableName)
+                ? i.TableName
+                : matchedTable?.QualifiedName;
+
+            var columnName = i.ColumnName;
+            var propertyName = i.PropertyName;
+
+            if (matchedTable is not null)
+            {
+                if (string.IsNullOrWhiteSpace(propertyName) && !string.IsNullOrWhiteSpace(columnName))
+                {
+                    var col = matchedTable.Columns.FirstOrDefault(c =>
+                        string.Equals(c.ColumnName, columnName, StringComparison.OrdinalIgnoreCase));
+                    propertyName = col?.PropertyName;
+                }
+                else if (string.IsNullOrWhiteSpace(columnName) && !string.IsNullOrWhiteSpace(propertyName))
+                {
+                    var col = matchedTable.Columns.FirstOrDefault(c =>
+                        string.Equals(c.PropertyName, propertyName, StringComparison.OrdinalIgnoreCase));
+                    columnName = col?.ColumnName;
+                }
+            }
+
+            result.Add(new UiDoctorItemDto(
+                Severity: i.Severity.ToString(),
+                Message: i.Message,
+                Hint: i.Hint,
+                EntityName: entityName,
+                RegistryName: i.RegistryName,
+                TableName: tableName,
+                ColumnName: columnName,
+                Expected: i.Expected,
+                Actual: i.Actual,
+                PropertyName: propertyName,
+                ScriptName: i.ScriptName,
+                ScriptId: i.ScriptId));
+        }
+
+        return result;
+    }
 
     internal sealed class TupleKeyComparer : IEqualityComparer<(string Registry, string Entity)>
     {

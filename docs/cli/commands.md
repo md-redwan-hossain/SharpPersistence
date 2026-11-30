@@ -56,15 +56,15 @@ db-migrator ui --port 5099 --no-open --project DbMigrator/DbMigrator.csproj
 ```
 
 Includes 5 views plus `Ctrl/Cmd + K` global search across entities, columns, indexes, foreign keys, and constraints:
-- **Entities**: Tables, columns, index counts, foreign keys (`1:1` / `N:1`, required/optional), indexes (ordering, operators, included columns, filters, storage), and check/exclusion constraints.
-- **ERD**: Interactive table-level relationship graph with pan/zoom and per-registry filtering.
-- **Dependencies**: Topological registry dependency graph, cross-registry FK inspector, and `ReplaceEntityTypes` mappings.
-- **Migrations**: **Runlist** (effective execution order + syntax-highlighted SQL) and **Dry Run** (read-only pending schema diff vs. `DbMigrator/Snapshots/*.json`).
-- **Doctor**: Offline wiring/schema checks plus on-demand **Run Live DB Check**.
+- **Entities**: Tables (`EntityName` + `schema.table`), columns, index counts, foreign keys (`1:1` / `N:1`, required/optional, SQL columns + CLR properties), indexes (key/included columns with CLR properties, ordering, operators, filters, storage), check/exclusion constraints, and **lazy Config Sources** inspection (click **Config Sources** in the entity header, the PK chip, or the far-left `Source` button on any column/FK/index/constraint row to trace `Default → Global/Registry rules → Entity Config` overrides on demand).
+- **ERD**: Interactive table-level relationship graph with pan/zoom, per-registry filtering, dual SQL + CLR column names, and a right-side **Regular / Read Only / All** filter (defaults to **Regular** so read-only reference entities stay out of the way until toggled).
+- **Dependencies**: Topological registry dependency graph with order badges (`#1`, `#2`, ...), cross-registry FK inspector (showing SQL tables/columns and CLR `Entity.Property` names), and `ReplaceEntityTypes` mappings.
+- **Migrations**: **Runlist** (effective execution order with wrapped script names/UUIDs, syntax-highlighted SQL, and live DDL object checks) and **Dry Run** (read-only pending schema diff vs. `DbMigrator/Snapshots/*.json`).
+- **Doctor**: Offline wiring/schema checks, grouped per-script runlist/dependency issue cards (with wrapped name, copyable UUID, highlighted `schema.table` + CLR entity pills, and deduplicated hints), dual SQL↔CLR naming on drift diagnostics, and on-demand **Run Live DB Check**.
 
 ### `doctor`
 
-Validates DI wiring, entity registries, configs, foreign key type compatibility, cross-registry table/index/constraint collisions, entity type replacements, and migration script coverage **offline by default**. Pass `--check-db` to also verify live DB connectivity, `__db_migrator_logs`, database user permissions across all persisted scripts (applied and pending, including Oracle `SELECT ON SYS.V_$PARAMETER`), live server feature compatibility (PostgreSQL 15+ `AreNullsDistinct(false)`, PG 18+ `NOT NULL ... NOT VALID` and `VIRTUAL` columns; Oracle `OracleDbCompatibility` 19/21/23 vs `min(serverVersion, COMPATIBLE)`, native `JSON` 21c+, native `BOOLEAN` 23ai+, `MAX_STRING_SIZE` limits, and 30/128-byte identifiers), and live table/column/nullability/SQL-type drift (read-only).
+Validates DI wiring, entity registries, configs, foreign key type compatibility, cross-registry table/index/constraint collisions, entity type replacements, and migration script coverage **offline by default**. Pass `--check-db` to also verify live DB connectivity, `__db_migrator_logs`, database user permissions across all persisted scripts (applied and pending, including Oracle `SELECT ON SYS.V_$PARAMETER`), live server feature compatibility (PostgreSQL 15+ `AreNullsDistinct(false)`, PG 18+ `NOT NULL ... NOT VALID` and `VIRTUAL` columns; Oracle `OracleDbCompatibility` 19/21/23 vs `min(serverVersion, COMPATIBLE)`, native `JSON` 21c+, native `BOOLEAN` 23ai+, `MAX_STRING_SIZE` limits, and 30/128-byte identifiers), and live drift across **tables, columns, nullability, SQL types, primary keys, foreign keys, indexes, and check constraints** (read-only).
 
 ```powershell
 # Offline check (CI-safe)
@@ -160,7 +160,7 @@ Every generated `.sql` script (registry, `_global`, and `_deferred`) follows the
 - **Script ID (`{guid_without_hyphens}`)**: 32-character lowercase hex UUIDv7 (`Guid.CreateVersion7().ToString("N")`) at the start of the filename. Because UUIDv7 is time-ordered, files sort chronologically in Git and File Explorer, and `db-migrator` identifies scripts directly from filenames without opening `.sql` files.
 - **Timestamp (`{yyyyMMddHHmmss}`)**: UTC generation timestamp.
 - **Normalized name (`{lower_snake_name}`)**: Migration names are normalized to `lower_snake_case` (spaces, hyphens, and PascalCase become `_`; e.g., `"Add Trading Type"` -> `add_trading_type`, `"AddedPat"` -> `added_pat`).
-- **Translated EF Core migrations (`_translated/`)**: `{guid_without_hyphens}_{normalized_ef_migration_id}.sql`.
+- **Translated EF Core migrations (`_translated/<DbContextName>/`)**: `{guid_without_hyphens}_{normalized_ef_migration_id}.sql` (grouped by `[DbContext(typeof(...))]`).
 
 Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.json` as an array of 32-character lowercase hex GUIDs (without hyphens). To manually reorder a subset of scripts (such as `--allow-empty` data migrations), add an optional `DbMigrator/Scripts/db-migrator-runlist.overrides.json` containing arrays of 2 or more script IDs (supports `//` comments and trailing commas): See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for the full resolution algorithm, validation rules, and step-by-step walkthrough.
 
@@ -234,7 +234,7 @@ Options: `--directory <DIR>` (required), `--entity-group-name <NAME>` and `--ent
 
 ### `translate-ef-migrations` & `sync-ef-history`
 
-`translate-ef-migrations` converts compiled EF Core `Migration` classes in `--source-path` 1-to-1 into idempotent SQL scripts under `DbMigrator/Scripts/_translated/` and appends them to `db-migrator-runlist.json`. `sync-ef-history` auto-discovers `__EFMigrationsHistory` and `__ef_migrations_history` tables across all user schemas (matching both `MigrationId` and `migration_id`, or targeting a specific table with `--schema <SCHEMA>` / `--ef-history-table <NAME>`) and records matching `_translated` scripts as already applied in `__db_migrator_logs` so existing databases won't re-run historical migrations.
+`translate-ef-migrations` converts compiled EF Core `Migration` classes in `--source-path` 1-to-1 into idempotent SQL scripts under `DbMigrator/Scripts/_translated/<DbContextName>/` and appends them to `db-migrator-runlist.json`. Translate legacy migrations first—and in dependency order for multi-`DbContext` solutions—then review/fix any translated `.sql` files before running `sync-ef-history` or `migrate`. `sync-ef-history` auto-discovers `__EFMigrationsHistory` and `__ef_migrations_history` tables across all user schemas (matching both `MigrationId` and `migration_id`, or targeting a specific table with `--schema <SCHEMA>` / `--ef-history-table <NAME>`) and records matching `_translated` scripts as already applied in `__db_migrator_logs` so existing databases won't re-run historical migrations.
 
 ```powershell
 db-migrator translate-ef-migrations --source-path WebApi/Migrations --project DbMigrator/DbMigrator.csproj

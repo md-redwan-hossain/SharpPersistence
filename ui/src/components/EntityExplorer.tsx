@@ -7,6 +7,7 @@ import {
   HardDrive,
   Hash,
   KeyRound,
+  Layers,
   Link2,
   ListFilter,
   Loader2,
@@ -19,11 +20,14 @@ import {
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
   fetchValidatedJson,
+  UiEntityProvenanceSchema,
   UiTableDetailSchema,
+  type UiEntityProvenance,
   type UiOverview,
   type UiTableDetail,
   type UiTableSummary,
 } from "../schemas/apiSchemas";
+import { ProvenanceModal, type ProvenanceTarget } from "./ProvenanceModal";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -58,6 +62,10 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
   const [detailCache, setDetailCache] = useState<Record<string, UiTableDetail>>({});
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [provenanceCache, setProvenanceCache] = useState<Record<string, UiEntityProvenance>>({});
+  const [provenanceTarget, setProvenanceTarget] = useState<ProvenanceTarget | null>(null);
+  const [loadingProvenance, setLoadingProvenance] = useState(false);
+  const [provenanceError, setProvenanceError] = useState<string | null>(null);
 
   const allSummaries = useMemo(
     () => overview.registries.flatMap((r) => r.tables),
@@ -92,6 +100,33 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
 
   const activeKey = activeSummary ? tableKey(activeSummary) : null;
   const activeDetail = activeKey ? detailCache[activeKey] ?? null : null;
+  const activeProvenance = activeKey ? provenanceCache[activeKey] ?? null : null;
+
+  const openProvenance = (target: ProvenanceTarget) => {
+    if (!activeSummary || !activeKey) return;
+    setProvenanceTarget(target);
+    if (provenanceCache[activeKey]) {
+      setProvenanceError(null);
+      return;
+    }
+
+    setLoadingProvenance(true);
+    setProvenanceError(null);
+    const key = activeKey;
+    fetchValidatedJson(
+      API_ROUTES.tableProvenance(activeSummary.registryName, activeSummary.entityName),
+      UiEntityProvenanceSchema
+    )
+      .then((data) => {
+        setProvenanceCache((prev) => ({ ...prev, [key]: data }));
+      })
+      .catch((err: unknown) => {
+        setProvenanceError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        setLoadingProvenance(false);
+      });
+  };
 
   const columnIndexesMap = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -220,9 +255,14 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                             : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                         }`}
                       >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <Table2 className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                          <span className="truncate">{t.shortEntityName}</span>
+                        <span className="flex items-start gap-2 min-w-0">
+                          <Table2 className="w-3.5 h-3.5 shrink-0 opacity-70 mt-0.5" />
+                          <span className="min-w-0">
+                            <span className="block truncate">{t.shortEntityName}</span>
+                            <span className="block truncate font-mono text-[10px] text-muted-foreground/80">
+                              {t.qualifiedName}
+                            </span>
+                          </span>
                         </span>
                         <span className="flex items-center gap-1 shrink-0">
                           {t.excludeFromMigrations && <Badge variant="warning">RO</Badge>}
@@ -422,14 +462,25 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-2 text-center shrink-0">
-                    <StatBox label="Cols" value={activeDetail.columns.length} />
-                    <StatBox label="FKs" value={activeDetail.foreignKeys.length} />
-                    <StatBox label="Idx" value={activeDetail.indexes.length} />
-                    <StatBox
-                      label="Checks"
-                      value={activeDetail.checkConstraints.length + activeDetail.exclusionConstraints.length}
-                    />
+                  <div className="flex flex-col items-end gap-2 shrink-0">
+                    <div className="grid grid-cols-4 gap-2 text-center">
+                      <StatBox label="Cols" value={activeDetail.columns.length} />
+                      <StatBox label="FKs" value={activeDetail.foreignKeys.length} />
+                      <StatBox label="Idx" value={activeDetail.indexes.length} />
+                      <StatBox
+                        label="Checks"
+                        value={activeDetail.checkConstraints.length + activeDetail.exclusionConstraints.length}
+                      />
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => openProvenance({ kind: "entity" })}
+                      className="text-xs"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      Config Sources
+                    </Button>
                   </div>
                 </div>
               </CardContent>
@@ -443,15 +494,21 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                   Columns ({activeDetail.columns.length})
                 </CardTitle>
                 {activeDetail.primaryKey && (
-                  <span className="text-[11px] font-mono text-amber-600 dark:text-amber-400 inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => openProvenance({ kind: "pk" })}
+                    title="Inspect primary key configuration source"
+                    className="text-[11px] font-mono text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
                     <KeyRound className="w-3.5 h-3.5" />
                     {activeDetail.primaryKey.name} ({activeDetail.primaryKey.columns.join(", ")})
-                  </span>
+                  </button>
                 )}
               </CardHeader>
               <Table>
                 <TableHeader>
                   <TableRow>
+                    <TableHead className="w-10">Source</TableHead>
                     <TableHead>DB Column</TableHead>
                     <TableHead>CLR Property</TableHead>
                     <TableHead>DB Data Type</TableHead>
@@ -466,6 +523,18 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                     const colIndexes = columnIndexesMap.get(c.columnName.toLowerCase()) ?? [];
                     return (
                       <TableRow key={c.columnName}>
+                        <TableCell className="whitespace-nowrap">
+                          <SourceTriggerButton
+                            title={`Inspect configuration source for ${c.columnName} (${c.propertyName})`}
+                            onClick={() =>
+                              openProvenance({
+                                kind: "column",
+                                columnName: c.columnName,
+                                propertyName: c.propertyName,
+                              })
+                            }
+                          />
+                        </TableCell>
                         <TableCell className="font-mono whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
                             <span className="font-semibold text-foreground">{c.columnName}</span>
@@ -536,6 +605,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                 <Table>
                   <TableHeader>
                     <TableRow>
+                      <TableHead className="w-10">Source</TableHead>
                       <TableHead>Constraint Name</TableHead>
                       <TableHead>Dependent Columns</TableHead>
                       <TableHead>References</TableHead>
@@ -559,6 +629,12 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
 
                       return (
                         <TableRow key={fk.name}>
+                          <TableCell className="whitespace-nowrap">
+                            <SourceTriggerButton
+                              title={`Inspect configuration source for ${fk.name}`}
+                              onClick={() => openProvenance({ kind: "fk", name: fk.name })}
+                            />
+                          </TableCell>
                           <TableCell className="font-mono font-semibold whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
                               <span>{fk.name}</span>
@@ -620,6 +696,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                 <Table>
                   <TableHeader>
                     <TableRow>
+                      <TableHead className="w-10">Source</TableHead>
                       <TableHead>Index Name</TableHead>
                       <TableHead>Key Columns (Order &amp; Operator)</TableHead>
                       <TableHead>Included Columns</TableHead>
@@ -632,6 +709,12 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                       const storageEntries = ix.storageParameters ? Object.entries(ix.storageParameters) : [];
                       return (
                         <TableRow key={ix.name}>
+                          <TableCell className="whitespace-nowrap">
+                            <SourceTriggerButton
+                              title={`Inspect configuration source for ${ix.name}`}
+                              onClick={() => openProvenance({ kind: "index", name: ix.name })}
+                            />
+                          </TableCell>
                           <TableCell className="font-mono whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
                               <span className="font-semibold text-foreground">{ix.name}</span>
@@ -644,12 +727,16 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                               {ix.columns.map((col, idx) => {
                                 const dir = ix.isDescending?.[idx] ? "DESC" : "ASC";
                                 const op = ix.operatorsByColumn?.[col];
+                                const prop = ix.properties?.[idx];
                                 return (
                                   <span
                                     key={`${col}-${idx}`}
                                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted border border-border text-[11px]"
                                   >
                                     <span className="font-medium text-foreground">{col}</span>
+                                    {prop && prop !== col && (
+                                      <span className="text-muted-foreground">({prop})</span>
+                                    )}
                                     <span className={dir === "DESC" ? "text-amber-600 dark:text-amber-400 font-semibold" : "text-muted-foreground"}>
                                       {dir}
                                     </span>
@@ -719,6 +806,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                 <Table>
                   <TableHeader>
                     <TableRow>
+                      <TableHead className="w-10">Source</TableHead>
                       <TableHead>Type</TableHead>
                       <TableHead>Constraint Name</TableHead>
                       <TableHead>Expression / Definition</TableHead>
@@ -728,6 +816,12 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                   <TableBody>
                     {activeDetail.checkConstraints.map((ck) => (
                       <TableRow key={ck.name}>
+                        <TableCell className="whitespace-nowrap">
+                          <SourceTriggerButton
+                            title={`Inspect configuration source for ${ck.name}`}
+                            onClick={() => openProvenance({ kind: "check", name: ck.name })}
+                          />
+                        </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <Badge variant="success">CHECK</Badge>
                         </TableCell>
@@ -744,6 +838,12 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                     ))}
                     {activeDetail.exclusionConstraints.map((ex) => (
                       <TableRow key={ex.name}>
+                        <TableCell className="whitespace-nowrap">
+                          <SourceTriggerButton
+                            title={`Inspect configuration source for ${ex.name}`}
+                            onClick={() => openProvenance({ kind: "exclusion", name: ex.name })}
+                          />
+                        </TableCell>
                         <TableCell className="whitespace-nowrap">
                           <Badge variant="violet">EXCLUDE ({ex.method.toUpperCase()})</Badge>
                         </TableCell>
@@ -765,7 +865,28 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
           </div>
         ) : null}
       </main>
+
+      <ProvenanceModal
+        target={provenanceTarget}
+        provenance={activeProvenance}
+        loading={loadingProvenance}
+        error={provenanceError}
+        onClose={() => setProvenanceTarget(null)}
+      />
     </div>
+  );
+}
+
+function SourceTriggerButton({ title, onClick }: { title: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-background hover:bg-accent text-[11px] font-medium text-muted-foreground hover:text-foreground transition cursor-pointer"
+    >
+      <Layers className="w-3 h-3" />
+    </button>
   );
 }
 

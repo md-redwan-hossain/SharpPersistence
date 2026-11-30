@@ -443,7 +443,7 @@ internal static class SchemaScanner
             culture: null);
     }
 
-    private static void InvokeEntityConfig(Type entityType, Type configType, TableDefinition tableBuilder)
+    internal static void InvokeEntityConfig(Type entityType, Type configType, TableDefinition tableBuilder)
     {
         var iface = configType.GetInterfaces().FirstOrDefault(i =>
             i.IsGenericType &&

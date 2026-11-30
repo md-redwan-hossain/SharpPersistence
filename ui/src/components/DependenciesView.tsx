@@ -345,7 +345,7 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
                             <span className="text-xs font-semibold text-foreground truncate" title={node.registryName}>
                               {node.registryName}
                             </span>
-                            <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-muted text-muted-foreground shrink-0">
+                            <span className="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-blue-600 text-white shadow-xs shrink-0">
                               #{node.order}
                             </span>
                           </div>

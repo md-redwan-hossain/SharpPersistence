@@ -192,7 +192,8 @@ internal sealed class DbMigrator : IDbMigrator
             {
                 var checksum = MigrationScriptStore.ComputeSha256(sql);
 
-                if (_dialect.TryStripOuterTransaction(sql, out var innerSql))
+                if (_dialect.TryStripOuterTransaction(sql, out var innerSql) &&
+                    !ContainsNonOuterTransactionalControl(innerSql))
                 {
                     await ExecuteInTransactionAsync(conn, innerSql, scriptId, relativeScriptName, checksum, cancellationToken).ConfigureAwait(false);
                 }
@@ -401,21 +402,50 @@ internal sealed class DbMigrator : IDbMigrator
         }
     }
 
-    private static bool IsTransactionBeginStatement(string stmt)
+    internal static bool IsTransactionBeginStatement(string stmt)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
-        return string.Equals(sanitized, "BEGIN", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(sanitized, "BEGIN TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(sanitized, "START TRANSACTION", StringComparison.OrdinalIgnoreCase);
+        var span = sanitized.AsSpan();
+        var pos = 0;
+        var first = ReadSqlKeywordToken(span, ref pos);
+        if (first.IsEmpty)
+        {
+            return false;
+        }
+
+        var second = ReadSqlKeywordToken(span, ref pos);
+        if (first.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+        {
+            return second.IsEmpty ||
+                   second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
+                   second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
+                   second.Equals("ISOLATION", StringComparison.OrdinalIgnoreCase) ||
+                   second.Equals("READ", StringComparison.OrdinalIgnoreCase) ||
+                   second.Equals("DEFERRABLE", StringComparison.OrdinalIgnoreCase) ||
+                   second.Equals("NOT", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return first.Equals("START", StringComparison.OrdinalIgnoreCase) &&
+               second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsTransactionCommitStatement(string stmt)
+    internal static bool IsTransactionCommitStatement(string stmt)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
-        return string.Equals(sanitized, "COMMIT", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(sanitized, "COMMIT TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(sanitized, "END", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(sanitized, "END TRANSACTION", StringComparison.OrdinalIgnoreCase);
+        var span = sanitized.AsSpan();
+        var pos = 0;
+        var first = ReadSqlKeywordToken(span, ref pos);
+        if (first.IsEmpty)
+        {
+            return false;
+        }
+
+        var second = ReadSqlKeywordToken(span, ref pos);
+        return (first.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("END", StringComparison.OrdinalIgnoreCase)) &&
+               (second.IsEmpty ||
+                second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
+                second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase));
     }
 
     private int ResolveCommandTimeoutSeconds(bool isConcurrentStatement)
@@ -583,10 +613,11 @@ internal sealed class DbMigrator : IDbMigrator
             return new EfCoreHistorySyncResult([], 0, [], 0, 0);
         }
 
-        var legacyScripts = new Dictionary<string, (Guid ScriptId, string ScriptName, string FullPath)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in Directory.GetFiles(translatedDir, "*.sql").OrderBy(Path.GetFileName, StringComparer.Ordinal))
+        var legacyScripts = new Dictionary<string, List<(Guid ScriptId, string RelativeName, string FullPath)>>(StringComparer.OrdinalIgnoreCase);
+        var translatedCount = 0;
+        foreach (var path in Directory.GetFiles(translatedDir, "*.sql", SearchOption.AllDirectories)
+                     .OrderBy(p => Path.GetRelativePath(translatedDir, p).Replace('\\', '/'), StringComparer.Ordinal))
         {
-            var fileName = Path.GetFileName(path);
             var stem = Path.GetFileNameWithoutExtension(path);
             var hasId = MigrationScriptHeader.TryParseIdFromFileName(path, out var scriptId);
             if (!hasId)
@@ -595,10 +626,19 @@ internal sealed class DbMigrator : IDbMigrator
             }
 
             var key = MigrationScriptHeader.StripIdPrefix(stem);
-            legacyScripts[key] = (scriptId, fileName, path);
+            var relFromTranslated = Path.GetRelativePath(translatedDir, path).Replace('\\', '/');
+            var relativeName = $"_translated/{relFromTranslated}";
+            if (!legacyScripts.TryGetValue(key, out var list))
+            {
+                list = [];
+                legacyScripts[key] = list;
+            }
+
+            list.Add((scriptId, relativeName, path));
+            translatedCount++;
         }
 
-        if (legacyScripts.Count == 0)
+        if (translatedCount == 0)
         {
             return new EfCoreHistorySyncResult([], 0, [], 0, 0);
         }
@@ -616,7 +656,7 @@ internal sealed class DbMigrator : IDbMigrator
             var efHistory = await _historyStore.ReadEfCoreMigrationIdsAsync(conn, schema, efHistoryTable, ct).ConfigureAwait(false);
             if (efHistory.MigrationIds.Count == 0)
             {
-                return new EfCoreHistorySyncResult([], legacyScripts.Count, efHistory.DiscoveredTables, 0, 0);
+                return new EfCoreHistorySyncResult([], translatedCount, efHistory.DiscoveredTables, 0, 0);
             }
 
             HashSet<Guid> existingApplied;
@@ -632,36 +672,76 @@ internal sealed class DbMigrator : IDbMigrator
             }
 
             var synced = new List<string>();
+            var syncedIds = new HashSet<Guid>();
             var alreadySyncedCount = 0;
             foreach (var migrationId in efHistory.MigrationIds)
             {
                 var normalizedId = MigrationScriptHeader.NormalizeScriptName(migrationId);
-                if (!legacyScripts.TryGetValue(migrationId, out var match) &&
-                    !legacyScripts.TryGetValue(normalizedId, out match))
+                if (!legacyScripts.TryGetValue(migrationId, out var matches) &&
+                    !legacyScripts.TryGetValue(normalizedId, out matches))
                 {
                     continue;
                 }
 
-                if (existingApplied.Contains(match.ScriptId))
+                var effectiveMatches = matches;
+                if (effectiveMatches.Count > 1 && !string.IsNullOrWhiteSpace(schema))
                 {
-                    alreadySyncedCount++;
-                    continue;
+                    var schemaTrimmed = schema.Trim();
+                    var schemaToken1 = $"{schemaTrimmed}.";
+                    var schemaToken2 = $"\"{schemaTrimmed}\".";
+                    var narrowed = new List<(Guid ScriptId, string RelativeName, string FullPath)>();
+                    foreach (var candidate in effectiveMatches)
+                    {
+                        var candidateSql = await File.ReadAllTextAsync(candidate.FullPath, ct).ConfigureAwait(false);
+                        if (candidateSql.Contains(schemaToken1, StringComparison.OrdinalIgnoreCase) ||
+                            candidateSql.Contains(schemaToken2, StringComparison.OrdinalIgnoreCase))
+                        {
+                            narrowed.Add(candidate);
+                        }
+                    }
+
+                    if (narrowed.Count == 1)
+                    {
+                        effectiveMatches = narrowed;
+                    }
                 }
 
-                var relativeScriptName = $"_translated/{match.ScriptName}";
-                if (!dryRun)
+                if (effectiveMatches.Count > 1)
                 {
-                    var sql = await File.ReadAllTextAsync(match.FullPath, ct).ConfigureAwait(false);
-                    var checksum = MigrationScriptStore.ComputeSha256(sql);
-                    await _historyStore.RecordAppliedAsync(conn, match.ScriptId, relativeScriptName, checksum, ct).ConfigureAwait(false);
+                    var candidates = string.Join(", ", effectiveMatches.Select(static m => m.RelativeName));
+                    throw new InvalidOperationException(
+                        $"Ambiguous EF Core migration ID '{migrationId}' matches multiple translated scripts ({candidates}). " +
+                        "Refusing to mark all of them applied to avoid skipping an unapplied DbContext. " +
+                        "Pass --schema or --ef-history-table to sync one schema/DbContext at a time.");
                 }
 
-                synced.Add(relativeScriptName);
+                foreach (var match in effectiveMatches)
+                {
+                    if (!syncedIds.Add(match.ScriptId))
+                    {
+                        continue;
+                    }
+
+                    if (existingApplied.Contains(match.ScriptId))
+                    {
+                        alreadySyncedCount++;
+                        continue;
+                    }
+
+                    if (!dryRun)
+                    {
+                        var sql = await File.ReadAllTextAsync(match.FullPath, ct).ConfigureAwait(false);
+                        var checksum = MigrationScriptStore.ComputeSha256(sql);
+                        await _historyStore.RecordAppliedAsync(conn, match.ScriptId, match.RelativeName, checksum, ct).ConfigureAwait(false);
+                    }
+
+                    synced.Add(match.RelativeName);
+                }
             }
 
             return new EfCoreHistorySyncResult(
                 synced,
-                legacyScripts.Count,
+                translatedCount,
                 efHistory.DiscoveredTables,
                 efHistory.MigrationIds.Count,
                 alreadySyncedCount);

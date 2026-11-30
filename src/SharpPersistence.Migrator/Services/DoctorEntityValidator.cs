@@ -16,13 +16,27 @@ internal sealed class DoctorEntityValidator(
         IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup,
         List<DoctorCheckItem> items)
     {
+        var startIndex = items.Count;
         var entityName = tb.EntityType.Name;
+        var fullTableName = string.IsNullOrWhiteSpace(tb.Schema)
+            ? tb.TableName
+            : $"{tb.Schema}.{tb.TableName}";
+
         ValidatePrimaryKey(tb, entityName, items);
         var resolvedSqlTypes = ValidateColumns(tb, entityName, enumLookup, items);
         ValidateIndexes(tb, entityName, items);
         ValidateCheckConstraints(tb, entityName, items);
         ValidateExclusionConstraints(tb, entityName, items);
         ValidateForeignKeys(tb, entityName, allTables, resolvedSqlTypes, enumLookup, items);
+
+        for (var i = startIndex; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (string.IsNullOrWhiteSpace(item.TableName))
+            {
+                items[i] = item with { TableName = fullTableName };
+            }
+        }
     }
 
     private static void ValidatePrimaryKey(TableDefinition tb, string entityName, List<DoctorCheckItem> items)

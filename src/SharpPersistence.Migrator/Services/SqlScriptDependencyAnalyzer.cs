@@ -71,14 +71,20 @@ internal static partial class SqlScriptDependencyAnalyzer
                 continue;
             }
 
+            var scriptDisplayName = $"{script.RegistryName}/{script.ScriptName}";
+            var scriptIdText = script.Id.ToString("D");
+
             foreach (var reqTable in profile.RequiresTables)
             {
                 if (droppedTables.Contains(reqTable))
                 {
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
-                        $"Script '{script.RegistryName}/{script.ScriptName}' ({script.Id}) references table '{reqTable}' after it was dropped by an earlier script.",
-                        Hint: "Reorder the scripts using db-migrator-runlist.overrides.json."));
+                        $"Script '{scriptDisplayName}' ({scriptIdText}) references table '{reqTable}' after it was dropped by an earlier script.",
+                        Hint: "Reorder the scripts using db-migrator-runlist.overrides.json.",
+                        TableName: reqTable,
+                        ScriptName: scriptDisplayName,
+                        ScriptId: scriptIdText));
                 }
                 else if (allCreatedTables.Contains(reqTable) &&
                          !activeTables.Contains(reqTable) &&
@@ -86,8 +92,11 @@ internal static partial class SqlScriptDependencyAnalyzer
                 {
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
-                        $"Script '{script.RegistryName}/{script.ScriptName}' ({script.Id}) references or alters table '{reqTable}' before it is created.",
-                        Hint: "Check db-migrator-runlist.overrides.json or run 'db-migrator runlist sync'."));
+                        $"Script '{scriptDisplayName}' ({scriptIdText}) references or alters table '{reqTable}' before it is created.",
+                        Hint: "Check db-migrator-runlist.overrides.json or run 'db-migrator runlist sync'.",
+                        TableName: reqTable,
+                        ScriptName: scriptDisplayName,
+                        ScriptId: scriptIdText));
                 }
             }
 
@@ -99,8 +108,10 @@ internal static partial class SqlScriptDependencyAnalyzer
                 {
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
-                        $"Script '{script.RegistryName}/{script.ScriptName}' ({script.Id}) uses object '{reqObj}' before it is created.",
-                        Hint: "Check db-migrator-runlist.overrides.json or run 'db-migrator runlist sync'."));
+                        $"Script '{scriptDisplayName}' ({scriptIdText}) uses object '{reqObj}' before it is created.",
+                        Hint: "Check db-migrator-runlist.overrides.json or run 'db-migrator runlist sync'.",
+                        ScriptName: scriptDisplayName,
+                        ScriptId: scriptIdText));
                 }
             }
 

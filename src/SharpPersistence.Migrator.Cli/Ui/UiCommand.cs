@@ -84,6 +84,15 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     : Results.Json(detail, UiDataService.JsonOptions);
             });
 
+            app.MapGet("/api/tables/{registry}/{entity}/provenance", (string registry, string entity) =>
+            {
+                var provenance = dataService.GetEntityProvenance(registry, entity);
+
+                return provenance is null
+                    ? Results.NotFound(new { error = $"Provenance for entity '{entity}' in registry '{registry}' not found." })
+                    : Results.Json(provenance, UiDataService.JsonOptions);
+            });
+
             app.MapGet("/api/erd", (string? registry) =>
                 Results.Json(dataService.BuildErd(registry), UiDataService.JsonOptions));
 

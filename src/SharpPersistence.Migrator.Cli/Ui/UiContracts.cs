@@ -63,6 +63,7 @@ internal sealed record UiErdNodeDto(
 
 internal sealed record UiErdColumnDto(
     string ColumnName,
+    string PropertyName,
     string SqlType,
     bool IsPrimaryKey,
     bool IsForeignKey,
@@ -116,6 +117,7 @@ internal sealed record UiForeignKeyDto(
 internal sealed record UiIndexDto(
     string Name,
     IReadOnlyList<string> Columns,
+    IReadOnlyList<string> Properties,
     IReadOnlyList<bool>? IsDescending,
     bool IsUnique,
     string? FilterSql,
@@ -191,7 +193,10 @@ internal sealed record UiDoctorItemDto(
     string? TableName = null,
     string? ColumnName = null,
     string? Expected = null,
-    string? Actual = null);
+    string? Actual = null,
+    string? PropertyName = null,
+    string? ScriptName = null,
+    string? ScriptId = null);
 
 internal sealed record UiDependenciesDto(
     IReadOnlyList<UiDependencyNodeDto> Nodes,

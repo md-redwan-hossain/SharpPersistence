@@ -779,8 +779,10 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             var idA = Guid.CreateVersion7();
             var idB = Guid.CreateVersion7();
             var idCustom = Guid.CreateVersion7();
-            await File.WriteAllTextAsync(Path.Combine(translatedDir, $"{idA:N}_20260107112354_initial_module_a.sql"), "SELECT 1;", ct);
-            await File.WriteAllTextAsync(Path.Combine(translatedDir, $"{idB:N}_20260726050844_updated_module_b.sql"), "SELECT 2;", ct);
+            Directory.CreateDirectory(Path.Combine(translatedDir, "ModuleADbContext"));
+            Directory.CreateDirectory(Path.Combine(translatedDir, "ModuleBDbContext"));
+            await File.WriteAllTextAsync(Path.Combine(translatedDir, "ModuleADbContext", $"{idA:N}_20260107112354_initial_module_a.sql"), "SELECT 1;", ct);
+            await File.WriteAllTextAsync(Path.Combine(translatedDir, "ModuleBDbContext", $"{idB:N}_20260726050844_updated_module_b.sql"), "SELECT 2;", ct);
             await File.WriteAllTextAsync(Path.Combine(translatedDir, $"{idCustom:N}_20261108154654_custom_table_entry.sql"), "SELECT 3;", ct);
 
             var options = new DbMigratorOptionsBuilder()
@@ -793,8 +795,8 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             var dryResult = await migrator.SyncEfCoreHistoryDetailedAsync(dryRun: true, ct: ct);
             dryResult.DiscoveredTables.Count.ShouldBe(2);
             dryResult.SyncedScripts.Count.ShouldBe(2);
-            dryResult.SyncedScripts.ShouldContain($"_translated/{idA:N}_20260107112354_initial_module_a.sql");
-            dryResult.SyncedScripts.ShouldContain($"_translated/{idB:N}_20260726050844_updated_module_b.sql");
+            dryResult.SyncedScripts.ShouldContain($"_translated/ModuleADbContext/{idA:N}_20260107112354_initial_module_a.sql");
+            dryResult.SyncedScripts.ShouldContain($"_translated/ModuleBDbContext/{idB:N}_20260726050844_updated_module_b.sql");
 
             // Real sync records both and is idempotent on re-run
             var realResult = await migrator.SyncEfCoreHistoryDetailedAsync(dryRun: false, ct: ct);

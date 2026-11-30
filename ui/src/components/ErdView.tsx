@@ -109,7 +109,8 @@ function measureCard(node: UiErdNode): Omit<MeasuredCard, "x" | "y"> {
 
   for (const col of visibleCols) {
     const prefix = col.isPrimaryKey ? "PK " : col.isForeignKey ? "FK " : "";
-    const nameLines = wrapText(`${prefix}${col.columnName}`, COL_NAME_MAX_CHARS);
+    const propSuffix = col.propertyName && col.propertyName !== col.columnName ? ` (${col.propertyName})` : "";
+    const nameLines = wrapText(`${prefix}${col.columnName}${propSuffix}`, COL_NAME_MAX_CHARS);
     const typeLines = wrapText(col.sqlType, COL_TYPE_MAX_CHARS);
     const lineCount = Math.max(nameLines.length, typeLines.length);
     const height = lineCount * COL_LINE_H + ROW_PAD_Y;
@@ -141,6 +142,14 @@ function measureCard(node: UiErdNode): Omit<MeasuredCard, "x" | "y"> {
   };
 }
 
+type EntityFilterMode = "regular" | "readonly" | "all";
+
+function matchesEntityMode(excludeFromMigrations: boolean, mode: EntityFilterMode): boolean {
+  if (mode === "regular") return !excludeFromMigrations;
+  if (mode === "readonly") return excludeFromMigrations;
+  return true;
+}
+
 export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const defaultFilter =
     initialRegistry ??
@@ -149,6 +158,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       : "ALL");
 
   const [activeRegistry, setActiveRegistry] = useState<string>(defaultFilter);
+  const [entityMode, setEntityMode] = useState<EntityFilterMode>("regular");
 
   useEffect(() => {
     if (initialRegistry) {
@@ -221,19 +231,49 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
 
   const erd = erdCache[activeRegistry] ?? null;
 
+  const { modeCounts, filteredTotalCount, registryFilteredCounts } = useMemo(() => {
+    const regCounts = new Map<string, number>();
+    let totalMatching = 0;
+    let regular = 0;
+    let readOnly = 0;
+
+    for (const reg of overview.registries) {
+      let matchingInReg = 0;
+      const inActiveScope = activeRegistry === "ALL" || activeRegistry === reg.name;
+      for (const t of reg.tables) {
+        if (matchesEntityMode(t.excludeFromMigrations, entityMode)) {
+          matchingInReg++;
+        }
+        if (inActiveScope) {
+          if (t.excludeFromMigrations) readOnly++;
+          else regular++;
+        }
+      }
+      regCounts.set(reg.name, matchingInReg);
+      totalMatching += matchingInReg;
+    }
+
+    return {
+      modeCounts: { regular, readOnly, all: regular + readOnly },
+      filteredTotalCount: totalMatching,
+      registryFilteredCounts: regCounts,
+    };
+  }, [overview.registries, activeRegistry, entityMode]);
+
   const layout = useMemo(() => {
     const positions = new Map<string, MeasuredCard>();
     if (!erd) return { positions, edges: [] };
 
-    const cols = Math.max(2, Math.ceil(Math.sqrt(erd.nodes.length)));
+    const visibleNodes = erd.nodes.filter((n) => matchesEntityMode(n.excludeFromMigrations, entityMode));
+    const cols = Math.max(2, Math.ceil(Math.sqrt(visibleNodes.length)));
     let rowY = 0;
 
-    for (let r = 0; r < Math.ceil(erd.nodes.length / cols); r++) {
+    for (let r = 0; r < Math.ceil(visibleNodes.length / cols); r++) {
       let maxRowH = 0;
       for (let c = 0; c < cols; c++) {
         const idx = r * cols + c;
-        if (idx >= erd.nodes.length) break;
-        const measured = measureCard(erd.nodes[idx]);
+        if (idx >= visibleNodes.length) break;
+        const measured = measureCard(visibleNodes[idx]);
         if (measured.h > maxRowH) maxRowH = measured.h;
         positions.set(measured.node.key, {
           ...measured,
@@ -261,7 +301,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       .filter((e): e is NonNullable<typeof e> => e !== null);
 
     return { positions, edges };
-  }, [erd]);
+  }, [erd, entityMode]);
 
   const visibleScene = useMemo(() => {
     const pad = 220;
@@ -299,7 +339,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
             variant={activeRegistry === "ALL" ? "default" : "outline"}
             onClick={() => setActiveRegistry("ALL")}
           >
-            All ({overview.totalEntities})
+            All ({filteredTotalCount})
           </Button>
           {overview.registries.map((r) => (
             <Button
@@ -312,40 +352,68 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                 className="w-2 h-2 rounded-full"
                 style={{ backgroundColor: registryColorMap.get(r.name) }}
               />
-              {r.name} ({r.tables.length})
+              {r.name} ({registryFilteredCounts.get(r.name) ?? 0})
             </Button>
           ))}
         </div>
 
-        <div className="flex items-center gap-1">
-          <Button
-            size="icon"
-            variant="outline"
-            onClick={() => setZoom((z) => Math.max(0.35, +(z - 0.15).toFixed(2)))}
-            title="Zoom out"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </Button>
-          <span className="text-xs font-mono tabular-nums w-11 text-center">{Math.round(zoom * 100)}%</span>
-          <Button
-            size="icon"
-            variant="outline"
-            onClick={() => setZoom((z) => Math.min(2, +(z + 0.15).toFixed(2)))}
-            title="Zoom in"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </Button>
-          <Button
-            size="icon"
-            variant="outline"
-            onClick={() => {
-              setZoom(1);
-              setPan({ x: 36, y: 36 });
-            }}
-            title="Reset view"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-xs">
+            {(
+              [
+                { id: "regular", label: "Regular", count: modeCounts.regular },
+                { id: "readonly", label: "Read Only", count: modeCounts.readOnly },
+                { id: "all", label: "All", count: modeCounts.all },
+              ] as const
+            ).map((opt) => {
+              const isSelected = entityMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setEntityMode(opt.id)}
+                  className={`px-2.5 py-1 rounded-sm font-medium transition cursor-pointer whitespace-nowrap ${
+                    isSelected
+                      ? "bg-primary text-primary-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground hover:bg-muted/60"
+                  }`}
+                >
+                  {opt.label} ({opt.count})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <Button
+              size="icon"
+              variant="outline"
+              onClick={() => setZoom((z) => Math.max(0.35, +(z - 0.15).toFixed(2)))}
+              title="Zoom out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </Button>
+            <span className="text-xs font-mono tabular-nums w-11 text-center">{Math.round(zoom * 100)}%</span>
+            <Button
+              size="icon"
+              variant="outline"
+              onClick={() => setZoom((z) => Math.min(2, +(z + 0.15).toFixed(2)))}
+              title="Zoom in"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </Button>
+            <Button
+              size="icon"
+              variant="outline"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 36, y: 36 });
+              }}
+              title="Reset view"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -394,6 +462,10 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
           <div className="h-full flex items-center justify-center gap-2 text-xs text-muted-foreground">
             <Loader2 className="w-4 h-4 animate-spin" />
             Loading ERD...
+          </div>
+        ) : layout.positions.size === 0 ? (
+          <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
+            No {entityMode === "readonly" ? "read-only" : entityMode === "regular" ? "regular" : ""} entities in this view.
           </div>
         ) : (
           <svg className="w-full h-full">
@@ -444,6 +516,26 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                       strokeWidth={1.2}
                     />
                     <rect width={CARD_W} height={4} rx={2} fill={color} />
+
+                    {pos.node.excludeFromMigrations && (
+                      <g transform={`translate(${CARD_W - 34}, 9)`}>
+                        <rect
+                          width={24}
+                          height={15}
+                          rx={4}
+                          className="fill-amber-500/15 stroke-amber-500/40"
+                          strokeWidth={1}
+                        />
+                        <text
+                          x={12}
+                          y={10.5}
+                          textAnchor="middle"
+                          className="fill-amber-600 dark:fill-amber-400 text-[9px] font-mono font-semibold"
+                        >
+                          RO
+                        </text>
+                      </g>
+                    )}
 
                     <text x={12} y={21} className="fill-foreground text-[12px] font-bold">
                       {pos.titleLines.map((line, i) => (

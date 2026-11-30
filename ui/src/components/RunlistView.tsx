@@ -155,7 +155,9 @@ export function RunlistView() {
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-mono tabular-nums text-muted-foreground">#{s.order}</span>
+                    <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-semibold tabular-nums rounded-full bg-blue-600 text-white shadow-xs">
+                      #{s.order}
+                    </span>
                     <div className="flex items-center gap-1.5">
                       <Badge variant="secondary">{s.registryName}</Badge>
                       {s.isOverridden && <Badge variant="warning">override</Badge>}

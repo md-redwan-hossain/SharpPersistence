@@ -18,6 +18,11 @@ internal static class EfCoreCheckConstraintTranslator
 
     private const string MethodAnd = "And";
     private const string MethodOr = "Or";
+    private const string MethodNot = "Not";
+    private const string MethodCase = "Case";
+    private const string MethodWhen = "When";
+    private const string MethodEndWithElse = "EndWithElse";
+    private const string MethodEnd = "End";
     private const string MethodIsNull = "IsNull";
     private const string MethodIsNotNull = "IsNotNull";
     private const string MethodBetween = "Between";
@@ -89,7 +94,8 @@ internal static class EfCoreCheckConstraintTranslator
         string newline,
         out ExpressionSyntax? lambdaExpression,
         out HashSet<string> consumedLocals,
-        out bool usesSqlColumnExtensions)
+        out bool usesSqlColumnExtensions,
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes = null)
     {
         lambdaExpression = null;
         consumedLocals = new HashSet<string>(StringComparer.Ordinal);
@@ -105,7 +111,8 @@ internal static class EfCoreCheckConstraintTranslator
             nameofColumnLocals,
             activeEntityTypeName,
             newline,
-            consumedLocals);
+            consumedLocals,
+            entityPropertyTypes);
 
         if (!TryTranslateExpression(UnwrapParentheses(constraintArg), context, baseIndent, out var bodyCode) ||
             bodyCode is null)
@@ -127,21 +134,44 @@ internal static class EfCoreCheckConstraintTranslator
         translated = null;
 
         if (expr is not InvocationExpressionSyntax inv ||
-            inv.Expression is not MemberAccessExpressionSyntax ma ||
-            UnwrapParentheses(ma.Expression) is not IdentifierNameSyntax receiverId ||
+            inv.Expression is not MemberAccessExpressionSyntax ma)
+        {
+            return false;
+        }
+
+        var methodName = ma.Name.Identifier.ValueText;
+        if (string.Equals(methodName, MethodEndWithElse, StringComparison.Ordinal) ||
+            string.Equals(methodName, MethodEnd, StringComparison.Ordinal))
+        {
+            return TryTranslateCaseChain(inv, ctx, currentIndent, out translated);
+        }
+
+        if (UnwrapParentheses(ma.Expression) is not IdentifierNameSyntax receiverId ||
             !ctx.GeneratorLocals.Contains(receiverId.Identifier.ValueText))
         {
             return false;
         }
 
         ctx.ConsumedLocals.Add(receiverId.Identifier.ValueText);
-        var methodName = ma.Name.Identifier.ValueText;
         var args = inv.ArgumentList.Arguments;
 
         if (string.Equals(methodName, MethodAnd, StringComparison.Ordinal) ||
             string.Equals(methodName, MethodOr, StringComparison.Ordinal))
         {
             return TryTranslateCombinator(methodName, args, ctx, currentIndent, out translated);
+        }
+
+        if (string.Equals(methodName, MethodNot, StringComparison.Ordinal))
+        {
+            if (args.Count != 1 ||
+                !TryTranslateExpression(UnwrapParentheses(args[0].Expression), ctx, currentIndent, out var inner) ||
+                inner is null)
+            {
+                return false;
+            }
+
+            translated = $"{ExprParam}.Not({inner})";
+            return true;
         }
 
         if (string.Equals(methodName, MethodIsNull, StringComparison.Ordinal) ||
@@ -169,8 +199,11 @@ internal static class EfCoreCheckConstraintTranslator
                 return false;
             }
 
-            var lower = args[1].Expression.WithoutTrivia().ToFullString();
-            var upper = args[2].Expression.WithoutTrivia().ToFullString();
+            var stripToString = IsNonStringProperty(colProp, ctx);
+            var lowerExpr = stripToString ? StripRedundantToString(args[1].Expression) : args[1].Expression;
+            var upperExpr = stripToString ? StripRedundantToString(args[2].Expression) : args[2].Expression;
+            var lower = lowerExpr.WithoutTrivia().ToFullString();
+            var upper = upperExpr.WithoutTrivia().ToFullString();
             translated = $"{ExprParam}.Column({EntityParam} => {EntityParam}.{colProp}).{methodName}({lower}, {upper})";
             return true;
         }
@@ -183,7 +216,10 @@ internal static class EfCoreCheckConstraintTranslator
                 return false;
             }
 
-            var values = args[1].Expression.WithoutTrivia().ToFullString();
+            var valuesExpr = IsNonStringProperty(colProp, ctx)
+                ? StripRedundantToString(args[1].Expression)
+                : args[1].Expression;
+            var values = valuesExpr.WithoutTrivia().ToFullString();
             translated = $"{ExprParam}.Column({EntityParam} => {EntityParam}.{colProp}).{methodName}({values})";
             return true;
         }
@@ -233,6 +269,324 @@ internal static class EfCoreCheckConstraintTranslator
         return true;
     }
 
+    private static bool TryTranslateCaseChain(
+        InvocationExpressionSyntax terminalInv,
+        TranslationContext ctx,
+        string currentIndent,
+        out string? translated)
+    {
+        translated = null;
+        if (terminalInv.Expression is not MemberAccessExpressionSyntax terminalMa)
+        {
+            return false;
+        }
+
+        var terminalName = terminalMa.Name.Identifier.ValueText;
+        ExpressionSyntax? elseArg = null;
+        if (string.Equals(terminalName, MethodEndWithElse, StringComparison.Ordinal))
+        {
+            if (terminalInv.ArgumentList.Arguments.Count != 1)
+            {
+                return false;
+            }
+
+            elseArg = UnwrapParentheses(terminalInv.ArgumentList.Arguments[0].Expression);
+        }
+        else if (string.Equals(terminalName, MethodEnd, StringComparison.Ordinal))
+        {
+            if (terminalInv.ArgumentList.Arguments.Count != 0)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        var branchesStack = new Stack<(ExpressionSyntax Condition, ExpressionSyntax Then)>();
+        var current = UnwrapParentheses(terminalMa.Expression);
+        string? rootLocal = null;
+
+        while (current is InvocationExpressionSyntax curInv &&
+               curInv.Expression is MemberAccessExpressionSyntax curMa)
+        {
+            var curMethod = curMa.Name.Identifier.ValueText;
+            if (string.Equals(curMethod, MethodWhen, StringComparison.Ordinal))
+            {
+                if (!TryExtractWhenArguments(curInv.ArgumentList.Arguments, out var condExpr, out var thenExpr))
+                {
+                    return false;
+                }
+
+                branchesStack.Push((condExpr, thenExpr));
+                current = UnwrapParentheses(curMa.Expression);
+                continue;
+            }
+
+            if (string.Equals(curMethod, MethodCase, StringComparison.Ordinal) &&
+                curInv.ArgumentList.Arguments.Count == 0 &&
+                UnwrapParentheses(curMa.Expression) is IdentifierNameSyntax id &&
+                ctx.GeneratorLocals.Contains(id.Identifier.ValueText))
+            {
+                rootLocal = id.Identifier.ValueText;
+                break;
+            }
+
+            return false;
+        }
+
+        if (rootLocal is null || branchesStack.Count == 0)
+        {
+            return false;
+        }
+
+        ctx.ConsumedLocals.Add(rootLocal);
+
+        var rawBranches = branchesStack.ToArray();
+        var isElseTrue = elseArg is null || elseArg.IsKind(SyntaxKind.TrueLiteralExpression);
+        var isElseFalse = elseArg is not null && elseArg.IsKind(SyntaxKind.FalseLiteralExpression);
+        var mutuallyExclusive = rawBranches.Length <= 1 || AreMutuallyExclusiveEqualityBranches(rawBranches, ctx);
+
+        var branchIndent = rawBranches.Length == 1 && (isElseTrue || isElseFalse)
+            ? currentIndent
+            : currentIndent + IndentStep;
+        var innerIndent = branchIndent + IndentStep;
+
+        var translatedBranches = new List<(string Condition, string Then)>(rawBranches.Length);
+        foreach (var (condExpr, thenExpr) in rawBranches)
+        {
+            if (!TryTranslateExpression(condExpr, ctx, innerIndent, out var condCode) || condCode is null ||
+                !TryTranslateExpression(thenExpr, ctx, innerIndent, out var thenCode) || thenCode is null)
+            {
+                return false;
+            }
+
+            translatedBranches.Add((condCode, thenCode));
+        }
+
+        if (isElseTrue)
+        {
+            if (translatedBranches.Count == 1)
+            {
+                var (c, t) = translatedBranches[0];
+                translated = $"{ExprParam}.If({c}){ctx.Newline}{branchIndent}{IndentStep}.Then({t})";
+                return true;
+            }
+
+            var clauses = BuildImplicationClauses(translatedBranches, mutuallyExclusive, branchIndent, ctx.Newline);
+            translated = FormatCombinator(MethodAnd, clauses, branchIndent, ctx.Newline);
+            return true;
+        }
+
+        if (isElseFalse)
+        {
+            if (translatedBranches.Count == 1)
+            {
+                var (c, t) = translatedBranches[0];
+                translated = FormatCombinator(MethodAnd, [c, t], currentIndent + IndentStep, ctx.Newline);
+                return true;
+            }
+
+            var clauses = new List<string>(translatedBranches.Count);
+            for (var i = 0; i < translatedBranches.Count; i++)
+            {
+                var (c, t) = translatedBranches[i];
+                var andArgs = new List<string>();
+                if (!mutuallyExclusive)
+                {
+                    for (var prev = 0; prev < i; prev++)
+                    {
+                        andArgs.Add($"{ExprParam}.Not({translatedBranches[prev].Condition})");
+                    }
+                }
+
+                andArgs.Add(c);
+                andArgs.Add(t);
+                clauses.Add(FormatCombinator(MethodAnd, andArgs, innerIndent, ctx.Newline));
+            }
+
+            translated = FormatCombinator(MethodOr, clauses, branchIndent, ctx.Newline);
+            return true;
+        }
+
+        // General predicate in EndWithElse(elsePred)
+        if (!TryTranslateExpression(elseArg!, ctx, innerIndent, out var elseCode) || elseCode is null)
+        {
+            return false;
+        }
+
+        var allClauses = BuildImplicationClauses(translatedBranches, mutuallyExclusive, branchIndent, ctx.Newline);
+        var elseGuard = translatedBranches.Count == 1
+            ? $"{ExprParam}.Not({translatedBranches[0].Condition})"
+            : FormatCombinator(
+                MethodAnd,
+                translatedBranches.Select(b => $"{ExprParam}.Not({b.Condition})").ToList(),
+                innerIndent,
+                ctx.Newline);
+        allClauses.Add($"{ExprParam}.If({elseGuard}){ctx.Newline}{innerIndent}.Then({elseCode})");
+
+        translated = FormatCombinator(MethodAnd, allClauses, branchIndent, ctx.Newline);
+        return true;
+    }
+
+    private static List<string> BuildImplicationClauses(
+        List<(string Condition, string Then)> branches,
+        bool mutuallyExclusive,
+        string branchIndent,
+        string newline)
+    {
+        var thenIndent = branchIndent + IndentStep;
+        var clauses = new List<string>(branches.Count);
+        for (var i = 0; i < branches.Count; i++)
+        {
+            var (c, t) = branches[i];
+            string guard;
+            if (mutuallyExclusive || i == 0)
+            {
+                guard = c;
+            }
+            else
+            {
+                var guardArgs = new List<string>(i + 1);
+                for (var prev = 0; prev < i; prev++)
+                {
+                    guardArgs.Add($"{ExprParam}.Not({branches[prev].Condition})");
+                }
+
+                guardArgs.Add(c);
+                guard = FormatCombinator(MethodAnd, guardArgs, thenIndent, newline);
+            }
+
+            clauses.Add($"{ExprParam}.If({guard}){newline}{thenIndent}.Then({t})");
+        }
+
+        return clauses;
+    }
+
+    private static string FormatCombinator(
+        string methodName,
+        IReadOnlyList<string> children,
+        string childIndent,
+        string newline)
+    {
+        var sb = new StringBuilder();
+        sb.Append(ExprParam).Append('.').Append(methodName).Append('(');
+        for (var i = 0; i < children.Count; i++)
+        {
+            sb.Append(newline).Append(childIndent).Append(children[i]);
+            if (i < children.Count - 1)
+            {
+                sb.Append(',');
+            }
+        }
+
+        sb.Append(')');
+        return sb.ToString();
+    }
+
+    private static bool TryExtractWhenArguments(
+        SeparatedSyntaxList<ArgumentSyntax> args,
+        out ExpressionSyntax conditionExpr,
+        out ExpressionSyntax thenExpr)
+    {
+        conditionExpr = null!;
+        thenExpr = null!;
+        if (args.Count != 2)
+        {
+            return false;
+        }
+
+        ExpressionSyntax? cond = null;
+        ExpressionSyntax? then = null;
+
+        for (var i = 0; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (arg.NameColon is not null)
+            {
+                var name = arg.NameColon.Name.Identifier.ValueText;
+                if (string.Equals(name, "condition", StringComparison.Ordinal))
+                {
+                    cond = UnwrapParentheses(arg.Expression);
+                }
+                else if (string.Equals(name, "then", StringComparison.Ordinal))
+                {
+                    then = UnwrapParentheses(arg.Expression);
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            else if (i == 0)
+            {
+                cond = UnwrapParentheses(arg.Expression);
+            }
+            else
+            {
+                then = UnwrapParentheses(arg.Expression);
+            }
+        }
+
+        if (cond is null || then is null)
+        {
+            return false;
+        }
+
+        conditionExpr = cond;
+        thenExpr = then;
+        return true;
+    }
+
+    private static bool AreMutuallyExclusiveEqualityBranches(
+        (ExpressionSyntax Condition, ExpressionSyntax Then)[] branches,
+        TranslationContext ctx)
+    {
+        string? sharedProperty = null;
+        var seenValues = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var (condExpr, _) in branches)
+        {
+            if (condExpr is not InvocationExpressionSyntax inv ||
+                inv.Expression is not MemberAccessExpressionSyntax ma ||
+                !string.Equals(ma.Name.Identifier.ValueText, "EqualTo", StringComparison.Ordinal) ||
+                UnwrapParentheses(ma.Expression) is not IdentifierNameSyntax receiverId ||
+                !ctx.GeneratorLocals.Contains(receiverId.Identifier.ValueText) ||
+                inv.ArgumentList.Arguments.Count < 2)
+            {
+                return false;
+            }
+
+            if (!EfCoreFilterExpressionTranslator.TryResolvePropertyName(
+                    inv.ArgumentList.Arguments[0].Expression,
+                    ctx.NameofColumnLocals,
+                    ctx.ActiveEntityTypeName,
+                    out var prop,
+                    out _))
+            {
+                return false;
+            }
+
+            if (sharedProperty is null)
+            {
+                sharedProperty = prop;
+            }
+            else if (!string.Equals(sharedProperty, prop, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var valueText = UnwrapParentheses(inv.ArgumentList.Arguments[1].Expression).WithoutTrivia().ToFullString();
+            if (!seenValues.Add(valueText))
+            {
+                return false;
+            }
+        }
+
+        return sharedProperty is not null;
+    }
+
     private static bool TryTranslateComparison(
         string methodName,
         SeparatedSyntaxList<ArgumentSyntax> args,
@@ -266,7 +620,10 @@ internal static class EfCoreCheckConstraintTranslator
 
             if (string.Equals(operandKind, "Value", StringComparison.Ordinal))
             {
-                var rightText = rightExpr.WithoutTrivia().ToFullString();
+                var cleanedRight = IsNonStringProperty(leftProp, ctx)
+                    ? StripRedundantToString(rightExpr)
+                    : rightExpr;
+                var rightText = cleanedRight.WithoutTrivia().ToFullString();
                 translated = $"{ExprParam}.Column({EntityParam} => {EntityParam}.{leftProp}).{methodName}({rightText})";
                 return true;
             }
@@ -285,7 +642,10 @@ internal static class EfCoreCheckConstraintTranslator
             }
         }
 
-        var rightValueText = rightExpr.WithoutTrivia().ToFullString();
+        var cleanedValueExpr = !useLength && IsNonStringProperty(leftProp, ctx)
+            ? StripRedundantToString(rightExpr)
+            : rightExpr;
+        var rightValueText = cleanedValueExpr.WithoutTrivia().ToFullString();
         var colTarget = $"{ExprParam}.Column({EntityParam} => {EntityParam}.{leftProp})";
         translated = useLength
             ? $"{colTarget}.Length().{methodName}({rightValueText})"
@@ -370,18 +730,140 @@ internal static class EfCoreCheckConstraintTranslator
         return expr;
     }
 
+    private static bool IsNonStringProperty(string propertyName, TranslationContext ctx)
+    {
+        if (ctx.EntityPropertyTypes is null || string.IsNullOrWhiteSpace(ctx.ActiveEntityTypeName))
+        {
+            return false;
+        }
+
+        var shortEntity = ctx.ActiveEntityTypeName;
+        var dotIdx = shortEntity.LastIndexOf('.');
+        if (dotIdx >= 0)
+        {
+            shortEntity = shortEntity[(dotIdx + 1)..];
+        }
+
+        if (!ctx.EntityPropertyTypes.TryGetValue((shortEntity, propertyName), out var declaredType) &&
+            !ctx.EntityPropertyTypes.TryGetValue((ctx.ActiveEntityTypeName, propertyName), out declaredType))
+        {
+            return false;
+        }
+
+        return !string.Equals(declaredType, "string", StringComparison.OrdinalIgnoreCase) &&
+               !string.Equals(declaredType, "System.String", StringComparison.OrdinalIgnoreCase) &&
+               !string.Equals(declaredType, "object", StringComparison.OrdinalIgnoreCase) &&
+               !string.Equals(declaredType, "System.Object", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static ExpressionSyntax StripRedundantToString(ExpressionSyntax expr)
+    {
+        if (expr is CollectionExpressionSyntax colExpr)
+        {
+            var changed = false;
+            var newElements = new List<CollectionElementSyntax>(colExpr.Elements.Count);
+            foreach (var elem in colExpr.Elements)
+            {
+                if (elem is ExpressionElementSyntax exprElem)
+                {
+                    var stripped = StripSingleToString(exprElem.Expression);
+                    if (!ReferenceEquals(stripped, exprElem.Expression))
+                    {
+                        changed = true;
+                        newElements.Add(exprElem.WithExpression(stripped.WithTriviaFrom(exprElem.Expression)));
+                        continue;
+                    }
+                }
+
+                newElements.Add(elem);
+            }
+
+            return changed
+                ? colExpr.WithElements(SyntaxFactory.SeparatedList(newElements, colExpr.Elements.GetSeparators()))
+                : colExpr;
+        }
+
+        if (expr is ImplicitArrayCreationExpressionSyntax implicitArr && implicitArr.Initializer is not null)
+        {
+            var newInit = StripInitializerToString(implicitArr.Initializer, out var changed);
+            return changed ? implicitArr.WithInitializer(newInit) : implicitArr;
+        }
+
+        if (expr is ArrayCreationExpressionSyntax arrCreate && arrCreate.Initializer is not null)
+        {
+            var newInit = StripInitializerToString(arrCreate.Initializer, out var changed);
+            if (!changed)
+            {
+                return arrCreate;
+            }
+
+            // If original was `new string[] { a.ToString(), ... }`, rewrite to `new[] { a, ... }`
+            var elemTypeText = arrCreate.Type.ElementType.WithoutTrivia().ToFullString();
+            if (string.Equals(elemTypeText, "string", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(elemTypeText, "System.String", StringComparison.OrdinalIgnoreCase))
+            {
+                return SyntaxFactory.ImplicitArrayCreationExpression(newInit).WithTriviaFrom(arrCreate);
+            }
+
+            return arrCreate.WithInitializer(newInit);
+        }
+
+        return StripSingleToString(expr);
+    }
+
+    private static InitializerExpressionSyntax StripInitializerToString(
+        InitializerExpressionSyntax initializer,
+        out bool changed)
+    {
+        changed = false;
+        var newExprs = new List<ExpressionSyntax>(initializer.Expressions.Count);
+        foreach (var item in initializer.Expressions)
+        {
+            var stripped = StripSingleToString(item);
+            if (!ReferenceEquals(stripped, item))
+            {
+                changed = true;
+                newExprs.Add(stripped.WithTriviaFrom(item));
+            }
+            else
+            {
+                newExprs.Add(item);
+            }
+        }
+
+        return changed
+            ? initializer.WithExpressions(SyntaxFactory.SeparatedList(newExprs, initializer.Expressions.GetSeparators()))
+            : initializer;
+    }
+
+    private static ExpressionSyntax StripSingleToString(ExpressionSyntax expr)
+    {
+        var unwrapped = UnwrapParentheses(expr);
+        if (unwrapped is InvocationExpressionSyntax inv &&
+            inv.ArgumentList.Arguments.Count == 0 &&
+            inv.Expression is MemberAccessExpressionSyntax ma &&
+            string.Equals(ma.Name.Identifier.ValueText, "ToString", StringComparison.Ordinal))
+        {
+            return ma.Expression;
+        }
+
+        return expr;
+    }
+
     private sealed class TranslationContext(
         IReadOnlySet<string> generatorLocals,
         IReadOnlyDictionary<string, string> nameofColumnLocals,
         string? activeEntityTypeName,
         string newline,
-        HashSet<string> consumedLocals)
+        HashSet<string> consumedLocals,
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes)
     {
         public IReadOnlySet<string> GeneratorLocals { get; } = generatorLocals;
         public IReadOnlyDictionary<string, string> NameofColumnLocals { get; } = nameofColumnLocals;
         public string? ActiveEntityTypeName { get; } = activeEntityTypeName;
         public string Newline { get; } = newline;
         public HashSet<string> ConsumedLocals { get; } = consumedLocals;
+        public IReadOnlyDictionary<(string EntityName, string PropertyName), string>? EntityPropertyTypes { get; } = entityPropertyTypes;
         public bool UsesSqlColumnExtensions { get; set; }
     }
 }

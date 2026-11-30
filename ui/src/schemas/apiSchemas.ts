@@ -91,6 +91,7 @@ export const UiForeignKeySchema = z.object({
 export const UiIndexSchema = z.object({
   name: z.string(),
   columns: z.array(z.string()),
+  properties: z.array(z.string()).optional(),
   isDescending: z.array(z.boolean()).nullable(),
   isUnique: z.boolean(),
   filterSql: z.string().nullable(),
@@ -136,6 +137,7 @@ export const UiTableDetailSchema = z.object({
 
 export const UiErdColumnSchema = z.object({
   columnName: z.string(),
+  propertyName: z.string().optional(),
   sqlType: z.string(),
   isPrimaryKey: z.boolean(),
   isForeignKey: z.boolean(),
@@ -190,6 +192,9 @@ export const UiDoctorItemSchema = z.object({
   columnName: z.string().nullable().optional(),
   expected: z.string().nullable().optional(),
   actual: z.string().nullable().optional(),
+  propertyName: z.string().nullable().optional(),
+  scriptName: z.string().nullable().optional(),
+  scriptId: z.string().nullable().optional(),
 });
 
 export const UiDoctorRegistrySchema = z.object({
@@ -378,6 +383,65 @@ export const UiScriptLiveCheckSchema = z.object({
   error: z.string().nullable(),
   results: z.array(UiDdlCheckResultSchema),
 });
+
+export const UiFacetProvenanceSchema = z.object({
+  facet: z.string(),
+  effectiveValue: z.string(),
+  setBy: z.string(),
+  overrode: z.string().nullable().optional(),
+});
+
+export const UiColumnProvenanceSchema = z.object({
+  columnName: z.string(),
+  propertyName: z.string(),
+  setBy: z.string(),
+  layerChain: z.array(z.string()),
+  facets: z.array(UiFacetProvenanceSchema),
+});
+
+export const UiObjectProvenanceSchema = z.object({
+  name: z.string(),
+  setBy: z.string(),
+  layerChain: z.array(z.string()),
+});
+
+export const UiMatchedPropertyRuleSchema = z.object({
+  scope: z.string(),
+  propertyTypeName: z.string(),
+  columnCount: z.number(),
+});
+
+export const UiMatchedEntityRuleSchema = z.object({
+  scope: z.string(),
+  phase: z.string(),
+  label: z.string(),
+  changeCount: z.number(),
+});
+
+export const UiEntityProvenanceSchema = z.object({
+  registryName: z.string(),
+  entityName: z.string(),
+  shortEntityName: z.string(),
+  qualifiedName: z.string(),
+  configClassName: z.string().nullable(),
+  configClassFullName: z.string().nullable(),
+  tableNameSource: z.string(),
+  tableNameChain: z.array(z.string()),
+  matchedPropertyRules: z.array(UiMatchedPropertyRuleSchema),
+  matchedEntityRules: z.array(UiMatchedEntityRuleSchema),
+  replacedEntityTypes: z.array(z.string()),
+  primaryKey: UiObjectProvenanceSchema.nullable(),
+  columns: z.array(UiColumnProvenanceSchema),
+  indexes: z.array(UiObjectProvenanceSchema),
+  foreignKeys: z.array(UiObjectProvenanceSchema),
+  checkConstraints: z.array(UiObjectProvenanceSchema),
+  exclusionConstraints: z.array(UiObjectProvenanceSchema),
+});
+
+export type UiFacetProvenance = z.infer<typeof UiFacetProvenanceSchema>;
+export type UiColumnProvenance = z.infer<typeof UiColumnProvenanceSchema>;
+export type UiObjectProvenance = z.infer<typeof UiObjectProvenanceSchema>;
+export type UiEntityProvenance = z.infer<typeof UiEntityProvenanceSchema>;
 
 export type UiDdlStatement = z.infer<typeof UiDdlStatementSchema>;
 export type UiScriptDdls = z.infer<typeof UiScriptDdlsSchema>;

@@ -54,7 +54,8 @@ internal static class EfCoreConfigTranslator
         string sourceFilePath = "Configuration.cs",
         string? relativePath = null,
         bool addEntityConfigurationAttribute = true,
-        Func<string, string>? namespaceTransform = null)
+        Func<string, string>? namespaceTransform = null,
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes = null)
     {
         ArgumentNullException.ThrowIfNull(sourceCode);
 
@@ -70,8 +71,18 @@ internal static class EfCoreConfigTranslator
             return null;
         }
 
+        if (entityPropertyTypes is null)
+        {
+            var inlineTypes = new Dictionary<(string EntityName, string PropertyName), string>();
+            WorkspaceEntityPropertyIndex.ExtractFromRoot(root, targetEntityNames: null, inlineTypes);
+            if (inlineTypes.Count > 0)
+            {
+                entityPropertyTypes = inlineTypes;
+            }
+        }
+
         var newline = sourceCode.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        var rewriter = new EfCoreConfigSyntaxRewriter(addEntityConfigurationAttribute, newline);
+        var rewriter = new EfCoreConfigSyntaxRewriter(addEntityConfigurationAttribute, newline, entityPropertyTypes);
         var rewrittenRoot = (CompilationUnitSyntax)rewriter.Visit(root);
         if (namespaceTransform is not null)
         {
@@ -113,8 +124,8 @@ internal static class EfCoreConfigTranslator
             + Path.DirectorySeparatorChar;
 
         var files = SourceFileEnumerator.EnumerateFiles(fullInput, "*.cs", fullOutputPrefix).ToList();
-        var bag = new ConcurrentBag<TranslatedEfCoreConfig>();
-        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        var configSources = new ConcurrentBag<(string FilePath, string Source)>();
+        var targetEntities = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
 
         Parallel.ForEach(files, file =>
         {
@@ -124,13 +135,33 @@ internal static class EfCoreConfigTranslator
                 return;
             }
 
+            configSources.Add((file, source));
+            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
+            foreach (var cls in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+            {
+                if (TryFindEfConfigEntityName(cls, out var entityName))
+                {
+                    var dotIdx = entityName.LastIndexOf('.');
+                    targetEntities.TryAdd(dotIdx >= 0 ? entityName[(dotIdx + 1)..] : entityName, 0);
+                }
+            }
+        });
+
+        var entityPropertyTypes = WorkspaceEntityPropertyIndex.Build(fullInput, fullOutputPrefix, targetEntities.Keys);
+        var bag = new ConcurrentBag<TranslatedEfCoreConfig>();
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+        Parallel.ForEach(configSources, item =>
+        {
+            var (file, source) = item;
             var relative = Path.GetRelativePath(fullInput, file);
             var translated = TranslateSource(
                 source,
                 file,
                 relative,
                 addEntityConfigurationAttribute,
-                ns => ComputeTargetNamespace(ns, fullInput, fullOutput, relative, targetNamespace));
+                ns => ComputeTargetNamespace(ns, fullInput, fullOutput, relative, targetNamespace),
+                entityPropertyTypes);
             if (translated is null)
             {
                 return;
@@ -449,7 +480,10 @@ internal static class EfCoreConfigTranslator
         return root.WithUsings(SyntaxFactory.List(keptUsings));
     }
 
-    private sealed class EfCoreConfigSyntaxRewriter(bool addEntityConfigurationAttribute, string newline) : CSharpSyntaxRewriter
+    private sealed class EfCoreConfigSyntaxRewriter(
+        bool addEntityConfigurationAttribute,
+        string newline,
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes = null) : CSharpSyntaxRewriter
     {
         private string? _activeBuilderParam;
         private string? _activeEntityTypeName;
@@ -852,7 +886,8 @@ internal static class EfCoreConfigTranslator
                         newline,
                         out var checkLambda,
                         out var checkConsumedLocals,
-                        out var usesSqlColumnExt) &&
+                        out var usesSqlColumnExt,
+                        entityPropertyTypes) &&
                     checkLambda is not null)
                 {
                     foreach (var local in checkConsumedLocals)

@@ -18,7 +18,10 @@ internal sealed record DoctorCheckItem(
     string? TableName = null,
     string? ColumnName = null,
     string? Expected = null,
-    string? Actual = null);
+    string? Actual = null,
+    string? PropertyName = null,
+    string? ScriptName = null,
+    string? ScriptId = null);
 
 internal sealed record DoctorRegistryReport(
     string RegistryName,

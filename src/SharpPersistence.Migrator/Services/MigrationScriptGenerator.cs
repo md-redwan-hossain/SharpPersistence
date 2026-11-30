@@ -106,13 +106,27 @@ internal sealed class MigrationScriptGenerator(
 
         if (dialect.SupportsGlobalExtensionsAndEnums && string.IsNullOrWhiteSpace(registryFilter))
         {
-            var globalItem = await GenerateGlobalObjectsAsync(migrationName, timestamp, stateDir, sqlRootDir, dryRun, ct).ConfigureAwait(false);
+            var globalItem = await GenerateGlobalObjectsAsync(migrationName, timestamp, stateDir, sqlRootDir, deferredDir, dryRun, ct).ConfigureAwait(false);
             if (globalItem is { } g)
             {
-                generated.Add(g.Item);
-                if (g.ScriptId != Guid.Empty)
+                if (g.GlobalItem is not null)
                 {
-                    generatedScriptIds.Add(g.ScriptId);
+                    generated.Add(g.GlobalItem);
+                }
+
+                if (g.GlobalScriptId != Guid.Empty)
+                {
+                    generatedScriptIds.Add(g.GlobalScriptId);
+                }
+
+                if (g.DeferredDropItem is not null)
+                {
+                    generated.Add(g.DeferredDropItem);
+                }
+
+                if (g.DeferredDropScriptId != Guid.Empty)
+                {
+                    deferredScriptIds.Add(g.DeferredDropScriptId);
                 }
 
                 if (!dryRun && g.SnapshotPath is not null && g.SnapshotJson is not null)
@@ -244,11 +258,18 @@ internal sealed class MigrationScriptGenerator(
         return generated;
     }
 
-    private async Task<(GeneratedMigrationItem Item, Guid ScriptId, string? SnapshotPath, string? SnapshotJson)?> GenerateGlobalObjectsAsync(
+    private async Task<(
+        GeneratedMigrationItem? GlobalItem,
+        Guid GlobalScriptId,
+        GeneratedMigrationItem? DeferredDropItem,
+        Guid DeferredDropScriptId,
+        string? SnapshotPath,
+        string? SnapshotJson)?> GenerateGlobalObjectsAsync(
         string migrationName,
         string timestamp,
         string stateDir,
         string sqlRootDir,
+        string deferredDir,
         bool dryRun,
         CancellationToken ct)
     {
@@ -281,29 +302,99 @@ internal sealed class MigrationScriptGenerator(
             return null;
         }
 
-        string? globalSqlPath = null;
-        var globalSql = globalDiff.SqlScript;
+        var (preRegistrySql, deferredDropSql) = PartitionGlobalSql(globalDiff.SqlScript);
+
+        GeneratedMigrationItem? globalItem = null;
         var globalId = Guid.Empty;
-        if (!string.IsNullOrWhiteSpace(globalSql))
+        if (!string.IsNullOrWhiteSpace(preRegistrySql))
         {
             globalId = Guid.CreateVersion7();
             var globalDir = Path.Combine(sqlRootDir, "_global");
-            globalSqlPath = Path.Combine(globalDir, MigrationScriptHeader.FormatScriptFileName(globalId, timestamp, migrationName));
+            var globalSqlPath = Path.Combine(globalDir, MigrationScriptHeader.FormatScriptFileName(globalId, timestamp, migrationName));
             if (!dryRun)
             {
                 Directory.CreateDirectory(globalDir);
-                await File.WriteAllTextAsync(globalSqlPath, globalSql, ct).ConfigureAwait(false);
+                await File.WriteAllTextAsync(globalSqlPath, preRegistrySql, ct).ConfigureAwait(false);
+            }
+
+            globalItem = new GeneratedMigrationItem(
+                "_global",
+                globalSqlPath,
+                null,
+                preRegistrySql,
+                string.Empty,
+                false,
+                globalSnapshotPath);
+        }
+
+        GeneratedMigrationItem? deferredDropItem = null;
+        var deferredDropId = Guid.Empty;
+        if (!string.IsNullOrWhiteSpace(deferredDropSql))
+        {
+            deferredDropId = Guid.CreateVersion7();
+            var deferredSqlPath = Path.Combine(
+                deferredDir,
+                MigrationScriptHeader.FormatScriptFileName(deferredDropId, timestamp, $"{migrationName}_drop_global"));
+            if (!dryRun)
+            {
+                Directory.CreateDirectory(deferredDir);
+                await File.WriteAllTextAsync(deferredSqlPath, deferredDropSql, ct).ConfigureAwait(false);
+            }
+
+            deferredDropItem = new GeneratedMigrationItem(
+                "_deferred",
+                deferredSqlPath,
+                null,
+                deferredDropSql,
+                string.Empty,
+                false,
+                globalItem is null ? globalSnapshotPath : null);
+        }
+
+        return (globalItem, globalId, deferredDropItem, deferredDropId, globalSnapshotPath, globalDiff.UpdatedSnapshotJson);
+    }
+
+    private (string PreRegistrySql, string DeferredDropSql) PartitionGlobalSql(string sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            return (string.Empty, string.Empty);
+        }
+
+        var body = dialect.TryStripOuterTransaction(sql, out var inner) ? inner : sql;
+        var preStatements = new List<string>();
+        var dropStatements = new List<string>();
+
+        foreach (var rawStmt in dialect.SplitScriptStatements(body))
+        {
+            var trimmed = rawStmt.Trim();
+            if (string.IsNullOrWhiteSpace(trimmed))
+            {
+                continue;
+            }
+
+            var cleaned = SqlDdlPatterns.StripComments(trimmed).TrimStart();
+            if (cleaned.StartsWith("DROP EXTENSION", StringComparison.OrdinalIgnoreCase) ||
+                cleaned.StartsWith("DROP TYPE", StringComparison.OrdinalIgnoreCase))
+            {
+                dropStatements.Add(trimmed.EndsWith(';') ? trimmed : trimmed + ";");
+            }
+            else
+            {
+                preStatements.Add(trimmed.EndsWith(';') ? trimmed : trimmed + ";");
             }
         }
 
-        return (new GeneratedMigrationItem(
-            "_global",
-            globalSqlPath,
-            null,
-            globalSql,
-            string.Empty,
-            false,
-            globalSnapshotPath), globalId, globalSnapshotPath, globalDiff.UpdatedSnapshotJson);
+        if (dropStatements.Count == 0)
+        {
+            return (sql, string.Empty);
+        }
+
+        var preSql = preStatements.Count > 0
+            ? $"BEGIN;{Environment.NewLine}{string.Join(Environment.NewLine, preStatements)}{Environment.NewLine}COMMIT;{Environment.NewLine}"
+            : string.Empty;
+        var dropSql = $"BEGIN;{Environment.NewLine}{string.Join(Environment.NewLine, dropStatements)}{Environment.NewLine}COMMIT;{Environment.NewLine}";
+        return (preSql, dropSql);
     }
 
     private static async Task<Dictionary<string, (string FilePath, string Json, DatabaseModel Model)>> LoadOrphanedSnapshotsAsync(

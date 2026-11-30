@@ -667,4 +667,170 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.Contains("using SharpPersistence.Migrator.PostgreSql;", result.TranslatedSource);
         Assert.Contains(".AreNullsDistinct(false);", result.TranslatedSource);
     }
+
+    [Fact]
+    public void TranslateSource_RewritesCaseWhenEndWithElseTrue_AndRemovesUnusedGeneratorLocal()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+            using SharpPersistence.Enums;
+            using SharpPersistence.Generators;
+
+            namespace Demo.Configs;
+
+            public class VoucherConfig : IEntityTypeConfiguration<Voucher>
+            {
+                public void Configure(EntityTypeBuilder<Voucher> builder)
+                {
+                    var cc = new SqlCheckConstraintGenerator(CommonInfrastructureConstants.DatabaseInUse,
+                        SqlNamingConvention.LowerSnakeCase, false);
+
+                    builder.Property(x => x.StatusFlag)
+                        .HasComment("a -> approved, r -> rejected , b -> bounced");
+
+                    builder.Property(x => x.IsSystemGenerated)
+                        .HasDefaultValue(false);
+
+                    builder.ToTable(t =>
+                    {
+                        t.HasCheckConstraint(
+                            "voucher_valid_status_flag",
+                            cc.Or(
+                                cc.IsNull(nameof(Voucher.StatusFlag)),
+                                cc.In(nameof(Voucher.StatusFlag), [Voucher.Approved, Voucher.Rejected, Voucher.Bounced])));
+
+                        t.HasCheckConstraint(
+                            "voucher_valid_source_ref",
+                            cc.Case()
+                                .When(
+                                    condition: cc.EqualTo(nameof(Voucher.IsSystemGenerated), true),
+                                    then: cc.And(
+                                        cc.IsNotNull(nameof(Voucher.VoucherSourceId)),
+                                        cc.IsNotNull(nameof(Voucher.SourceRefCode))
+                                    )
+                                ).EndWithElse(true));
+                    });
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.DoesNotContain("var cc = new SqlCheckConstraintGenerator", result.TranslatedSource);
+        Assert.Contains("expr => expr.If(expr.Column(x => x.IsSystemGenerated).EqualTo(true))", result.TranslatedSource);
+        Assert.Contains(".Then(expr.And(", result.TranslatedSource);
+        Assert.Contains("expr.Column(x => x.VoucherSourceId).IsNotNull()", result.TranslatedSource);
+        Assert.Contains("expr.Column(x => x.SourceRefCode).IsNotNull()", result.TranslatedSource);
+    }
+
+    [Fact]
+    public void TranslateSource_RewritesMultiBranchCaseCheckConstraints()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+            using SharpPersistence.Enums;
+            using SharpPersistence.Generators;
+
+            namespace Demo.Configs;
+
+            public class VoucherConfig : IEntityTypeConfiguration<Voucher>
+            {
+                public void Configure(EntityTypeBuilder<Voucher> builder)
+                {
+                    var cc = new SqlCheckConstraintGenerator(SqlDialect.PostgreSql, SqlNamingConvention.LowerSnakeCase, false);
+
+                    builder.ToTable(t =>
+                    {
+                        t.HasCheckConstraint(
+                            "voucher_status_requirements",
+                            cc.Case()
+                                .When(cc.EqualTo(nameof(Voucher.StatusFlag), Voucher.Approved), cc.IsNotNull(nameof(Voucher.ApprovedBy)))
+                                .When(cc.EqualTo(nameof(Voucher.StatusFlag), Voucher.Rejected), cc.IsNotNull(nameof(Voucher.RejectionReason)))
+                                .EndWithElse(true));
+
+                        t.HasCheckConstraint(
+                            "voucher_origin_required",
+                            cc.Case()
+                                .When(cc.EqualTo(nameof(Voucher.IsSystemGenerated), true), cc.IsNotNull(nameof(Voucher.SourceRefCode)))
+                                .When(cc.EqualTo(nameof(Voucher.IsSystemGenerated), false), cc.IsNotNull(nameof(Voucher.CreatedBy)))
+                                .EndWithElse(false));
+
+                        t.HasCheckConstraint(
+                            "voucher_source_ref_exact",
+                            cc.Case()
+                                .When(cc.EqualTo(nameof(Voucher.IsSystemGenerated), true), cc.IsNotNull(nameof(Voucher.SourceRefCode)))
+                                .EndWithElse(cc.IsNull(nameof(Voucher.SourceRefCode))));
+                    });
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.DoesNotContain("var cc = new SqlCheckConstraintGenerator", result.TranslatedSource);
+        Assert.Contains("expr.If(expr.Column(x => x.StatusFlag).EqualTo(Voucher.Approved))", result.TranslatedSource);
+        Assert.Contains("expr.If(expr.Column(x => x.StatusFlag).EqualTo(Voucher.Rejected))", result.TranslatedSource);
+        Assert.Contains("expr => expr.Or(", result.TranslatedSource);
+        Assert.Contains("expr.If(expr.Not(expr.Column(x => x.IsSystemGenerated).EqualTo(true)))", result.TranslatedSource);
+    }
+
+    [Fact]
+    public void TranslateSource_StripsRedundantToStringOnlyForNonStringProperties()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+            using SharpPersistence.Enums;
+            using SharpPersistence.Generators;
+
+            namespace Demo.Configs;
+
+            public class Budget
+            {
+                public const char MonthlyBudgetPeriod = 'M';
+                public const char QuarterlyBudgetPeriod = 'Q';
+                public char BudgetPeriod { get; set; }
+                public string StatusName { get; set; } = string.Empty;
+            }
+
+            public class BudgetConfig : IEntityTypeConfiguration<Budget>
+            {
+                public void Configure(EntityTypeBuilder<Budget> builder)
+                {
+                    var cc = new SqlCheckConstraintGenerator(SqlDialect.PostgreSql, SqlNamingConvention.LowerSnakeCase, false);
+
+                    builder.ToTable(t =>
+                    {
+                        t.HasCheckConstraint(
+                            "budget_valid_period",
+                            cc.In(nameof(Budget.BudgetPeriod), [
+                                Budget.MonthlyBudgetPeriod.ToString(),
+                                Budget.QuarterlyBudgetPeriod.ToString()
+                            ]));
+
+                        t.HasCheckConstraint(
+                            "budget_valid_status_name",
+                            cc.In(nameof(Budget.StatusName), [
+                                Budget.MonthlyBudgetPeriod.ToString()
+                            ]));
+                    });
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+
+        Assert.NotNull(result);
+        Assert.DoesNotContain("Budget.MonthlyBudgetPeriod.ToString(),", result.TranslatedSource);
+        Assert.Contains("Budget.MonthlyBudgetPeriod,", result.TranslatedSource);
+        Assert.Contains("Budget.QuarterlyBudgetPeriod", result.TranslatedSource);
+        Assert.DoesNotContain("Budget.QuarterlyBudgetPeriod.ToString()", result.TranslatedSource);
+        // Preserved for string property
+        Assert.Contains("expr.Column(x => x.StatusName).In([", result.TranslatedSource);
+        Assert.Contains("Budget.MonthlyBudgetPeriod.ToString()", result.TranslatedSource);
+    }
 }

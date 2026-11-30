@@ -34,28 +34,36 @@ internal static class EfCoreMigrationManagerExtensions
             return [];
         }
 
-        var legacyDir = Path.Combine(concrete.ResolveMigrationsDirectory(), "_translated");
+        var translatedRootDir = Path.Combine(concrete.ResolveMigrationsDirectory(), "_translated");
+        var fallbackGroupName = searchAssemblies.Count == 1
+            ? (searchAssemblies[0].GetName().Name ?? "Default")
+            : "Default";
         if (!dryRun)
         {
             concrete.CreateRunlistManager().EnsureReadyForAppend();
-            Directory.CreateDirectory(legacyDir);
+            Directory.CreateDirectory(translatedRootDir);
         }
 
         var items = new List<GeneratedMigrationItem>(translated.Count);
         var scriptIds = new List<Guid>(translated.Count);
         foreach (var item in translated)
         {
+            var groupFolder = !string.IsNullOrWhiteSpace(item.DbContextName)
+                ? item.DbContextName
+                : fallbackGroupName;
+            var targetDir = Path.Combine(translatedRootDir, groupFolder);
             var scriptId = Guid.CreateVersion7();
             var normalizedName = MigrationScriptHeader.NormalizeScriptName(item.MigrationId);
-            var scriptPath = Path.Combine(legacyDir, $"{scriptId:N}_{normalizedName}.sql");
+            var scriptPath = Path.Combine(targetDir, $"{scriptId:N}_{normalizedName}.sql");
             if (!dryRun)
             {
+                Directory.CreateDirectory(targetDir);
                 await File.WriteAllTextAsync(scriptPath, item.SqlScript, ct).ConfigureAwait(false);
             }
 
             scriptIds.Add(scriptId);
             items.Add(new GeneratedMigrationItem(
-                "_translated",
+                $"_translated/{groupFolder}",
                 scriptPath,
                 null,
                 item.SqlScript,

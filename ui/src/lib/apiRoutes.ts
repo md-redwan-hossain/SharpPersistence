@@ -6,6 +6,8 @@ export const API_ROUTES = {
   dryRun: "/api/migrations/dry-run",
   tableDetail: (registryName: string, entityName: string) =>
     `/api/tables/${encodeURIComponent(registryName)}/${encodeURIComponent(entityName)}`,
+  tableProvenance: (registryName: string, entityName: string) =>
+    `/api/tables/${encodeURIComponent(registryName)}/${encodeURIComponent(entityName)}/provenance`,
   erd: (registry: string) =>
     registry === "ALL" ? "/api/erd" : `/api/erd?registry=${encodeURIComponent(registry)}`,
   runlist: "/api/runlist",
