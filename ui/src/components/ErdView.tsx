@@ -36,7 +36,8 @@ const MAX_ROWS = 10;
 const GAP_X = 88;
 const GAP_Y = 64;
 
-const TITLE_MAX_CHARS = 30;
+const TITLE_MAX_CHARS = 24;
+const TITLE_MAX_CHARS_RO = 20;
 const SUBTITLE_MAX_CHARS = 40;
 const COL_NAME_MAX_CHARS = 24;
 const COL_TYPE_MAX_CHARS = 18;
@@ -103,7 +104,10 @@ function wrapText(text: string, maxChars: number): string[] {
 }
 
 function measureCard(node: UiErdNode, isExpanded: boolean): Omit<MeasuredCard, "x" | "y"> {
-  const titleLines = wrapText(node.shortEntityName, TITLE_MAX_CHARS);
+  const titleLines = wrapText(
+    node.shortEntityName,
+    node.excludeFromMigrations ? TITLE_MAX_CHARS_RO : TITLE_MAX_CHARS,
+  );
   const subtitleLines = wrapText(node.qualifiedName, SUBTITLE_MAX_CHARS);
   const headerH = 10 + titleLines.length * TITLE_LINE_H + 3 + subtitleLines.length * SUBTITLE_LINE_H + 8;
 
@@ -181,7 +185,6 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const [viewport, setViewport] = useState({ width: 1200, height: 800 });
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const didDragRef = useRef(false);
 
   const [wheelZoomEnabled, setWheelZoomEnabled] = useState(false);
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set());
@@ -340,7 +343,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       .filter((e): e is NonNullable<typeof e> => e !== null);
 
     return { positions, edges };
-  }, [erd, entityMode, expandedNodes]);
+  }, [erd, collapsedCards, expandedNodes]);
 
   const visibleScene = useMemo(() => {
     const pad = 220;
@@ -471,14 +474,12 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
         ref={canvasRef}
         className="flex-1 overflow-hidden bg-muted/20 relative cursor-grab active:cursor-grabbing select-none"
         onMouseDown={(e) => {
-          didDragRef.current = false;
           setDragging({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y });
         }}
         onMouseMove={(e) => {
           if (!dragging) return;
           const dx = e.clientX - dragging.startX;
           const dy = e.clientY - dragging.startY;
-          if (Math.hypot(dx, dy) > 4) didDragRef.current = true;
           setPan({
             x: dragging.origX + dx,
             y: dragging.origY + dy,
@@ -489,7 +490,6 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
         onTouchStart={(e) => {
           if (e.touches.length !== 1) return;
           const t = e.touches[0];
-          didDragRef.current = false;
           setDragging({ startX: t.clientX, startY: t.clientY, origX: pan.x, origY: pan.y });
         }}
         onTouchMove={(e) => {
@@ -497,7 +497,6 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
           const t = e.touches[0];
           const dx = t.clientX - dragging.startX;
           const dy = t.clientY - dragging.startY;
-          if (Math.hypot(dx, dy) > 4) didDragRef.current = true;
           setPan({
             x: dragging.origX + dx,
             y: dragging.origY + dy,
