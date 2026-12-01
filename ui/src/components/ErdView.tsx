@@ -36,8 +36,8 @@ const MAX_ROWS = 10;
 const GAP_X = 88;
 const GAP_Y = 64;
 
-const TITLE_MAX_CHARS = 34;
-const SUBTITLE_MAX_CHARS = 42;
+const TITLE_MAX_CHARS = 30;
+const SUBTITLE_MAX_CHARS = 40;
 const COL_NAME_MAX_CHARS = 24;
 const COL_TYPE_MAX_CHARS = 18;
 
@@ -547,16 +547,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                 const color = registryColorMap.get(pos.node.registryName) ?? "#0ea5e9";
                 const subtitleStartY = 10 + pos.titleLines.length * TITLE_LINE_H + 11;
                 return (
-                  <g
-                    key={key}
-                    transform={`translate(${pos.x}, ${pos.y})`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (didDragRef.current) return;
-                      onInspectTable(key);
-                    }}
-                    className="cursor-pointer"
-                  >
+                  <g key={key} transform={`translate(${pos.x}, ${pos.y})`}>
                     <rect
                       width={CARD_W}
                       height={pos.h}
@@ -567,17 +558,17 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                     <rect width={CARD_W} height={4} rx={2} fill={color} />
 
                     {pos.node.excludeFromMigrations && (
-                      <g transform={`translate(${CARD_W - 34}, 9)`}>
+                      <g transform={`translate(${CARD_W - 58}, 11)`}>
                         <rect
                           width={24}
-                          height={15}
+                          height={16}
                           rx={4}
                           className="fill-amber-500/15 stroke-amber-500/40"
                           strokeWidth={1}
                         />
                         <text
                           x={12}
-                          y={10.5}
+                          y={11}
                           textAnchor="middle"
                           className="fill-amber-600 dark:fill-amber-400 text-[9px] font-mono font-semibold"
                         >
@@ -585,6 +576,37 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                         </text>
                       </g>
                     )}
+
+                    <g
+                      transform={`translate(${CARD_W - 28}, 9)`}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onInspectTable(key);
+                      }}
+                      className="cursor-pointer group"
+                      role="button"
+                      aria-label={`Open ${pos.node.shortEntityName} in Entities`}
+                    >
+                      <title>Open in Entities</title>
+                      <rect
+                        width={20}
+                        height={20}
+                        rx={5}
+                        className="fill-muted/70 group-hover:fill-accent stroke-border"
+                        strokeWidth={1}
+                      />
+                      <path
+                        d="M7 13L13 7M9 7H13V11"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={1.5}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="text-muted-foreground group-hover:text-foreground"
+                      />
+                    </g>
 
                     <text x={12} y={21} className="fill-foreground text-[12px] font-bold">
                       {pos.titleLines.map((line, i) => (
