@@ -12,6 +12,16 @@ public class SqlCheckConstraintBuilderTests
         Archived = 3
     }
 
+    private enum LargeStatus : long
+    {
+        Huge = 5_000_000_000L
+    }
+
+    private enum UnsignedLargeStatus : ulong
+    {
+        Maxed = 10_000_000_000UL
+    }
+
     private sealed class AppPolicy
     {
         public int IsOverrideAllowed { get; set; }
@@ -47,11 +57,11 @@ public class SqlCheckConstraintBuilderTests
     private static SqlCheckConstraintBuilder CreateBuilder(
         SqlDialect dialect = SqlDialect.PostgreSql,
         bool delimitIdentifiers = true) => new()
-    {
-        Dialect = dialect,
-        IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
-        DelimitIdentifiers = delimitIdentifiers
-    };
+        {
+            Dialect = dialect,
+            IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
+            DelimitIdentifiers = delimitIdentifiers
+        };
 
     [Theory]
     [InlineData(true, """CASE WHEN "is_override_allowed" = 0 THEN "is_overridable" = 0 ELSE 1 END""")]
@@ -486,6 +496,109 @@ public class SqlCheckConstraintBuilderTests
                 .ShouldRender(expected.Replace("is_override_allowed", "is_active")
                     .Replace("is_overridable", "is_active"));
         }
+    }
+
+    [Fact]
+    public void GenericSqlCheckConstraintBuilder_ComposesColumnsIfAndCase()
+    {
+        var cc = new SqlCheckConstraintBuilder<InvoiceLine>
+        {
+            Dialect = SqlDialect.PostgreSql,
+            IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
+            DelimitIdentifiers = true
+        };
+
+        cc.If(cc.Column(x => x.Discount).GreaterThan(0))
+            .Then(cc.Column(x => x.UnitPrice).GreaterThan(0))
+            .ShouldRender("""(NOT ("discount" > 0) OR "unit_price" > 0)""");
+
+        cc.Column(x => x.Discount).LessThanOrEqual(
+            cc.Case()
+                .When(cc.Column(x => x.UnitPrice).GreaterThan(100)).Then(50)
+                .EndWithElse(10))
+            .ShouldRender("""
+                          "discount" <= (CASE WHEN "unit_price" > 100 THEN 50 ELSE 10 END)
+                          """);
+
+        cc.Case()
+            .When(cc.Column(x => x.UnitPrice).GreaterThan(0)).Then(1)
+            .EndWithElse(0)
+            .EqualTo(1)
+            .ShouldRender("""(CASE WHEN "unit_price" > 0 THEN 1 ELSE 0 END) = 1""");
+    }
+
+    [Fact]
+    public void ColumnRawPredicate_SupportsPostfixAndFormattedLambda()
+    {
+        var pg = new SqlCheckConstraintBuilder<AppPolicy>
+        {
+            Dialect = SqlDialect.PostgreSql,
+            IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
+            DelimitIdentifiers = true
+        };
+
+        pg.Column(x => x.Code).RawPredicate("~ '^ORD-[0-9]+$'")
+            .ShouldRender("""
+                          "code" ~ '^ORD-[0-9]+$'
+                          """);
+
+        var oracle = new SqlCheckConstraintBuilder<AppPolicy>
+        {
+            Dialect = SqlDialect.Oracle,
+            IdentifierCase = SqlIdentifierCase.UpperSnakeCase,
+            DelimitIdentifiers = true
+        };
+
+        oracle.Column(x => x.Code).RawPredicate(col => $"REGEXP_LIKE({col}, '^ORD-[0-9]+$')")
+            .ShouldRender("""REGEXP_LIKE("CODE", '^ORD-[0-9]+$')""");
+    }
+
+    [Theory]
+    [InlineData(true, "\"is_active\" = 1", "\"is_active\" = 0")]
+    [InlineData(false, "is_active = 1", "is_active = 0")]
+    public void Oracle_Boolean_GeneratesNumericLiterals(
+        bool delimitIdentifiers,
+        string expectedTrue,
+        string expectedFalse)
+    {
+        var cc = CreateBuilder(SqlDialect.Oracle, delimitIdentifiers);
+        var policy = cc.For<AppPolicy>();
+
+        policy.Column(x => x.IsActive).EqualTo(true).ShouldRender(expectedTrue);
+        policy.Column(x => x.IsActive).EqualTo(false).ShouldRender(expectedFalse);
+    }
+
+    [Fact]
+    public void LargeInt64AndUInt64Enums_DoNotOverflow()
+    {
+        var cc = CreateBuilder(SqlDialect.PostgreSql, delimitIdentifiers: false);
+
+        cc.RawColumn<LargeStatus>("status").EqualTo(LargeStatus.Huge)
+            .ShouldRender("status = 5000000000");
+
+        cc.RawColumn<UnsignedLargeStatus>("u_status").EqualTo(UnsignedLargeStatus.Maxed)
+            .ShouldRender("u_status = 10000000000");
+    }
+
+    [Fact]
+    public void EdgeCases_MySqlBackslash_TimeSpan_EnumRange_NestedPredicates_AndNonFiniteFloats()
+    {
+        var mysql = CreateBuilder(SqlDialect.MySql, delimitIdentifiers: false);
+        mysql.RawColumn<string>("path").EqualTo(@"C:\temp\'x")
+            .ShouldRender(@"path = 'C:\\temp\\''x'");
+
+        var pg = CreateBuilder(SqlDialect.PostgreSql, delimitIdentifiers: false);
+        pg.RawColumn<TimeSpan>("timeout").GreaterThan(TimeSpan.FromMinutes(5))
+            .ShouldRender("timeout > '00:05:00'");
+
+        pg.RawColumn<TestStatus>("status").EnumAsString().Between(TestStatus.Draft, TestStatus.Active)
+            .ShouldRender("status BETWEEN 'Draft' AND 'Active'");
+
+        pg.RawColumn<bool>("flag").IsNull().EqualTo(false)
+            .ShouldRender("(flag IS NULL) = FALSE");
+
+        Should.Throw<ArgumentOutOfRangeException>(() =>
+            ((string)pg.RawColumn<double>("score").GreaterThan(double.NaN)));
     }
 }
 

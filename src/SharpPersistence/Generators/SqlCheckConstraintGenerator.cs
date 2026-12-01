@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Numerics;
 using System.Text;
 using Humanizer;
@@ -459,7 +460,7 @@ public class SqlCheckConstraintGenerator
 
         var str = sb.ToString();
 
-        return NormalizeAndTrim($"{str} {GetComparisonOperatorString(comparisonOperator)} {value}");
+        return NormalizeAndTrim($"{str} {GetComparisonOperatorString(comparisonOperator)} {value.ToString(null, CultureInfo.InvariantCulture)}");
     }
 
     private string LengthOperatorHandler(string data)
@@ -477,11 +478,13 @@ public class SqlCheckConstraintGenerator
     private string OperandHandler(string value, bool delimit) =>
         delimit ? DelimitString(value) : value;
 
-    private static string EnumValueToString(IFormattable value) =>
-        Convert.ToInt32(value).ToString();
+    private static string EnumValueToString(Enum value) =>
+        Enum.GetUnderlyingType(value.GetType()) == typeof(ulong)
+            ? Convert.ToUInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+            : Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
 
     private static string CommaSeparatedCollectionData(ICollection<Enum> collection) =>
-        CommaSeparatedCollectionDataMaker(collection, Convert.ToInt32);
+        CommaSeparatedCollectionDataMaker(collection, EnumValueToString);
 
     private static string CommaSeparatedCollectionData(ICollection<int> collection) =>
         CommaSeparatedCollectionDataMaker<int, int>(collection);
@@ -534,10 +537,10 @@ public class SqlCheckConstraintGenerator
     {
         return _rdbms switch
         {
-            Rdbms.PostgreSql => $"\"{text}\"",
-            Rdbms.MySql => $"`{text}`",
-            Rdbms.SqlServer => $"[{text}]",
-            Rdbms.Oracle => $"\"{text}\"",
+            Rdbms.PostgreSql => $"\"{text.Replace("\"", "\"\"")}\"",
+            Rdbms.MySql => $"`{text.Replace("`", "``")}`",
+            Rdbms.SqlServer => $"[{text.Replace("]", "]]")}]",
+            Rdbms.Oracle => $"\"{text.Replace("\"", "\"\"")}\"",
             _ => text
         };
     }

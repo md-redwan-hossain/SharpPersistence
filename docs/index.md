@@ -1,345 +1,76 @@
----
-layout: default
----
+# Installation and Packages
 
-| Branch | Status                                                                                                                |
-| ------ | --------------------------------------------------------------------------------------------------------------------- |
-| main   | ![Dotnet 10](https://github.com/md-redwan-hossain/SharpPersistence/actions/workflows/dotnet.yaml/badge.svg?branch=main) |
+`SharpPersistence` targets **.NET 10 (`net10.0`)** and **.NET 11 (`net11.0`)**. The library is distributed as modular NuGet packages so domain, application, and infrastructure layers maintain clean dependency boundaries.
 
-# SharpPersistence
+## Package Matrix
 
-SharpPersistence is a collection of robust, extensible, and thoroughly tested .NET libraries for working with database
-systems.
+| Package | Target Layer | Purpose |
+| --- | --- | --- |
+| `SharpPersistence.Abstractions` | Domain / Application | Zero-dependency repository, query, and unit-of-work contracts (`IRepositoryCore<T>`, `IEntityQuery<T>`, `IProjectedEntityQuery<T>`, `IUnitOfWork`, `IUnitOfWorkTransaction`) and compile-time entity discovery attributes (`[Entity]`, `[Entity<TGroup>]`, `IEntityGroup`). Bundles `SharpPersistence.Abstractions.Generators.dll`. |
+| `SharpPersistence` | Shared / Infrastructure | Dialect-aware `SqlCheckConstraintBuilder`, `SqlParser`, and collection/queryable helpers. |
+| `SharpPersistence.EfCore` | Infrastructure | EF Core implementations of `RepositoryCore<T, TDbContext>` and `UnitOfWork<TDbContext>`. |
+| `SharpPersistence.Migrator` | Infrastructure / Migrator Console | EF Core–free schema scanner, differ, DDL generators (PostgreSQL and Oracle), distributed locking, and migration runner. Bundles `SharpPersistence.Migrator.Generators.dll` and `SharpPersistence.Migrator.CodeFixes.dll`. |
+| `SharpPersistence.Migrator.EfCore.PostgreSql` | Infrastructure (PostgreSQL) | PostgreSQL EF Core runtime model bridge (`ApplyDatabaseModelForPostgreSql`), configuring Npgsql identity columns (`UseIdentityByDefaultColumn`, `UseIdentityAlwaysColumn`, `HasIdentityOptions`). Transitively includes `SharpPersistence.Migrator.EfCore`. |
+| `SharpPersistence.Migrator.EfCore.Oracle` | Infrastructure (Oracle, `net10.0`) | Oracle EF Core runtime model bridge (`ApplyDatabaseModelForOracle`), configuring Oracle identity columns (`UseIdentityColumn`). Transitively includes `SharpPersistence.Migrator.EfCore`. |
+| `SharpPersistence.Migrator.EfCore` | Shared Base (Transitive) | Shared EF Core bridge abstractions (`[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and EF Core `ValueConverter` extensions). Installed automatically by the PostgreSQL or Oracle bridge package. |
+| `SharpPersistence.Migrator.Cli` | Global / Local .NET Tool | `db-migrator` CLI (`config`, `ui`, `doctor`, `generate`, `migrate`, `runlist`, `status`, `pending-scripts`, `pending-model-changes`, `annotate-entities`, `translate-ef-configs`, `translate-ef-migrations`, `sync-ef-history`). |
 
-### Installation
+## Install NuGet Packages
 
-To install the packages, run the following commands:
+::: code-group
 
-```bash
+```powershell [Domain / Application]
 dotnet add package SharpPersistence.Abstractions
+```
+
+```powershell [Repositories & Check Constraints]
 dotnet add package SharpPersistence
 dotnet add package SharpPersistence.EfCore
 ```
 
-Or visit:
-
-- [SharpPersistence.Abstractions on NuGet](https://www.nuget.org/packages/SharpPersistence.Abstractions/)
-
-- [SharpPersistence on NuGet](https://www.nuget.org/packages/SharpPersistence/)
-
-- [SharpPersistence.EfCore on NuGet](https://www.nuget.org/packages/SharpPersistence.EfCore/)
-
-## Features
-
-### **`SqlParser`**
-
-- `SqlParser` is available in `SharpPersistence`
-- Separation of Concerns: Keep complex SQL queries in `.sql` files instead of cluttering your C# code
-- Better SQL Editing: Full syntax highlighting, IntelliSense, and formatting in SQL files
-- Version Control Friendly: Track SQL changes separately from business logic
-- Team Collaboration: Database developers can work on SQL files while C# developers focus on application logic
-- Compile-Time Safety: Parse and validate SQL files at application startup, catching errors early
-
-#### Basic Usage
-
-**1. Create SQL files with tagged blocks:**
-
-- SQL statements must be enclosed by `-- #start# TagName` and `-- #end# TagName` comments.
-- Unique tag of a sql statement is case-insensitive.
-
-```sql
--- #start# GetAllUsers
-SELECT u.Id, u.Name, u.Email, u.CreatedAt
-FROM Users u
-WHERE u.Id = :userId
-ORDER BY u.Name
--- #end# GetAllUsers
-
--- #start# GetActiveUsers
-SELECT u.Id, u.Name, u.Email
-FROM Users u
-WHERE u.IsActive = 1 AND u.IsDeleted = 0
-ORDER BY u.LastLoginDate DESC
--- #end# GetActiveUsers
+```powershell [Database Migrator (PostgreSQL)]
+dotnet add package SharpPersistence.Migrator.PostgreSql
+# If bridging schemas to EF Core DbContext at runtime:
+dotnet add package SharpPersistence.Migrator.EfCore.PostgreSql
 ```
 
-**2. Configure your project to copy SQL files:**
-
-- Create a file named `Directory.Build.props` at the same level of your `sln` or `slnx` file.
-- Copy and paste the following code in the `Directory.Build.props` file.
-- If you already have `Directory.Build.props`, then copy the code inside `<Project> </Project>`
-
-```xml
-
-<Project>
-    <PropertyGroup>
-        <DefaultItemExcludes>
-            $(DefaultItemExcludes);out/**;publish/**;bin/**;obj/**
-        </DefaultItemExcludes>
-    </PropertyGroup>
-
-    <ItemGroup>
-        <Content Include="**\*.sql"
-                 Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)"
-                 CopyToOutputDirectory="PreserveNewest"
-                 TargetPath="sharp_persistence_sql_files\$(AssemblyName)\%(RecursiveDir)\%(Filename)%(Extension)"/>
-    </ItemGroup>
-</Project>
-
+```powershell [Database Migrator (Oracle)]
+dotnet add package SharpPersistence.Migrator.Oracle
+# If bridging schemas to EF Core DbContext at runtime (net10.0):
+dotnet add package SharpPersistence.Migrator.EfCore.Oracle
 ```
 
-- Alternatively, if you want to handle it from `csproj` file, Add the following code to your `csproj` file's `<Project> </Project>` node.
-
-```xml
-
-<PropertyGroup>
-    <DefaultItemExcludes>
-        $(DefaultItemExcludes);out/**;publish/**;bin/**;obj/**
-    </DefaultItemExcludes>
-</PropertyGroup>
-
-<ItemGroup>
-<Content Include="**\*.sql"
-         Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)"
-         CopyToOutputDirectory="PreserveNewest"
-         TargetPath="sharp_persistence_sql_files\$(AssemblyName)\%(RecursiveDir)\%(Filename)%(Extension)"/>
-</ItemGroup>
+```powershell [CLI Tool]
+dotnet tool install --global SharpPersistence.Migrator.Cli
+# Or as a local tool manifest:
+dotnet new tool-manifest
+dotnet tool install SharpPersistence.Migrator.Cli
 ```
 
-- `sharp_persistence_sql_files` is the default directory. If you want to change it, make sure to pass the new value in
-  the `ParseFromStorage()` method's parameter. The same value must be used in the `TargetPath` of the above code.
+:::
 
-**3. Parse and use in your application:**
+## Database Drivers (Migrator Without EF Core)
 
-```csharp
-// Parse SQL files at startup
-IParsedSqlStorage parsedSqlStorage = new SqlParser().ParseFromStorage();
+`SharpPersistence.Migrator` intentionally has no direct dependency on PostgreSQL or Oracle drivers—you pass your own connection factory (`() => new NpgsqlConnection(...)` or `() => new OracleConnection(...)`) so the choice is explicit, compile-time checked, and AOT-safe.
 
-// Access parsed SQL by tag name (case-insensitive) through C# indexer
-string getAllUsersQuery = parsedSqlStorage["GetAllUsers"];
-// Use the query...
+- **Standalone migrator project (no EF Core bridge):** Install the ADO.NET driver for your database below.
+- **Using `SharpPersistence.Migrator.EfCore.PostgreSql` or `.Oracle`:** Skip this step—those packages already pull `Npgsql` / `Oracle.ManagedDataAccess.Core` transitively.
 
-// Safe access with TryGet
-if (parsedSqlStorage.TryGetParsedSql("GetAllUsers", out string? query))
-{
-    // Use the query...
-}
+::: code-group
+
+```powershell [PostgreSQL]
+dotnet add package Npgsql
 ```
 
-**4. Dependency Injection (ASP.NET Core):**
-
-```csharp
-// In Program.cs
-IParsedSqlStorage parsedSqlStatements = new SqlParser().ParseFromStorage();
-builder.Services.AddSingleton<IParsedSqlStorage>(parsedSqlStatements);
-
-// In your service classes
-public class UserService
-{
-    private readonly IDbConnectionFactory _dbConnectionFactory;
-    private readonly IParsedSqlStorage _parsedSqlStorage;
-
-    public UserService(IDbConnectionFactory dbConnectionFactory, IParsedSqlStorage parsedSqlStorage)
-    {
-        _dbConnectionFactory = dbConnectionFactory;
-        _parsedSqlStorage = parsedSqlStorage;
-    }
-
-    public async Task<IEnumerable<User>> GetAllUsersAsync(int userId, CancellationToken ct)
-    {
-        var sql = _parsedSqlStorage["GetAllUsers"];
-
-        await using var connection = await _dbConnectionFactory.CreateConnectionAsync(ct);
-
-        var parameters = new { userId };
-
-        return await connection.QueryAsync<User>(new CommandDefinition(sql, parameters,
-            cancellationToken: ct));
-    }
-}
+```powershell [Oracle]
+dotnet add package Oracle.ManagedDataAccess.Core
 ```
 
-**Notes:**
-SqlParser validates your SQL files at startup and throws detailed error messages for:
+:::
 
-- Missing start/end tags
-- Duplicate tag names
-- Invalid tag formats
+## See Also
 
-### **`SqlCheckConstraintBuilder`**
-
-- `SqlCheckConstraintBuilder` is available in `SharpPersistence` (`using SharpPersistence;` + `using SharpPersistence.Enums;`).
-- Replaces the obsolete `SqlCheckConstraintGenerator`, `Rdbms`, and `SqlNamingConvention` types.
-- Compile-time type safety: `.Math()` is only available on numeric columns (`INumber<T>`), `.Length()` / `.Trim()` / `.Lower()` / `.Upper()` / `.Like()` only on `string` columns, and `Case()` enforces `When -> Then -> End / EndWithElse` ordering.
-- Supports PostgreSQL, MySQL, SQL Server, Oracle, and SQLite.
-- Supports `PascalCase`, `lower_snake_case`, and `UPPER_SNAKE_CASE` identifier casing.
-- Every predicate/built expression implicitly converts to `string` (`HasCheckConstraint("name", expr)` or `string sql = expr;`)—there is no `.Build()` method.
-
-#### Setup
-
-```csharp
-var cc = new SqlCheckConstraintBuilder
-{
-    Dialect = SqlDialect.PostgreSql,                   // PostgreSql | MySql | SqlServer | Oracle | Sqlite
-    IdentifierCase = SqlIdentifierCase.LowerSnakeCase, // PascalCase | LowerSnakeCase | UpperSnakeCase
-    DelimitIdentifiers = true,                         // required
-    NestedSeparator = "_"                              // optional, default "_"
-};
-```
-
-#### Column Selection & Operations
-
-- **Avoid lambda parameter shadowing:** When nesting inside `builder.ToTable(t => ...)`, use a distinct parameter name in `Column(...)` (e.g., `t` for the table builder and `x` or `e` for the entity) instead of reusing `x` in both lambdas.
-- **`entity.Column(x => x.Prop)`**: Single-level properties only (throws `ArgumentException` on nested chains).
-- **`entity.NestedColumn(x => x.Address.Country)`**: Owned/nested properties, joined with `NestedSeparator` and transformed by `IdentifierCase`.
-- **`cc.RawColumn<TProp>("col_name")`**: Shadow or custom-named DB columns. **Ignores `IdentifierCase`** (preserves exact casing; still respects `DelimitIdentifiers` / `.WithDelimiter()` / `.WithoutDelimiter()`).
-- **Comparisons (value or lambda/column):** `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `Between`, `NotBetween`, `In`, `NotIn`, `IsNull`, `IsNotNull`. `EqualTo(null)` / `NotEqualTo(null)` render `IS NULL` / `IS NOT NULL`.
-- **String (`string` columns only):** `.Length()` (comparisons only), `.Trim()`, `.Lower()`, `.Upper()`, `.Like(pattern)`, `.NotLike(pattern)`.
-- **Arithmetic (`INumber<T>` / `INumber<T>?` columns only):** `.Math()` unlocks `.Plus(...)`, `.Minus(...)`, `.MultiplyBy(...)`, `.DivideBy(...)`, `.Modulo(...)`, and `.Abs()`.
-- **Coalesce & Value Converters:** `.Coalesce(fallbackValue | x => x.FallbackColumn)`, `.EnumAsString()` / `.EnumAsNumeric()`, `.BoolAsNumeric()` (re-types `bool` to `int` for `.EqualTo(1)` / `.EqualTo(0)`), `.BoolAsString()` (re-types `bool` to `string` for `.EqualTo("Y")`).
-- **Logical, Conditional & `CASE`:** `cc.And(...)`, `cc.Or(...)`, `.And(...)`, `.Or(...)`, `.Not()`, `cc.If(condition).Then(requirement)` (renders `(NOT (condition) OR requirement)`, works in all dialects including Oracle), `cc.RawPredicate("...")`, and `cc.Case().When(predicate).Then(then).EndWithElse(elseExpr)` / `.End()`.
-
-#### Examples with EF Core `IEntityTypeConfiguration`
-
-```csharp
-var cc = new SqlCheckConstraintBuilder
-{
-    Dialect = SqlDialect.PostgreSql,
-    IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
-    DelimitIdentifiers = false
-};
-
-var order = cc.For<Order>();
-
-builder.ToTable(t =>
-{
-    t.HasCheckConstraint("ck_order_country",
-        order.NestedColumn(x => x.ShippingAddress.Country).Length().In(2, 3));
-
-    t.HasCheckConstraint("ck_order_net_total",
-        order.Column(x => x.Subtotal).Math().Minus(order.Column(x => x.Discount).Coalesce(0m).Math()).GreaterThan(0));
-
-    t.HasCheckConstraint("ck_order_status",
-        order.Column(x => x.Status).EnumAsString().In(OrderStatus.Draft, OrderStatus.Confirmed));
-
-    t.HasCheckConstraint("ck_order_priority",
-        order.Column(x => x.IsPriority).BoolAsNumeric().EqualTo(1));
-
-    t.HasCheckConstraint(
-        "ck_order_shipped_at",
-        cc.If(order.Column(x => x.Status).EqualTo(OrderStatus.Shipped))
-          .Then(order.Column(x => x.ShippedAt).IsNotNull())
-    );
-
-    // Multi-branch conditional rule via cc.If(...).Then(...) (all dialects including Oracle)
-    t.HasCheckConstraint(
-        "ck_order_status_timestamps",
-        cc.And(
-            cc.If(order.Column(x => x.Status).EqualTo(OrderStatus.Shipped))
-              .Then(order.Column(x => x.ShippedAt).IsNotNull()),
-            cc.If(order.Column(x => x.Status).EqualTo(OrderStatus.Cancelled))
-              .Then(order.Column(x => x.CancelledAt).IsNotNull())
-        )
-    );
-
-    // Multi-branch CASE (for PostgreSQL/MySQL; for Oracle prefer cc.If(...).Then(...))
-    t.HasCheckConstraint(
-        "ck_order_discount_tier",
-        cc.Case()
-            .When(order.Column(x => x.Total).GreaterThan(100m))
-            .Then(order.Column(x => x.Discount).LessThanOrEqual(50m))
-            .EndWithElse(order.Column(x => x.Discount).LessThanOrEqual(10m))
-    );
-
-    t.HasCheckConstraint("ck_order_tenant",
-        cc.RawColumn<Guid>("tenant_id").NotEqualTo(Guid.Empty));
-});
-```
-
-### **`RepositoryCore` with `IRepositoryCore`**
-
-- `IRepositoryCore` is available in `SharpPersistence.Abstractions`
-- `RepositoryCore` is available in `SharpPersistence.EfCore`
-- Prefer this for all new code: CRUD, tracking (`TrackEntity` / `TrackEntities`), bulk delete (`RemoveManyDirectAsync` / `RemoveManyDirectIgnoringFiltersAsync`), and `Query()` (no `Get*` overload grid)
-- `Query()` returns `IEntityQuery<T>` for composable reads (`Where`, `OrderBy`, `OrderByDesc`, `EnableTracking`, `IgnoreQueryFilters`, `OffsetPaginate`, `Select`, `GetFirstOrDefaultAsync`, `GetFirstOrNullAsync`, `GetAllAsync`, `GetCountAsync`, `ExistsAsync`, `EveryAsync`, `SumAsync`, `MinAsync`, `MaxAsync`, `MinOrNullAsync`, `MaxOrNullAsync`)
-- Set tracking on the entity query before `Select`; after projection, tracking methods do nothing
-
-```csharp
-// Register / inject IRepositoryCore<User> (or your derived interface)
-var allData = await repo.Query()
-    .Where(u => u.IsActive)
-    .OrderBy(u => u.Name)
-    .OffsetPaginate(page: 1, limit: 20)
-    .Select(u => new { u.Id, u.Name })
-    .GetAllAsync(ct);
-
-var singleData = await repo.Query()
-    .Where(u => u.Id == id)
-    .EnableTracking()
-    .GetFirstOrDefaultAsync(ct);
-
-bool hasPending = await repo.Query()
-    .Where(u => u.IsActive)
-    .ExistsAsync(u => u.IsPending, ct);
-
-int deleted = await repo.RemoveManyDirectAsync(u => !u.IsActive, ct);
-
-int purged = await repo.RemoveManyDirectIgnoringFiltersAsync(
-    u => u.IsDeleted,
-    [AppDbContext.SoftDeleteFilter],
-    ct);
-
-// Aggregates (single column or computed expression)
-decimal total = await orderRepo.Query()
-    .Where(x => x.IsPaid)
-    .SumAsync(x => x.Total, ct);
-
-decimal netTotal = await orderRepo.Query()
-    .Where(x => x.IsPaid)
-    .SumAsync(x => x.Subtotal - x.Discount, ct);
-
-DateTime? latestOrderAt = await orderRepo.Query()
-    .Where(x => x.CustomerId == customerId)
-    .MaxOrNullAsync(x => x.CreatedAt, ct);
-```
-
-### **`RepositoryBase` with `IRepositoryBase` *(Obsolete)***
-
-- Marked `[Obsolete("Use IRepositoryCore<TEntity> / RepositoryCore<TEntity, TDbContext> instead.")]`
-- `IRepositoryBase` extends `IRepositoryCore` (same `Query` + CRUD surface, plus legacy `Get*` overloads)
-- `RepositoryBase` extends `RepositoryCore` and implements `IRepositoryBase`
-- Existing consumers keep working, but new code should use `IRepositoryCore` / `RepositoryCore`
-
-```csharp
-// Legacy overload style (obsolete)
-var user = await repo.GetOneAsync(u => u.IsActive);
-
-// Recommended fluent query style (via IRepositoryCore)
-var page = await repo.Query()
-    .Where(u => u.IsActive)
-    .OrderBy(u => u.Name)
-    .OffsetPaginate(page: 1, limit: 20)
-    .GetAllAsync(ct);
-```
-
-### **`UnitOfWork` with `IUnitOfWork`**
-
-- `IUnitOfWork` is available in `SharpPersistence.Abstractions`
-- `UnitOfWork` is available in `SharpPersistence.EfCore`
-- Transactional management of multiple repository operations
-- Ensures atomicity and consistency across changes
-- Integrates seamlessly with the repository pattern
-- Simplifies commit/rollback logic in service layers
-
-## Testing
-
-- All features are covered by xUnit v3 and Shouldly assertions.
-- Tests cover all overloads, edge cases, and RDBMS/naming convention combinations.
-- To run tests:
-  ```bash
-  dotnet test
-  ```
-
-## Contributing
-
-Contributions are welcome! Please open issues or submit pull requests for bug fixes, improvements, or new features.
+- [Quick Start: Database Migrator](/getting-started/quick-start-migrator)
+- [Quick Start: Repositories & Unit of Work](/getting-started/quick-start-repositories)
+- [Quick Start: SQL Expressions](/getting-started/quick-start-expressions)
+- [EF Core Runtime Model Bridge](/migrator-efcore/model-bridge)

@@ -1,3 +1,4 @@
+using System.Reflection;
 using SharpPersistence.Abstractions;
 using SharpPersistence.Parsers;
 using Shouldly;
@@ -124,5 +125,46 @@ public class SqlParserTest
         // Should show the casing of the duplicate (second occurrence)
         exception.Message.ShouldContain("FIRSTCASING");
         exception.Message.ShouldContain("Duplicate tag");
+    }
+
+    [Fact]
+    public void ParsedSqlStorage_Should_Throw_When_Mutated_After_Freeze()
+    {
+        var storage = new SqlParser().ParseFromString("""
+            -- #start# Tag1
+            SELECT 1
+            -- #end# Tag1
+            """);
+
+        var tryAdd = storage.GetType().GetMethod("TryAdd", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        tryAdd.ShouldNotBeNull();
+
+        var ex = Should.Throw<TargetInvocationException>(() => tryAdd.Invoke(storage, ["Tag2", "SELECT 2"]));
+        ex.InnerException.ShouldBeOfType<InvalidOperationException>();
+    }
+
+    [Fact]
+    public void ParseFromString_Should_Ignore_CommentMarkers_Inside_Literals_And_Recover_Overlapping_Tags()
+    {
+        const string sqlWithLiteralMarkers = """
+                                             -- #start# LiteralQuery
+                                             SELECT '/* not a comment' AS a, '-- #end# Fake' AS b
+                                             -- #end# LiteralQuery
+                                             """;
+
+        var parsed = new SqlParser().ParseFromString(sqlWithLiteralMarkers);
+        parsed["LiteralQuery"].ShouldContain("SELECT '/* not a comment' AS a");
+
+        const string overlappingSql = """
+                                      -- #start# Outer
+                                      SELECT 1;
+                                      -- #start# Inner
+                                      SELECT 2;
+                                      -- #end# Outer
+                                      -- #end# Inner
+                                      """;
+
+        var ex = Should.Throw<InvalidOperationException>(() => new SqlParser().ParseFromString(overlappingSql));
+        ex.Message.ShouldNotBeNullOrWhiteSpace();
     }
 }

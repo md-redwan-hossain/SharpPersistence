@@ -1,0 +1,329 @@
+using System.Reflection;
+using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Builders;
+using SharpPersistence.Migrator.Configuration;
+using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Diffing;
+using SharpPersistence.Migrator.Models;
+
+namespace SharpPersistence.Migrator.Services;
+
+internal sealed class MigrationDoctor
+{
+    private readonly DbMigratorOptions _options;
+    private readonly MigrationScriptStore _scriptStore;
+    private readonly DoctorWiringValidator _wiringValidator;
+    private readonly DoctorEntityValidator _entityValidator;
+    private readonly DoctorCrossRegistryValidator _crossRegistryValidator;
+    private readonly DoctorDatabaseValidator _databaseValidator;
+
+    public MigrationDoctor(
+        DbMigratorOptions options,
+        IMigrationDialect dialect,
+        MigrationConnectionOpener connectionOpener,
+        MigrationScriptStore scriptStore,
+        MigrationHistoryStore historyStore,
+        SchemaDriftVerifier driftVerifier)
+    {
+        _options = options;
+        _scriptStore = scriptStore;
+        _wiringValidator = new DoctorWiringValidator(options);
+        _entityValidator = new DoctorEntityValidator(options, dialect);
+        _crossRegistryValidator = new DoctorCrossRegistryValidator(options, dialect);
+        _databaseValidator = new DoctorDatabaseValidator(
+            options,
+            dialect,
+            connectionOpener,
+            scriptStore,
+            historyStore,
+            driftVerifier);
+    }
+
+    public async Task<DoctorReport> DiagnoseAsync(
+        string? registryFilter,
+        bool checkDatabase,
+        CancellationToken ct)
+    {
+        var wiringChecks = _wiringValidator.Validate(registryFilter);
+        var registryReports = new List<DoctorRegistryReport>();
+        var crossRegistryChecks = new List<DoctorCheckItem>();
+        var migrationCoverageChecks = new List<DoctorCheckItem>();
+
+        var targetRegistries = string.IsNullOrWhiteSpace(registryFilter)
+            ? _options.Registries
+            : _options.Registries
+                .Where(r => string.Equals(r.GetType().Name, registryFilter, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+        var (allTableDefinitions, evaluatedRegistries) = ScanAllRegistriesSafely(crossRegistryChecks);
+
+        var enumLookup = _options.PostgreSql.Enums.ToDictionary(e => e.ClrTypeName, StringComparer.Ordinal);
+        var targetRegistryNames = targetRegistries
+            .Select(r => r.GetType().Name)
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (var (_, regName, evaluated, items) in evaluatedRegistries)
+        {
+            if (!targetRegistryNames.Contains(regName))
+            {
+                continue;
+            }
+
+            var entityCount = 0;
+            var excludedEntityCount = 0;
+            var columnCount = 0;
+            var fkCount = 0;
+            var constraintCount = 0;
+
+            if (evaluated is not null)
+            {
+                foreach (var entityType in evaluated.Mappings.Keys)
+                {
+                    if (!allTableDefinitions.TryGetValue(entityType, out var entry) ||
+                        !string.Equals(entry.RegistryName, regName, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    var tb = entry.Table;
+                    entityCount++;
+                    if (tb.ExcludeFromMigrations)
+                    {
+                        excludedEntityCount++;
+                    }
+                    columnCount += tb.ColumnsByProp.Count;
+                    fkCount += tb.ForeignKeys.Count;
+                    constraintCount += tb.CheckConstraints.Count + tb.ExclusionConstraints.Count + tb.Indexes.Count;
+
+                    _entityValidator.ValidateTable(tb, allTableDefinitions, enumLookup, items);
+                }
+            }
+
+            if (items.Count == 0)
+            {
+                items.Add(new DoctorCheckItem(
+                    DoctorSeverity.Pass,
+                    $"All {entityCount} entities, {columnCount} columns, {fkCount} foreign keys, and {constraintCount} constraints are valid"));
+            }
+
+            registryReports.Add(new DoctorRegistryReport(
+                regName,
+                entityCount,
+                excludedEntityCount,
+                columnCount,
+                fkCount,
+                constraintCount,
+                items));
+        }
+
+        var anyEvaluatedErrors = evaluatedRegistries.Any(r => r.Items.Any(i => i.Severity == DoctorSeverity.Error));
+
+        _crossRegistryValidator.Validate(
+            allTableDefinitions,
+            crossRegistryChecks,
+            anyEvaluatedErrors);
+
+        var hasSchemaErrors = anyEvaluatedErrors ||
+                              crossRegistryChecks.Any(c => c.Severity == DoctorSeverity.Error);
+
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels = null;
+        if (!hasSchemaErrors && evaluatedRegistries.Count > 0)
+        {
+            var buildersByType = allTableDefinitions.ToDictionary(kv => kv.Key, kv => kv.Value.Table);
+            var evaluatedByRegistry = new Dictionary<IEntityRegistry, EntityRegistryBuilder>(evaluatedRegistries.Count);
+            foreach (var (registry, _, evaluated, _) in evaluatedRegistries)
+            {
+                if (evaluated is not null)
+                {
+                    evaluatedByRegistry[registry] = evaluated;
+                }
+            }
+
+            preScannedModels = SchemaScanner.FinalizeByRegistry(
+                _options.Registries,
+                buildersByType,
+                evaluatedByRegistry,
+                _options.Dialect,
+                _options.PostgreSql.Enums,
+                _options.EntityReplacements);
+        }
+
+        if (!hasSchemaErrors && targetRegistries.Count > 0 && preScannedModels is not null)
+        {
+            await RunMigrationCoverageChecksAsync(
+                targetRegistries,
+                preScannedModels,
+                string.IsNullOrWhiteSpace(registryFilter),
+                migrationCoverageChecks,
+                ct).ConfigureAwait(false);
+        }
+
+        if (MigrationUndoService.HasActiveUndoLock(_scriptStore))
+        {
+            migrationCoverageChecks.Add(new DoctorCheckItem(
+                DoctorSeverity.Error,
+                $"Interrupted undo lock file found at '{MigrationUndoService.ResolveLockPath(_scriptStore)}'.",
+                Hint: "Run 'db-migrator undo --resume' to finish recovering the interrupted undo operation."));
+        }
+
+        var runlistChecks = new MigrationRunlistManager(_options, _scriptStore).Validate();
+        migrationCoverageChecks.AddRange(runlistChecks);
+
+        var databaseChecks = checkDatabase
+            ? await _databaseValidator.ValidateAsync(registryFilter, hasSchemaErrors, ct, preScannedModels).ConfigureAwait(false)
+            : [];
+
+        return new DoctorReport(
+            _options.Dialect,
+            checkDatabase,
+            wiringChecks,
+            registryReports,
+            crossRegistryChecks,
+            migrationCoverageChecks,
+            databaseChecks);
+    }
+
+    private (
+        Dictionary<Type, (string RegistryName, TableDefinition Table)> AllTables,
+        List<(IEntityRegistry Registry, string Name, EntityRegistryBuilder? Evaluated, List<DoctorCheckItem> Items)> EvaluatedRegistries)
+        ScanAllRegistriesSafely(List<DoctorCheckItem> crossRegistryChecks)
+    {
+        var nullabilityContext = new NullabilityInfoContext();
+        var allTableDefinitions = new Dictionary<Type, (string RegistryName, TableDefinition Table)>();
+        var evaluatedRegistries = new List<(IEntityRegistry Registry, string Name, EntityRegistryBuilder? Evaluated, List<DoctorCheckItem> Items)>();
+
+        foreach (var registry in _options.Registries)
+        {
+            var regName = registry.GetType().Name;
+            var items = new List<DoctorCheckItem>();
+            EntityRegistryBuilder? evaluated;
+
+            try
+            {
+                evaluated = EntityRegistryBuilder.Evaluate(registry);
+            }
+            catch (Exception ex)
+            {
+                var root = UnwrapException(ex);
+                items.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Registry '{regName}' threw {root.GetType().Name} during Configure(): {root.Message}"));
+                evaluatedRegistries.Add((registry, regName, null, items));
+                continue;
+            }
+
+            var registrySchema = string.IsNullOrWhiteSpace(evaluated.DefaultSchema) ? null : evaluated.DefaultSchema;
+            var effectivePropConventions = SchemaScanner.CombineConventions(_options.PropertyConventions, evaluated.PropertyConventions);
+            var effectiveEntityConventions = SchemaScanner.CombineConventions(_options.EntityConventions, evaluated.EntityConventions);
+
+            foreach (var (entityType, configType) in evaluated.Mappings)
+            {
+                if (allTableDefinitions.TryGetValue(entityType, out var existing))
+                {
+                    crossRegistryChecks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Entity '{entityType.Name}' is mapped in both '{existing.RegistryName}' and '{regName}'.",
+                        Hint: "Map each entity in only one IEntityRegistry."));
+                    continue;
+                }
+
+                try
+                {
+                    var tableDef = SchemaScanner.BuildSingleTableDefinition(
+                        entityType,
+                        configType,
+                        registrySchema,
+                        _options.Dialect,
+                        _options.IdentifierCase,
+                        effectivePropConventions,
+                        _options.SqlExpressionOptions,
+                        nullabilityContext,
+                        _options.PluralizeTableNames,
+                        effectiveEntityConventions,
+                        _options.TableNameConvention);
+
+                    allTableDefinitions[entityType] = (regName, tableDef);
+                }
+                catch (Exception ex)
+                {
+                    var root = UnwrapException(ex);
+                    items.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Configuration failed ({root.GetType().Name}): {root.Message}",
+                        EntityName: entityType.Name));
+                }
+            }
+
+            evaluatedRegistries.Add((registry, regName, evaluated, items));
+        }
+
+        return (allTableDefinitions, evaluatedRegistries);
+    }
+
+    private async Task RunMigrationCoverageChecksAsync(
+        IReadOnlyList<IEntityRegistry> targetRegistries,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> preScannedModels,
+        bool checkGlobal,
+        List<DoctorCheckItem> checks,
+        CancellationToken ct)
+    {
+        var stateDir = _scriptStore.ResolveSnapshotDirectory();
+        var scannedByRegistry = preScannedModels.ToDictionary(static x => x.Registry, static x => x.Model);
+        var totalPendingChanges = 0;
+
+        if (checkGlobal)
+        {
+            var globalSnapshotPath = Path.Combine(stateDir, "_global.json");
+            var prevGlobalJson = File.Exists(globalSnapshotPath)
+                ? await File.ReadAllTextAsync(globalSnapshotPath, ct).ConfigureAwait(false)
+                : null;
+            var globalSchema = new DatabaseModel
+            {
+                Extensions = _options.PostgreSql.Extensions.Count > 0 ? [.. _options.PostgreSql.Extensions] : null,
+                Enums = _options.PostgreSql.Enums.Count > 0 ? [.. _options.PostgreSql.Enums] : null
+            };
+            if (prevGlobalJson is not null ||
+                globalSchema.Extensions is { Count: > 0 } ||
+                globalSchema.Enums is { Count: > 0 })
+            {
+                totalPendingChanges += StandaloneSchemaDiffer.CountPendingOperations(globalSchema, prevGlobalJson, _options.Dialect);
+            }
+        }
+
+        foreach (var registry in targetRegistries)
+        {
+            var registryName = registry.GetType().Name;
+            var snapshotPath = Path.Combine(stateDir, $"{registryName}.json");
+            var previousJson = File.Exists(snapshotPath)
+                ? await File.ReadAllTextAsync(snapshotPath, ct).ConfigureAwait(false)
+                : null;
+
+            var currentSchema = scannedByRegistry[registry];
+
+            totalPendingChanges += StandaloneSchemaDiffer.CountPendingOperations(currentSchema, previousJson, _options.Dialect);
+        }
+
+        if (totalPendingChanges == 0)
+        {
+            checks.Add(new DoctorCheckItem(
+                DoctorSeverity.Pass,
+                "All entity changes are covered by migration scripts"));
+        }
+        else
+        {
+            var msg = totalPendingChanges == 1
+                ? "1 entity change is not in a migration script yet"
+                : $"{totalPendingChanges} entity changes are not in a migration script yet";
+
+            checks.Add(new DoctorCheckItem(
+                DoctorSeverity.Warning,
+                msg,
+                Hint: "Run `db-migrator generate --name <Name>`"));
+        }
+    }
+
+    internal static Exception UnwrapException(Exception ex) =>
+        ex is TargetInvocationException tie && tie.InnerException is not null
+            ? tie.InnerException
+            : ex;
+}

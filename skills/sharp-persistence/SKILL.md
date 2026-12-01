@@ -13,12 +13,21 @@ Never use the obsolete `SqlCheckConstraintGenerator`, `Rdbms`, or `SqlNamingConv
 ## Setup
 
 ```csharp
+// Non-generic (multi-entity)
 var cc = new SqlCheckConstraintBuilder
 {
     Dialect = SqlDialect.PostgreSql,            // PostgreSql | MySql | SqlServer | Oracle | Sqlite
-    IdentifierCase = SqlIdentifierCase.LowerSnakeCase, // PascalCase | LowerSnakeCase | UpperSnakeCase
+    IdentifierCase = SqlIdentifierCase.LowerSnakeCase, // LowerSnakeCase | UpperSnakeCase | PascalCase | CamelCase | LowerCase | UpperCase
     DelimitIdentifiers = true,                  // required
     NestedSeparator = "_"                       // optional, default "_"
+};
+
+// Entity-scoped generic (single entity — combines cc + cc.For<Order>() into one object)
+var orderCc = new SqlCheckConstraintBuilder<Order>
+{
+    Dialect = SqlDialect.PostgreSql,
+    IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
+    DelimitIdentifiers = true
 };
 ```
 
@@ -34,9 +43,13 @@ Every predicate/built expression implicitly converts to `string` (`HasCheckConst
 
 ## Fluent Operations
 
-- **Comparisons (value or lambda/column):** `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `Between`, `NotBetween`, `In`, `NotIn`, `IsNull`, `IsNotNull`.
+- **Comparisons (value, lambda/column, or `SqlBuiltExpression`):** `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `Between`, `NotBetween`, `In`, `NotIn`, `IsNull`, `IsNotNull`.
   - `EqualTo(null)` / `NotEqualTo(null)` render `IS NULL` / `IS NOT NULL`.
   - Use `*RawColumn` / `*RawColumns` when comparing against a raw string column name (`EqualToRawColumn("usr_Email")`).
+  - `SqlBuiltExpression` (from `Case()` or `Raw(...)`) also supports `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `IsNull`, and `IsNotNull`, returning a `SqlPredicate`.
+- **Column-level raw predicates:**
+  - `col.RawPredicate("~ '^ORD-[0-9]+$'")` — appends a postfix/infix raw condition after the rendered column (`"code" ~ '^ORD-[0-9]+$'`).
+  - `col.RawPredicate(c => $"REGEXP_LIKE({c}, '^ORD-[0-9]+$')")` — formats a function-wrapped or multi-reference raw predicate using the rendered column without magic placeholders.
 - **String (`string` columns only):** `.Length()` (returns comparisons only—no math), `.Trim()`, `.Lower()`, `.Upper()`, `.Like(pattern)`, `.NotLike(pattern)`.
   - Reject whitespace: `col.Trim().Length().GreaterThan(0)` (for **Oracle**, use `col.Trim().IsNotNull()` because Oracle treats `''` as `NULL`).
 - **Arithmetic (`INumber<T>` / `INumber<T>?` columns only):** `.Math()` unlocks `.Plus(...)`, `.Minus(...)`, `.MultiplyBy(...)`, `.DivideBy(...)`, `.Modulo(...)`, and `.Abs()`, plus numeric comparisons.
@@ -96,6 +109,35 @@ builder.ToTable(t =>
 });
 ```
 
+## Using with `SharpPersistence.Migrator`
+
+`EntityBuilder<TEntity>.HasCheckConstraint`, `IndexBuilder<TEntity>.HasFilter`, and `PostgresExclusionConstraintBuilder<TEntity>.HasFilter` accept `Func<ISqlPredicateBuilder<TEntity>, SqlPredicate>`, and `ColumnBuilder<TEntity>.HasComputedColumnSql` accepts `Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression>` (all backed by `SqlExpressionBuilder<TEntity>`, inheriting `Dialect` and `IdentifierCase` automatically). For full migrator setup, registries, and CLI usage, see the `sharp-persistence-migrator` skill.
+
+```csharp
+// Global defaults in AddDbMigrator (defaults: DelimitIdentifiers = true, NestedColumnSeparator = "_")
+options.ConfigureSqlExpressionBuilder(cc => cc
+    .UseDelimitedIdentifiers(false)
+    .UseNestedColumnSeparator("__"));
+
+// Entity configuration
+builder.HasCheckConstraint(
+    "ck_orders_discount",
+    cc => cc.Column(x => x.Discount).LessThanOrEqual(
+        cc.Case()
+            .When(cc.Column(x => x.IsVip).EqualTo(true)).Then(50m)
+            .EndWithElse(10m)));
+
+builder.HasCheckConstraint(
+        "ck_orders_shipping_zip",
+        cc => cc.NestedColumn(x => x.Shipping.ZipCode).IsNotNull())
+    .UseDelimitedIdentifiers(true)
+    .UseNestedColumnSeparator("__");
+
+builder.HasCheckConstraint(
+    "ck_orders_code",
+    cc => cc.Column(x => x.Code).RawPredicate("~ '^ORD-[0-9]+$'"));
+```
+
 ## Migrating from `SqlCheckConstraintGenerator`
 
 | Legacy (`SqlCheckConstraintGenerator`) | New (`SqlCheckConstraintBuilder`) |
@@ -109,3 +151,22 @@ builder.ToTable(t =>
 | `cc.Math([(nameof(T.A), SqlMathOperator.Add), (nameof(T.B), null)], SqlComparisonOperator.Equal, 50)` | `entity.Column(x => x.A).Math().Plus(x => x.B).EqualTo(50)` |
 | `cc.Case().When(cond, then).EndWithElse(1)` | `cc.If(cond).Then(then)` *(preferred for conditional rules, Oracle-safe)* or `cc.Case().When(cond).Then(then).EndWithElse(1)` |
 | `delimitLeftOperand: false` / `delimitColumnName: true` | `.WithoutDelimiter()` / `.WithDelimiter()` |
+
+## SQL File Auto-Copy & Generated `IParsedSqlStorage` Extensions
+
+`SharpPersistence` (`2.1.0+`) automatically copies non-migration `.sql` files to `sharp_persistence_sql_files/<AssemblyName>/` in the build/publish output and runs `SqlStorageExtensionGenerator` to emit strongly typed `Get<PascalTag>Sql()` extension methods on `IParsedSqlStorage`:
+
+```sql
+-- Queries/Orders.sql
+-- #start# get_active_orders
+SELECT id, total FROM orders WHERE status = 'active';
+-- #end#
+```
+
+```csharp
+// Compile-time generated extension method (no magic strings):
+string sql = parsedSqlStorage.GetActiveOrdersSql();
+```
+
+- **Diagnostics (`SPSQL001`–`SPSQL006`):** Flags empty/unclosed blocks, duplicate `#end#`, duplicate tags across files, and unknown constant string tags passed to `IParsedSqlStorage[string]` / `TryGetParsedSql(...)` (`SPSQL006`, including cross-assembly tag checks).
+- **MSBuild opt-outs:** Set `<SharpPersistenceAutoCopySqlFiles>false</SharpPersistenceAutoCopySqlFiles>` or `<SharpPersistenceGenerateSqlExtensions>false</SharpPersistenceGenerateSqlExtensions>` in your `.csproj` if needed.

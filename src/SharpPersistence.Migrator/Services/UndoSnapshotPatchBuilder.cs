@@ -1,0 +1,509 @@
+using System.Text;
+using System.Text.Json;
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Diffing;
+using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Models;
+
+namespace SharpPersistence.Migrator.Services;
+
+internal static class UndoSnapshotPatchBuilder
+{
+    public static UndoSnapshotPatch BuildRegistryPatch(
+        Guid scriptId,
+        string snapshotName,
+        string? previousSnapshotJson,
+        string updatedSnapshotJson,
+        string generatedUpSql,
+        string? renamedFromSnapshot,
+        IReadOnlyList<string>? linkedRegistries,
+        IMigrationDialect dialect,
+        Guid? pairedDeferredScriptId = null)
+    {
+        var patch = new UndoSnapshotPatch
+        {
+            ScriptId = scriptId.ToString("N"),
+            SnapshotName = snapshotName,
+            SnapshotExistedBefore = previousSnapshotJson is not null,
+            RenamedFromSnapshot = renamedFromSnapshot,
+            GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
+            PostSnapshotChecksum = SnapshotJsonSerializer.ComputeSha256(updatedSnapshotJson),
+            PairedDeferredScriptId = pairedDeferredScriptId?.ToString("N"),
+            LinkedRegistries = linkedRegistries is { Count: > 0 }
+                ? linkedRegistries.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList()
+                : null
+        };
+
+        if (previousSnapshotJson is null)
+        {
+            return patch;
+        }
+
+        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new DatabaseModel();
+        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new DatabaseModel();
+
+        (patch.RemoveTables, patch.RestoreTables) = PopulateDelta(
+            prev.Tables, next.Tables,
+            t => Key(dialect, t.Schema, t.TableName),
+            static t => $"{t.Schema}.{t.TableName}",
+            includeAdds: true, includeDrops: true);
+        (patch.RemoveSequences, patch.RestoreSequences) = PopulateDelta(
+            prev.Sequences, next.Sequences,
+            s => Key(dialect, s.Schema, s.Name),
+            static s => $"{s.Schema}.{s.Name}",
+            includeAdds: true, includeDrops: true);
+        (patch.RemoveEnums, patch.RestoreEnums) = PopulateDelta(
+            prev.Enums, next.Enums,
+            e => Key(dialect, e.Schema, e.Name),
+            static e => $"{e.Schema}.{e.Name}",
+            includeAdds: true, includeDrops: true);
+        (patch.RemoveExtensions, patch.RestoreExtensions) = PopulateDelta(
+            prev.Extensions, next.Extensions,
+            ext => Key(dialect, ext.Schema, ext.Name),
+            static ext => $"{ext.Schema}.{ext.Name}",
+            includeAdds: true, includeDrops: true);
+
+        return patch;
+    }
+
+    public static UndoSnapshotPatch BuildGlobalObjectsPatch(
+        Guid scriptId,
+        string? previousGlobalJson,
+        string updatedGlobalJson,
+        string generatedUpSql,
+        bool isDeferredDropScript,
+        bool pairedWithOtherGlobalScript,
+        IMigrationDialect dialect)
+    {
+        var patch = new UndoSnapshotPatch
+        {
+            ScriptId = scriptId.ToString("N"),
+            SnapshotName = "_global",
+            SnapshotExistedBefore = previousGlobalJson is not null || isDeferredDropScript,
+            GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
+            PostSnapshotChecksum = pairedWithOtherGlobalScript
+                ? null
+                : SnapshotJsonSerializer.ComputeSha256(updatedGlobalJson)
+        };
+
+        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new DatabaseModel();
+        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson) ?? new DatabaseModel();
+
+        (patch.RemoveEnums, patch.RestoreEnums) = PopulateDelta(
+            prev.Enums, next.Enums,
+            e => Key(dialect, e.Schema, e.Name),
+            static e => $"{e.Schema}.{e.Name}",
+            includeAdds: !isDeferredDropScript,
+            includeDrops: isDeferredDropScript);
+        (patch.RemoveExtensions, patch.RestoreExtensions) = PopulateDelta(
+            prev.Extensions, next.Extensions,
+            ext => Key(dialect, ext.Schema, ext.Name),
+            static ext => $"{ext.Schema}.{ext.Name}",
+            includeAdds: !isDeferredDropScript,
+            includeDrops: isDeferredDropScript);
+
+        return patch;
+    }
+
+    public static UndoSnapshotPatch BuildEmptyPatch(
+        Guid scriptId,
+        string snapshotName,
+        string? existingSnapshotJson,
+        string generatedUpSql) =>
+        new()
+        {
+            ScriptId = scriptId.ToString("N"),
+            SnapshotName = snapshotName,
+            SnapshotExistedBefore = existingSnapshotJson is not null,
+            GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
+            PostSnapshotChecksum = existingSnapshotJson is not null
+                ? SnapshotJsonSerializer.ComputeSha256(existingSnapshotJson)
+                : null
+        };
+
+    public static string SerializePatch(UndoSnapshotPatch patch) =>
+        JsonSerializer.Serialize(patch, SnapshotJsonSerializer.UndoPatchOptions);
+
+    public static UndoSnapshotPatch DeserializePatch(string json) =>
+        JsonSerializer.Deserialize<UndoSnapshotPatch>(json, SnapshotJsonSerializer.UndoPatchOptions)
+        ?? throw new InvalidOperationException("Invalid undo snapshot patch JSON.");
+
+    public static string BuildUndoSql(
+        string? previousSnapshotJson,
+        string updatedSnapshotJson,
+        SqlDialect dialect,
+        OracleDbCompatibility oracleCompat)
+    {
+        var previousModel = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
+            ?? new DatabaseModel { Dialect = dialect };
+
+        var reverseDiff = StandaloneSchemaDiffer.GenerateDiff(
+            previousModel,
+            updatedSnapshotJson,
+            dialect,
+            interactiveRenamePrompt: false,
+            oracleCompat);
+
+        return CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript);
+    }
+
+    public static string BuildGlobalUndoSql(
+        string? previousGlobalJson,
+        string updatedGlobalJson,
+        bool isDeferredDropScript,
+        SqlDialect dialect,
+        OracleDbCompatibility oracleCompat,
+        IMigrationDialect migrationDialect)
+    {
+        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson, dialect)
+            ?? new DatabaseModel { Dialect = dialect };
+        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson, dialect)
+            ?? new DatabaseModel { Dialect = dialect };
+
+        var warnings = new List<string>();
+        var target = new DatabaseModel
+        {
+            Dialect = dialect,
+            Enums = next.Enums is not null ? [.. next.Enums] : null,
+            Extensions = next.Extensions is not null ? [.. next.Extensions] : null
+        };
+
+        var prevEnums = (prev.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
+        var nextEnums = (next.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
+        var prevExts = (prev.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
+        var nextExts = (next.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
+
+        if (!isDeferredDropScript)
+        {
+            // Undo adds only: remove newly added enums/extensions, warn on ADD VALUE
+            var targetEnums = (target.Enums ?? []).Where(e => prevEnums.ContainsKey(Key(migrationDialect, e.Schema, e.Name))).ToList();
+            foreach (var kv in nextEnums)
+            {
+                if (prevEnums.TryGetValue(kv.Key, out var oldEnum))
+                {
+                    var addedValues = kv.Value.Labels
+                        .Where(v => !oldEnum.Labels.Contains(v, StringComparer.Ordinal))
+                        .ToList();
+                    if (addedValues.Count > 0)
+                    {
+                        warnings.Add(
+                            $"-- WARNING: PostgreSQL does not support dropping enum values ({string.Join(", ", addedValues.Select(v => $"'{v}'"))}) from '{kv.Key}'.");
+                    }
+                }
+            }
+
+            target.Enums = targetEnums.Count > 0 ? targetEnums : null;
+            var targetExts = (target.Extensions ?? []).Where(e => prevExts.ContainsKey(Key(migrationDialect, e.Schema, e.Name))).ToList();
+            target.Extensions = targetExts.Count > 0 ? targetExts : null;
+        }
+        else
+        {
+            // Undo drops only: restore dropped enums/extensions
+            var targetEnums = target.Enums is not null ? [.. target.Enums] : new List<PostgresEnumSchema>();
+            foreach (var kv in prevEnums)
+            {
+                if (!nextEnums.ContainsKey(kv.Key))
+                {
+                    targetEnums.Add(kv.Value);
+                }
+            }
+
+            target.Enums = targetEnums.Count > 0 ? targetEnums : null;
+
+            var targetExts = target.Extensions is not null ? [.. target.Extensions] : new List<PostgresExtensionSchema>();
+            foreach (var kv in prevExts)
+            {
+                if (!nextExts.ContainsKey(kv.Key))
+                {
+                    targetExts.Add(kv.Value);
+                }
+            }
+
+            target.Extensions = targetExts.Count > 0 ? targetExts : null;
+        }
+
+        var reverseDiff = StandaloneSchemaDiffer.GenerateDiff(
+            target,
+            updatedGlobalJson,
+            dialect,
+            interactiveRenamePrompt: false,
+            oracleCompat);
+
+        var sql = CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript);
+        if (warnings.Count == 0)
+        {
+            return sql;
+        }
+
+        var sb = new StringBuilder();
+        foreach (var w in warnings)
+        {
+            sb.AppendLine(w);
+        }
+
+        if (!string.IsNullOrWhiteSpace(sql))
+        {
+            sb.AppendLine();
+            sb.Append(sql);
+        }
+
+        return sb.ToString();
+    }
+
+    public static string? ApplyPatchInMemory(UndoSnapshotPatch patch, string? currentSnapshotJson, IMigrationDialect dialect)
+    {
+        if (!patch.SnapshotExistedBefore)
+        {
+            return null;
+        }
+
+        var model = !string.IsNullOrWhiteSpace(currentSnapshotJson)
+            ? StandaloneSchemaDiffer.DeserializeSnapshot(currentSnapshotJson) ?? new DatabaseModel { Dialect = dialect.Dialect }
+            : new DatabaseModel { Dialect = dialect.Dialect };
+
+        ApplyPatchToModel(patch, model, dialect);
+
+        if (string.Equals(patch.SnapshotName, "_global", StringComparison.OrdinalIgnoreCase) &&
+            model.Tables.Count == 0 &&
+            model.Sequences is not { Count: > 0 } &&
+            model.Enums is not { Count: > 0 } &&
+            model.Extensions is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        return SnapshotJsonSerializer.SerializeSnapshot(model);
+    }
+
+    public static void ApplyPatch(UndoSnapshotPatch patch, string snapshotsDir, IMigrationDialect dialect)
+    {
+        var snapshotPath = Path.Combine(snapshotsDir, $"{patch.SnapshotName}.json");
+        var currentJson = File.Exists(snapshotPath) ? File.ReadAllText(snapshotPath) : null;
+        var updatedJson = ApplyPatchInMemory(patch, currentJson, dialect);
+
+        if (updatedJson is null)
+        {
+            if (File.Exists(snapshotPath))
+            {
+                File.Delete(snapshotPath);
+            }
+
+            return;
+        }
+
+        var targetPath = !string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot)
+            ? Path.Combine(snapshotsDir, $"{patch.RenamedFromSnapshot}.json")
+            : snapshotPath;
+
+        Directory.CreateDirectory(snapshotsDir);
+        WriteAtomic(targetPath, updatedJson);
+
+        if (!string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot) &&
+            !string.Equals(Path.GetFullPath(targetPath), Path.GetFullPath(snapshotPath), StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(snapshotPath))
+        {
+            File.Delete(snapshotPath);
+        }
+    }
+
+    private static void ApplyPatchToModel(UndoSnapshotPatch patch, DatabaseModel model, IMigrationDialect dialect)
+    {
+
+        if (patch.RemoveTables is { Count: > 0 })
+        {
+            var removeSet = patch.RemoveTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            model.Tables.RemoveAll(t => removeSet.Contains(Key(dialect, t.Schema, t.TableName)));
+        }
+
+        if (patch.RestoreTables is { Count: > 0 })
+        {
+            foreach (var restored in patch.RestoreTables)
+            {
+                var k = Key(dialect, restored.Schema, restored.TableName);
+                model.Tables.RemoveAll(t => string.Equals(Key(dialect, t.Schema, t.TableName), k, StringComparison.OrdinalIgnoreCase));
+                model.Tables.Add(restored);
+            }
+        }
+
+        if (patch.RemoveSequences is { Count: > 0 } && model.Sequences is not null)
+        {
+            var removeSet = patch.RemoveSequences.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            model.Sequences.RemoveAll(s => removeSet.Contains(Key(dialect, s.Schema, s.Name)));
+            if (model.Sequences.Count == 0)
+            {
+                model.Sequences = null;
+            }
+        }
+
+        if (patch.RestoreSequences is { Count: > 0 })
+        {
+            model.Sequences ??= [];
+            foreach (var restored in patch.RestoreSequences)
+            {
+                var k = Key(dialect, restored.Schema, restored.Name);
+                model.Sequences.RemoveAll(s => string.Equals(Key(dialect, s.Schema, s.Name), k, StringComparison.OrdinalIgnoreCase));
+                model.Sequences.Add(restored);
+            }
+        }
+
+        if (patch.RemoveEnums is { Count: > 0 } && model.Enums is not null)
+        {
+            var removeSet = patch.RemoveEnums.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            model.Enums.RemoveAll(e => removeSet.Contains(Key(dialect, e.Schema, e.Name)));
+            if (model.Enums.Count == 0)
+            {
+                model.Enums = null;
+            }
+        }
+
+        if (patch.RestoreEnums is { Count: > 0 })
+        {
+            model.Enums ??= [];
+            foreach (var restored in patch.RestoreEnums)
+            {
+                var k = Key(dialect, restored.Schema, restored.Name);
+                model.Enums.RemoveAll(e => string.Equals(Key(dialect, e.Schema, e.Name), k, StringComparison.OrdinalIgnoreCase));
+                model.Enums.Add(restored);
+            }
+        }
+
+        if (patch.RemoveExtensions is { Count: > 0 } && model.Extensions is not null)
+        {
+            var removeSet = patch.RemoveExtensions.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            model.Extensions.RemoveAll(e => removeSet.Contains(Key(dialect, e.Schema, e.Name)));
+            if (model.Extensions.Count == 0)
+            {
+                model.Extensions = null;
+            }
+        }
+
+        if (patch.RestoreExtensions is { Count: > 0 })
+        {
+            model.Extensions ??= [];
+            foreach (var restored in patch.RestoreExtensions)
+            {
+                var k = Key(dialect, restored.Schema, restored.Name);
+                model.Extensions.RemoveAll(e => string.Equals(Key(dialect, e.Schema, e.Name), k, StringComparison.OrdinalIgnoreCase));
+                model.Extensions.Add(restored);
+            }
+        }
+    }
+
+    public static void WriteAtomic(string path, string content)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tempPath, content);
+            const int maxAttempts = 4;
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tempPath, path, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (attempt < maxAttempts && ex is IOException or UnauthorizedAccessException)
+                {
+                    Thread.Sleep(25 * attempt);
+                }
+            }
+        }
+        catch
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+
+            throw;
+        }
+    }
+
+    private static (List<string>? Remove, List<T>? Restore) PopulateDelta<T>(
+        IReadOnlyList<T>? prevItems,
+        IReadOnlyList<T>? nextItems,
+        Func<T, string> getKey,
+        Func<T, string> getSortKey,
+        bool includeAdds,
+        bool includeDrops)
+    {
+        var prevByKey = (prevItems ?? []).ToDictionary(getKey, StringComparer.OrdinalIgnoreCase);
+        var nextByKey = (nextItems ?? []).ToDictionary(getKey, StringComparer.OrdinalIgnoreCase);
+
+        var remove = new List<string>();
+        var restore = new List<T>();
+
+        if (includeAdds)
+        {
+            foreach (var kv in nextByKey)
+            {
+                if (!prevByKey.TryGetValue(kv.Key, out var oldItem))
+                {
+                    remove.Add(kv.Key);
+                }
+                else if (!JsonEquals(oldItem, kv.Value))
+                {
+                    restore.Add(oldItem);
+                }
+            }
+        }
+
+        if (includeDrops)
+        {
+            foreach (var kv in prevByKey)
+            {
+                if (!nextByKey.ContainsKey(kv.Key))
+                {
+                    restore.Add(kv.Value);
+                }
+            }
+        }
+
+        if (remove.Count > 0)
+        {
+            remove.Sort(StringComparer.Ordinal);
+        }
+
+        if (restore.Count > 0)
+        {
+            restore.Sort((a, b) => StringComparer.Ordinal.Compare(getSortKey(a), getSortKey(b)));
+        }
+
+        return (remove.Count > 0 ? remove : null, restore.Count > 0 ? restore : null);
+    }
+
+    private static bool JsonEquals<T>(T a, T b) =>
+        string.Equals(
+            JsonSerializer.Serialize(a, SnapshotJsonSerializer.Options),
+            JsonSerializer.Serialize(b, SnapshotJsonSerializer.Options),
+            StringComparison.Ordinal);
+
+    private static string Key(IMigrationDialect dialect, string? schema, string name)
+    {
+        var ns = dialect.NormalizeSchemaName(schema);
+        return string.IsNullOrWhiteSpace(ns) ? name : $"{ns}.{name}";
+    }
+
+    private static string CombineSql(string primarySql, string deferredSql)
+    {
+        if (string.IsNullOrWhiteSpace(primarySql))
+        {
+            return deferredSql;
+        }
+
+        if (string.IsNullOrWhiteSpace(deferredSql))
+        {
+            return primarySql;
+        }
+
+        return $"{primarySql.TrimEnd()}{Environment.NewLine}{Environment.NewLine}{deferredSql.TrimStart()}";
+    }
+}

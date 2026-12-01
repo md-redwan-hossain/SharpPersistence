@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Version>11.0.0</Version>
+        <Title>SharpPersistence.Migrator.EfCore.PostgreSql</Title>
+        <PackageTags>sql database migration efcore entity-framework postgresql npgsql</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>PostgreSQL EF Core runtime model bridge for SharpPersistence.Migrator.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+    </ItemGroup>
+
+</Project>

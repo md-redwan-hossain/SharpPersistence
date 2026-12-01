@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Version>1.0.0</Version>
+        <Title>SharpPersistence.Migrator</Title>
+        <PackageTags>sql database migration ddl schema-diff</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>Core reflection-based, DI-first schema diffing and C#-first database migration runner. Install SharpPersistence.Migrator.PostgreSql or SharpPersistence.Migrator.Oracle for provider support.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.PostgreSql" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.Oracle" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.Cli" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.EfCore" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.EfCore.PostgreSql" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.EfCore.Oracle" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Humanizer" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\..\skills\sharp-persistence-migrator\**\*">
+            <Pack>True</Pack>
+            <Link>skills\sharp-persistence-migrator\%(RecursiveDir)%(Filename)%(Extension)</Link>
+            <PackagePath>skills\sharp-persistence-migrator\%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
+        </None>
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\SharpPersistence\SharpPersistence.csproj" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.Generators\SharpPersistence.Migrator.Generators.csproj"
+                          ReferenceOutputAssembly="false"
+                          OutputItemType="Analyzer"
+                          PrivateAssets="all" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.CodeFixes\SharpPersistence.Migrator.CodeFixes.csproj"
+                          ReferenceOutputAssembly="false"
+                          OutputItemType="Analyzer"
+                          PrivateAssets="all" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\SharpPersistence.Migrator.Generators\bin\$(Configuration)\netstandard2.0\SharpPersistence.Migrator.Generators.dll"
+              Pack="true"
+              PackagePath="analyzers/dotnet/cs"
+              Visible="false" />
+        <None Include="..\SharpPersistence.Migrator.CodeFixes\bin\$(Configuration)\netstandard2.0\SharpPersistence.Migrator.CodeFixes.dll"
+              Pack="true"
+              PackagePath="analyzers/dotnet/cs"
+              Visible="false" />
+        <None Update="buildTransitive\SharpPersistence.Migrator.props"
+              Pack="true"
+              PackagePath="buildTransitive\SharpPersistence.Migrator.props"
+              Visible="false" />
+        <None Update="buildTransitive\SharpPersistence.Migrator.targets"
+              Pack="true"
+              PackagePath="buildTransitive\SharpPersistence.Migrator.targets"
+              Visible="false" />
+    </ItemGroup>
+
+</Project>

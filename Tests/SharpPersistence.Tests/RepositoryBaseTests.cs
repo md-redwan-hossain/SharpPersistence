@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Microsoft.Extensions.DependencyInjection;
 using SharpPersistence.Abstractions;
-using SharpPersistence.EfCore;
 using SharpPersistence.Tests.TestDependencyFiles;
 
 namespace SharpPersistence.Tests;
@@ -64,7 +63,7 @@ public class RepositoryBaseTests : IAsyncLifetime
     {
         var entity = new TestEntity { Name = "E", NumericValue = 5 };
 
-        await _repository.CreateAsync(entity);
+        await _repository.CreateAsync(entity, TestContext.Current.CancellationToken);
 
         await _dbContext.SaveChangesAsync(TestContext.Current.CancellationToken);
 
@@ -77,7 +76,7 @@ public class RepositoryBaseTests : IAsyncLifetime
         var entities = new[]
             { new TestEntity { Name = "F", NumericValue = 6 }, new TestEntity { Name = "G", NumericValue = 7 } };
 
-        await _repository.CreateManyAsync(entities);
+        await _repository.CreateManyAsync(entities, TestContext.Current.CancellationToken);
 
         await _dbContext.SaveChangesAsync(TestContext.Current.CancellationToken);
 
@@ -335,7 +334,9 @@ public class RepositoryBaseTests : IAsyncLifetime
     {
         _dbContext.ChangeTracker.Clear();
 
-        var removed = await _repository.RemoveManyDirectAsync(e => e.NumericValue > 2);
+        var removed = await _repository.RemoveManyDirectAsync(
+            e => e.NumericValue > 2,
+            TestContext.Current.CancellationToken);
 
         removed.ShouldBe(2);
 

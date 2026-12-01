@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+        <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="coverlet.collector">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="DotNetEnv" />
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+        <PackageReference Include="Microsoft.NET.Test.Sdk" />
+        <PackageReference Include="Npgsql" />
+        <PackageReference Include="Oracle.ManagedDataAccess.Core" />
+        <PackageReference Include="Shouldly" />
+        <PackageReference Include="System.Security.Cryptography.Pkcs" />
+        <PackageReference Include="Testcontainers.PostgreSql" />
+        <PackageReference Include="xunit.runner.visualstudio">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="xunit.v3" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="Xunit" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\SharpPersistence.Abstractions\SharpPersistence.Abstractions.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Abstractions.Generators\SharpPersistence.Abstractions.Generators.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Cli\SharpPersistence.Migrator.Cli.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.CodeFixes\SharpPersistence.Migrator.CodeFixes.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore.Oracle\SharpPersistence.Migrator.EfCore.Oracle.csproj" Condition="'$(TargetFramework)' == 'net10.0'" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore.PostgreSql\SharpPersistence.Migrator.EfCore.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Generators\SharpPersistence.Migrator.Generators.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence.Migrator\SharpPersistence.Migrator.csproj" />
+        <ProjectReference Include="..\..\src\SharpPersistence\SharpPersistence.csproj" />
+    </ItemGroup>
+
+</Project>

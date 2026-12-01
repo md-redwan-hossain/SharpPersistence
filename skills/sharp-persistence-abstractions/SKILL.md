@@ -2,7 +2,8 @@
 name: sharp-persistence-abstractions
 description: >-
   Use SharpPersistence.Abstractions IRepositoryCore<TEntity> and IEntityQuery<T> for composable,
-  type-safe repository queries, projections, pagination, and write/tracking operations in C#.
+  type-safe repository queries, projections, pagination, write/tracking operations, and
+  compile-time entity discovery attributes in C#.
 ---
 
 # SharpPersistence.Abstractions (`IRepositoryCore<TEntity>`)
@@ -95,3 +96,48 @@ DateTime? latestOrderAt = await orderRepo.Query()
 | `GetCountAsync(cond, ct)` | `Query().Where(cond).GetCountAsync(ct)` |
 | `ExistsAsync(filter, match, ct)` | `Query().Where(filter).ExistsAsync(match, ct)` |
 | `EveryAsync(filter, match, ct)` | `Query().Where(filter).EveryAsync(match, ct)` |
+
+## Unit of Work & Transactions (`IUnitOfWork`, `IUnitOfWorkTransaction`)
+
+- `IUnitOfWork` does **not** inherit `IDisposable` or `IAsyncDisposable` (the DI container owns the `DbContext` lifetime).
+- `BeginTransaction()` / `BeginTransactionAsync(ct)` return `IUnitOfWorkTransaction` (EF-Core-free wrapper around `IDbContextTransaction` with `Commit`/`CommitAsync`, `Rollback`/`RollbackAsync`, `IDisposable`/`IAsyncDisposable`, and `DbTransaction UnderlyingTransaction` for Dapper/ADO.NET).
+- `UseTransactionAsync` accepts either `IUnitOfWorkTransaction` or `DbTransaction`.
+
+```csharp
+await using var tx = await unitOfWork.BeginTransactionAsync(ct);
+await otherUnitOfWork.UseTransactionAsync(tx, ct);
+await orderRepo.CreateAsync(order, ct);
+await unitOfWork.SaveAsync(ct);
+await tx.CommitAsync(ct);
+
+// Safe to query or start another transaction immediately after CommitAsync
+var saved = await orderRepo.Query().Where(x => x.Id == order.Id).GetFirstOrDefaultAsync(ct);
+```
+
+## Compile-Time Entity Discovery Attributes
+
+`SharpPersistence.Abstractions` provides zero-dependency domain attributes (and transitively includes the Roslyn entity manifest generator):
+
+- `[Entity]` - built-in attribute for ungrouped / single-registry projects. Set `[Entity(ReadOnly = true)]` to automatically exclude read-only reference/view entities from migrations.
+- `[Entity<TGroup>]` where `TGroup : struct, IEntityGroup` - typed per-module/group discovery (e.g., `public readonly record struct BillingGroup : IEntityGroup;`), paired 1-to-1 with `[EntityRegistry<TGroup>]` and also supporting `ReadOnly = true`.
+- `[assembly: DisableEntityDiscovery]` (or MSBuild `<DisableEntityDiscovery>true</DisableEntityDiscovery>`) - opts an assembly out of source generation.
+
+```csharp
+using SharpPersistence.Abstractions.Attributes;
+
+// Group tag in Billing.Domain
+public readonly record struct BillingGroup : IEntityGroup;
+
+[Entity<BillingGroup>]
+public sealed class Invoice
+{
+    public Guid Id { get; set; }
+}
+
+// Read-only reference entity (automatically excluded from migrations)
+[Entity<BillingGroup>(ReadOnly = true)]
+public sealed class RefUser
+{
+    public Guid Id { get; set; }
+}
+```

@@ -1,0 +1,839 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Lightbulb, Loader2, RefreshCw, X, XCircle } from "lucide-react";
+import { API_ROUTES } from "../lib/apiRoutes";
+import {
+  fetchValidatedJson,
+  UiDoctorSchema,
+  type UiDoctor,
+  type UiDoctorItem,
+} from "../schemas/apiSchemas";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
+
+interface Props {
+  doctor: UiDoctor | null;
+  onDoctorLoaded: (doctor: UiDoctor) => void;
+}
+
+interface EntityIssueGroup {
+  entityKey: string;
+  tableName: string | null;
+  tableItems: UiDoctorItem[];
+  columns: { columnName: string; propertyName: string | null; items: UiDoctorItem[] }[];
+  totalCount: number;
+  hasError: boolean;
+}
+
+interface RegistryTabData {
+  registryName: string;
+  errorCount: number;
+  warningCount: number;
+  totalCount: number;
+  entityGroups: EntityIssueGroup[];
+  ungroupedItems: UiDoctorItem[];
+}
+
+export function DoctorView({ doctor, onDoctorLoaded }: Props) {
+  const [loading, setLoading] = useState(doctor === null);
+  const [error, setError] = useState<string | null>(null);
+  const [activeRegistryTab, setActiveRegistryTab] = useState<string>("");
+  const manualAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      manualAbortRef.current?.abort();
+    };
+  }, []);
+
+  const runCheck = async (checkDb: boolean, externalSignal?: AbortSignal) => {
+    let signal = externalSignal;
+    if (!signal) {
+      manualAbortRef.current?.abort();
+      const controller = new AbortController();
+      manualAbortRef.current = controller;
+      signal = controller.signal;
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchValidatedJson(
+        API_ROUTES.doctor(checkDb),
+        UiDoctorSchema,
+        signal
+      );
+      if (signal.aborted) return;
+      onDoctorLoaded(data);
+    } catch (err: unknown) {
+      if (signal.aborted) return;
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (doctor !== null) return;
+    const controller = new AbortController();
+    void runCheck(false, controller.signal);
+    return () => controller.abort();
+  }, [doctor]);
+
+  const { generalDbChecks, registryTabs, totalRegistryIssues } = useMemo(() => {
+    if (!doctor) {
+      return { generalDbChecks: [] as UiDoctorItem[], registryTabs: [] as RegistryTabData[], totalRegistryIssues: 0 };
+    }
+
+    const generalDb = doctor.databaseChecks.filter((i) => !i.registryName);
+    const dbByRegistry = new Map<string, UiDoctorItem[]>();
+    for (const item of doctor.databaseChecks) {
+      if (!item.registryName || item.severity === "Pass") continue;
+      const list = dbByRegistry.get(item.registryName) ?? [];
+      list.push(item);
+      dbByRegistry.set(item.registryName, list);
+    }
+
+    const seenRegistries = new Set<string>();
+    const tabs: RegistryTabData[] = [];
+
+    for (const reg of doctor.registryReports) {
+      seenRegistries.add(reg.registryName);
+      const regItems = [
+        ...reg.items.filter((i) => i.severity !== "Pass"),
+        ...(dbByRegistry.get(reg.registryName) ?? []),
+      ];
+      tabs.push(buildRegistryTabData(reg.registryName, regItems));
+    }
+
+    for (const [regName, items] of dbByRegistry) {
+      if (!seenRegistries.has(regName)) {
+        tabs.push(buildRegistryTabData(regName, items));
+      }
+    }
+
+    tabs.sort(
+      (a, b) =>
+        b.errorCount - a.errorCount ||
+        b.warningCount - a.warningCount ||
+        a.registryName.localeCompare(b.registryName)
+    );
+
+    const total = tabs.reduce((sum, t) => sum + t.totalCount, 0);
+    return { generalDbChecks: generalDb, registryTabs: tabs, totalRegistryIssues: total };
+  }, [doctor]);
+
+  useEffect(() => {
+    if (registryTabs.length === 0) return;
+    const stillExists = registryTabs.some((t) => t.registryName === activeRegistryTab);
+    if (!stillExists) {
+      const firstWithIssues = registryTabs.find((t) => t.totalCount > 0) ?? registryTabs[0];
+      setActiveRegistryTab(firstWithIssues.registryName);
+    }
+  }, [registryTabs, activeRegistryTab]);
+
+  if (loading && !doctor) {
+    return (
+      <div className="h-64 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        Running doctor checks...
+      </div>
+    );
+  }
+
+  if (error && !doctor) {
+    return (
+      <div className="p-4 sm:p-6 max-w-3xl mx-auto">
+        <Card className="border-rose-500/40">
+          <CardContent className="text-xs text-rose-600 dark:text-rose-400">{error}</CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!doctor) return null;
+
+  const activeTab = registryTabs.find((t) => t.registryName === activeRegistryTab) ?? registryTabs[0] ?? null;
+
+  return (
+    <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto p-3 sm:p-6">
+      <div className="max-w-5xl mx-auto space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3 w-full sm:w-auto">
+            <SummaryCard label="Passed" value={doctor.passedCount} tone="emerald" />
+            <SummaryCard label="Warnings" value={doctor.warningCount} tone="amber" />
+            <SummaryCard label="Errors" value={doctor.errorCount} tone="rose" />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button variant="outline" disabled={loading} onClick={() => void runCheck(false)}>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              Run Offline Check
+            </Button>
+            <Button disabled={loading} onClick={() => void runCheck(true)}>
+              <Database className="w-3.5 h-3.5" />
+              {loading ? "Checking..." : "Run Live DB Check"}
+            </Button>
+          </div>
+        </div>
+
+        {error && (
+          <Card className="border-rose-500/40">
+            <CardContent className="text-xs text-rose-600 dark:text-rose-400">{error}</CardContent>
+          </Card>
+        )}
+
+        <CheckSection
+          title="DI & Wiring"
+          items={
+            doctor.registryReports.length > 0
+              ? doctor.wiringChecks.filter(
+                  (i) => !(i.severity === "Pass" && /^\d+\s+registr(?:y|ies)\s+wired:/i.test(i.message))
+                )
+              : doctor.wiringChecks
+          }
+        />
+
+        {/* Registries Summary Table */}
+        <Card className="overflow-hidden">
+          <CardHeader>
+            <CardTitle>Registries ({doctor.registryReports.length})</CardTitle>
+          </CardHeader>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Registry</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Entities</TableHead>
+                <TableHead>Columns</TableHead>
+                <TableHead>Foreign Keys</TableHead>
+                <TableHead>Constraints</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {doctor.registryReports.map((reg) => {
+                const tab = registryTabs.find((t) => t.registryName === reg.registryName);
+                const dbErrorsForReg = doctor.databaseChecks.filter(
+                  (i) => i.severity === "Error" && i.registryName === reg.registryName
+                );
+                const combinedErrors = [
+                  ...reg.items.filter((i) => i.severity === "Error"),
+                  ...dbErrorsForReg,
+                ];
+                const totalErrors = tab?.errorCount ?? combinedErrors.length;
+                const totalWarnings = tab?.warningCount ?? reg.items.filter((i) => i.severity === "Warning").length;
+
+                const invalidEntities = new Set(
+                  combinedErrors
+                    .map((i) => i.entityName ?? i.tableName)
+                    .filter((n): n is string => Boolean(n))
+                ).size;
+                const invalidFks = combinedErrors.filter((i) => /\b(fk|foreign key|principal)\b/i.test(i.message)).length;
+                const invalidConstraints = combinedErrors.filter((i) => /\b(constraint|check|exclusion)\b/i.test(i.message)).length;
+                const invalidColKeys = new Set<string>();
+                let unstructuredColErrors = 0;
+                for (const i of combinedErrors) {
+                  if (i.columnName) {
+                    invalidColKeys.add(`${i.entityName ?? i.tableName ?? ""}::${i.columnName}`);
+                  } else if (
+                    /\b(column|computed|property|type)\b/i.test(i.message) &&
+                    !/\b(fk|foreign key|principal|constraint|check|exclusion)\b/i.test(i.message)
+                  ) {
+                    unstructuredColErrors++;
+                  }
+                }
+                const invalidCols = invalidColKeys.size + unstructuredColErrors;
+
+                return (
+                  <TableRow
+                    key={reg.registryName}
+                    className={totalRegistryIssues > 0 ? "cursor-pointer hover:bg-muted/40" : undefined}
+                    onClick={totalRegistryIssues > 0 ? () => setActiveRegistryTab(reg.registryName) : undefined}
+                  >
+                    <TableCell className="font-mono font-semibold whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span>{reg.registryName}</span>
+                        {reg.excludedEntityCount > 0 && (
+                          <Badge variant="warning">{reg.excludedEntityCount} excluded</Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      {totalErrors > 0 ? (
+                        <Badge variant="destructive">{totalErrors} Error{totalErrors === 1 ? "" : "s"}</Badge>
+                      ) : totalWarnings > 0 ? (
+                        <Badge variant="warning">{totalWarnings} Warning{totalWarnings === 1 ? "" : "s"}</Badge>
+                      ) : (
+                        <Badge variant="success">Valid</Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <ValidInvalidCell total={reg.entityCount} invalid={invalidEntities} />
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <ValidInvalidCell total={reg.columnCount} invalid={invalidCols} />
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <ValidInvalidCell total={reg.foreignKeyCount} invalid={invalidFks} />
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <ValidInvalidCell total={reg.constraintCount} invalid={invalidConstraints} />
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </Card>
+
+        {doctor.crossRegistryChecks.length > 0 && (
+          <CheckSection title="Cross-Registry Checks" items={doctor.crossRegistryChecks} />
+        )}
+
+        {doctor.migrationCoverageChecks.length > 0 && (
+          <CheckSection title="Migration Scripts & Runlist" items={doctor.migrationCoverageChecks} />
+        )}
+
+        {generalDbChecks.length > 0 && (
+          <CheckSection title="Live Database" items={generalDbChecks} />
+        )}
+
+        {/* Tabbed Per-Registry Diagnostics */}
+        {registryTabs.length > 0 && totalRegistryIssues > 0 && (
+          <Card className="overflow-hidden">
+            <CardHeader className="flex-col items-stretch gap-0 pb-0">
+              <div className="w-full pb-3">
+                <CardTitle>Diagnostics by Registry ({totalRegistryIssues})</CardTitle>
+              </div>
+              <div className="w-full flex items-center justify-start gap-2 overflow-x-auto border-b border-border/70 -mx-4 sm:-mx-5 px-4 sm:px-5">
+                {registryTabs.map((tab) => {
+                  const isActive = activeTab?.registryName === tab.registryName;
+                  return (
+                    <button
+                      key={tab.registryName}
+                      type="button"
+                      onClick={() => setActiveRegistryTab(tab.registryName)}
+                      className={`inline-flex items-center gap-2 px-2.5 first:pl-0 py-2 text-xs font-mono border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                        isActive
+                          ? "border-primary text-foreground font-semibold"
+                          : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
+                      }`}
+                    >
+                      <span>{tab.registryName}</span>
+                      {tab.errorCount > 0 ? (
+                        <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                          {tab.errorCount}
+                        </Badge>
+                      ) : tab.warningCount > 0 ? (
+                        <Badge variant="warning" className="text-[10px] px-1.5 py-0">
+                          {tab.warningCount}
+                        </Badge>
+                      ) : (
+                        <Badge variant="success" className="text-[10px] px-1.5 py-0">
+                          0
+                        </Badge>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </CardHeader>
+
+            {activeTab && (
+              <div className="p-4 sm:p-5 space-y-3">
+                {activeTab.totalCount === 0 ? (
+                  <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400 py-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>All checks passed for {activeTab.registryName}.</span>
+                  </div>
+                ) : (
+                  <>
+                    {activeTab.ungroupedItems.map((item, idx) => (
+                      <div key={`ungrouped-${idx}`} className="rounded-lg border border-border/70 p-3">
+                        <DiagnosticDetailRow item={item} />
+                      </div>
+                    ))}
+
+                    {activeTab.entityGroups.map((group) => (
+                      <div
+                        key={group.entityKey}
+                        className="rounded-lg border border-border/80 bg-muted/20 overflow-hidden"
+                      >
+                        <div className="px-3.5 py-2.5 bg-muted/40 border-b border-border/60 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            {group.hasError ? (
+                              <XCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                            ) : (
+                              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                            )}
+                            <span className="font-mono text-xs font-semibold text-foreground">
+                              {group.entityKey}
+                            </span>
+                            {group.tableName && group.tableName !== group.entityKey && (
+                              <span className="font-mono text-[11px] text-muted-foreground">
+                                ({group.tableName})
+                              </span>
+                            )}
+                          </div>
+                          <Badge variant={group.hasError ? "destructive" : "warning"}>
+                            {group.totalCount} {group.totalCount === 1 ? "issue" : "issues"}
+                          </Badge>
+                        </div>
+
+                        <div className="px-4 py-3 space-y-3 font-mono text-xs">
+                          {group.tableItems.map((item, idx) => (
+                            <div key={`tbl-${idx}`} className="pl-2 border-l-2 border-border/80">
+                              <DiagnosticDetailRow item={item} />
+                            </div>
+                          ))}
+
+                          {group.columns.map((col) => (
+                            <div key={col.columnName} className="pl-3 border-l-2 border-border space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-foreground">{col.columnName}</span>
+                                {col.propertyName && col.propertyName !== col.columnName && (
+                                  <span className="text-[11px] text-muted-foreground">
+                                    ({col.propertyName})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="pl-3 space-y-1.5">
+                                {col.items.map((item, idx) => (
+                                  <DiagnosticDetailRow key={`col-${idx}`} item={item} />
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): RegistryTabData {
+  const ungroupedItems: UiDoctorItem[] = [];
+  const entityMap = new Map<
+    string,
+    {
+      tableName: string | null;
+      tableItems: UiDoctorItem[];
+      columnMap: Map<string, UiDoctorItem[]>;
+      hasError: boolean;
+    }
+  >();
+
+  let errorCount = 0;
+  let warningCount = 0;
+
+  for (const item of items) {
+    if (item.severity === "Error") errorCount++;
+    else if (item.severity === "Warning") warningCount++;
+
+    const entityKey = item.entityName || item.tableName;
+    if (!entityKey) {
+      ungroupedItems.push(item);
+      continue;
+    }
+
+    let entry = entityMap.get(entityKey);
+    if (!entry) {
+      entry = {
+        tableName: item.tableName ?? null,
+        tableItems: [],
+        columnMap: new Map(),
+        hasError: false,
+      };
+      entityMap.set(entityKey, entry);
+    }
+
+    if (!entry.tableName && item.tableName) {
+      entry.tableName = item.tableName;
+    }
+
+    if (item.severity === "Error") {
+      entry.hasError = true;
+    }
+
+    if (item.columnName) {
+      const colList = entry.columnMap.get(item.columnName) ?? [];
+      colList.push(item);
+      entry.columnMap.set(item.columnName, colList);
+    } else {
+      entry.tableItems.push(item);
+    }
+  }
+
+  const entityGroups: EntityIssueGroup[] = Array.from(entityMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([entityKey, data]) => {
+      const columns = Array.from(data.columnMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([columnName, colItems]) => ({
+          columnName,
+          propertyName: colItems.find((i) => i.propertyName)?.propertyName ?? null,
+          items: colItems,
+        }));
+      const colCount = columns.reduce((sum, c) => sum + c.items.length, 0);
+      return {
+        entityKey,
+        tableName: data.tableName,
+        tableItems: data.tableItems,
+        columns,
+        totalCount: data.tableItems.length + colCount,
+        hasError: data.hasError,
+      };
+    });
+
+  return {
+    registryName,
+    errorCount,
+    warningCount,
+    totalCount: items.length,
+    entityGroups,
+    ungroupedItems,
+  };
+}
+
+function DiagnosticDetailRow({ item }: { item: UiDoctorItem }) {
+  const hasDiff = Boolean(item.expected && item.actual);
+
+  return (
+    <div className="flex items-start gap-2 text-xs">
+      {item.severity === "Error" ? (
+        <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+      ) : (
+        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+      )}
+      <div className="min-w-0 flex-1 space-y-1">
+        {hasDiff ? (
+          <div className="flex flex-wrap items-center gap-1.5 font-sans">
+            <span className="text-muted-foreground">Model:</span>
+            <code className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 font-mono text-[11px]">
+              {item.expected}
+            </code>
+            <span className="text-muted-foreground">vs Database:</span>
+            <code className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20 font-mono text-[11px]">
+              {item.actual}
+            </code>
+          </div>
+        ) : (
+          <div className="font-sans text-foreground break-words">{item.message}</div>
+        )}
+        {item.hint && (
+          <div className="font-sans text-muted-foreground break-words">
+            {"\u2192"} {item.hint}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ValidInvalidCell({ total, invalid }: { total: number; invalid: number }) {
+  const valid = Math.max(0, total - invalid);
+  return (
+    <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums">
+      <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400 font-semibold">
+        <Check className="w-3.5 h-3.5" />
+        {valid}
+      </span>
+      <span className="text-muted-foreground/50">/</span>
+      <span
+        className={`inline-flex items-center gap-0.5 ${
+          invalid > 0 ? "text-rose-600 dark:text-rose-400 font-semibold" : "text-muted-foreground"
+        }`}
+      >
+        <X className="w-3.5 h-3.5" />
+        {invalid}
+      </span>
+    </span>
+  );
+}
+
+function SummaryCard({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone: "emerald" | "amber" | "rose";
+}) {
+  const colors = {
+    emerald: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    amber: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+    rose: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-400",
+  }[tone];
+
+  return (
+    <div className={`px-4 py-2.5 rounded-xl border ${colors} min-w-24`}>
+      <div className="text-xl font-bold font-mono tabular-nums">{value}</div>
+      <div className="text-[10px] uppercase tracking-wider font-semibold opacity-80">{label}</div>
+    </div>
+  );
+}
+
+const SCRIPT_MSG_RE = /^Script\s+'([^']+)'\s+\(([0-9a-fA-F-]+)\)\s+(.+)$/;
+
+interface ScriptIssueGroup {
+  key: string;
+  scriptName: string;
+  scriptId: string | null;
+  hasError: boolean;
+  problems: {
+    severity: UiDoctorItem["severity"];
+    text: string;
+    tableName: string | null;
+    entityName: string | null;
+  }[];
+  hints: string[];
+}
+
+function formatScriptProblemText(item: UiDoctorItem, scriptName: string, scriptId: string | null): string {
+  const match = SCRIPT_MSG_RE.exec(item.message);
+  const raw = match ? match[3] : item.message.replace(`Script '${scriptName}'`, "").replace(scriptId ? `(${scriptId})` : "", "").trim();
+  return raw.length > 0 ? raw[0].toUpperCase() + raw.slice(1) : item.message;
+}
+
+function ScriptProblemLine({
+  problem,
+}: {
+  problem: ScriptIssueGroup["problems"][number];
+}) {
+  const { text, tableName, entityName } = problem;
+  const quotedTable = tableName ? `'${tableName}'` : null;
+  const parts = quotedTable && text.includes(quotedTable) ? text.split(quotedTable) : null;
+
+  return (
+    <li className="flex items-start gap-2 text-xs leading-relaxed">
+      {problem.severity === "Error" ? (
+        <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+      ) : (
+        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+      )}
+      <span className="min-w-0 flex-1 text-foreground break-words">
+        {parts && tableName ? (
+          <>
+            {parts[0]}
+            <code className="mx-0.5 px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 font-mono text-[11px] font-medium">
+              {tableName}
+            </code>
+            {entityName && entityName !== tableName && (
+              <span className="mx-0.5 px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border font-mono text-[11px]">
+                {entityName}
+              </span>
+            )}
+            {parts.slice(1).join(quotedTable ?? "")}
+          </>
+        ) : (
+          <>
+            {text}
+            {tableName && (
+              <code className="ml-1.5 px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 font-mono text-[11px] font-medium">
+                {tableName}
+              </code>
+            )}
+            {entityName && entityName !== tableName && (
+              <span className="ml-1 px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border font-mono text-[11px]">
+                {entityName}
+              </span>
+            )}
+          </>
+        )}
+      </span>
+    </li>
+  );
+}
+
+function ScriptIssueCard({ group }: { group: ScriptIssueGroup }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyId = () => {
+    if (!group.scriptId) return;
+    void navigator.clipboard?.writeText(group.scriptId);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="rounded-lg border border-border/80 bg-muted/15 overflow-hidden">
+      <div className="px-4 py-3 bg-muted/40 border-b border-border/70 space-y-2">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2 min-w-0">
+            <FileCode2 className={`w-4 h-4 shrink-0 mt-0.5 ${group.hasError ? "text-rose-500" : "text-amber-500"}`} />
+            <div className="min-w-0 space-y-1 text-xs">
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground shrink-0">
+                  Name:
+                </span>
+                <span className="font-mono font-semibold text-foreground break-all whitespace-normal">
+                  {group.scriptName}
+                </span>
+              </div>
+              {group.scriptId && (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground shrink-0">
+                    ID:
+                  </span>
+                  <code className="font-mono text-[11px] text-muted-foreground break-all">
+                    {group.scriptId}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopyId}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border border-border bg-background hover:bg-accent text-muted-foreground hover:text-foreground transition cursor-pointer"
+                    title="Copy script UUID"
+                  >
+                    {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                    {copied ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <Badge variant={group.hasError ? "destructive" : "warning"} className="shrink-0">
+            {group.problems.length} {group.problems.length === 1 ? "problem" : "problems"}
+          </Badge>
+        </div>
+      </div>
+
+      <div className="px-4 py-3 space-y-2">
+        <div className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground">
+          Problem{group.problems.length === 1 ? "" : "s"}
+        </div>
+        <ul className="space-y-1.5">
+          {group.problems.map((p, idx) => (
+            <ScriptProblemLine key={idx} problem={p} />
+          ))}
+        </ul>
+      </div>
+
+      {group.hints.length > 0 && (
+        <div className="px-4 py-2.5 bg-amber-500/5 border-t border-border/60 space-y-1">
+          <div className="flex items-start gap-2 text-xs text-muted-foreground">
+            <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <span className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground mr-1.5">
+                Hints:
+              </span>
+              {group.hints.map((h, i) => (
+                <span key={i} className="break-words">
+                  {i > 0 ? " · " : ""}
+                  {h}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CheckSection({
+  title,
+  items,
+}: {
+  title: string;
+  items: UiDoctorItem[];
+}) {
+  const { plainItems, scriptGroups } = useMemo(() => {
+    const plain: UiDoctorItem[] = [];
+    const groupsMap = new Map<string, ScriptIssueGroup>();
+
+    for (const item of items) {
+      const parsed = SCRIPT_MSG_RE.exec(item.message);
+      const scriptName = item.scriptName ?? parsed?.[1] ?? null;
+      const scriptId = item.scriptId ?? parsed?.[2] ?? null;
+
+      if (!scriptName) {
+        plain.push(item);
+        continue;
+      }
+
+      const key = scriptId ?? scriptName;
+      let group = groupsMap.get(key);
+      if (!group) {
+        group = {
+          key,
+          scriptName,
+          scriptId,
+          hasError: false,
+          problems: [],
+          hints: [],
+        };
+        groupsMap.set(key, group);
+      }
+
+      if (item.severity === "Error") group.hasError = true;
+      group.problems.push({
+        severity: item.severity,
+        text: formatScriptProblemText(item, scriptName, scriptId),
+        tableName: item.tableName ?? null,
+        entityName: item.entityName ?? null,
+      });
+
+      if (item.hint && !group.hints.includes(item.hint)) {
+        group.hints.push(item.hint);
+      }
+    }
+
+    return { plainItems: plain, scriptGroups: Array.from(groupsMap.values()) };
+  }, [items]);
+
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      {items.length === 0 ? (
+        <div className="px-4 sm:px-5 py-3 text-xs text-muted-foreground">No issues reported.</div>
+      ) : (
+        <div className="divide-y divide-border/70">
+          {plainItems.map((item, idx) => (
+            <div key={`plain-${idx}`} className="px-4 sm:px-5 py-3 flex items-start gap-3 text-xs">
+              {item.severity === "Pass" && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />}
+              {item.severity === "Warning" && <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />}
+              {item.severity === "Error" && <XCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(item.entityName || item.tableName) && (
+                    <Badge variant="secondary" className="font-mono">
+                      {item.entityName && item.tableName && item.entityName !== item.tableName
+                        ? `${item.entityName} (${item.tableName})`
+                        : item.entityName ?? item.tableName}
+                    </Badge>
+                  )}
+                  <span className="text-foreground break-words">{item.message}</span>
+                </div>
+                {item.hint && (
+                  <div className="mt-1 text-muted-foreground break-words">
+                    {"\u2192"} {item.hint}
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {scriptGroups.length > 0 && (
+            <div className="p-4 sm:p-5 space-y-3">
+              {scriptGroups.map((group) => (
+                <ScriptIssueCard key={group.key} group={group} />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}

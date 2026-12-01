@@ -14,10 +14,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "ui/package-lock.json"
+
+      - name: Build UI bundle
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
       - name: Setup DotNet
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "10"
+          dotnet-version: |
+            10.0.x
+            11.0.x
           global-json-file: global.json
           cache: true
           cache-dependency-path: "**/packages.lock.json"

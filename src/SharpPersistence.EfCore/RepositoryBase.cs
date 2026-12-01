@@ -14,7 +14,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     protected RepositoryBase(TDbContext context) : base(context)
     {
     }
-    
+
     public async Task<TEntity?> GetOneAsync(Expression<Func<TEntity, bool>> condition,
         CancellationToken cancellationToken = default)
     {
@@ -132,7 +132,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
         var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
 
         return await query
-            .Skip((safePageLimit.page - 1) * safePageLimit.limit)
+            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
             .Take(safePageLimit.limit)
             .Select(subsetSelector)
             .ToListAsync(cancellationToken)
@@ -168,7 +168,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
         var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
 
         return await query
-            .Skip((safePageLimit.page - 1) * safePageLimit.limit)
+            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
             .Take(safePageLimit.limit)
             .Select(subsetSelector)
             .ToListAsync(cancellationToken)
@@ -194,7 +194,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
         var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
 
         return await query
-            .Skip((safePageLimit.page - 1) * safePageLimit.limit)
+            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
             .Take(safePageLimit.limit)
             .Select(subsetSelector)
             .ToListAsync(cancellationToken)
@@ -216,7 +216,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
         var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
 
         return await query
-            .Skip((safePageLimit.page - 1) * safePageLimit.limit)
+            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
             .Take(safePageLimit.limit)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -248,7 +248,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
         var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
 
         return await query
-            .Skip((safePageLimit.page - 1) * safePageLimit.limit)
+            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
             .Take(safePageLimit.limit)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -272,7 +272,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
         var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
 
         return await query
-            .Skip((safePageLimit.page - 1) * safePageLimit.limit)
+            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
             .Take(safePageLimit.limit)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -551,7 +551,10 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     {
         return EntityDbSet.LongCountAsync(cancellationToken);
     }
-    
+
+    private static int ComputeSkip(int page, int limit) =>
+        (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
+
     private static (int page, int limit) AvoidNegativeOrZeroPagination(int page, int limit)
     {
         var pagination = (page, limit);

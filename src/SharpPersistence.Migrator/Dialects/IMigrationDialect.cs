@@ -1,0 +1,199 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Collections.Concurrent;
+using System.Data.Common;
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Configuration;
+using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Models;
+
+namespace SharpPersistence.Migrator.Dialects;
+
+internal readonly record struct LiveColumnInfo(bool IsNullable, string SqlType);
+
+internal sealed record LivePrimaryKeyInfo(string Name, IReadOnlyList<string> Columns);
+
+internal sealed record LiveForeignKeyInfo(
+    string Name,
+    IReadOnlyList<string> DependentColumns,
+    string PrincipalSchema,
+    string PrincipalTable,
+    IReadOnlyList<string> PrincipalColumns,
+    DbReferentialAction OnDelete,
+    bool IsValidated);
+
+internal sealed record LiveIndexInfo(
+    string Name,
+    IReadOnlyList<string> KeyColumns,
+    bool IsUnique,
+    bool HasExpressionKey);
+
+internal sealed record LiveCheckConstraintInfo(string Name, bool IsValidated);
+
+internal sealed class LiveTableObjects
+{
+    public LivePrimaryKeyInfo? PrimaryKey { get; set; }
+    public Dictionary<string, LiveForeignKeyInfo> ForeignKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, LiveIndexInfo> Indexes { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, LiveCheckConstraintInfo> CheckConstraints { get; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+internal interface ISqlDialectMetadata
+{
+    SqlDialect Dialect { get; }
+    bool SupportsGlobalExtensionsAndEnums { get; }
+    bool SupportsComputedStorageMode { get; }
+
+    string NormalizeSchemaName(string? schema);
+    bool AreSqlTypesCompatible(string depSqlType, string prinSqlType);
+    string ResolveSequenceSqlType(Type clrType);
+}
+
+internal interface IMigrationDialect : ISqlDialectMetadata
+{
+    string PingSql { get; }
+    bool SupportsTransactionalDdl { get; }
+
+    ISqlDialectGenerator CreateDdlGenerator();
+    IEnumerable<string> SplitScriptStatements(string sql);
+    string FormatEmptyMigration(string migrationName);
+    bool TryStripOuterTransaction(string sql, out string innerSql);
+
+    Task<IAsyncDisposable?> AcquireLockAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
+    Task ApplyTransactionTimeoutsAsync(DbConnection conn, DbTransaction tx, MigrationExecutionOptions execution, CancellationToken ct) => Task.CompletedTask;
+    Task<IAsyncDisposable?> ApplySessionTimeoutsAsync(DbConnection conn, MigrationExecutionOptions execution, bool isConcurrentStatement, CancellationToken ct) => Task.FromResult<IAsyncDisposable?>(null);
+    bool IsLockTimeoutException(Exception ex) => false;
+    Task EnsureHistoryTableAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
+    Task<bool> HistoryTableExistsAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
+    Task RecordAppliedAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        Guid scriptId,
+        string scriptName,
+        string checksum,
+        CancellationToken ct,
+        DbTransaction? transaction = null);
+    Task DeleteAppliedAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        Guid scriptId,
+        CancellationToken ct,
+        DbTransaction? transaction = null);
+    Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(DbConnection conn, string? schemaFilter, string? tableFilter, CancellationToken ct);
+    Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
+        DbConnection conn,
+        IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
+        CancellationToken ct);
+    Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
+        DbConnection conn,
+        IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
+        CancellationToken ct) =>
+        Task.FromResult(new Dictionary<(string Schema, string Table), LiveTableObjects>());
+    IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(string? serverVersion, IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models) => [];
+    Task<IReadOnlyList<DoctorCheckItem>> CheckServerFeatureCompatibilityAsync(
+        DbConnection conn,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models,
+        CancellationToken ct) =>
+        Task.FromResult(CheckServerFeatureCompatibility(conn.ServerVersion, models));
+    Task<IReadOnlyList<DoctorCheckItem>> CheckPermissionsAsync(
+        DbConnection conn,
+        DatabasePermissionRequirements requirements,
+        CancellationToken ct);
+}
+
+internal static class MigrationDialectRegistry
+{
+    private static readonly ConcurrentDictionary<SqlDialect, Func<OracleDbCompatibility, IMigrationDialect>> Providers = new();
+
+    public static void Register(SqlDialect dialect, Func<OracleDbCompatibility, IMigrationDialect> factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        Providers[dialect] = factory;
+    }
+
+    public static IMigrationDialect Get(DbMigratorOptions options) =>
+        Get(options.Dialect, options.Oracle.Compatibility);
+
+    public static IMigrationDialect Get(
+        SqlDialect dialect,
+        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19)
+    {
+        if (Providers.TryGetValue(dialect, out var factory))
+        {
+            return factory(oracleCompatibility);
+        }
+
+        if (TryLoadProviderAssembly(dialect) && Providers.TryGetValue(dialect, out factory))
+        {
+            return factory(oracleCompatibility);
+        }
+
+        var packageHint = dialect switch
+        {
+            SqlDialect.PostgreSql => "Install SharpPersistence.Migrator.PostgreSql and call UsePostgreSql(...).",
+            SqlDialect.Oracle => "Install SharpPersistence.Migrator.Oracle and call UseOracle(...).",
+            _ => $"SQL dialect '{dialect}' is not supported yet."
+        };
+        throw new NotSupportedException($"SQL dialect '{dialect}' is not registered. {packageHint}");
+    }
+
+    private const string PostgreSqlProviderAssemblyName = "SharpPersistence.Migrator.PostgreSql";
+    private const string OracleProviderAssemblyName = "SharpPersistence.Migrator.Oracle";
+
+    private static bool TryLoadProviderAssembly(SqlDialect dialect)
+    {
+        var assemblyName = dialect switch
+        {
+            SqlDialect.PostgreSql => PostgreSqlProviderAssemblyName,
+            SqlDialect.Oracle => OracleProviderAssemblyName,
+            _ => null
+        };
+
+        if (assemblyName is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var assembly = Assembly.Load(assemblyName);
+            RuntimeHelpers.RunModuleConstructor(assembly.ManifestModule.ModuleHandle);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static void AddLiveColumn(
+        Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>> result,
+        string schema,
+        string table,
+        string column,
+        bool isNullable,
+        string sqlType)
+    {
+        var key = (schema, table);
+        if (!result.TryGetValue(key, out var cols))
+        {
+            cols = new Dictionary<string, LiveColumnInfo>(StringComparer.Ordinal);
+            result[key] = cols;
+        }
+
+        cols[column] = new LiveColumnInfo(isNullable, sqlType);
+    }
+
+    internal sealed class AsyncDisposableLock(Func<Task> release) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await release().ConfigureAwait(false);
+    }
+}
+
+internal sealed class AsyncDisposableAction(Func<Task> disposeAsync) : IAsyncDisposable
+{
+    public ValueTask DisposeAsync() => new(disposeAsync());
+}
+
+internal sealed record EfCoreHistoryReadResult(IReadOnlyList<string> DiscoveredTables, IReadOnlyList<string> MigrationIds);

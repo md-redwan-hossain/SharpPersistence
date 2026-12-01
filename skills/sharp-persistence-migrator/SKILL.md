@@ -1,0 +1,209 @@
+---
+name: sharp-persistence-migrator
+description: >-
+  Configure C#-first database migrations, entity registries, fluent table/FK/index/check/exclusion
+  builders, compile-time Roslyn entity discovery, EF Core model bridging, DbContext registry binding,
+  and db-migrator CLI commands (including config and browser UI) for PostgreSQL and Oracle using
+  SharpPersistence.Migrator.
+---
+
+# SharpPersistence.Migrator
+
+Use `SharpPersistence.Migrator.PostgreSql` or `SharpPersistence.Migrator.Oracle` (which transitively include `SharpPersistence.Migrator`, plus `SharpPersistence.Migrator.EfCore.PostgreSql` or `SharpPersistence.Migrator.EfCore.Oracle` when bridging to `DbContext`) for C#-first schema definitions, idempotent SQL migration scripts, and compile-time entity discovery across PostgreSQL and Oracle.
+
+## Dedicated Migrator Project Architecture
+
+- **Single dedicated migrator console project** (e.g., `src/MyApp.DbMigrator`)—do **not** split into separate startup vs. destination projects or embed migration scripts in an application host unless explicitly requested.
+- That migrator project declares `[assembly: EntityRegistryRoot]` (or `<EntityRegistryRoot>true</EntityRegistryRoot>`), configures `AddDbMigrator(...)` or `IDesignTimeDbMigratorFactory`, references all module assemblies, and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `db-migrator-runlist.jsonc`).
+- `db-migrator` targets this single project via `db-migrator-config.json` (`defaultProject`) or `--project <PATH>`.
+
+## DI & Setup (`AddDbMigrator`)
+
+```csharp
+// AssemblyInfo.cs (place assembly-level attributes in AssemblyInfo.cs, not Program.cs)
+using SharpPersistence.Migrator.Attributes;
+[assembly: EntityRegistryRoot]
+
+// Program.cs
+using Npgsql;
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Configuration;
+using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Generated;
+
+builder.Services.AddDbMigrator(opt =>
+{
+    // PostgreSQL (defaults: LowerSnakeCase, history table __db_migrator_logs in public)
+    opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
+        .HasPostgresExtension("btree_gist")
+        .HasPostgresEnum<BookingStatus>("booking_status");
+
+    // Or Oracle (defaults: UpperSnakeCase, Oracle19)
+    // opt.UseOracle(() => new OracleConnection(connectionString)).WithCompatibility(OracleDbCompatibility.Oracle23);
+
+    opt.UseHistorySchema("public")
+        .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
+        .PluralizeTableNames()
+        .MapTableNames((entityType, defaultName) =>
+            typeof(ILookupEntity).IsAssignableFrom(entityType) ? $"lk_{defaultName}" : defaultName)
+        .ConfigureProperties<string>(c => c.HasMaxLength(200))
+        .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
+        {
+            m.Entity<ICreateTracking>(e =>
+                e.HasForeignKey(x => x.CreatedByUserId)
+                    .References<RefUser>(u => u.Id)
+                    .OnDelete(DbReferentialAction.Restrict));
+        })
+        .ReplaceEntityTypes(r => r.Replace<RefUser, User>())
+        .ConfigureSqlExpressionBuilder(expr => expr
+            .UseDelimitedIdentifiers(true)
+            .UseNestedColumnSeparator("_"))
+        .AddGeneratedEntityRegistries();
+});
+```
+
+- Implement `IDesignTimeDbMigratorFactory` in class-library projects without `Program.cs`.
+- Inject `IDbMigrator` at runtime (`CanConnectToDatabaseAsync(CancellationToken cancellationToken = default)`, `HasPendingMigrationAsync(CancellationToken cancellationToken = default)`, `MigrateAsync(bool dryRun = false, bool skipPermissionCheck = false, CancellationToken cancellationToken = default)`, `GetStatusAsync(CancellationToken cancellationToken = default)`, `GetPendingMigrationsAsync(CancellationToken cancellationToken = default)`, `GetAppliedMigrationsAsync(CancellationToken cancellationToken = default)`, `EnsureHistoryTableAsync(CancellationToken cancellationToken = default)`), and check `DbMigratorState.IsDesignTime` (equivalent to `EF.IsDesignTime`) to skip runtime migrations during `db-migrator` CLI bootstrapping.
+
+## Entity Registries & Fluent Builders
+
+```csharp
+[EntityConfiguration<Booking>]
+public sealed class BookingConfiguration : IEntityConfiguration<Booking>
+{
+    public void Configure(EntityBuilder<Booking> builder)
+    {
+        builder.ToTable("bookings")
+            .HasSchema("sales")
+            .IsUnlogged()
+            .UseTablespace("fast_ssd")
+            .HasStorageParameter(PostgresStorageParameter.FillFactor, 85);
+
+        builder.HasKey(x => x.Id).HasName("pk_bookings");
+        builder.Property(x => x.Code).HasMaxLength(32).IsRequired();
+        builder.Property(x => x.Total)
+            .HasPrecision(18, 2)
+            .HasComputedColumnSql(expr => expr.Column(x => x.Amount).Math().Plus(x => x.Tax))
+            .IsStored();
+        builder.Ignore(x => x.ComputedLabel);
+
+        builder.HasForeignKey(x => x.CustomerId)
+            .References<Customer>(c => c.Id)
+            .HasConstraintName("fk_bookings_customers_customer_id")
+            .OnDelete(DbReferentialAction.Restrict);
+
+        // 1-to-1 FK (auto-adds unique index); use .IsCircular() to defer cycles to _deferred/
+        builder.HasForeignKey(x => x.InvoiceId)
+            .References<Invoice>(i => i.Id)
+            .IsOneToOne();
+
+        builder.HasIndex(x => x.CustomerId)
+            .HasDatabaseName("ix_bookings_customer_id")
+            .HasFilter(expr => expr.Column(x => x.IsCancelled).EqualTo(false))
+            .IncludeProperties(x => x.Amount);
+
+        builder.HasCheckConstraint("ck_bookings_amount",
+            cc => cc.Column(x => x.Amount).GreaterThan(0m));
+
+        builder.HasExclusionConstraint("excl_bookings_room_slot")
+            .HasMethod(PostgresIndexMethod.Gist)
+            .WithElement(x => x.RoomId, PostgresExclusionOperator.Equals)
+            .WithRange(x => x.StartsAt, x => x.EndsAt, PostgresExclusionOperator.Overlaps, PostgresRangeBounds.InclusiveLowerExclusiveUpper);
+    }
+}
+
+[EntityRegistry]
+public sealed partial class SalesRegistry : IEntityRegistry
+{
+    public void Configure(IEntityRegistryBuilder registry)
+    {
+        registry.HasDefaultSchema("sales");
+        registry.HasSequence<long>("booking_seq").StartsAt(1000).IncrementsBy(1);
+    }
+}
+```
+
+- Always keep `[EntityRegistry]` classes `sealed partial`, implementing `IEntityRegistry` and `public void Configure(IEntityRegistryBuilder registry)`.
+- Always use `HasForeignKey(...).References<TPrincipal>(...)` and `IsOneToOne()` (do not use `HasOne` or `IsUnique()` on FKs).
+- Use `OwnsOne(x => x.Nav, a => ...)` for inline table-split owned value objects (supports `Property`, `Ignore`, `HasIndex`, and nested `OwnsOne`; nullable navigations automatically make all owned columns nullable and reject `.IsRequired()`).
+- Use `HasDatabaseName(...)` on `IndexBuilder`, `IsDescending(...)` for per-column sort order, and `HasName(...)` on `KeyBuilder`.
+- Common entity/column/sequence/options APIs: `ExcludeFromMigrations()` (read-only/external tables), `HasPreviousTableName(...)` & `HasPreviousColumnName(...)` (explicit rename hints), `HasColumnName(...)`, `HasColumnType(...)`, `HasComment(...)`, `HasDefaultValueSql(...)`, `IsUnicode(...)`, `ValueGeneratedOnAdd()` / `ValueGeneratedOnAddOrUpdate()` / `ValueGeneratedNever()`, `IsRowVersion()`, `IsConcurrencyToken()`, `HasQueryFilter(...)`, `SetAnnotation(key, value)`, `WithExpression(...)` (expression-based indexes), sequence bounds (`HasMin(...)`, `HasMax(...)`, `IsCyclic(...)`), and `DbMigratorOptionsBuilder.UseCommandTimeout(...)`.
+- Use `HasFunctionalIndex("ix_name", expr => ...)` (single expression) or `HasFunctionalIndex("ix_name", ix => { ix.Column(...); ix.Expression(...).Descending().HasOperator(...); })` (mixed columns + expressions) for PostgreSQL expression indexes and Oracle function-based indexes (skipped by EF Core bridge; verified by name + uniqueness in `doctor --check-db`).
+- **Zero-downtime & PostgreSQL fluent extensions (`SharpPersistence.Migrator.PostgreSql`):**
+  - `.IsCreatedConcurrently()` on `IndexBuilder` emits PostgreSQL `CREATE INDEX CONCURRENTLY` after `COMMIT;` (ignored in snapshots); `.UseConcurrentIndexDropStrategy()` on `EntityBuilder<TEntity>` (entity-level, `[JsonIgnore]`) and `.IsDroppedConcurrently()` on `IndexBuilder` (index-level, persisted in snapshot when `true`) emit `DROP INDEX CONCURRENTLY IF EXISTS` before `BEGIN;`.
+  - `.AreNullsDistinct(false)` on unique `IndexBuilder` emits PostgreSQL 15+ `NULLS NOT DISTINCT`.
+  - `.OnAlterCastDirectly()` / `.OnAlterCastUsing(c => c.Trim().NullIfEmpty().Coalesce(...) | c.FromUnixEpoch() | c.Expression(...))` on `ColumnBuilder` emits PostgreSQL `ALTER COLUMN ... TYPE ... USING ...` during column type changes.
+  - `.ValidateExistingRows(false)` on `ForeignKeyBuilder`, `CheckConstraintBuilder`, and required `ColumnBuilder` emits two-phase `NOT VALID` / `VALIDATE CONSTRAINT` (PostgreSQL; `NOT NULL ... NOT VALID` requires PG 18+) or `ENABLE NOVALIDATE` / `ENABLE VALIDATE` (Oracle).
+  - `opt.ConfigureMigrationExecution(exec => exec.WithLockWaitTimeout(...).WithStatementTimeout(...).WithMaxLockRetries(3).WithInitialRetryDelay(...))` configures PostgreSQL `lock_timeout`/`statement_timeout` (bypassing `statement_timeout` on `CONCURRENTLY` ops) and Oracle `DDL_LOCK_TIMEOUT`, with exponential backoff + jitter retries on PG `55P03` and Oracle `ORA-00054`.
+
+## Global Conventions & Entity Replacements
+
+- Use `ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m => ...)` / `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m => ...)` and `ConfigureProperties<T>(c => ...)` on either `DbMigratorOptionsBuilder` (global) or `IEntityRegistryBuilder` (registry-scoped, overriding global property defaults for that registry). Inside `ConfigureEntities`, narrow with `m.Entity<T>(e => ...)` or inspect via `m.ClrType`, `m.Properties`, `m.FindProperty(...)`, and `GetAnnotation<T>` / `TryGetAnnotation<T>` / `HasAnnotation`. `BeforeEntityConfigClass` runs before `IEntityConfiguration<T>` (overridable defaults); `AfterEntityConfigClass` runs after `IEntityConfiguration<T>` (reads per-entity annotations).
+- Use `MapTableNames((entityType, defaultName) => ...)` for custom table prefixes (e.g., `lk_` for lookup entities).
+- Point external FKs to local `Ref*` types (`[Entity(ReadOnly = true)]` + `References<RefUser>(u => u.Id)`) and wire `ReplaceEntityTypes(r => r.Replace<RefUser, User>())` once in the startup project so registries sort accurately and FKs target the owning table without leaking domain entities across assemblies.
+
+## Compile-Time Discovery Attributes & Diagnostics
+
+- **Domain (`SharpPersistence.Abstractions`):** `[Entity]` (default ungrouped) and `[Entity<TGroup>]` where `TGroup : struct, IEntityGroup` (e.g., `public readonly record struct SalesGroup : IEntityGroup;`) — both support `ReadOnly = true` to auto-exclude stub/view entities from migrations; `[assembly: DisableEntityDiscovery]` (or `<DisableEntityDiscovery>true</DisableEntityDiscovery>`).
+- **Migrator (`SharpPersistence.Migrator`):** `[EntityRegistry]`, `[EntityRegistry<TGroup>]` (`Configure(IEntityRegistryBuilder)` is optional—empty registries can be a single line `public sealed partial class SalesRegistry : IEntityRegistry;`), `[EntityConfiguration<TEntity>]`, `[assembly: EntityRegistryRoot]` (or `<EntityRegistryRoot>true</EntityRegistryRoot>`).
+- **Diagnostics:**
+  - `SPM001`-`SPM007`: registry/configuration declaration, duplicate config, duplicate entity across registries, non-public entity/marker, orphan config warning (`SPM006` ships in `SharpPersistence.Abstractions`).
+  - `SPM008`-`SPM013`: `[BindEntityRegistry<TRegistry>]` / `[EntityRegistryItem<TEntity>]` validation (`sealed partial DbContext`, valid registry type, duplicate bindings/items, unknown item, property collision, `DatabaseModel`/`ApplyDatabaseModelForPostgreSql`/`ApplyDatabaseModelForOracle` wiring). Most `SPM` diagnostics include bundled IDE Roslyn CodeFixes.
+  - `SPM014`: `.IsRequired()` inside an optional `OwnsOne(...)`.
+  - `SPM015`: self-replaced or `ReadOnly = true` target in `ReplaceEntityTypes(...)`.
+  - `SPM016`: concrete entity type referenced in `[EntityRegistry]` `Configure(...)` (`registry.Map<T>()` or `m.Entity<T>(...)` inside `registry.ConfigureEntities(...)`) does not belong to that registry.
+  - `SPM017`: `[BindEntityRegistry<TRegistry>]` cannot auto-generate `OnModelCreating` because neither (or both) `SharpPersistence.Migrator.EfCore.PostgreSql` and `SharpPersistence.Migrator.EfCore.Oracle` are referenced.
+
+## EF Core Bridge & `DbContext` Registry Binding (`SharpPersistence.Migrator.EfCore.PostgreSql` / `.Oracle`)
+
+- Install `SharpPersistence.Migrator.EfCore.PostgreSql` (PostgreSQL) or `SharpPersistence.Migrator.EfCore.Oracle` (Oracle); both transitively reference `SharpPersistence.Migrator.EfCore` and configure provider-native identity columns (`UseIdentityByDefaultColumn`/`UseIdentityAlwaysColumn`/`HasIdentityOptions` on PostgreSQL; `UseIdentityColumn` on Oracle).
+- Manual wiring: inject `DatabaseModel` into `DbContext` and call `modelBuilder.ApplyDatabaseModelForPostgreSql(model);` or `modelBuilder.ApplyDatabaseModelForOracle(model);` in `OnModelCreating`.
+- Source-generated wiring: decorate a `sealed partial` `DbContext` with `[BindEntityRegistry<TRegistry>]` to generate `DbSet<T>` / `IQueryable<T>` properties, a `(DbContextOptions<TContext>, DatabaseModel)` constructor (unless you declare your own), and `OnModelCreating` calling `modelBuilder.ApplyDatabaseModelForPostgreSql(...)` or `modelBuilder.ApplyDatabaseModelForOracle(...)` (auto-detected from the referenced provider package) + `partial void OnModelCreatingPartial(ModelBuilder modelBuilder)`:
+
+```csharp
+[BindEntityRegistry<SalesRegistry>]
+[BindEntityRegistry<IdentityRegistry>(ReadOnly = true)] // generates IQueryable<T> (.AsNoTracking())
+[EntityRegistryItem<AuditLog>(Exclude = true)]
+public sealed partial class SalesDbContext : DbContext
+{
+    // Optional hook that runs right after modelBuilder.ApplyDatabaseModelForPostgreSql(...) / ApplyDatabaseModelForOracle(...)
+    partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
+    {
+    }
+}
+```
+
+- `HasConversion<TProvider>()` and `HasConversion(Type)` are built into `ColumnBuilder` (`SharpPersistence.Migrator`); use `SharpPersistence.Migrator.EfCore`'s `.HasConversion(ValueConverter)` when you need a custom EF Core `ValueConverter` at runtime.
+- Identity columns: configure `UseIdentityByDefaultColumn()`, `UseIdentityAlwaysColumn()`, and `HasIdentityOptions(new IdentityColumnOptions { StartValue = ..., IncrementBy = ..., MinValue = ..., MaxValue = ..., Cyclic = ..., NumbersToCache = ... })` on `Property(...)`. Get-only properties (`public long Id { get; }`) are ignored by convention like EF Core, and mapped when explicitly referenced via `HasKey(...)` or `Property(...)`.
+
+## Script Naming Convention, Runlist & History Table
+
+- **Public constants (`DbMigratorConsts`)**: All fixed convention names and paths are exposed on `SharpPersistence.Migrator.DbMigratorConsts` (`HistoryTableName`, `BaseDirectory`, `ScriptsDirectoryName`, `SnapshotsDirectoryName`, `ScriptsDirectory`, `SnapshotsDirectory`, `RunlistFileName`, `RunlistOverridesFileName`, `UndoScriptSuffix`, `UndoSnapshotsDirectoryName`, `UndoLockFileName`).
+- **Dev-time Undo Migrations (`AllowMigrationUndoIf` & `db-migrator undo`)**: `generate` automatically creates side-by-side idempotent `*.undo.sql` scripts (excluded from publish output) and alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` reverse patches. Undo is fail-closed by default—enable with `opt.AllowMigrationUndoIf(() => ...)` (or `opt.AllowMigrationUndoIf(sp => ...)`). Always scoped to a required `--registry` (or `--resume` from `DbMigrator/.undo.lock`), with interactive Spectre.Console confirmation, snapshot checksum drift checks, hand-edited SQL warnings, overrides reference checks, and cross-module dependency blocking.
+- **Convention folders (`DbMigrator/`)**: Generated SQL scripts and runlists always live in `DbMigrator/Scripts/`, and `camelCase` SQL-first per-registry JSON snapshots (`snapshotVersion`, `dialect`, SQL DDL + `entityName`/`propertyName` rename anchors, sorted deterministically) live in `DbMigrator/Snapshots/`. `generate` interactively prompts to rename orphaned snapshots on registry renames (failing fast in `--ci`), aborts on cross-registry table moves before writing files, and reports all script/snapshot/runlist side effects in both real and `--dry-run` modes.
+- **Script filenames**: Every generated `.sql` file (registry, `_global` for `CREATE`/`ALTER` extensions and enums, and `_deferred` for circular FKs and `DROP EXTENSION`/`DROP TYPE`) uses `{guid_without_hyphens}_{yyyyMMddHHmmss}_{lower_snake_name}.sql` (e.g., `019ac0e8b3a27f1d9c4e5b2a1f8d3c01_20261126062500_add_trading_type.sql`).
+  - Prefix is a 32-char lowercase hex UUIDv7 (`Guid.CreateVersion7().ToString("N")`) with no hyphens, so files sort chronologically and script IDs are read directly from filenames without opening `.sql` files.
+  - Migration names are normalized to `lower_snake_case` (spaces, hyphens, and PascalCase become `_`).
+  - Translated EF Core scripts in `_translated/` use `{guid_without_hyphens}_{normalized_ef_migration_id}.sql`.
+- **Runlist (`db-migrator-runlist.jsonc` & `db-migrator-runlist.overrides.jsonc`)**: Stores script IDs as 32-char lowercase hex GUID strings without hyphens. To override execution order (e.g., inserting an `--allow-empty` backfill between expand/contract scripts or fixing parallel branch order), create `DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc` as a JSONC array of ordered GUID sequences (`string[][]`, min 2 existing script IDs per sequence, `//` comments and trailing commas allowed). Effective order is resolved via deterministic topological sort (enforcing override edges strictly while preserving base runlist order for unconstrained scripts, failing fast on cycles/missing/duplicate IDs, and warning in `doctor --check-db` if an unapplied script precedes an already-applied script); `generate` and `runlist sync` never overwrite `db-migrator-runlist.overrides.jsonc`.
+- **History table columns** (`__db_migrator_logs`, schema configurable via `UseHistorySchema(schema)`):
+  - `script_id` *(PK)*: `uuid NOT NULL` (PostgreSQL) / `VARCHAR2(36) NOT NULL` (Oracle, 32-char hex without hyphens) - identifies scripts independently of registry/folder/filename renames.
+  - `script_name`: `varchar(512) NOT NULL` (PostgreSQL) / `NVARCHAR2(512) NOT NULL` (Oracle) - informational relative path under the migrations directory.
+  - `checksum_sha256`: `varchar(64) NOT NULL` (PostgreSQL & Oracle) - lowercase hex SHA-256 of the normalized SQL body for tamper detection.
+  - `applied_at`: `timestamp with time zone NOT NULL DEFAULT now()` (PostgreSQL) / `TIMESTAMP(7) WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL` (Oracle).
+
+## `db-migrator` CLI Commands
+
+- `db-migrator config --generate | --set-default [PATH] | --show` - scans the solution and writes, updates, or inspects `db-migrator-config.json` (`defaultProject`, `projects`, `otherProjects`); pass `--project <PATH>` on any command to target a migrator project directly or `--ci` to disable prompts.
+- `db-migrator ui [--port <PORT>] [--no-open]` - launches the local browser UI (Entities explorer with dual SQL↔CLR names and lazy **Config Sources** provenance modals via far-left `Source` triggers, Registry Dependencies & Entity Type Replacements graph with **Wheel Zoom: Off / On** toggle, Migrations Runlist with registry filter, muted color `#N`/registry pills, action-specific DDL live-check pills, and Dry Run diff, Doctor with per-script issue cards, Table ERD as the last tab with **Regular / Read Only / All** filter, **Wheel Zoom: Off / On** toggle, PK-first + alphabetical DB column labels (CLR names on hover), and in-place vertical expand/collapse (`+N more column(s)` / `Show less`), and `Ctrl/Cmd+K` search).
+- `db-migrator doctor [--registry <Name>] [--check-db] [--runlist]` - validates DI wiring, entity configs, FK types, cross-registry collisions, runlist/override integrity, SQL DDL dependencies, and migration script coverage (read-only); with `--check-db`, also verifies live DB connectivity, `__db_migrator_logs`, database user permissions across all persisted scripts (including Oracle `SELECT ON SYS.V_$PARAMETER`), live server version compatibility (PostgreSQL 15+ `AreNullsDistinct(false)`, PG 18+ `NOT NULL ... NOT VALID` and `VIRTUAL` columns; Oracle `OracleDbCompatibility` 19/21/23 vs `min(serverVersion, COMPATIBLE)`, native `JSON` 21c+, native `BOOLEAN` 23ai+, `MAX_STRING_SIZE` limits, and 30/128-byte identifiers), and live schema drift (tables, columns, types, nullability, primary keys, foreign keys, indexes, and check constraints).
+- `db-migrator generate --name <Name> [--registry <Name>] [--dry-run] [--ci] [--allow-empty]` - generates idempotent SQL scripts named `{guidN}_{timestamp}_{lower_snake_name}.sql` and appends their 32-char GUIDs to `db-migrator-runlist.jsonc`.
+- `db-migrator runlist show [--recent <N>]` & `db-migrator runlist sync [--prune] [--dry-run]` - inspects the effective execution order (including `db-migrator-runlist.overrides.jsonc`) or prefixes unprefixed `.sql` files with a 32-char UUIDv7 and repairs `db-migrator-runlist.jsonc`.
+- `db-migrator migrate [--dry-run] [--sync-ef-history] [--skip-permission-check]` - runs a read-only database permission preflight against pending scripts by default (failing fast with copy-pasteable `GRANT`/`ALTER USER` hints before any DDL runs), then applies pending scripts under distributed lock.
+- `db-migrator undo --registry <Name> (--steps <N> | --to <SCRIPT_ID>) [--dry-run]` / `db-migrator undo --resume` - interactive dev-time undo for a target registry (requires `AllowMigrationUndoIf(...)`), executing companion `.undo.sql` scripts, deleting `__db_migrator_logs` rows, restoring snapshots from `Snapshots/_undo/*.undo.json`, updating `db-migrator-runlist.jsonc`, and using `DbMigrator/.undo.lock` for crash recovery.
+- db-migrator status - inspects applied, pending, and checksum-mismatched scripts against the database history table.
+- db-migrator pending-scripts [--fail] - lists unapplied SQL migration scripts (returns exit code 1 with --fail).
+- db-migrator pending-model-changes [--registry <Name>] [--show-sql] [--fail] - offline diff of compiled models against local snapshots (returns exit code 1 with --fail for CI gates).
+- `db-migrator annotate-entities --directory <DIR> [--entity-group-name <NAME> --entity-group-namespace <NAMESPACE>] [--read-only] [--dry-run]` - annotates concrete top-level entity classes in a directory with `[Entity]` or `[Entity<TGroup>]`.
+- `db-migrator translate-ef-configs --source-path <DIR> [--output-path <DIR>] [--namespace <NAMESPACE>] [--dry-run] [--no-attribute]` - converts `IEntityTypeConfiguration<T>` to `IEntityConfiguration<T>` without overwriting originals (defaults to `<source-path>/TranslatedEfConfigs`), rewrites namespaces to match the output folder, automatically upgrades interpolated `nameof`-based `HasFilter(...)` calls and legacy `SqlCheckConstraintGenerator` `HasCheckConstraint(...)` trees (including `cc.Case().When(...).EndWithElse(...)` chains) into the type-safe `expr => ...` API, strips redundant `.ToString()` on non-`string` properties (resolving entity types across the nearest `.csproj` and its transitive `ProjectReference` graph with namespace disambiguation, inherited base classes, and positional `record` parameters, or staying within the source directory for `.csproj`-free .NET 10 file-based apps), and cleans up unused locals.
+- `db-migrator translate-ef-migrations --source-path <DIR> [--dry-run]` & `db-migrator sync-ef-history [--schema <SCHEMA>] [--ef-history-table <TABLE>] [--dry-run]` - translates EF Core migrations 1-to-1 into `_translated/<DbContextName>/` and syncs `__EFMigrationsHistory` (failing fast on ambiguous duplicate migration IDs across `DbContext` folders unless disambiguated with `--schema` / `--ef-history-table`).

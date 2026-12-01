@@ -1,0 +1,816 @@
+﻿using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Services;
+using System.Data.Common;
+using System.Security.Cryptography;
+using System.Text;
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Configuration;
+using SharpPersistence.Migrator.Models;
+using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
+
+namespace SharpPersistence.Migrator.Dialects;
+
+internal sealed class PostgresMigrationDialect : IMigrationDialect
+{
+    public SqlDialect Dialect => SqlDialect.PostgreSql;
+    public string PingSql => "SELECT 1";
+    public bool SupportsGlobalExtensionsAndEnums => true;
+    public bool SupportsComputedStorageMode => true;
+    public bool SupportsTransactionalDdl => true;
+
+    public ISqlDialectGenerator CreateDdlGenerator() => new PostgresDialectGenerator();
+
+    public string NormalizeSchemaName(string? schema) =>
+        string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
+
+    public Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
+        DbConnection conn,
+        IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
+        CancellationToken ct) =>
+        PostgresLiveSchemaReader.ReadLiveTableObjectsAsync(conn, expectedTables, ct);
+    public bool AreSqlTypesCompatible(string depSqlType, string prinSqlType) =>
+        string.Equals(depSqlType, prinSqlType, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(NormalizeTypeName(depSqlType), NormalizeTypeName(prinSqlType), StringComparison.OrdinalIgnoreCase);
+
+    public string ResolveSequenceSqlType(Type clrType)
+    {
+        var t = Nullable.GetUnderlyingType(clrType) ?? clrType;
+        return t == typeof(short) ? "smallint" : t == typeof(int) ? "integer" : "bigint";
+    }
+
+    public IEnumerable<string> SplitScriptStatements(string sql)
+    {
+        if (!DbMigrator.ContainsConcurrentlyToken(SqlDdlPatterns.StripCommentsAndLiterals(sql)))
+        {
+            yield return sql;
+            yield break;
+        }
+
+        // PostgreSQL rejects CONCURRENTLY inside multi-statement implicit transaction batches;
+        // split into individual top-level statements respecting comments, strings, and dollar-quoted blocks.
+        var start = 0;
+        var inSingleQuote = false;
+        var inDoubleQuote = false;
+        var inLineComment = false;
+        var blockCommentDepth = 0;
+        string? dollarTag = null;
+
+        for (var i = 0; i < sql.Length; i++)
+        {
+            var c = sql[i];
+
+            if (inLineComment)
+            {
+                if (c == '\n') inLineComment = false;
+                continue;
+            }
+
+            if (blockCommentDepth > 0)
+            {
+                if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+                {
+                    blockCommentDepth++;
+                    i++;
+                }
+                else if (c == '*' && i + 1 < sql.Length && sql[i + 1] == '/')
+                {
+                    blockCommentDepth--;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (dollarTag is not null)
+            {
+                if (c == '$' && sql.AsSpan(i).StartsWith(dollarTag.AsSpan(), StringComparison.Ordinal))
+                {
+                    i += dollarTag.Length - 1;
+                    dollarTag = null;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                if (c == '\'')
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == '\'') i++;
+                    else inSingleQuote = false;
+                }
+
+                continue;
+            }
+
+            if (inDoubleQuote)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < sql.Length && sql[i + 1] == '"') i++;
+                    else inDoubleQuote = false;
+                }
+
+                continue;
+            }
+
+            if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
+            {
+                inLineComment = true;
+                i++;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+            {
+                blockCommentDepth = 1;
+                i++;
+                continue;
+            }
+
+            if (c == '\'') { inSingleQuote = true; continue; }
+            if (c == '"') { inDoubleQuote = true; continue; }
+
+            if (c == '$' && TryReadDollarTag(sql, i, out var tag))
+            {
+                dollarTag = tag;
+                i += tag.Length - 1;
+                continue;
+            }
+
+            if (c == ';')
+            {
+                var stmt = sql[start..(i + 1)].Trim();
+                if (!string.IsNullOrWhiteSpace(stmt))
+                {
+                    yield return stmt;
+                }
+
+                start = i + 1;
+            }
+        }
+
+        if (start < sql.Length)
+        {
+            var trailing = sql[start..].Trim();
+            if (!string.IsNullOrWhiteSpace(trailing))
+            {
+                yield return trailing;
+            }
+        }
+    }
+
+    private static bool TryReadDollarTag(string sql, int start, out string tag)
+    {
+        tag = string.Empty;
+        if (start >= sql.Length || sql[start] != '$') return false;
+        var end = start + 1;
+        while (end < sql.Length && (char.IsLetterOrDigit(sql[end]) || sql[end] == '_'))
+        {
+            if (end == start + 1 && char.IsDigit(sql[end])) return false;
+            end++;
+        }
+
+        if (end < sql.Length && sql[end] == '$')
+        {
+            tag = sql[start..(end + 1)];
+            return true;
+        }
+
+        return false;
+    }
+
+    public string FormatEmptyMigration(string migrationName) =>
+        $"-- Empty migration: {migrationName}{Environment.NewLine}BEGIN;{Environment.NewLine}{Environment.NewLine}-- Add custom SQL here{Environment.NewLine}{Environment.NewLine}COMMIT;{Environment.NewLine}";
+
+    public bool TryStripOuterTransaction(string sql, out string innerSql)
+    {
+        var span = sql.AsSpan();
+        var pos = 0;
+        var firstEnd = -1;
+        var hasBegin = false;
+        var inBlockComment = false;
+
+        while (pos < span.Length)
+        {
+            var lineStart = pos;
+            var nlRel = span[pos..].IndexOfAny('\r', '\n');
+            var lineEnd = nlRel < 0 ? span.Length : pos + nlRel;
+            var nextPos = lineEnd;
+            if (nextPos < span.Length && span[nextPos] == '\r')
+            {
+                nextPos++;
+            }
+
+            if (nextPos < span.Length && span[nextPos] == '\n')
+            {
+                nextPos++;
+            }
+
+            var trimmed = StripLeadingBlockComments(span[lineStart..lineEnd], ref inBlockComment).Trim();
+            if (!inBlockComment && trimmed.Length > 0 && !trimmed.StartsWith("--", StringComparison.Ordinal))
+            {
+                hasBegin = trimmed.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase);
+                firstEnd = nextPos;
+                break;
+            }
+
+            pos = nextPos;
+        }
+
+        if (!hasBegin || firstEnd < 0)
+        {
+            innerSql = sql;
+            return false;
+        }
+
+        var endPos = span.Length;
+        var lastStart = -1;
+        var hasCommit = false;
+        inBlockComment = false;
+
+        while (endPos > firstEnd)
+        {
+            var lineEnd = endPos;
+            if (lineEnd > firstEnd && span[lineEnd - 1] == '\n')
+            {
+                lineEnd--;
+            }
+
+            if (lineEnd > firstEnd && span[lineEnd - 1] == '\r')
+            {
+                lineEnd--;
+            }
+
+            var prevNl = span[..lineEnd].LastIndexOfAny('\r', '\n');
+            var lineStart = prevNl < 0 ? 0 : prevNl + 1;
+            var trimmed = StripTrailingBlockComments(span[lineStart..lineEnd], ref inBlockComment).Trim();
+            if (!inBlockComment && trimmed.Length > 0 && !trimmed.StartsWith("--", StringComparison.Ordinal))
+            {
+                hasCommit = trimmed.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase);
+                lastStart = lineStart;
+                break;
+            }
+
+            endPos = lineStart;
+        }
+
+        if (hasCommit && lastStart >= firstEnd)
+        {
+            var body = span[firstEnd..lastStart];
+            if (body.EndsWith("\r\n", StringComparison.Ordinal))
+            {
+                body = body[..^2];
+            }
+            else if (body.EndsWith("\n", StringComparison.Ordinal) || body.EndsWith("\r", StringComparison.Ordinal))
+            {
+                body = body[..^1];
+            }
+
+            if (ContainsInnerTransactionBoundary(body))
+            {
+                innerSql = sql;
+                return false;
+            }
+
+            innerSql = body.ToString();
+            return true;
+        }
+
+        innerSql = sql;
+        return false;
+    }
+
+    private static ReadOnlySpan<char> StripLeadingBlockComments(ReadOnlySpan<char> line, ref bool inBlockComment)
+    {
+        var i = 0;
+        while (i < line.Length)
+        {
+            if (inBlockComment)
+            {
+                var closeIdx = line[i..].IndexOf("*/", StringComparison.Ordinal);
+                if (closeIdx < 0)
+                {
+                    return [];
+                }
+
+                inBlockComment = false;
+                i += closeIdx + 2;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(line[i]))
+            {
+                i++;
+                continue;
+            }
+
+            if (i + 1 < line.Length && line[i] == '/' && line[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i += 2;
+                continue;
+            }
+
+            break;
+        }
+
+        return line[i..];
+    }
+
+    private static ReadOnlySpan<char> StripTrailingBlockComments(ReadOnlySpan<char> line, ref bool inBlockComment)
+    {
+        var end = line.Length;
+        while (end > 0)
+        {
+            if (inBlockComment)
+            {
+                var openIdx = line[..end].LastIndexOf("/*", StringComparison.Ordinal);
+                if (openIdx < 0)
+                {
+                    return [];
+                }
+
+                inBlockComment = false;
+                end = openIdx;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(line[end - 1]))
+            {
+                end--;
+                continue;
+            }
+
+            if (end >= 2 && line[end - 2] == '*' && line[end - 1] == '/')
+            {
+                inBlockComment = true;
+                end -= 2;
+                continue;
+            }
+
+            break;
+        }
+
+        return line[..end];
+    }
+
+    private static bool ContainsInnerTransactionBoundary(ReadOnlySpan<char> body)
+    {
+        var sanitized = Services.SqlDdlPatterns.StripCommentsAndLiterals(body.ToString());
+        return Services.DbMigrator.ContainsTransactionControlTokens(sanitized);
+    }
+
+    public async Task<IAsyncDisposable?> AcquireLockAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        CancellationToken ct)
+    {
+        var lockId = ComputeLockId(options);
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = options.CommandTimeoutSeconds;
+            cmd.CommandText = "SELECT pg_advisory_lock(@lockId);";
+            var p = cmd.CreateParameter();
+            p.ParameterName = "@lockId";
+            p.Value = lockId;
+            cmd.Parameters.Add(p);
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            throw new InvalidOperationException(
+                $"Timed out or failed while acquiring PostgreSQL migration advisory lock (lockId={lockId}). " +
+                "Another deployment or migration process may still hold the lock.",
+                ex);
+        }
+
+        return new MigrationDialectRegistry.AsyncDisposableLock(() => ReleaseLockAsync(conn, lockId));
+    }
+
+    public async Task EnsureHistoryTableAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        CancellationToken ct)
+    {
+        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        var schemaCreate = !string.IsNullOrWhiteSpace(options.HistorySchema)
+            ? $"CREATE SCHEMA IF NOT EXISTS {Quote(options.HistorySchema)};{Environment.NewLine}"
+            : string.Empty;
+
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText =
+            $"""
+            {schemaCreate}CREATE TABLE IF NOT EXISTS {table} (
+                "script_id" uuid NOT NULL,
+                "script_name" varchar(512) NOT NULL,
+                "checksum_sha256" varchar(64) NOT NULL,
+                "applied_at" timestamp with time zone NOT NULL DEFAULT now(),
+                CONSTRAINT "pk_{DbMigratorConsts.HistoryTableName}" PRIMARY KEY ("script_id")
+            );
+            """;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> HistoryTableExistsAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        CancellationToken ct)
+    {
+        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT to_regclass('{EscapeLiteral(table)}') IS NOT NULL;";
+        var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return result is true;
+    }
+
+    public async Task RecordAppliedAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        Guid scriptId,
+        string scriptName,
+        string checksum,
+        CancellationToken ct,
+        DbTransaction? transaction = null)
+    {
+        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = $"""
+            INSERT INTO {table} ("script_id", "script_name", "checksum_sha256")
+            VALUES (@id, @script, @sum)
+            ON CONFLICT ("script_id") DO NOTHING;
+            """;
+
+        var p1 = cmd.CreateParameter();
+        p1.ParameterName = "@id";
+        p1.Value = scriptId;
+        cmd.Parameters.Add(p1);
+
+        var p2 = cmd.CreateParameter();
+        p2.ParameterName = "@script";
+        p2.Value = scriptName;
+        cmd.Parameters.Add(p2);
+
+        var p3 = cmd.CreateParameter();
+        p3.ParameterName = "@sum";
+        p3.Value = checksum;
+        cmd.Parameters.Add(p3);
+
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task DeleteAppliedAsync(
+        DbConnection conn,
+        DbMigratorOptions options,
+        Guid scriptId,
+        CancellationToken ct,
+        DbTransaction? transaction = null)
+    {
+        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
+        cmd.CommandText = $"""
+            DELETE FROM {table}
+            WHERE "script_id" = @id;
+            """;
+
+        var p1 = cmd.CreateParameter();
+        p1.ParameterName = "@id";
+        p1.Value = scriptId;
+        cmd.Parameters.Add(p1);
+
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    public Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
+        DbConnection conn,
+        string? schemaFilter,
+        string? tableFilter,
+        CancellationToken ct) =>
+        PostgresLiveSchemaReader.ReadEfCoreMigrationIdsAsync(conn, schemaFilter, tableFilter, ct);
+    public Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
+        DbConnection conn,
+        IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
+        CancellationToken ct) =>
+        PostgresLiveSchemaReader.ReadLiveColumnsAsync(conn, expectedTables, ct);
+    private static long ComputeLockId(DbMigratorOptions options)
+    {
+        var key = $"SharpPersistence.Migrator:{options.HistorySchema ?? "default"}.{DbMigratorConsts.HistoryTableName}";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
+        return BitConverter.ToInt64(hash, 0);
+    }
+
+    private static async Task ReleaseLockAsync(DbConnection conn, long lockId)
+    {
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT pg_advisory_unlock(@lockId);";
+            var p = cmd.CreateParameter();
+            p.ParameterName = "@lockId";
+            p.Value = lockId;
+            cmd.Parameters.Add(p);
+            await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Lock is automatically released when the PostgreSQL session closes.
+        }
+    }
+
+    internal static string NormalizeTypeName(string sqlType)
+    {
+        var trimmed = sqlType.Trim();
+        var lower = trimmed.ToLowerInvariant().Replace(", ", ",", StringComparison.Ordinal);
+        if (lower.StartsWith("varchar(", StringComparison.Ordinal))
+        {
+            return "character varying" + lower["varchar".Length..];
+        }
+
+        if (lower.StartsWith("char(", StringComparison.Ordinal))
+        {
+            return "character" + lower["char".Length..];
+        }
+
+        if (lower.StartsWith("decimal(", StringComparison.Ordinal))
+        {
+            return "numeric" + lower["decimal".Length..];
+        }
+
+        if (lower.StartsWith("timestamptz(", StringComparison.Ordinal) && lower.EndsWith(')'))
+        {
+            return $"timestamp{lower["timestamptz".Length..]} with time zone";
+        }
+
+        if (lower.StartsWith("timestamp(", StringComparison.Ordinal) && lower.EndsWith(')'))
+        {
+            return $"timestamp{lower["timestamp".Length..]} without time zone";
+        }
+
+        if (lower.StartsWith("timetz(", StringComparison.Ordinal) && lower.EndsWith(')'))
+        {
+            return $"time{lower["timetz".Length..]} with time zone";
+        }
+
+        if (lower.StartsWith("time(", StringComparison.Ordinal) && lower.EndsWith(')'))
+        {
+            return $"time{lower["time".Length..]} without time zone";
+        }
+
+        var normalized = lower switch
+        {
+            "int" or "int4" or "serial" or "serial4" => "integer",
+            "int8" or "bigserial" or "serial8" => "bigint",
+            "int2" or "smallserial" or "serial2" => "smallint",
+            "bool" => "boolean",
+            "float4" => "real",
+            "float8" => "double precision",
+            "varchar" => "character varying",
+            "char" => "character",
+            "decimal" => "numeric",
+            "timestamptz" => "timestamp with time zone",
+            "timestamp" => "timestamp without time zone",
+            "timetz" => "time with time zone",
+            "time" => "time without time zone",
+            _ => null
+        };
+
+        if (normalized is not null)
+        {
+            return normalized;
+        }
+
+        if (trimmed.Contains('"', StringComparison.Ordinal))
+        {
+            var parts = trimmed.Split('.', 2);
+            if (parts.Length == 2)
+            {
+                var schemaPart = UnquoteIfSimpleLowercase(parts[0]);
+                var typePart = UnquoteIfSimpleLowercase(parts[1]);
+                return string.Equals(schemaPart, "public", StringComparison.Ordinal)
+                    ? typePart
+                    : $"{schemaPart}.{typePart}";
+            }
+
+            return UnquoteIfSimpleLowercase(trimmed);
+        }
+
+        return lower;
+    }
+
+    public Task<IReadOnlyList<DoctorCheckItem>> CheckPermissionsAsync(
+        DbConnection conn,
+        DatabasePermissionRequirements requirements,
+        CancellationToken ct) =>
+        PostgresPermissionChecker.CheckAsync(conn, requirements, ct);
+
+    private static string UnquoteIfSimpleLowercase(string identifier)
+    {
+        var t = identifier.Trim();
+        if (t.Length >= 2 && t[0] == '"' && t[^1] == '"')
+        {
+            var inner = t[1..^1].Replace("\"\"", "\"");
+            var isSimpleLower = inner.Length > 0 &&
+                                (char.IsLower(inner[0]) || inner[0] == '_') &&
+                                inner.All(c => char.IsLower(c) || char.IsDigit(c) || c == '_');
+            return isSimpleLower ? inner : t;
+        }
+
+        return t;
+    }
+
+    public async Task ApplyTransactionTimeoutsAsync(
+        DbConnection conn,
+        DbTransaction tx,
+        MigrationExecutionOptions execution,
+        CancellationToken ct)
+    {
+        if (execution.LockWaitTimeout is { } lockTimeout)
+        {
+            var ms = Math.Max(1L, (long)Math.Ceiling(lockTimeout.TotalMilliseconds));
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"SET LOCAL lock_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        if (execution.StatementTimeout is { } stmtTimeout)
+        {
+            var ms = Math.Max(1L, (long)Math.Ceiling(stmtTimeout.TotalMilliseconds));
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = $"SET LOCAL statement_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<IAsyncDisposable?> ApplySessionTimeoutsAsync(
+        DbConnection conn,
+        MigrationExecutionOptions execution,
+        bool isConcurrentStatement,
+        CancellationToken ct)
+    {
+        var resetLock = false;
+        var resetStmt = false;
+
+        try
+        {
+            if (execution.LockWaitTimeout is { } lockTimeout)
+            {
+                var ms = Math.Max(1L, (long)Math.Ceiling(lockTimeout.TotalMilliseconds));
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"SET lock_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                resetLock = true;
+            }
+
+            if (execution.StatementTimeout is { } stmtTimeout && !isConcurrentStatement)
+            {
+                var ms = Math.Max(1L, (long)Math.Ceiling(stmtTimeout.TotalMilliseconds));
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"SET statement_timeout = '{ms.ToString(System.Globalization.CultureInfo.InvariantCulture)}ms';";
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                resetStmt = true;
+            }
+        }
+        catch
+        {
+            if (resetLock)
+            {
+                try
+                {
+                    await using var resetCmd = conn.CreateCommand();
+                    resetCmd.CommandText = "RESET lock_timeout;";
+                    await resetCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Session settings automatically clear when the connection closes.
+                }
+            }
+
+            throw;
+        }
+
+        if (!resetLock && !resetStmt)
+        {
+            return null;
+        }
+
+        return new AsyncDisposableAction(async () =>
+        {
+            try
+            {
+                if (resetLock)
+                {
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "RESET lock_timeout;";
+                    await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+
+                if (resetStmt)
+                {
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "RESET statement_timeout;";
+                    await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                // Session settings automatically clear when the connection closes.
+            }
+        });
+    }
+
+    public bool IsLockTimeoutException(Exception ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is DbException dbEx &&
+                string.Equals(dbEx.SqlState, "55P03", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (current.Message.Contains("55P03", StringComparison.OrdinalIgnoreCase) ||
+                current.Message.Contains("lock timeout", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(
+        string? serverVersion,
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models)
+    {
+        if (!TryParseMajorVersion(serverVersion, out var major))
+        {
+            return [];
+        }
+
+        var items = new List<DoctorCheckItem>();
+        foreach (var (registry, model) in models)
+        {
+            var regName = registry.GetType().Name;
+            foreach (var table in model.Tables)
+            {
+                foreach (var col in table.Columns)
+                {
+                    if (major < 18 && !col.IsNullable && col.IsNotValid)
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Column '{table.QualifiedName}.{col.ColumnName}' uses ValidateExistingRows(false) on a NOT NULL column, which requires PostgreSQL 18+ (connected server: {serverVersion}).",
+                            Hint: "Upgrade to PostgreSQL 18+, or use a NOT VALID CHECK (col IS NOT NULL) constraint on PostgreSQL 17 and earlier."));
+                    }
+
+                    if (major < 18 && !string.IsNullOrWhiteSpace(col.ComputedColumnSql) && !col.IsComputedStored)
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Column '{table.QualifiedName}.{col.ColumnName}' is a VIRTUAL generated column, which requires PostgreSQL 18+ (connected server: {serverVersion}).",
+                            Hint: "Use HasComputedColumnSql(..., stored: true) on PostgreSQL 17 and earlier, or upgrade to PostgreSQL 18+."));
+                    }
+                }
+
+                foreach (var ix in table.Indexes)
+                {
+                    if (major < 15 && ix.AreNullsDistinct == false)
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Index '{ix.Name}' on '{table.QualifiedName}' uses AreNullsDistinct(false) (NULLS NOT DISTINCT), which requires PostgreSQL 15+ (connected server: {serverVersion}).",
+                            Hint: "Upgrade to PostgreSQL 15+ or remove AreNullsDistinct(false)."));
+                    }
+                }
+            }
+        }
+
+        return items;
+    }
+
+    private static bool TryParseMajorVersion(string? serverVersion, out int major)
+    {
+        major = 0;
+        if (string.IsNullOrWhiteSpace(serverVersion))
+        {
+            return false;
+        }
+
+        var span = serverVersion.AsSpan().Trim();
+        var end = 0;
+        while (end < span.Length && char.IsDigit(span[end]))
+        {
+            end++;
+        }
+
+        return end > 0 && int.TryParse(span[..end], out major);
+    }
+}

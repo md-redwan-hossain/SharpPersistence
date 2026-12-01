@@ -1,0 +1,1030 @@
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Services;
+using System.Text;
+using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Builders;
+using SharpPersistence.Migrator.Diffing;
+using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Models;
+using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
+
+namespace SharpPersistence.Migrator.Dialects;
+
+internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
+{
+    public string GenerateSql(IReadOnlyList<SchemaOperation> ops)
+    {
+        if (ops.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var concurrentDropIndexOps = new List<DropIndexOp>();
+        var transactionalOps = new List<SchemaOperation>(ops.Count);
+        var concurrentIndexOps = new List<CreateIndexOp>();
+        foreach (var op in ops)
+        {
+            if (op is DropIndexOp { IsConcurrent: true } dropIx)
+            {
+                concurrentDropIndexOps.Add(dropIx);
+            }
+            else if (op is CreateIndexOp { Index.IsCreatedConcurrently: true } concurrentIx)
+            {
+                concurrentIndexOps.Add(concurrentIx);
+            }
+            else
+            {
+                transactionalOps.Add(op);
+            }
+        }
+
+        var sb = new StringBuilder();
+        foreach (var dropIx in concurrentDropIndexOps)
+        {
+            var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
+                ? Quote(dropIx.Name)
+                : $"{Quote(dropIx.Schema)}.{Quote(dropIx.Name)}";
+            sb.AppendLine($"DROP INDEX CONCURRENTLY IF EXISTS {qualifiedDropIx};");
+            sb.AppendLine();
+        }
+
+        if (transactionalOps.Count > 0)
+        {
+            sb.AppendLine("BEGIN;");
+            sb.AppendLine();
+        }
+
+        for (var i = 0; i < transactionalOps.Count; i++)
+        {
+            var op = transactionalOps[i];
+            switch (op)
+            {
+                case EnsureExtensionOp ext:
+                    var extSchema = string.IsNullOrWhiteSpace(ext.Schema)
+                        ? string.Empty
+                        : $" WITH SCHEMA {Quote(ext.Schema)}";
+                    sb.AppendLine($"CREATE EXTENSION IF NOT EXISTS {Quote(ext.Name)}{extSchema};");
+                    sb.AppendLine();
+                    break;
+
+                case DropExtensionOp dext:
+                    sb.AppendLine($"DROP EXTENSION IF EXISTS {Quote(dext.Name)};");
+                    sb.AppendLine();
+                    break;
+
+                case CreateEnumOp ce:
+                    AppendCreateEnum(sb, ce.Enum);
+                    sb.AppendLine();
+                    break;
+
+                case AddEnumValueOp aev:
+                    sb.AppendLine(
+                        $"ALTER TYPE {Qualify(aev.Schema, aev.EnumName)} ADD VALUE IF NOT EXISTS '{EscapeLiteral(aev.Value)}';");
+                    sb.AppendLine();
+                    if (i + 1 < transactionalOps.Count && transactionalOps[i + 1] is not AddEnumValueOp)
+                    {
+                        // PostgreSQL requires newly added enum values to be committed before they can be used in defaults, constraints, or indexes.
+                        sb.AppendLine("COMMIT;");
+                        sb.AppendLine();
+                        sb.AppendLine("BEGIN;");
+                        sb.AppendLine();
+                    }
+                    break;
+
+                case DropEnumOp de:
+                    sb.AppendLine($"DROP TYPE IF EXISTS {Qualify(de.Schema, de.Name)};");
+                    sb.AppendLine();
+                    break;
+
+                case EnsureSchemaOp s:
+                    sb.AppendLine($"CREATE SCHEMA IF NOT EXISTS {Quote(s.SchemaName)};");
+                    sb.AppendLine();
+                    break;
+
+                case CreateSequenceOp cs:
+                    AppendCreateSequence(sb, cs.Sequence);
+                    sb.AppendLine();
+                    break;
+
+                case AlterSequenceOp alts:
+                    AppendAlterSequence(sb, alts);
+                    sb.AppendLine();
+                    break;
+
+                case DropSequenceOp ds:
+                    sb.AppendLine($"DROP SEQUENCE IF EXISTS {Qualify(ds.Schema, ds.Name)};");
+                    sb.AppendLine();
+                    break;
+
+                case CreateTableOp c:
+                    AppendCreateTable(sb, c.Table);
+                    sb.AppendLine();
+                    break;
+
+                case DropTableOp d:
+                    sb.AppendLine($"DROP TABLE IF EXISTS {Qualify(d.Schema, d.TableName)} CASCADE;");
+                    sb.AppendLine();
+                    break;
+
+                case RenameTableOp rt:
+                    AppendRenameTable(sb, rt);
+                    sb.AppendLine();
+                    break;
+
+                case DropIndexOp di:
+                    var qualifiedDropIx = string.IsNullOrWhiteSpace(di.Schema)
+                        ? Quote(di.Name)
+                        : $"{Quote(di.Schema)}.{Quote(di.Name)}";
+                    sb.AppendLine($"DROP INDEX IF EXISTS {qualifiedDropIx};");
+                    sb.AppendLine();
+                    break;
+
+                case RenameIndexOp ri:
+                    AppendRenameIndex(sb, ri);
+                    sb.AppendLine();
+                    break;
+
+                case CreateIndexOp ci:
+                    AppendCreateIndex(sb, ci);
+                    sb.AppendLine();
+                    break;
+
+                case SetTableCommentOp stc:
+                    var tableComment = stc.Comment is null ? "NULL" : $"'{EscapeLiteral(stc.Comment)}'";
+                    sb.AppendLine($"COMMENT ON TABLE {Qualify(stc.Schema, stc.TableName)} IS {tableComment};");
+                    sb.AppendLine();
+                    break;
+
+                case SetColumnCommentOp scc:
+                    var colComment = scc.Comment is null ? "NULL" : $"'{EscapeLiteral(scc.Comment)}'";
+                    sb.AppendLine(
+                        $"COMMENT ON COLUMN {Qualify(scc.Schema, scc.TableName)}.{Quote(scc.ColumnName)} IS {colComment};");
+                    sb.AppendLine();
+                    break;
+
+                case SetTableLoggedOp stl:
+                    var loggedClause = stl.IsUnlogged ? "SET UNLOGGED" : "SET LOGGED";
+                    sb.AppendLine($"ALTER TABLE IF EXISTS {Qualify(stl.Schema, stl.TableName)} {loggedClause};");
+                    sb.AppendLine();
+                    break;
+
+                case SetTableTablespaceOp stt:
+                    sb.AppendLine($"ALTER TABLE IF EXISTS {Qualify(stt.Schema, stt.TableName)} SET TABLESPACE {Quote(stt.Tablespace)};");
+                    sb.AppendLine();
+                    break;
+
+                case AlterTableStorageParametersOp asp:
+                    if (asp.SetParameters.Count > 0)
+                    {
+                        var setClause = string.Join(", ", asp.SetParameters
+                            .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                            .Select(kv => $"{kv.Key} = {kv.Value}"));
+                        sb.AppendLine($"ALTER TABLE IF EXISTS {Qualify(asp.Schema, asp.TableName)} SET ({setClause});");
+                    }
+                    if (asp.ResetParameters.Count > 0)
+                    {
+                        var resetClause = string.Join(", ", asp.ResetParameters);
+                        sb.AppendLine($"ALTER TABLE IF EXISTS {Qualify(asp.Schema, asp.TableName)} RESET ({resetClause});");
+                    }
+                    sb.AppendLine();
+                    break;
+
+                case SetIndexTablespaceOp sit:
+                    var qualifiedIx = string.IsNullOrWhiteSpace(sit.Schema)
+                        ? Quote(sit.IndexName)
+                        : $"{Quote(sit.Schema)}.{Quote(sit.IndexName)}";
+                    sb.AppendLine($"ALTER INDEX IF EXISTS {qualifiedIx} SET TABLESPACE {Quote(sit.Tablespace)};");
+                    sb.AppendLine();
+                    break;
+
+                case AlterIndexStorageParametersOp aisp:
+                    var qualifiedParamIx = string.IsNullOrWhiteSpace(aisp.Schema)
+                        ? Quote(aisp.IndexName)
+                        : $"{Quote(aisp.Schema)}.{Quote(aisp.IndexName)}";
+                    if (aisp.SetParameters.Count > 0)
+                    {
+                        var setClause = string.Join(", ", aisp.SetParameters
+                            .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                            .Select(kv => $"{kv.Key} = {kv.Value}"));
+                        sb.AppendLine($"ALTER INDEX IF EXISTS {qualifiedParamIx} SET ({setClause});");
+                    }
+                    if (aisp.ResetParameters.Count > 0)
+                    {
+                        var resetClause = string.Join(", ", aisp.ResetParameters);
+                        sb.AppendLine($"ALTER INDEX IF EXISTS {qualifiedParamIx} RESET ({resetClause});");
+                    }
+                    sb.AppendLine();
+                    break;
+
+                case DropPrimaryKeyOp dpk:
+                    sb.AppendLine(
+                        $"ALTER TABLE IF EXISTS {Qualify(dpk.Schema, dpk.TableName)} DROP CONSTRAINT IF EXISTS {Quote(dpk.Name)};");
+                    sb.AppendLine();
+                    break;
+
+                case AddPrimaryKeyOp apk:
+                    var pkCols = string.Join(", ", apk.PrimaryKey.ColumnNames.Select(Quote));
+                    AppendAddConstraintIdempotent(
+                        sb,
+                        apk.Schema,
+                        apk.TableName,
+                        apk.PrimaryKey.Name,
+                        $"CONSTRAINT {Quote(apk.PrimaryKey.Name)} PRIMARY KEY ({pkCols})");
+                    sb.AppendLine();
+                    break;
+
+                case DropCheckConstraintOp dck:
+                    sb.AppendLine(
+                        $"ALTER TABLE IF EXISTS {Qualify(dck.Schema, dck.TableName)} DROP CONSTRAINT IF EXISTS {Quote(dck.Name)};");
+                    sb.AppendLine();
+                    break;
+
+                case AddCheckConstraintOp ack:
+                    var ckNotValid = ack.Constraint.IsNotValid ? " NOT VALID" : string.Empty;
+                    AppendAddConstraintIdempotent(
+                        sb,
+                        ack.Schema,
+                        ack.TableName,
+                        ack.Constraint.Name,
+                        $"CONSTRAINT {Quote(ack.Constraint.Name)} CHECK ({ack.Constraint.Sql}){ckNotValid}");
+                    sb.AppendLine();
+                    break;
+
+                case DropExclusionConstraintOp dex:
+                    sb.AppendLine(
+                        $"ALTER TABLE IF EXISTS {Qualify(dex.Schema, dex.TableName)} DROP CONSTRAINT IF EXISTS {Quote(dex.Name)};");
+                    sb.AppendLine();
+                    break;
+
+                case AddExclusionConstraintOp aex:
+                    AppendAddConstraintIdempotent(
+                        sb,
+                        aex.Schema,
+                        aex.TableName,
+                        aex.Constraint.Name,
+                        FormatExclusionConstraint(aex.Constraint));
+                    sb.AppendLine();
+                    break;
+
+                case DropForeignKeyOp dfk:
+                    sb.AppendLine(
+                        $"ALTER TABLE IF EXISTS {Qualify(dfk.Schema, dfk.TableName)} DROP CONSTRAINT IF EXISTS {Quote(dfk.Name)};");
+                    sb.AppendLine();
+                    break;
+
+                case AddForeignKeyOp afk:
+                    AppendAddConstraintIdempotent(
+                        sb,
+                        afk.Schema,
+                        afk.TableName,
+                        afk.ForeignKey.Name,
+                        FormatForeignKeyConstraint(afk.ForeignKey));
+                    sb.AppendLine();
+                    break;
+
+                case ValidateConstraintOp vcon:
+                    AppendValidateConstraint(sb, vcon);
+                    sb.AppendLine();
+                    break;
+
+                case RenameConstraintOp rcon:
+                    AppendRenameConstraint(sb, rcon);
+                    sb.AppendLine();
+                    break;
+
+                case RenameColumnOp rc:
+                    AppendRenameColumn(sb, rc);
+                    sb.AppendLine();
+                    break;
+
+                case DropColumnOp dc:
+                    sb.AppendLine(
+                        $"ALTER TABLE IF EXISTS {Qualify(dc.Schema, dc.TableName)} DROP COLUMN IF EXISTS {Quote(dc.ColumnName)};");
+                    sb.AppendLine();
+                    break;
+
+                case AddColumnOp ac:
+                    sb.AppendLine(
+                        $"ALTER TABLE IF EXISTS {Qualify(ac.Schema, ac.TableName)} ADD COLUMN IF NOT EXISTS {FormatColumnDef(ac.Column)};");
+                    sb.AppendLine();
+                    break;
+
+                case AlterColumnOp alt:
+                    AppendAlterColumn(sb, alt);
+                    sb.AppendLine();
+                    break;
+            }
+        }
+
+        if (transactionalOps.Count > 0)
+        {
+            sb.AppendLine("COMMIT;");
+        }
+
+        if (concurrentIndexOps.Count > 0)
+        {
+            if (transactionalOps.Count > 0)
+            {
+                sb.AppendLine();
+            }
+
+            foreach (var ci in concurrentIndexOps)
+            {
+                AppendCreateIndex(sb, ci);
+                sb.AppendLine();
+            }
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendCreateIndex(StringBuilder sb, CreateIndexOp ci)
+    {
+        var unique = ci.Index.IsUnique ? "UNIQUE " : string.Empty;
+        var concurrent = ci.Index.IsCreatedConcurrently ? "CONCURRENTLY " : string.Empty;
+        var usingClause = string.IsNullOrWhiteSpace(ci.Index.Method)
+            ? string.Empty
+            : $" USING {ci.Index.Method}";
+        var cols = string.Join(", ", ci.Index.Keys.Select(key =>
+        {
+            var keyExpr = key.IsExpression
+                ? $"({key.ExpressionSql})"
+                : Quote(key.ColumnName!);
+
+            if (!string.IsNullOrWhiteSpace(key.OperatorClass))
+            {
+                keyExpr = $"{keyExpr} {key.OperatorClass}";
+            }
+
+            return key.IsDescending ? $"{keyExpr} DESC" : keyExpr;
+        }));
+        if (ci.Index.AreNullsDistinct == false && !ci.Index.IsUnique)
+        {
+            throw new InvalidOperationException(
+                $"Index '{ci.Index.Name}' sets AreNullsDistinct(false), which PostgreSQL only supports on UNIQUE indexes. Call .IsUnique() as well.");
+        }
+
+        var includeClause = ci.Index.IncludedColumnNames is { Count: > 0 }
+            ? $" INCLUDE ({string.Join(", ", ci.Index.IncludedColumnNames.Select(Quote))})"
+            : string.Empty;
+        var nullsDistinctClause = ci.Index.AreNullsDistinct == false
+            ? " NULLS NOT DISTINCT"
+            : string.Empty;
+        var indexWithClause = ci.Index.StorageParameters is { Count: > 0 }
+            ? $" WITH ({string.Join(", ", ci.Index.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key} = {kv.Value}"))})"
+            : string.Empty;
+        var indexTablespace = string.IsNullOrWhiteSpace(ci.Index.Tablespace)
+            ? string.Empty
+            : $" TABLESPACE {Quote(ci.Index.Tablespace)}";
+        var filter = string.IsNullOrWhiteSpace(ci.Index.FilterSql)
+            ? string.Empty
+            : $" WHERE {ci.Index.FilterSql}";
+        sb.AppendLine(
+            $"CREATE {unique}INDEX {concurrent}IF NOT EXISTS {Quote(ci.Index.Name)} ON {Qualify(ci.Schema, ci.TableName)}{usingClause} ({cols}){includeClause}{nullsDistinctClause}{indexWithClause}{indexTablespace}{filter};");
+    }
+
+    private static void AppendDoBlock(StringBuilder sb, string innerBody)
+    {
+        var tag = "$$";
+        if (innerBody.Contains(tag, StringComparison.Ordinal))
+        {
+            var suffix = 0;
+            do
+            {
+                tag = suffix == 0 ? "$__sp_do__$" : $"$__sp_do_{suffix}__$";
+                suffix++;
+            }
+            while (innerBody.Contains(tag, StringComparison.Ordinal));
+        }
+
+        sb.AppendLine($"DO {tag}");
+        sb.AppendLine("BEGIN");
+        sb.Append(innerBody);
+        if (!innerBody.EndsWith('\n'))
+        {
+            sb.AppendLine();
+        }
+        sb.AppendLine($"END {tag};");
+    }
+
+    private static void AppendCreateEnum(StringBuilder sb, PostgresEnumSchema pgEnum)
+    {
+        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(pgEnum.Schema) ? "public" : pgEnum.Schema);
+        var typ = EscapeLiteral(pgEnum.Name);
+        var labels = string.Join(", ", pgEnum.Labels.Select(l => $"'{EscapeLiteral(l)}'"));
+
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_type t");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.typname = '{typ}'");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine($"        CREATE TYPE {Qualify(pgEnum.Schema, pgEnum.Name)} AS ENUM ({labels});");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
+    }
+
+    private static void AppendCreateSequence(StringBuilder sb, SequenceSchema seq)
+    {
+        var parts = new List<string>
+        {
+            $"CREATE SEQUENCE IF NOT EXISTS {Qualify(seq.Schema, seq.Name)}",
+            $"AS {seq.SqlType}",
+            $"INCREMENT BY {seq.IncrementBy}"
+        };
+
+        if (seq.MinValue.HasValue)
+        {
+            parts.Add($"MINVALUE {seq.MinValue.Value}");
+        }
+
+        if (seq.MaxValue.HasValue)
+        {
+            parts.Add($"MAXVALUE {seq.MaxValue.Value}");
+        }
+
+        parts.Add($"START WITH {seq.StartValue}");
+        parts.Add(seq.IsCyclic ? "CYCLE" : "NO CYCLE");
+
+        sb.AppendLine($"{string.Join(" ", parts)};");
+    }
+
+    private static void AppendAlterSequence(StringBuilder sb, AlterSequenceOp alt)
+    {
+        var s = alt.NewSeq;
+        var parts = new List<string>
+        {
+            $"ALTER SEQUENCE IF EXISTS {Qualify(s.Schema, s.Name)}"
+        };
+
+        if (!string.Equals(alt.OldSeq.SqlType, s.SqlType, StringComparison.OrdinalIgnoreCase))
+        {
+            parts.Add($"AS {s.SqlType}");
+        }
+
+        parts.Add($"INCREMENT BY {s.IncrementBy}");
+        parts.Add(s.MinValue.HasValue ? $"MINVALUE {s.MinValue.Value}" : "NO MINVALUE");
+        parts.Add(s.MaxValue.HasValue ? $"MAXVALUE {s.MaxValue.Value}" : "NO MAXVALUE");
+        parts.Add(s.IsCyclic ? "CYCLE" : "NO CYCLE");
+
+        sb.AppendLine($"{string.Join(" ", parts)};");
+    }
+
+    private static void AppendCreateTable(StringBuilder sb, TableSchema table)
+    {
+        var unloggedClause = table.IsUnlogged ? "UNLOGGED " : string.Empty;
+        sb.AppendLine($"CREATE {unloggedClause}TABLE IF NOT EXISTS {Qualify(table.Schema, table.TableName)} (");
+        var lines = new List<string>();
+
+        foreach (var col in table.Columns.Where(c => !c.IsSystemColumn))
+        {
+            lines.Add($"    {FormatColumnDef(col)}");
+        }
+
+        if (table.PrimaryKey is not null && table.PrimaryKey.ColumnNames.Count > 0)
+        {
+            var pkCols = string.Join(", ", table.PrimaryKey.ColumnNames.Select(Quote));
+            lines.Add($"    CONSTRAINT {Quote(table.PrimaryKey.Name)} PRIMARY KEY ({pkCols})");
+        }
+
+        sb.AppendLine(string.Join("," + Environment.NewLine, lines));
+
+        var hasWith = table.StorageParameters is { Count: > 0 };
+        var hasTablespace = !string.IsNullOrWhiteSpace(table.Tablespace);
+
+        if (!hasWith && !hasTablespace)
+        {
+            sb.AppendLine(");");
+            return;
+        }
+
+        sb.AppendLine(")");
+        if (hasWith)
+        {
+            sb.AppendLine("WITH (");
+            var paramLines = table.StorageParameters!
+                .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(kv => $"    {kv.Key} = {kv.Value}")
+                .ToList();
+            sb.AppendLine(string.Join("," + Environment.NewLine, paramLines));
+            sb.AppendLine(hasTablespace ? ")" : ");");
+        }
+
+        if (hasTablespace)
+        {
+            sb.AppendLine($"TABLESPACE {Quote(table.Tablespace!)};");
+        }
+    }
+
+    private static void AppendAddConstraintIdempotent(
+        StringBuilder sb,
+        string? schema,
+        string tableName,
+        string constraintName,
+        string constraintDefinitionSql)
+    {
+        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(schema) ? "public" : schema);
+        var rel = EscapeLiteral(tableName);
+        var con = EscapeLiteral(constraintName);
+
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{con}'");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine($"        ALTER TABLE {Qualify(schema, tableName)} ADD {constraintDefinitionSql};");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
+    }
+
+    private static void AppendRenameTable(StringBuilder sb, RenameTableOp rt)
+    {
+        var oldNs = string.IsNullOrWhiteSpace(rt.OldSchema) ? "public" : rt.OldSchema;
+        var newNs = string.IsNullOrWhiteSpace(rt.NewSchema) ? "public" : rt.NewSchema;
+        var currentSchema = rt.OldSchema;
+
+        if (!string.Equals(oldNs, newNs, StringComparison.Ordinal))
+        {
+            if (!string.IsNullOrWhiteSpace(rt.NewSchema))
+            {
+                sb.AppendLine($"CREATE SCHEMA IF NOT EXISTS {Quote(rt.NewSchema)};");
+            }
+
+            var innerMove = new StringBuilder();
+            innerMove.AppendLine("    IF EXISTS (");
+            innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            innerMove.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            innerMove.AppendLine(
+                $"        WHERE n.nspname = '{EscapeLiteral(oldNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
+            innerMove.AppendLine("    ) AND NOT EXISTS (");
+            innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            innerMove.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            innerMove.AppendLine(
+                $"        WHERE n.nspname = '{EscapeLiteral(newNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
+            innerMove.AppendLine("    ) THEN");
+            innerMove.AppendLine($"        ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} SET SCHEMA {Quote(newNs)};");
+            innerMove.AppendLine("    END IF;");
+            AppendDoBlock(sb, innerMove.ToString());
+
+            currentSchema = rt.NewSchema;
+        }
+
+        if (!string.Equals(rt.OldTableName, rt.NewTableName, StringComparison.Ordinal))
+        {
+            var targetNs = string.IsNullOrWhiteSpace(currentSchema) ? "public" : currentSchema;
+            var innerRename = new StringBuilder();
+            innerRename.AppendLine("    IF EXISTS (");
+            innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            innerRename.AppendLine(
+                $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
+            innerRename.AppendLine("    ) AND NOT EXISTS (");
+            innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            innerRename.AppendLine(
+                $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind IN ('r', 'p')");
+            innerRename.AppendLine("    ) THEN");
+            innerRename.AppendLine(
+                $"        ALTER TABLE {Qualify(currentSchema, rt.OldTableName)} RENAME TO {Quote(rt.NewTableName)};");
+            innerRename.AppendLine("    END IF;");
+            AppendDoBlock(sb, innerRename.ToString());
+        }
+    }
+
+    private static void AppendRenameConstraint(StringBuilder sb, RenameConstraintOp rc)
+    {
+        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(rc.Schema) ? "public" : rc.Schema);
+        var rel = EscapeLiteral(rc.TableName);
+        var oldCon = EscapeLiteral(rc.OldName);
+        var newCon = EscapeLiteral(rc.NewName);
+
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{oldCon}'");
+        inner.AppendLine("    ) AND NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{newCon}'");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine(
+            $"        ALTER TABLE {Qualify(rc.Schema, rc.TableName)} RENAME CONSTRAINT {Quote(rc.OldName)} TO {Quote(rc.NewName)};");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
+    }
+
+    private static void AppendRenameColumn(StringBuilder sb, RenameColumnOp rc)
+    {
+        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(rc.Schema) ? "public" : rc.Schema);
+        var rel = EscapeLiteral(rc.TableName);
+        var oldCol = EscapeLiteral(rc.OldName);
+        var newCol = EscapeLiteral(rc.NewName);
+
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine(
+            $"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{oldCol}' AND NOT a.attisdropped");
+        inner.AppendLine("    ) AND NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine(
+            $"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{newCol}' AND NOT a.attisdropped");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine(
+            $"        ALTER TABLE {Qualify(rc.Schema, rc.TableName)} RENAME COLUMN {Quote(rc.OldName)} TO {Quote(rc.NewName)};");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
+    }
+
+    private static void AppendRenameIndex(StringBuilder sb, RenameIndexOp ri)
+    {
+        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(ri.Schema) ? "public" : ri.Schema);
+        var oldIx = EscapeLiteral(ri.OldName);
+        var newIx = EscapeLiteral(ri.NewName);
+        var qualifiedOld = string.IsNullOrWhiteSpace(ri.Schema)
+            ? Quote(ri.OldName)
+            : $"{Quote(ri.Schema)}.{Quote(ri.OldName)}";
+
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{oldIx}' AND i.relkind IN ('i', 'I')");
+        inner.AppendLine("    ) AND NOT EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{newIx}' AND i.relkind IN ('i', 'I')");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine($"        ALTER INDEX {qualifiedOld} RENAME TO {Quote(ri.NewName)};");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
+    }
+
+    private static void AppendAlterColumn(StringBuilder sb, AlterColumnOp alt)
+    {
+        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(alt.Schema) ? "public" : alt.Schema);
+        var rel = EscapeLiteral(alt.TableName);
+        var colName = EscapeLiteral(alt.NewCol.ColumnName);
+        var table = Qualify(alt.Schema, alt.TableName);
+        var col = Quote(alt.NewCol.ColumnName);
+
+        var oldComputed = string.IsNullOrWhiteSpace(alt.OldCol.ComputedColumnSql) ? null : alt.OldCol.ComputedColumnSql;
+        var newComputed = string.IsNullOrWhiteSpace(alt.NewCol.ComputedColumnSql) ? null : alt.NewCol.ComputedColumnSql;
+        var computedChanged = !string.Equals(oldComputed, newComputed, StringComparison.Ordinal)
+                              || alt.OldCol.IsComputedStored != alt.NewCol.IsComputedStored;
+
+        if (computedChanged && !string.IsNullOrWhiteSpace(alt.NewCol.ComputedColumnSql))
+        {
+            sb.AppendLine($"ALTER TABLE IF EXISTS {table} DROP COLUMN IF EXISTS {col};");
+            sb.AppendLine($"ALTER TABLE IF EXISTS {table} ADD COLUMN IF NOT EXISTS {FormatColumnDef(alt.NewCol)};");
+            return;
+        }
+
+        var inner = new StringBuilder();
+
+        if (computedChanged && !string.IsNullOrWhiteSpace(alt.OldCol.ComputedColumnSql) &&
+            string.IsNullOrWhiteSpace(alt.NewCol.ComputedColumnSql))
+        {
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+            inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine("          AND NOT a.attisdropped AND a.attgenerated <> ''");
+            inner.AppendLine("    ) THEN");
+            inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} DROP EXPRESSION;");
+            inner.AppendLine("    END IF;");
+        }
+
+        var typeChanged = !string.Equals(alt.OldCol.SqlType, alt.NewCol.SqlType, StringComparison.OrdinalIgnoreCase);
+        var defaultChanged = !string.Equals(alt.OldCol.DefaultValueSql, alt.NewCol.DefaultValueSql, StringComparison.Ordinal);
+        var hadOldDefault = !string.IsNullOrWhiteSpace(alt.OldCol.DefaultValueSql);
+        var hasNewDefault = !string.IsNullOrWhiteSpace(alt.NewCol.DefaultValueSql);
+        var dropIdentity = alt.OldCol.IsIdentity && !alt.NewCol.IsIdentity;
+        var addIdentity = !alt.OldCol.IsIdentity && alt.NewCol.IsIdentity;
+
+        // 1. DROP IDENTITY before DROP NOT NULL / SET DEFAULT
+        if (dropIdentity)
+        {
+            inner.AppendLine($"    ALTER TABLE {table} ALTER COLUMN {col} DROP IDENTITY IF EXISTS;");
+        }
+
+        // 2. DROP DEFAULT before TYPE change or ADD IDENTITY (or when clearing default)
+        if (hadOldDefault && (!hasNewDefault || typeChanged || addIdentity))
+        {
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attrdef d");
+            inner.AppendLine(
+                "        JOIN pg_catalog.pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum");
+            inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine(
+                $"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}' AND NOT a.attisdropped");
+            inner.AppendLine("    ) THEN");
+            inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} DROP DEFAULT;");
+            inner.AppendLine("    END IF;");
+        }
+
+        // 3. ALTER COLUMN TYPE
+        if (typeChanged)
+        {
+            var targetType = EscapeLiteral(PostgresMigrationDialect.NormalizeTypeName(alt.NewCol.SqlType));
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+            inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine(
+                $"          AND NOT a.attisdropped AND pg_catalog.format_type(a.atttypid, a.atttypmod) <> '{targetType}'");
+            inner.AppendLine("    ) THEN");
+            var usingClause = alt.NewCol.TypeConversionUsingResolver is { } resolver
+                ? $" USING {resolver(col, alt.NewCol.SqlType)}"
+                : string.Empty;
+            inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} TYPE {alt.NewCol.SqlType}{usingClause};");
+            inner.AppendLine("    END IF;");
+        }
+
+        // 4. SET/DROP NOT NULL (SET NOT NULL must precede ADD IDENTITY; DROP NOT NULL must follow DROP IDENTITY)
+        if (alt.OldCol.IsNullable != alt.NewCol.IsNullable)
+        {
+            var expectedNotNull = alt.NewCol.IsNullable ? "TRUE" : "FALSE";
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+            inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine($"          AND NOT a.attisdropped AND a.attnotnull = {expectedNotNull}");
+            inner.AppendLine("    ) THEN");
+            if (!alt.NewCol.IsNullable && alt.NewCol.IsNotValid)
+            {
+                var nnName = NamingFormatter.FormatNotNullConstraintName(alt.TableName, alt.NewCol.ColumnName, SqlDialect.PostgreSql);
+                inner.AppendLine($"        ALTER TABLE {table} ADD CONSTRAINT {Quote(nnName)} NOT NULL {col} NOT VALID;");
+            }
+            else
+            {
+                var setOrDrop = alt.NewCol.IsNullable ? "DROP NOT NULL" : "SET NOT NULL";
+                inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} {setOrDrop};");
+            }
+
+            inner.AppendLine("    END IF;");
+        }
+        else if (!alt.OldCol.IsNullable && !alt.NewCol.IsNullable && alt.OldCol.IsNotValid && !alt.NewCol.IsNotValid)
+        {
+            var nnName = NamingFormatter.FormatNotNullConstraintName(alt.TableName, alt.NewCol.ColumnName, SqlDialect.PostgreSql);
+            var nnEsc = EscapeLiteral(nnName);
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+            inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{nnEsc}' AND NOT c.convalidated");
+            inner.AppendLine("    ) THEN");
+            inner.AppendLine($"        ALTER TABLE {table} VALIDATE CONSTRAINT {Quote(nnName)};");
+            inner.AppendLine("    END IF;");
+        }
+
+        // 5. ADD IDENTITY (after NOT NULL and DROP DEFAULT)
+        if (addIdentity)
+        {
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+            inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine("          AND NOT a.attisdropped AND a.attidentity = ''");
+            inner.AppendLine("    ) THEN");
+            inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} ADD{FormatIdentityClause(alt.NewCol)};");
+            inner.AppendLine("    END IF;");
+        }
+        else if (alt.OldCol.IsIdentity && alt.NewCol.IsIdentity)
+        {
+            if (alt.OldCol.IdentityStrategy != alt.NewCol.IdentityStrategy)
+            {
+                var strategySql = alt.NewCol.IdentityStrategy == IdentityGenerationStrategy.Always ? "ALWAYS" : "BY DEFAULT";
+                var expectedCode = alt.NewCol.IdentityStrategy == IdentityGenerationStrategy.Always ? "a" : "d";
+                inner.AppendLine("    IF EXISTS (");
+                inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+                inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+                inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+                inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+                inner.AppendLine($"          AND NOT a.attisdropped AND a.attidentity <> '' AND a.attidentity <> '{expectedCode}'");
+                inner.AppendLine("    ) THEN");
+                inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} SET GENERATED {strategySql};");
+                inner.AppendLine("    END IF;");
+            }
+
+            if (!Equals(alt.OldCol.IdentityOptions, alt.NewCol.IdentityOptions))
+            {
+                var optionClauses = BuildPostgresAlterIdentityOptionClauses(alt.OldCol.IdentityOptions, alt.NewCol.IdentityOptions);
+                if (optionClauses.Count > 0)
+                {
+                    inner.AppendLine("    IF EXISTS (");
+                    inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+                    inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+                    inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+                    inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+                    inner.AppendLine("          AND NOT a.attisdropped AND a.attidentity <> ''");
+                    inner.AppendLine("    ) THEN");
+                    inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} {string.Join(' ', optionClauses)};");
+                    inner.AppendLine("    END IF;");
+                }
+            }
+        }
+
+        // 6. SET DEFAULT (after TYPE change and DROP IDENTITY)
+        if (!alt.NewCol.IsIdentity && hasNewDefault && (defaultChanged || typeChanged))
+        {
+            inner.AppendLine(
+                $"    ALTER TABLE {table} ALTER COLUMN {col} SET DEFAULT ({alt.NewCol.DefaultValueSql});");
+        }
+
+        if (inner.Length > 0)
+        {
+            AppendDoBlock(sb, inner.ToString());
+        }
+    }
+
+    private static string FormatColumnDef(ColumnSchema col)
+    {
+        var nullClause = col.IsNullable ? "NULL" : "NOT NULL";
+
+        if (!string.IsNullOrWhiteSpace(col.ComputedColumnSql))
+        {
+            if (col.IsComputedStored)
+            {
+                return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) STORED {nullClause}";
+            }
+
+            var virtualNullClause = col.IsNullable ? string.Empty : " NOT NULL";
+            return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL{virtualNullClause}";
+        }
+
+        var defaultClause = col.IsIdentity || string.IsNullOrWhiteSpace(col.DefaultValueSql)
+            ? string.Empty
+            : $" DEFAULT ({col.DefaultValueSql})";
+        var identityClause = FormatIdentityClause(col);
+
+        return $"{Quote(col.ColumnName)} {col.SqlType} {nullClause}{defaultClause}{identityClause}";
+    }
+
+    private static string FormatIdentityClause(ColumnSchema col)
+    {
+        if (!col.IsIdentity)
+        {
+            return string.Empty;
+        }
+
+        var strategy = col.IdentityStrategy == IdentityGenerationStrategy.Always ? "ALWAYS" : "BY DEFAULT";
+        var seqOptions = FormatPostgresIdentityOptions(col.IdentityOptions);
+        return string.IsNullOrEmpty(seqOptions)
+            ? $" GENERATED {strategy} AS IDENTITY"
+            : $" GENERATED {strategy} AS IDENTITY ({seqOptions})";
+    }
+
+    private static string FormatPostgresIdentityOptions(IdentityColumnOptions? options)
+    {
+        if (options is null)
+        {
+            return string.Empty;
+        }
+
+        var parts = new List<string>(6)
+        {
+            $"START WITH {options.StartValue}",
+            $"INCREMENT BY {options.IncrementBy}"
+        };
+
+        if (options.MinValue.HasValue) parts.Add($"MINVALUE {options.MinValue.Value}");
+        if (options.MaxValue.HasValue) parts.Add($"MAXVALUE {options.MaxValue.Value}");
+        if (options.NumbersToCache.HasValue) parts.Add($"CACHE {options.NumbersToCache.Value}");
+        if (options.Cyclic.HasValue) parts.Add(options.Cyclic.Value ? "CYCLE" : "NO CYCLE");
+
+        return string.Join(' ', parts);
+    }
+
+    private static List<string> BuildPostgresAlterIdentityOptionClauses(
+        IdentityColumnOptions? oldOpts,
+        IdentityColumnOptions? newOpts)
+    {
+        var clauses = new List<string>(6);
+
+        if (newOpts is null)
+        {
+            if (oldOpts is not null)
+            {
+                if (oldOpts.MinValue.HasValue) clauses.Add("SET NO MINVALUE");
+                if (oldOpts.MaxValue.HasValue) clauses.Add("SET NO MAXVALUE");
+                clauses.Add("SET START WITH 1");
+                clauses.Add("SET INCREMENT BY 1");
+                if (oldOpts.NumbersToCache.HasValue) clauses.Add("SET CACHE 1");
+                if (oldOpts.Cyclic == true) clauses.Add("SET NO CYCLE");
+            }
+
+            return clauses;
+        }
+
+        if (oldOpts?.MinValue != newOpts.MinValue)
+        {
+            clauses.Add(newOpts.MinValue.HasValue ? $"SET MINVALUE {newOpts.MinValue.Value}" : "SET NO MINVALUE");
+        }
+
+        if (oldOpts?.MaxValue != newOpts.MaxValue)
+        {
+            clauses.Add(newOpts.MaxValue.HasValue ? $"SET MAXVALUE {newOpts.MaxValue.Value}" : "SET NO MAXVALUE");
+        }
+
+        if (oldOpts is null || oldOpts.StartValue != newOpts.StartValue)
+        {
+            clauses.Add($"SET START WITH {newOpts.StartValue}");
+        }
+
+        if (oldOpts is null || oldOpts.IncrementBy != newOpts.IncrementBy)
+        {
+            clauses.Add($"SET INCREMENT BY {newOpts.IncrementBy}");
+        }
+
+        if (oldOpts?.NumbersToCache != newOpts.NumbersToCache)
+        {
+            clauses.Add(newOpts.NumbersToCache.HasValue ? $"SET CACHE {newOpts.NumbersToCache.Value}" : "SET CACHE 1");
+        }
+
+        if (oldOpts?.Cyclic != newOpts.Cyclic)
+        {
+            clauses.Add(newOpts.Cyclic == true ? "SET CYCLE" : "SET NO CYCLE");
+        }
+
+        return clauses;
+    }
+
+    private static string FormatExclusionConstraint(ExclusionConstraintSchema ex)
+    {
+        var elements = string.Join(", ", ex.Elements.Select(el =>
+        {
+            var target = el.ColumnName is not null
+                ? (string.IsNullOrWhiteSpace(el.OperatorClass)
+                    ? Quote(el.ColumnName)
+                    : $"{Quote(el.ColumnName)} {el.OperatorClass}")
+                : el.ExpressionSql!;
+            return $"{target} WITH {el.Operator}";
+        }));
+
+        var includeClause = ex.IncludedColumnNames is { Count: > 0 }
+            ? $" INCLUDE ({string.Join(", ", ex.IncludedColumnNames.Select(Quote))})"
+            : string.Empty;
+        var withClause = ex.StorageParameters is { Count: > 0 }
+            ? $" WITH ({string.Join(", ", ex.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key} = {kv.Value}"))})"
+            : string.Empty;
+        var tablespaceClause = string.IsNullOrWhiteSpace(ex.Tablespace)
+            ? string.Empty
+            : $" USING INDEX TABLESPACE {Quote(ex.Tablespace)}";
+        var filterClause = string.IsNullOrWhiteSpace(ex.FilterSql)
+            ? string.Empty
+            : $" WHERE ({ex.FilterSql})";
+
+        return $"CONSTRAINT {Quote(ex.Name)} EXCLUDE USING {ex.Method} ({elements}){includeClause}{withClause}{tablespaceClause}{filterClause}";
+    }
+
+    private static string FormatForeignKeyConstraint(ForeignKeySchema fk)
+    {
+        var depCols = string.Join(", ", fk.DependentColumns.Select(Quote));
+        var prinCols = string.Join(", ", fk.PrincipalColumns.Select(Quote));
+        var onDelete = fk.OnDelete switch
+        {
+            DbReferentialAction.Cascade => " ON DELETE CASCADE",
+            DbReferentialAction.SetNull => " ON DELETE SET NULL",
+            DbReferentialAction.SetDefault => " ON DELETE SET DEFAULT",
+            DbReferentialAction.Restrict => " ON DELETE RESTRICT",
+            _ => string.Empty
+        };
+
+        var notValid = fk.IsNotValid ? " NOT VALID" : string.Empty;
+        return
+            $"CONSTRAINT {Quote(fk.Name)} FOREIGN KEY ({depCols}) REFERENCES {Qualify(fk.PrincipalSchema, fk.PrincipalTable)} ({prinCols}){onDelete}{notValid}";
+    }
+
+    private static void AppendValidateConstraint(StringBuilder sb, ValidateConstraintOp vc)
+    {
+        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(vc.Schema) ? "public" : vc.Schema);
+        var rel = EscapeLiteral(vc.TableName);
+        var con = EscapeLiteral(vc.ConstraintName);
+
+        var inner = new StringBuilder();
+        inner.AppendLine("    IF EXISTS (");
+        inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
+        inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+        inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{con}' AND NOT c.convalidated");
+        inner.AppendLine("    ) THEN");
+        inner.AppendLine($"        ALTER TABLE {Qualify(vc.Schema, vc.TableName)} VALIDATE CONSTRAINT {Quote(vc.ConstraintName)};");
+        inner.AppendLine("    END IF;");
+        AppendDoBlock(sb, inner.ToString());
+    }
+}

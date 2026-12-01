@@ -8,66 +8,36 @@ namespace SharpPersistence.EfCore.Internals;
 /// <summary>
 /// Shared base class for <see cref="EntityQuery{T}"/> and <see cref="EntityProjectedQuery{T}"/>
 /// </summary>
-internal abstract class EntityQueryBase<T> : IEntityQuery<T>
+internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
 {
-    protected IQueryable<T> Query;
-    protected bool Ordered;
+    protected readonly IQueryable<T> Query;
 
     protected EntityQueryBase(IQueryable<T> query)
     {
         Query = query;
     }
 
-    public IEntityQuery<T> Where(Expression<Func<T, bool>> condition)
-    {
-        Query = Query.Where(condition);
-        return this;
-    }
+    protected abstract IProjectedEntityQuery<T> WithQuery(IQueryable<T> query);
 
-    public IEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector)
-    {
-        if (Ordered && Query is IOrderedQueryable<T> ordered)
-        {
-            Query = ordered.ThenBy(keySelector);
-        }
-        else
-        {
-            Query = Query.OrderBy(keySelector);
-            Ordered = true;
-        }
+    protected abstract IOrderedProjectedEntityQuery<T> WithOrderedQuery(IOrderedQueryable<T> query);
 
-        return this;
-    }
+    public IProjectedEntityQuery<T> Where(Expression<Func<T, bool>> condition) =>
+        WithQuery(Query.Where(condition));
 
-    public IEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector)
-    {
-        if (Ordered && Query is IOrderedQueryable<T> ordered)
-        {
-            Query = ordered.ThenByDescending(keySelector);
-        }
-        else
-        {
-            Query = Query.OrderByDescending(keySelector);
-            Ordered = true;
-        }
+    public IOrderedProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector) =>
+        WithOrderedQuery(Query.OrderBy(keySelector));
 
-        return this;
-    }
+    public IOrderedProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector) =>
+        WithOrderedQuery(Query.OrderByDescending(keySelector));
 
-    public abstract IEntityQuery<T> EnableTracking();
-
-    public abstract IEntityQuery<T> IgnoreQueryFilters();
-
-    public abstract IEntityQuery<T> IgnoreQueryFilters(IReadOnlyCollection<string> filterKeys);
-
-    public IEntityQuery<T> OffsetPaginate(int page, int limit)
+    public IProjectedEntityQuery<T> OffsetPaginate(int page, int limit)
     {
         (page, limit) = NormalizePagination(page, limit);
-        Query = Query.Skip((page - 1) * limit).Take(limit);
-        return this;
+        var skip = (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
+        return WithQuery(Query.Skip(skip).Take(limit));
     }
 
-    public IEntityQuery<TResult> Select<TResult>(Expression<Func<T, TResult>> selector)
+    public IProjectedEntityQuery<TResult> Select<TResult>(Expression<Func<T, TResult>> selector)
     {
         return new EntityProjectedQuery<TResult>(Query.Select(selector));
     }
@@ -91,7 +61,7 @@ internal abstract class EntityQueryBase<T> : IEntityQuery<T>
     {
         return Query.AnyAsync(cancellationToken);
     }
-    
+
     public Task<bool> ExistsAsync(Expression<Func<T, bool>> condition, CancellationToken cancellationToken = default)
     {
         return Query.AnyAsync(condition, cancellationToken);
@@ -120,18 +90,18 @@ internal abstract class EntityQueryBase<T> : IEntityQuery<T>
         return (TNumber)result;
     }
 
-    public Task<TResult?> MinAsync<TResult>(
+    public Task<TResult> MinAsync<TResult>(
         Expression<Func<T, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return Query.MinAsync(selector, cancellationToken)!;
+        return Query.MinAsync(selector, cancellationToken);
     }
 
-    public Task<TResult?> MaxAsync<TResult>(
+    public Task<TResult> MaxAsync<TResult>(
         Expression<Func<T, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
-        return Query.MaxAsync(selector, cancellationToken)!;
+        return Query.MaxAsync(selector, cancellationToken);
     }
 
     public Task<TResult?> MinOrNullAsync<TResult>(

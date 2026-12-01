@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Version>11.0.0</Version>
+        <Title>SharpPersistence.Migrator.EfCore</Title>
+        <PackageTags>sql database migration efcore entity-framework postgresql oracle</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>EF Core runtime model bridge and ValueConverter extensions for SharpPersistence.Migrator.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.EfCore.PostgreSql" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.EfCore.Oracle" />
+        <InternalsVisibleTo Include="SharpPersistence.Migrator.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.EntityFrameworkCore" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\SharpPersistence.Migrator\SharpPersistence.Migrator.csproj" />
+    </ItemGroup>
+
+</Project>

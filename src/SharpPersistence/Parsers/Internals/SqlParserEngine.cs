@@ -1,13 +1,10 @@
-using System.Collections.Concurrent;
 using System.Text;
-using System.Text.RegularExpressions;
 using SharpPersistence.Abstractions.ValueObjects;
 
 namespace SharpPersistence.Parsers.Internals;
 
-internal class SqlParserEngine
+internal sealed class SqlParserEngine
 {
-    private static readonly string[] NewLineSeparators = ["\r\n", "\n", "\r"];
     private const string StartPrefix = "#start#";
     private const string EndPrefix = "#end#";
     private string _sqlSource = string.Empty;
@@ -25,47 +22,81 @@ internal class SqlParserEngine
             return;
         }
 
-        var lines = source.Split(NewLineSeparators, StringSplitOptions.None);
-        var sqlBlocks = new ConcurrentDictionary<string, SqlBlockInfo>(StringComparer.OrdinalIgnoreCase);
+        var lineRanges = SplitLineRanges(source);
+        var sqlBlocks = new Dictionary<string, SqlBlockInfo>(StringComparer.OrdinalIgnoreCase);
+        string? activeTag = null;
+        var inSingleQuote = false;
+        var inBlockComment = false;
 
-        for (var i = 0; i < lines.Length; i++)
+        for (var i = 0; i < lineRanges.Count; i++)
         {
-            var line = new SqlLine { Number = i + 1, Text = lines[i] };
+            var (start, length) = lineRanges[i];
+            var lineSpan = source.AsSpan(start, length);
+            var wasInsideLiteralOrBlockComment = inSingleQuote || inBlockComment;
+            AdvanceSqlLexicalState(lineSpan, ref inSingleQuote, ref inBlockComment);
 
-            if (string.IsNullOrWhiteSpace(line.Text))
+            if (wasInsideLiteralOrBlockComment || lineSpan.IsWhiteSpace())
             {
                 continue;
             }
 
-            if (IsStartBlock(ref line))
+            if (IsBlockTag(lineSpan, StartPrefix))
             {
+                var line = new SqlLine { Number = i + 1, Text = source.Substring(start, length) };
                 var uniqueTag = ExtractUniqueName(ref line, StartPrefix);
-                switch (string.IsNullOrEmpty(uniqueTag))
+                if (!string.IsNullOrEmpty(uniqueTag))
                 {
-                    case false when sqlBlocks.ContainsKey(uniqueTag):
+                    if (activeTag is not null)
+                    {
+                        ValidationErrors.Add(FormatParserExceptionMessage(
+                            $"Nested or overlapping start tag '{{0}}' found before end tag '{activeTag}'.",
+                            actualValue: uniqueTag,
+                            lineNumber: line.Number,
+                            column: GetColumnPosition(line.Text, StartPrefix),
+                            sqlSource: _sqlSource));
+                    }
+
+                    if (sqlBlocks.ContainsKey(uniqueTag))
+                    {
                         ValidationErrors.Add(FormatParserExceptionMessage(
                             "Duplicate tag '{0}' found. Each tag must be unique.",
                             actualValue: uniqueTag,
                             lineNumber: line.Number,
                             column: GetColumnPosition(line.Text, StartPrefix),
                             sqlSource: _sqlSource));
-                        break;
-                    case false:
+                    }
+                    else
+                    {
                         sqlBlocks[uniqueTag] = new SqlBlockInfo
                         {
                             StartLine = line.Number,
                             StartFound = true
                         };
-                        break;
+                        activeTag = uniqueTag;
+                    }
                 }
             }
-            else if (IsEndBlock(ref line))
+            else if (IsBlockTag(lineSpan, EndPrefix))
             {
+                var line = new SqlLine { Number = i + 1, Text = source.Substring(start, length) };
                 var uniqueTag = ExtractUniqueName(ref line, EndPrefix);
                 switch (string.IsNullOrEmpty(uniqueTag))
                 {
-                    case false when sqlBlocks.ContainsKey(uniqueTag):
-                        sqlBlocks[uniqueTag] = sqlBlocks[uniqueTag] with { EndLine = line.Number, EndFound = true };
+                    case false when sqlBlocks.TryGetValue(uniqueTag, out var existingBlock) && existingBlock.EndFound:
+                        ValidationErrors.Add(FormatParserExceptionMessage(
+                            "Duplicate end tag '{0}' found. Each tag must have a single end tag.",
+                            actualValue: uniqueTag,
+                            lineNumber: line.Number,
+                            column: GetColumnPosition(line.Text, EndPrefix),
+                            sqlSource: _sqlSource));
+                        break;
+                    case false when sqlBlocks.TryGetValue(uniqueTag, out var openBlock):
+                        sqlBlocks[uniqueTag] = openBlock with { EndLine = line.Number, EndFound = true };
+                        if (activeTag is not null &&
+                            string.Equals(activeTag, uniqueTag, StringComparison.OrdinalIgnoreCase))
+                        {
+                            activeTag = null;
+                        }
                         break;
                     case false:
                         ValidationErrors.Add(FormatParserExceptionMessage(
@@ -81,14 +112,6 @@ internal class SqlParserEngine
 
         foreach (var (key, blockInfo) in sqlBlocks)
         {
-            if (!blockInfo.StartFound)
-            {
-                ValidationErrors.Add(FormatParserExceptionMessage(
-                    "Start tag '{0}' is missing.",
-                    actualValue: key,
-                    sqlSource: _sqlSource));
-            }
-
             if (!blockInfo.EndFound)
             {
                 ValidationErrors.Add(FormatParserExceptionMessage(
@@ -105,11 +128,8 @@ internal class SqlParserEngine
 
             for (var i = blockInfo.StartLine; i < blockInfo.EndLine - 1; i++)
             {
-                var lineText = lines[i].Trim();
-                if (!string.IsNullOrEmpty(lineText))
-                {
-                    sqlContent.AppendLine(lineText);
-                }
+                var (lineStart, lineLen) = lineRanges[i];
+                sqlContent.AppendLine(source.Substring(lineStart, lineLen));
             }
 
             var finalSql = sqlContent.ToString().Trim();
@@ -121,21 +141,99 @@ internal class SqlParserEngine
                     lineNumber: blockInfo.StartLine,
                     sqlSource: _sqlSource));
             }
-            else
+            else if (!ParsedSqlStatements.TryAdd(uniqueTag, finalSql))
             {
-                ParsedSqlStatements.TryAdd(uniqueTag, finalSql);
+                ValidationErrors.Add(FormatParserExceptionMessage(
+                    "Duplicate tag '{0}' found across SQL sources. Each tag must be unique.",
+                    actualValue: uniqueTag,
+                    lineNumber: blockInfo.StartLine,
+                    sqlSource: _sqlSource));
             }
         }
     }
 
-    private static bool IsStartBlock(ref SqlLine sqlLine)
+    private static List<(int Start, int Length)> SplitLineRanges(string source)
     {
-        return Regex.IsMatch(sqlLine.Text, @"^\s*--\s*#start#");
+        var ranges = new List<(int Start, int Length)>();
+        var pos = 0;
+        for (var i = 0; i < source.Length; i++)
+        {
+            var c = source[i];
+            if (c == '\r' || c == '\n')
+            {
+                ranges.Add((pos, i - pos));
+                if (c == '\r' && i + 1 < source.Length && source[i + 1] == '\n')
+                {
+                    i++;
+                }
+
+                pos = i + 1;
+            }
+        }
+
+        ranges.Add((pos, source.Length - pos));
+        return ranges;
     }
 
-    private static bool IsEndBlock(ref SqlLine sqlLine)
+    private static void AdvanceSqlLexicalState(ReadOnlySpan<char> line, ref bool inSingleQuote, ref bool inBlockComment)
     {
-        return Regex.IsMatch(sqlLine.Text, @"^\s*--\s*#end#");
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (inBlockComment)
+            {
+                if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
+                {
+                    inBlockComment = false;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (inSingleQuote)
+            {
+                if (c == '\'')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '\'')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+            }
+            else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
+            {
+                break;
+            }
+            else if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
+            {
+                inBlockComment = true;
+                i++;
+            }
+        }
+    }
+
+    private static bool IsBlockTag(ReadOnlySpan<char> lineText, ReadOnlySpan<char> prefix)
+    {
+        var trimmed = lineText.TrimStart();
+        if (!trimmed.StartsWith("--", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        trimmed = trimmed[2..].TrimStart();
+        return trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
     private string ExtractUniqueName(ref SqlLine sqlLine, string prefix)
@@ -187,12 +285,12 @@ internal class SqlParserEngine
     {
         var formattedMessage = actualValue is not null ? string.Format(message, actualValue) : message;
 
-        if (AreNotNull(sqlSource, lineNumber, column))
+        if (sqlSource is not null && lineNumber is not null && column is not null)
         {
             return $"{sqlSource}:(line {lineNumber}, col {column}): error: {formattedMessage}";
         }
 
-        if (AreNotNull(lineNumber, column))
+        if (lineNumber is not null && column is not null)
         {
             return $"Parsing error (line {lineNumber}, col {column}): error: {formattedMessage}";
         }
@@ -213,10 +311,5 @@ internal class SqlParserEngine
         }
 
         return $"Parsing error: {formattedMessage}";
-    }
-
-    private static bool AreNotNull(params object?[] elements)
-    {
-        return elements.All(x => x is not null);
     }
 }

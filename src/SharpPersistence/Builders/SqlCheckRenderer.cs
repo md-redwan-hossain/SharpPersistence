@@ -7,6 +7,22 @@ namespace SharpPersistence.Builders;
 
 internal static class SqlCheckRenderer
 {
+    private readonly record struct SqlExpressionDialectRules(
+        string QuoteOpen,
+        string QuoteClose,
+        string LengthFunction,
+        bool UseNumericBooleans);
+
+    private static SqlExpressionDialectRules GetDialectRules(SqlDialect dialect) => dialect switch
+    {
+        SqlDialect.PostgreSql => new("\"", "\"", "length", UseNumericBooleans: false),
+        SqlDialect.Oracle => new("\"", "\"", "LENGTH", UseNumericBooleans: true),
+        SqlDialect.Sqlite => new("\"", "\"", "LENGTH", UseNumericBooleans: false),
+        SqlDialect.MySql => new("`", "`", "CHAR_LENGTH", UseNumericBooleans: false),
+        SqlDialect.SqlServer => new("[", "]", "LEN", UseNumericBooleans: true),
+        _ => new(string.Empty, string.Empty, string.Empty, UseNumericBooleans: false)
+    };
+
     public static string Render(SqlExpression expression, SqlRenderContext ctx) => expression switch
     {
         SqlRawExpression raw => raw.Sql,
@@ -21,7 +37,7 @@ internal static class SqlCheckRenderer
         SqlNullCheckExpression nc => $"{Render(nc.Target, ctx)} {(nc.Negated ? $"{SqlOperators.IsNot} {SqlOperators.Null}" : $"{SqlOperators.Is} {SqlOperators.Null}")}",
         SqlBetweenExpression b => $"{Render(b.Target, ctx)} {(b.Negated ? SqlOperators.NotBetween : SqlOperators.Between)} {Render(b.Lower, ctx)} {SqlOperators.And} {Render(b.Upper, ctx)}",
         SqlInExpression i => $"{Render(i.Target, ctx)} {(i.Negated ? SqlOperators.NotIn : SqlOperators.In)} ({string.Join(", ", i.Values.Select(v => Render(v, ctx)))})",
-        SqlLogicalExpression log => $"({string.Join($" {log.Operator} ", log.Operands.Select(o => Render(o, ctx)))})",
+        SqlLogicalExpression log => $"({string.Join($" {log.Operator} ", log.Operands.Select(o => FormatLogicalOperand(o, ctx)))})",
         SqlBinaryExpression bin => FormatBinary(bin, ctx),
         SqlCaseExpression c => FormatCase(c, ctx),
         _ => throw new NotSupportedException($"Unsupported expression node: {expression.GetType().Name}")
@@ -53,9 +69,83 @@ internal static class SqlCheckRenderer
         return $"{left} {bin.Operator} {right}";
     }
 
+    private static string FormatLogicalOperand(SqlExpression operand, SqlRenderContext ctx)
+    {
+        var rendered = Render(operand, ctx);
+        if (operand is SqlRawExpression && ContainsTopLevelLogicalKeyword(rendered))
+        {
+            return $"({rendered})";
+        }
+
+        return rendered;
+    }
+
+    private static bool ContainsTopLevelLogicalKeyword(string sql)
+    {
+        var depth = 0;
+        var inSingle = false;
+        for (var i = 0; i < sql.Length; i++)
+        {
+            var c = sql[i];
+            if (inSingle)
+            {
+                if (c == '\'' && i + 1 < sql.Length && sql[i + 1] == '\'')
+                {
+                    i++;
+                }
+                else if (c == '\'')
+                {
+                    inSingle = false;
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingle = true;
+            }
+            else if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')' && depth > 0)
+            {
+                depth--;
+            }
+            else if (depth == 0 && (MatchesKeyword(sql, i, "AND") || MatchesKeyword(sql, i, "OR")))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MatchesKeyword(string sql, int index, string keyword)
+    {
+        if (index > 0 && (char.IsLetterOrDigit(sql[index - 1]) || sql[index - 1] == '_'))
+        {
+            return false;
+        }
+
+        var end = index + keyword.Length;
+        if (end > sql.Length)
+        {
+            return false;
+        }
+
+        if (!sql.AsSpan(index, keyword.Length).Equals(keyword, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return end == sql.Length || (!char.IsLetterOrDigit(sql[end]) && sql[end] != '_');
+    }
+
     private static bool ShouldWrapOperand(string parentOp, SqlExpression operand, bool isRightOperand)
     {
-        if (operand is SqlCaseExpression)
+        if (operand is SqlCaseExpression or SqlNotExpression or SqlNullCheckExpression or SqlBetweenExpression or SqlInExpression or SqlRawExpression)
         {
             return true;
         }
@@ -68,7 +158,12 @@ internal static class SqlCheckRenderer
         var parentPrec = GetArithmeticPrecedence(parentOp);
         var childPrec = GetArithmeticPrecedence(child.Operator);
 
-        if (parentPrec == 0 || childPrec == 0)
+        if (childPrec == 0)
+        {
+            return true;
+        }
+
+        if (parentPrec == 0)
         {
             return false;
         }
@@ -97,15 +192,28 @@ internal static class SqlCheckRenderer
 
     private static string FormatColumn(SqlColumnExpression col, SqlRenderContext ctx)
     {
-        var cased = col.ApplyCase
-            ? ctx.IdentifierCase switch
+        string cased;
+        if (col.ApplyCase && ctx.ColumnNameResolver?.Invoke(col.Name) is { Length: > 0 } resolvedName)
+        {
+            cased = resolvedName;
+        }
+        else if (col.ApplyCase)
+        {
+            cased = ctx.IdentifierCase switch
             {
                 SqlIdentifierCase.LowerSnakeCase => col.Name.Underscore().ToLowerInvariant(),
                 SqlIdentifierCase.UpperSnakeCase => col.Name.Underscore().ToUpperInvariant(),
                 SqlIdentifierCase.PascalCase => col.Name.Pascalize(),
+                SqlIdentifierCase.CamelCase => col.Name.Camelize(),
+                SqlIdentifierCase.LowerCase => col.Name.ToLowerInvariant(),
+                SqlIdentifierCase.UpperCase => col.Name.ToUpperInvariant(),
                 _ => col.Name
-            }
-            : col.Name;
+            };
+        }
+        else
+        {
+            cased = col.Name;
+        }
 
         var delimit = col.Delimit ?? ctx.DelimitIdentifiers;
         if (!delimit)
@@ -113,38 +221,82 @@ internal static class SqlCheckRenderer
             return cased;
         }
 
-        return ctx.Dialect switch
-        {
-            SqlDialect.PostgreSql or SqlDialect.Oracle or SqlDialect.Sqlite => $"\"{cased}\"",
-            SqlDialect.MySql => $"`{cased}`",
-            SqlDialect.SqlServer => $"[{cased}]",
-            _ => cased
-        };
+        var rules = GetDialectRules(ctx.Dialect);
+        var escaped = string.IsNullOrEmpty(rules.QuoteClose)
+            ? cased
+            : cased.Replace(rules.QuoteClose, rules.QuoteClose + rules.QuoteClose, StringComparison.Ordinal);
+        return $"{rules.QuoteOpen}{escaped}{rules.QuoteClose}";
     }
 
-    private static string FormatLength(string columnSql, SqlDialect dialect) => dialect switch
+    private static string FormatLength(string columnSql, SqlDialect dialect)
     {
-        SqlDialect.SqlServer => $"LEN({columnSql})",
-        SqlDialect.PostgreSql => $"length({columnSql})",
-        SqlDialect.MySql => $"CHAR_LENGTH({columnSql})",
-        SqlDialect.Oracle or SqlDialect.Sqlite => $"LENGTH({columnSql})",
-        _ => columnSql
-    };
+        var fn = GetDialectRules(dialect).LengthFunction;
+        return string.IsNullOrEmpty(fn) ? columnSql : $"{fn}({columnSql})";
+    }
 
     private static string FormatLiteral(object? value, SqlDialect dialect) => value switch
     {
         null => SqlOperators.Null,
-        bool b => dialect == SqlDialect.SqlServer
+        bool b => GetDialectRules(dialect).UseNumericBooleans
             ? b ? "1" : "0"
             : b ? "TRUE" : "FALSE",
-        Enum e => Convert.ToInt32(e, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
-        string s => $"'{s.Replace("'", "''")}'",
-        Guid g => $"'{g}'",
-        DateOnly d => $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
-        TimeOnly t => $"'{t.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}'",
-        DateTime dt => $"'{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'",
-        DateTimeOffset dto => $"'{dto.ToString("yyyy-MM-dd HH:mm:sszzz", CultureInfo.InvariantCulture)}'",
+        Enum e => FormatEnumNumeric(e),
+        char c => FormatStringLiteral(c.ToString(), dialect),
+        string s => FormatStringLiteral(s, dialect),
+        Guid g => dialect == SqlDialect.Oracle
+            ? $"HEXTORAW('{Convert.ToHexString(g.ToByteArray())}')"
+            : $"'{g}'",
+        DateOnly d => dialect == SqlDialect.Oracle
+            ? $"DATE '{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'"
+            : $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
+        TimeOnly t => t.Ticks % TimeSpan.TicksPerSecond == 0
+            ? $"'{t.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}'"
+            : $"'{t.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture)}'",
+        TimeSpan ts => $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'",
+        DateTime dt => FormatDateTimeLiteral(dt, dialect),
+        DateTimeOffset dto => FormatDateTimeOffsetLiteral(dto, dialect),
+        double d => double.IsFinite(d)
+            ? d.ToString(CultureInfo.InvariantCulture)
+            : throw new ArgumentOutOfRangeException(nameof(value), d, "Non-finite double values cannot be rendered as SQL literals."),
+        float f => float.IsFinite(f)
+            ? f.ToString(CultureInfo.InvariantCulture)
+            : throw new ArgumentOutOfRangeException(nameof(value), f, "Non-finite float values cannot be rendered as SQL literals."),
         IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
-        _ => value.ToString() ?? SqlOperators.Null
+        _ => value.ToString() is { } text ? FormatStringLiteral(text, dialect) : SqlOperators.Null
     };
+
+    private static string FormatDateTimeLiteral(DateTime dt, SqlDialect dialect)
+    {
+        var fmt = dt.Ticks % TimeSpan.TicksPerSecond == 0
+            ? "yyyy-MM-dd HH:mm:ss"
+            : "yyyy-MM-dd HH:mm:ss.fffffff";
+        var formatted = dt.ToString(fmt, CultureInfo.InvariantCulture);
+        return dialect == SqlDialect.Oracle ? $"TIMESTAMP '{formatted}'" : $"'{formatted}'";
+    }
+
+    private static string FormatDateTimeOffsetLiteral(DateTimeOffset dto, SqlDialect dialect)
+    {
+        var hasSubseconds = dto.Ticks % TimeSpan.TicksPerSecond != 0;
+        if (dialect == SqlDialect.Oracle)
+        {
+            var fmt = hasSubseconds ? "yyyy-MM-dd HH:mm:ss.fffffff zzz" : "yyyy-MM-dd HH:mm:ss zzz";
+            return $"TIMESTAMP '{dto.ToString(fmt, CultureInfo.InvariantCulture)}'";
+        }
+
+        var stdFmt = hasSubseconds ? "yyyy-MM-dd HH:mm:ss.fffffffzzz" : "yyyy-MM-dd HH:mm:sszzz";
+        return $"'{dto.ToString(stdFmt, CultureInfo.InvariantCulture)}'";
+    }
+
+    private static string FormatStringLiteral(string value, SqlDialect dialect)
+    {
+        var escaped = dialect == SqlDialect.MySql
+            ? value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal)
+            : value.Replace("'", "''", StringComparison.Ordinal);
+        return $"'{escaped}'";
+    }
+
+    private static string FormatEnumNumeric(Enum value) =>
+        Enum.GetUnderlyingType(value.GetType()) == typeof(ulong)
+            ? Convert.ToUInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
+            : Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
 }

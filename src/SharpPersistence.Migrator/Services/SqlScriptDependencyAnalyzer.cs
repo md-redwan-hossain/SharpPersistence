@@ -1,0 +1,522 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Models;
+
+namespace SharpPersistence.Migrator.Services;
+
+internal sealed record RunlistScriptEntry(
+    Guid Id,
+    string RegistryName,
+    string ScriptName,
+    string FullPath,
+    bool IsOverridden = false);
+
+internal static partial class SqlScriptDependencyAnalyzer
+{
+    private sealed record ScriptDdlProfile(
+        HashSet<string> ProvidesTables,
+        HashSet<string> RequiresTables,
+        HashSet<string> DropsTables,
+        HashSet<string> ProvidesObjects,
+        HashSet<string> RequiresObjects);
+
+    public static List<DoctorCheckItem> ValidateOrder(IReadOnlyList<RunlistScriptEntry> orderedScripts)
+    {
+        var checks = new List<DoctorCheckItem>();
+        if (orderedScripts.Count <= 1)
+        {
+            return checks;
+        }
+
+        var profiles = new Dictionary<Guid, ScriptDdlProfile>();
+        var sanitizedByScript = new Dictionary<Guid, string>();
+        var allCreatedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var script in orderedScripts)
+        {
+            if (!File.Exists(script.FullPath))
+            {
+                continue;
+            }
+
+            var sql = File.ReadAllText(script.FullPath);
+            var sanitized = SanitizeForDdlAnalysis(sql, out var nextValDeps);
+            sanitizedByScript[script.Id] = sanitized;
+            var profile = AnalyzeStripped(sanitized, nextValDeps);
+            profiles[script.Id] = profile;
+
+            foreach (var t in profile.ProvidesTables)
+            {
+                allCreatedTables.Add(t);
+            }
+
+            foreach (var o in profile.ProvidesObjects)
+            {
+                allCreatedObjects.Add(o);
+            }
+        }
+
+        PopulateTypeUsage(profiles, sanitizedByScript, allCreatedObjects);
+
+        var activeTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var droppedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var activeObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var script in orderedScripts)
+        {
+            if (!profiles.TryGetValue(script.Id, out var profile))
+            {
+                continue;
+            }
+
+            var scriptDisplayName = $"{script.RegistryName}/{script.ScriptName}";
+            var scriptIdText = script.Id.ToString("D");
+
+            foreach (var reqTable in profile.RequiresTables)
+            {
+                if (droppedTables.Contains(reqTable))
+                {
+                    checks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Script '{scriptDisplayName}' ({scriptIdText}) references table '{reqTable}' after it was dropped by an earlier script.",
+                        Hint: "Reorder the scripts using db-migrator-runlist.overrides.jsonc.",
+                        TableName: reqTable,
+                        ScriptName: scriptDisplayName,
+                        ScriptId: scriptIdText));
+                }
+                else if (allCreatedTables.Contains(reqTable) &&
+                         !activeTables.Contains(reqTable) &&
+                         !profile.ProvidesTables.Contains(reqTable))
+                {
+                    checks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Script '{scriptDisplayName}' ({scriptIdText}) references or alters table '{reqTable}' before it is created.",
+                        Hint: "Check db-migrator-runlist.overrides.jsonc or run 'db-migrator runlist sync'.",
+                        TableName: reqTable,
+                        ScriptName: scriptDisplayName,
+                        ScriptId: scriptIdText));
+                }
+            }
+
+            foreach (var reqObj in profile.RequiresObjects)
+            {
+                if (allCreatedObjects.Contains(reqObj) &&
+                    !activeObjects.Contains(reqObj) &&
+                    !profile.ProvidesObjects.Contains(reqObj))
+                {
+                    checks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Script '{scriptDisplayName}' ({scriptIdText}) uses object '{reqObj}' before it is created.",
+                        Hint: "Check db-migrator-runlist.overrides.jsonc or run 'db-migrator runlist sync'.",
+                        ScriptName: scriptDisplayName,
+                        ScriptId: scriptIdText));
+                }
+            }
+
+            foreach (var t in profile.ProvidesTables)
+            {
+                activeTables.Add(t);
+                droppedTables.Remove(t);
+            }
+
+            foreach (var o in profile.ProvidesObjects)
+            {
+                activeObjects.Add(o);
+            }
+
+            foreach (var d in profile.DropsTables)
+            {
+                activeTables.Remove(d);
+                droppedTables.Add(d);
+            }
+        }
+
+        return checks;
+    }
+
+    public static List<RunlistScriptEntry> SortByDependenciesAndTimestamp(
+        IReadOnlyList<RunlistScriptEntry> scripts,
+        IReadOnlyList<IEntityRegistry> sortedRegistries)
+    {
+        if (scripts.Count <= 1)
+        {
+            return [.. scripts];
+        }
+
+        var registryRank = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["_global"] = 0,
+            ["_translated"] = 1
+        };
+
+        var rank = 2;
+        foreach (var reg in sortedRegistries)
+        {
+            registryRank[reg.GetType().Name] = rank++;
+        }
+
+        registryRank["_deferred"] = rank + 1000;
+
+        var orderedByTimestamp = scripts
+            .OrderBy(s => ExtractTimestampPrefix(s.ScriptName), StringComparer.Ordinal)
+            .ThenBy(s => registryRank.GetValueOrDefault(s.RegistryName, rank))
+            .ThenBy(s => s.ScriptName, StringComparer.Ordinal)
+            .ToList();
+
+        var profiles = new Dictionary<Guid, ScriptDdlProfile>(orderedByTimestamp.Count);
+        var sanitizedByScript = new Dictionary<Guid, string>(orderedByTimestamp.Count);
+        var creatorByTable = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var creatorByObject = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < orderedByTimestamp.Count; i++)
+        {
+            var s = orderedByTimestamp[i];
+            var sql = File.Exists(s.FullPath) ? File.ReadAllText(s.FullPath) : string.Empty;
+            var sanitized = SanitizeForDdlAnalysis(sql, out var nextValDeps);
+            sanitizedByScript[s.Id] = sanitized;
+            var profile = AnalyzeStripped(sanitized, nextValDeps);
+            profiles[s.Id] = profile;
+
+            foreach (var t in profile.ProvidesTables)
+            {
+                creatorByTable.TryAdd(t, i);
+            }
+
+            foreach (var o in profile.ProvidesObjects)
+            {
+                creatorByObject.TryAdd(o, i);
+                allCreatedObjects.Add(o);
+            }
+        }
+
+        PopulateTypeUsage(profiles, sanitizedByScript, allCreatedObjects);
+
+        var n = orderedByTimestamp.Count;
+        var adj = new HashSet<int>[n];
+        var inDegree = new int[n];
+        var requirersByTable = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < n; i++)
+        {
+            adj[i] = [];
+            foreach (var reqTable in profiles[orderedByTimestamp[i].Id].RequiresTables)
+            {
+                if (!requirersByTable.TryGetValue(reqTable, out var list))
+                {
+                    list = [];
+                    requirersByTable[reqTable] = list;
+                }
+
+                list.Add(i);
+            }
+        }
+
+        for (var i = 0; i < n; i++)
+        {
+            var profile = profiles[orderedByTimestamp[i].Id];
+            foreach (var reqTable in profile.RequiresTables)
+            {
+                if (creatorByTable.TryGetValue(reqTable, out var creatorIdx) && creatorIdx != i)
+                {
+                    if (adj[creatorIdx].Add(i))
+                    {
+                        inDegree[i]++;
+                    }
+                }
+            }
+
+            foreach (var reqObj in profile.RequiresObjects)
+            {
+                if (creatorByObject.TryGetValue(reqObj, out var creatorIdx) && creatorIdx != i)
+                {
+                    if (adj[creatorIdx].Add(i))
+                    {
+                        inDegree[i]++;
+                    }
+                }
+            }
+
+            foreach (var dropTable in profile.DropsTables)
+            {
+                if (requirersByTable.TryGetValue(dropTable, out var requirers))
+                {
+                    foreach (var j in requirers)
+                    {
+                        if (j != i && adj[j].Add(i))
+                        {
+                            inDegree[i]++;
+                        }
+                    }
+                }
+            }
+        }
+
+        var ready = new SortedSet<int>();
+        for (var i = 0; i < n; i++)
+        {
+            if (inDegree[i] == 0)
+            {
+                ready.Add(i);
+            }
+        }
+
+        var result = new List<RunlistScriptEntry>(n);
+        while (ready.Count > 0)
+        {
+            var next = ready.Min;
+            ready.Remove(next);
+            result.Add(orderedByTimestamp[next]);
+
+            foreach (var dep in adj[next])
+            {
+                inDegree[dep]--;
+                if (inDegree[dep] == 0)
+                {
+                    ready.Add(dep);
+                }
+            }
+        }
+
+        // If DDL statements themselves form a cycle, append remaining in timestamp order
+        // so ValidateOrder() can report the exact DDL conflict.
+        if (result.Count < n)
+        {
+            var seen = result.Select(r => r.Id).ToHashSet();
+            foreach (var item in orderedByTimestamp)
+            {
+                if (seen.Add(item.Id))
+                {
+                    result.Add(item);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static string ExtractTimestampPrefix(string scriptName)
+    {
+        var fileName = Path.GetFileName(scriptName);
+        var withoutId = MigrationScriptHeader.StripIdPrefix(fileName);
+        var idx = withoutId.IndexOf('_', StringComparison.Ordinal);
+        if (idx >= 8 && withoutId[..idx].All(char.IsDigit))
+        {
+            return withoutId[..idx];
+        }
+
+        return "99999999999999";
+    }
+
+    private static string SanitizeForDdlAnalysis(string sql, out List<string> nextValSequences)
+    {
+        var commentStripped = SqlDdlPatterns.StripComments(sql);
+        var expanded = ExpandExecuteImmediate(commentStripped);
+
+        nextValSequences = [];
+        foreach (Match m in NextValRegex().Matches(expanded))
+        {
+            var seqIdent = NormalizeIdent(m.Groups[1].Value);
+            if (!string.IsNullOrWhiteSpace(seqIdent))
+            {
+                nextValSequences.Add(seqIdent);
+            }
+        }
+
+        return SqlDdlPatterns.StripCommentsAndLiterals(expanded, stripDollarQuoted: false);
+    }
+
+    private static string ExpandExecuteImmediate(string sql)
+    {
+        if (!sql.Contains("EXECUTE", StringComparison.OrdinalIgnoreCase))
+        {
+            return sql;
+        }
+
+        var sb = new StringBuilder(sql);
+        foreach (Match em in SqlDdlPatterns.ExecuteImmediate().Matches(sql))
+        {
+            var inner = em.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
+            if (!string.IsNullOrWhiteSpace(inner))
+            {
+                sb.AppendLine();
+                sb.Append(inner);
+                sb.Append(';');
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static ScriptDdlProfile AnalyzeStripped(string sanitizedSql, IReadOnlyList<string> nextValDeps)
+    {
+        var providesTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var requiresTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dropsTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var providesObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var requiresObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (Match m in SqlDdlPatterns.CreateTable().Matches(sanitizedSql))
+        {
+            providesTables.Add(NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 1, null)));
+        }
+
+        foreach (Match m in SqlDdlPatterns.AlterTable().Matches(sanitizedSql))
+        {
+            requiresTables.Add(NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 1, null)));
+        }
+
+        foreach (Match m in ReferencesRegex().Matches(sanitizedSql))
+        {
+            requiresTables.Add(NormalizeIdent(m.Groups[1].Value));
+        }
+
+        foreach (Match m in SqlDdlPatterns.CreateIndex().Matches(sanitizedSql))
+        {
+            requiresTables.Add(NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 5, null)));
+        }
+
+        foreach (Match m in SqlDdlPatterns.DropTable().Matches(sanitizedSql))
+        {
+            dropsTables.Add(NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 1, null)));
+        }
+
+        foreach (Match m in SqlDdlPatterns.CreateSequence().Matches(sanitizedSql))
+        {
+            providesObjects.Add("seq:" + NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 1, null)));
+        }
+
+        foreach (var seq in nextValDeps)
+        {
+            requiresObjects.Add("seq:" + seq);
+        }
+
+        foreach (Match m in SqlDdlPatterns.TypeDdl().Matches(sanitizedSql))
+        {
+            if (string.Equals(m.Groups[1].Value, "CREATE", StringComparison.OrdinalIgnoreCase))
+            {
+                providesObjects.Add("type:" + NormalizeQualified(SqlDdlPatterns.ParseQualified(m, 2, null)));
+            }
+        }
+
+        return new ScriptDdlProfile(
+            providesTables,
+            requiresTables,
+            dropsTables,
+            providesObjects,
+            requiresObjects);
+    }
+
+    private static void PopulateTypeUsage(
+        Dictionary<Guid, ScriptDdlProfile> profiles,
+        Dictionary<Guid, string> sanitizedByScript,
+        HashSet<string> allCreatedObjects)
+    {
+        var keysByShortName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var obj in allCreatedObjects)
+        {
+            if (!obj.StartsWith("type:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var typeName = obj["type:".Length..];
+            var shortName = typeName.Contains('.', StringComparison.Ordinal)
+                ? typeName[(typeName.LastIndexOf('.') + 1)..]
+                : typeName;
+
+            if (!keysByShortName.TryGetValue(shortName, out var keys))
+            {
+                keys = [];
+                keysByShortName[shortName] = keys;
+            }
+
+            keys.Add(obj);
+        }
+
+        if (keysByShortName.Count == 0)
+        {
+            return;
+        }
+
+        var typeNames = string.Join("|", keysByShortName.Keys.Select(Regex.Escape));
+        var typeRef = $@"(?:""?(?<schema>[A-Za-z_][\w$]*)""?\s*\.\s*)?""?(?<name>{typeNames})""?(?![\w""])";
+        var pattern =
+            $@"(?:" +
+            @"\btype\s+(?:if\s+exists\s+)?|" +
+            @"::\s*|" +
+            @"\bas\s+|" +
+            @"(?:^\s*|[(,]\s*|\badd\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?)" +
+            @"(?!constraint\b|table\b|index\b|schema\b|sequence\b|extension\b|column\b|references\b|from\b|join\b|on\b|into\b|primary\b|unique\b|foreign\b|check\b|exclude\b)" +
+            @"(?:""[A-Za-z_][\w$]*""|[A-Za-z_][\w$]*)\s+" +
+            $@"){typeRef}";
+        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.Multiline);
+
+        foreach (var (scriptId, profile) in profiles)
+        {
+            if (!sanitizedByScript.TryGetValue(scriptId, out var sanitized) || sanitized.Length == 0)
+            {
+                continue;
+            }
+
+            foreach (Match match in combinedTypeRegex.Matches(sanitized))
+            {
+                var name = match.Groups["name"].Value;
+                if (!keysByShortName.TryGetValue(name, out var keys))
+                {
+                    continue;
+                }
+
+                var schemaGroup = match.Groups["schema"];
+                var matchedSchema = schemaGroup.Success ? schemaGroup.Value : null;
+
+                foreach (var key in keys)
+                {
+                    if (matchedSchema is not null)
+                    {
+                        var expectedKey = string.Equals(matchedSchema, "public", StringComparison.OrdinalIgnoreCase)
+                            ? $"type:{name}"
+                            : $"type:{matchedSchema}.{name}";
+                        if (!string.Equals(key, expectedKey, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+
+                    if (!profile.ProvidesObjects.Contains(key))
+                    {
+                        profile.RequiresObjects.Add(key);
+                    }
+                }
+            }
+        }
+    }
+
+    private static string NormalizeIdent(string raw)
+    {
+        var cleaned = raw.Replace("\"", string.Empty, StringComparison.Ordinal).Trim();
+        var dotIdx = cleaned.IndexOf('.', StringComparison.Ordinal);
+        if (dotIdx >= 0)
+        {
+            var schemaPart = cleaned[..dotIdx].Trim();
+            var namePart = cleaned[(dotIdx + 1)..].Trim();
+            cleaned = string.Equals(schemaPart, "public", StringComparison.OrdinalIgnoreCase)
+                ? namePart
+                : $"{schemaPart}.{namePart}";
+        }
+
+        return cleaned;
+    }
+
+    private static string NormalizeQualified((string? Schema, string Name) pair) =>
+        string.IsNullOrWhiteSpace(pair.Schema) || string.Equals(pair.Schema, "public", StringComparison.OrdinalIgnoreCase)
+            ? pair.Name
+            : $"{pair.Schema}.{pair.Name}";
+
+    [GeneratedRegex("""\bREFERENCES\s+((?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?)""", RegexOptions.IgnoreCase)]
+    private static partial Regex ReferencesRegex();
+
+    [GeneratedRegex("""nextval\s*\(\s*'([^']+)'""", RegexOptions.IgnoreCase)]
+    private static partial Regex NextValRegex();
+}
