@@ -8,7 +8,9 @@ on:
         description: "Select project to pack and publish"
         required: true
         type: choice
+        default: All
         options:
+          - All
           - SharpPersistence
           - SharpPersistence.Abstractions
           - SharpPersistence.EfCore
@@ -26,7 +28,7 @@ on:
         type: string
 
 concurrency:
-  group: nuget-publish-${{ inputs.project }}
+  group: nuget-publish
   cancel-in-progress: false
 
 jobs:
@@ -36,7 +38,7 @@ jobs:
       contents: read
       id-token: write
     env:
-      PROJECT_PATH: src/${{ inputs.project }}/${{ inputs.project }}.csproj
+      SELECTED_PROJECT: ${{ inputs.project }}
 
     steps:
       - uses: actions/checkout@v7
@@ -44,22 +46,22 @@ jobs:
           ref: main
 
       - name: Setup Node.js
-        if: inputs.project == 'SharpPersistence.Migrator.Cli'
-        uses: actions/setup-node@v4
+        if: inputs.project == 'All' || inputs.project == 'SharpPersistence.Migrator.Cli'
+        uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: "ui/package-lock.json"
 
       - name: Build UI bundle
-        if: inputs.project == 'SharpPersistence.Migrator.Cli'
+        if: inputs.project == 'All' || inputs.project == 'SharpPersistence.Migrator.Cli'
         working-directory: ui
         run: |
           npm ci
           npm run build
 
       - name: Setup DotNet
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             10.0.x
@@ -68,10 +70,34 @@ jobs:
           cache-dependency-path: "**/packages.lock.json"
 
       - name: Restore dependencies
-        run: dotnet restore "${{ env.PROJECT_PATH }}" --locked-mode
+        run: |
+          if [ "$SELECTED_PROJECT" = "All" ]; then
+            dotnet restore "SharpPersistence.slnx" --locked-mode
+          else
+            dotnet restore "src/$SELECTED_PROJECT/$SELECTED_PROJECT.csproj" --locked-mode
+          fi
 
       - name: Pack
-        run: dotnet pack "${{ env.PROJECT_PATH }}" --configuration Release --no-restore --output ./artifacts
+        run: |
+          if [ "$SELECTED_PROJECT" = "All" ]; then
+            PROJECTS=(
+              SharpPersistence.Abstractions
+              SharpPersistence
+              SharpPersistence.EfCore
+              SharpPersistence.Migrator
+              SharpPersistence.Migrator.PostgreSql
+              SharpPersistence.Migrator.Oracle
+              SharpPersistence.Migrator.EfCore
+              SharpPersistence.Migrator.EfCore.PostgreSql
+              SharpPersistence.Migrator.EfCore.Oracle
+              SharpPersistence.Migrator.Cli
+            )
+            for proj in "${PROJECTS[@]}"; do
+              dotnet pack "src/$proj/$proj.csproj" --configuration Release --no-restore --output ./artifacts
+            done
+          else
+            dotnet pack "src/$SELECTED_PROJECT/$SELECTED_PROJECT.csproj" --configuration Release --no-restore --output ./artifacts
+          fi
 
       - name: NuGet login (OIDC)
         uses: NuGet/login@v1
