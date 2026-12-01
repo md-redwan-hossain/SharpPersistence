@@ -1106,7 +1106,7 @@
         "type": "Project",
         "dependencies": {
           "Oracle.EntityFrameworkCore": "[10.23.26400, )",
-          "SharpPersistence.Migrator.EfCore": "[11.0.0, )",
+          "SharpPersistence.Migrator.EfCore": "[11.0.1, )",
           "SharpPersistence.Migrator.Oracle": "[1.0.0, )",
           "System.Security.Cryptography.Pkcs": "[10.0.13, )"
         }
@@ -1115,7 +1115,7 @@
         "type": "Project",
         "dependencies": {
           "Npgsql.EntityFrameworkCore.PostgreSQL": "[10.0.4, )",
-          "SharpPersistence.Migrator.EfCore": "[11.0.0, )",
+          "SharpPersistence.Migrator.EfCore": "[11.0.1, )",
           "SharpPersistence.Migrator.PostgreSql": "[1.0.0, )"
         }
       },
@@ -2283,8 +2283,8 @@
       "sharppersistence.migrator.efcore": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.EntityFrameworkCore": "[11.0.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.0, )",
+          "Microsoft.EntityFrameworkCore": "[10.0.15, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
           "SharpPersistence.Migrator": "[1.0.0, )"
         }
       },
@@ -2292,7 +2292,7 @@
         "type": "Project",
         "dependencies": {
           "Npgsql.EntityFrameworkCore.PostgreSQL": "[11.0.0, )",
-          "SharpPersistence.Migrator.EfCore": "[11.0.0, )",
+          "SharpPersistence.Migrator.EfCore": "[11.0.1, )",
           "SharpPersistence.Migrator.PostgreSql": "[1.0.0, )"
         }
       },

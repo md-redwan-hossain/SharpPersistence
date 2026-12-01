@@ -1108,8 +1108,8 @@
       "sharppersistence.migrator.efcore": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.EntityFrameworkCore": "[11.0.0, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[11.0.0, )",
+          "Microsoft.EntityFrameworkCore": "[10.0.15, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
           "SharpPersistence.Migrator": "[1.0.0, )"
         }
       },
