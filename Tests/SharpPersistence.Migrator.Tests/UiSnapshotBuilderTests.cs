@@ -235,4 +235,71 @@ public sealed class UiSnapshotBuilderTests
         Assert.Equal("MYSCHEMA", oracleIx.Schema);
         Assert.Equal("IX_ORDERS_TOTAL", oracleIx.ObjectName);
     }
+
+    private sealed class WideOutboxEntity
+    {
+        public int AttemptCount { get; set; }
+        public string Content { get; set; } = string.Empty;
+        public DateTime CreatedAtUtc { get; set; }
+        public long CreatedByUserId { get; set; }
+        public long Id { get; set; }
+        public string? LastError { get; set; }
+        public DateTime? LeaseExpiresAtUtc { get; set; }
+        public Guid? LeaseId { get; set; }
+        public DateTime? NextAttemptAtUtc { get; set; }
+        public DateTime? ProcessedAtUtc { get; set; }
+        public string RoutingKey { get; set; } = string.Empty;
+        public int Status { get; set; }
+        public string TenantCode { get; set; } = string.Empty;
+        public string ZebraNote { get; set; } = string.Empty;
+    }
+
+    private sealed class WideOutboxRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.HasDefaultSchema("outbox");
+            registry.Entity<WideOutboxEntity>(b => b.ToTable("wide_outbox_messages"));
+        }
+    }
+
+    [Fact]
+    public void BuildErd_ReturnsAllColumnsWithPrimaryKeyFirstThenLexicographical()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp_ui_erd_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddDbMigrator(opt => opt
+                .UsePostgreSql()
+                .UseRootPath(tempRoot)
+                .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
+                .AddRegistry<WideOutboxRegistry>());
+
+            using var sp = services.BuildServiceProvider();
+            var manager = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+            var loaded = new LoadedMigrationContext(sp, manager, tempRoot, "TestHost", "TestHost.csproj", "Test");
+            var dataService = new UiDataService(loaded);
+
+            var erd = dataService.BuildErd(nameof(WideOutboxRegistry));
+            var node = Assert.Single(erd.Nodes);
+
+            Assert.Equal(14, node.TotalColumns);
+            Assert.Equal(14, node.Columns.Count);
+            Assert.Equal("id", node.Columns[0].ColumnName);
+            Assert.True(node.Columns[0].IsPrimaryKey);
+
+            var nonPkNames = node.Columns.Skip(1).Select(c => c.ColumnName).ToList();
+            var sorted = nonPkNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+            Assert.Equal(sorted, nonPkNames);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

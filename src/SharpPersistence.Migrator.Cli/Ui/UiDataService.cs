@@ -191,7 +191,8 @@ internal sealed class UiDataService
                 var fkCols = new HashSet<string>(t.ForeignKeys.SelectMany(static fk => fk.DependentColumns), StringComparer.OrdinalIgnoreCase);
 
                 var cols = t.Columns
-                    .Take(12)
+                    .OrderByDescending(c => pkCols.Contains(c.ColumnName))
+                    .ThenBy(c => c.ColumnName, StringComparer.OrdinalIgnoreCase)
                     .Select(c => new UiErdColumnDto(
                         c.ColumnName,
                         c.PropertyName,

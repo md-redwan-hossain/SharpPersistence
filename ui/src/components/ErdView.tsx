@@ -43,6 +43,7 @@ const COL_TYPE_MAX_CHARS = 18;
 
 interface MeasuredColumn {
   columnName: string;
+  propertyName?: string;
   isPrimaryKey: boolean;
   isForeignKey: boolean;
   nameLines: string[];
@@ -60,6 +61,9 @@ interface MeasuredCard {
   subtitleLines: string[];
   columns: MeasuredColumn[];
   overflowY: number;
+  isExpanded: boolean;
+  hasOverflow: boolean;
+  hiddenCount: number;
   node: UiErdNode;
 }
 
@@ -98,25 +102,26 @@ function wrapText(text: string, maxChars: number): string[] {
   return lines.length > 0 ? lines : [text];
 }
 
-function measureCard(node: UiErdNode): Omit<MeasuredCard, "x" | "y"> {
+function measureCard(node: UiErdNode, isExpanded: boolean): Omit<MeasuredCard, "x" | "y"> {
   const titleLines = wrapText(node.shortEntityName, TITLE_MAX_CHARS);
   const subtitleLines = wrapText(node.qualifiedName, SUBTITLE_MAX_CHARS);
   const headerH = 10 + titleLines.length * TITLE_LINE_H + 3 + subtitleLines.length * SUBTITLE_LINE_H + 8;
 
-  const visibleCols = node.columns.slice(0, MAX_ROWS);
+  const hasOverflow = node.columns.length > MAX_ROWS;
+  const visibleCols = isExpanded ? node.columns : node.columns.slice(0, MAX_ROWS);
   const columns: MeasuredColumn[] = [];
   let cursorY = headerH + 6;
 
   for (const col of visibleCols) {
     const prefix = col.isPrimaryKey ? "PK " : col.isForeignKey ? "FK " : "";
-    const propSuffix = col.propertyName && col.propertyName !== col.columnName ? ` (${col.propertyName})` : "";
-    const nameLines = wrapText(`${prefix}${col.columnName}${propSuffix}`, COL_NAME_MAX_CHARS);
+    const nameLines = wrapText(`${prefix}${col.columnName}`, COL_NAME_MAX_CHARS);
     const typeLines = wrapText(col.sqlType, COL_TYPE_MAX_CHARS);
     const lineCount = Math.max(nameLines.length, typeLines.length);
     const height = lineCount * COL_LINE_H + ROW_PAD_Y;
 
     columns.push({
       columnName: col.columnName,
+      propertyName: col.propertyName,
       isPrimaryKey: col.isPrimaryKey,
       isForeignKey: col.isForeignKey,
       nameLines,
@@ -128,8 +133,8 @@ function measureCard(node: UiErdNode): Omit<MeasuredCard, "x" | "y"> {
     cursorY += height;
   }
 
-  const overflowY = cursorY + 10;
-  const h = node.totalColumns > MAX_ROWS ? cursorY + 20 : cursorY + 8;
+  const overflowY = cursorY + 12;
+  const h = hasOverflow ? cursorY + 24 : cursorY + 8;
 
   return {
     h,
@@ -138,6 +143,9 @@ function measureCard(node: UiErdNode): Omit<MeasuredCard, "x" | "y"> {
     subtitleLines,
     columns,
     overflowY,
+    isExpanded,
+    hasOverflow,
+    hiddenCount: Math.max(0, node.columns.length - MAX_ROWS),
     node,
   };
 }
@@ -176,6 +184,16 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const didDragRef = useRef(false);
 
   const [wheelZoomEnabled, setWheelZoomEnabled] = useState(false);
+  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set());
+
+  const toggleNodeExpanded = (key: string) => {
+    setExpandedNodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -274,22 +292,29 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     };
   }, [overview.registries, activeRegistry, entityMode]);
 
+  const collapsedCards = useMemo(() => {
+    if (!erd) return [];
+    return erd.nodes
+      .filter((n) => matchesEntityMode(n.excludeFromMigrations, entityMode))
+      .map((node) => ({ node, measured: measureCard(node, false) }));
+  }, [erd, entityMode]);
+
   const layout = useMemo(() => {
     const positions = new Map<string, MeasuredCard>();
-    if (!erd) return { positions, edges: [] };
+    if (!erd || collapsedCards.length === 0) return { positions, edges: [] };
 
-    const visibleNodes = erd.nodes.filter((n) => matchesEntityMode(n.excludeFromMigrations, entityMode));
-    const cols = Math.max(2, Math.ceil(Math.sqrt(visibleNodes.length)));
+    const cols = Math.max(2, Math.ceil(Math.sqrt(collapsedCards.length)));
     let rowY = 0;
 
-    for (let r = 0; r < Math.ceil(visibleNodes.length / cols); r++) {
+    for (let r = 0; r < Math.ceil(collapsedCards.length / cols); r++) {
       let maxRowH = 0;
       for (let c = 0; c < cols; c++) {
         const idx = r * cols + c;
-        if (idx >= visibleNodes.length) break;
-        const measured = measureCard(visibleNodes[idx]);
+        if (idx >= collapsedCards.length) break;
+        const { node, measured: collapsed } = collapsedCards[idx];
+        const measured = expandedNodes.has(node.key) ? measureCard(node, true) : collapsed;
         if (measured.h > maxRowH) maxRowH = measured.h;
-        positions.set(measured.node.key, {
+        positions.set(node.key, {
           ...measured,
           x: c * (CARD_W + GAP_X),
           y: rowY,
@@ -315,7 +340,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       .filter((e): e is NonNullable<typeof e> => e !== null);
 
     return { positions, edges };
-  }, [erd, entityMode]);
+  }, [erd, entityMode, expandedNodes]);
 
   const visibleScene = useMemo(() => {
     const pad = 220;
@@ -581,6 +606,9 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
 
                     {pos.columns.map((col) => (
                       <g key={col.columnName}>
+                        {col.propertyName && col.propertyName !== col.columnName && (
+                          <title>{`${col.columnName} (${col.propertyName})`}</title>
+                        )}
                         <text
                           x={12}
                           y={col.y}
@@ -613,10 +641,34 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                       </g>
                     ))}
 
-                    {pos.node.totalColumns > MAX_ROWS && (
-                      <text x={12} y={pos.overflowY} className="fill-muted-foreground text-[10px] italic">
-                        +{pos.node.totalColumns - MAX_ROWS} more columns
-                      </text>
+                    {pos.hasOverflow && (
+                      <g
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleNodeExpanded(key);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        <rect
+                          x={4}
+                          y={pos.overflowY - 12}
+                          width={CARD_W - 8}
+                          height={18}
+                          rx={4}
+                          fill="transparent"
+                        />
+                        <text
+                          x={12}
+                          y={pos.overflowY}
+                          className="fill-sky-600 dark:fill-sky-400 hover:underline text-[10px] font-medium"
+                        >
+                          {pos.isExpanded
+                            ? "Show less"
+                            : `+${pos.hiddenCount} more ${pos.hiddenCount === 1 ? "column" : "columns"}`}
+                        </text>
+                      </g>
                     )}
                   </g>
                 );

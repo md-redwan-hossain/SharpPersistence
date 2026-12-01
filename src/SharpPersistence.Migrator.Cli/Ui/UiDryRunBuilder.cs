@@ -127,6 +127,7 @@ internal static class UiDryRunBuilder
         AddExclusionConstraintOp ex => new("Add", "Exclusion", Qualify(ex.Schema, ex.TableName), $"{ex.Constraint.Name} (USING {ex.Constraint.Method})"),
         DropExclusionConstraintOp ex => new("Drop", "Exclusion", Qualify(ex.Schema, ex.TableName), $"Drop exclusion {ex.Name}"),
         RenameConstraintOp rc => new("Alter", "Constraint", Qualify(rc.Schema, rc.TableName), $"Rename constraint {rc.OldName} -> {rc.NewName}"),
+        ValidateConstraintOp vc => new("Alter", "Constraint", Qualify(vc.Schema, vc.TableName), $"Validate constraint {vc.ConstraintName}"),
         SetTableCommentOp tc => new("Alter", "Comment", Qualify(tc.Schema, tc.TableName), string.IsNullOrEmpty(tc.Comment) ? "Clear table comment" : "Update table comment"),
         SetColumnCommentOp cc => new("Alter", "Comment", $"{Qualify(cc.Schema, cc.TableName)}.{cc.ColumnName}", string.IsNullOrEmpty(cc.Comment) ? "Clear column comment" : "Update column comment"),
         SetTableLoggedOp tl => new("Alter", "Storage", Qualify(tl.Schema, tl.TableName), tl.IsUnlogged ? "Set UNLOGGED" : "Set LOGGED"),

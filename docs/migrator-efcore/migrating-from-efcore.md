@@ -65,7 +65,7 @@ After Step 2, your historical migrations live as `.sql` files in `DbMigrator/Scr
 2. **Matches each applied EF Core `MigrationId`** to the corresponding translated file in `DbMigrator/Scripts/_translated/<DbContextName>/`. If the same `MigrationId` exists in multiple `_translated/<DbContextName>/` folders, `sync-ef-history` refuses to mark all of them applied blindly and asks you to pass `--schema` or `--ef-history-table` to disambiguate.
 3. **Records each match in `__db_migrator_logs`** with its script ID and SHA-256 checksum **without executing any SQL**.
 
-> **Config translator highlights (`migrate-efcore-config`):** Automatically rewrites legacy `SqlCheckConstraintGenerator` calls—including fluent `cc.Case().When(...).EndWithElse(...)` chains into type-safe `expr.If(...).Then(...)` / `expr.And` / `expr.Or` predicates—and strips redundant `.ToString()` calls inside `In`/`NotIn`/comparisons for non-`string` entity properties (such as `char` or enums) while preserving `.ToString()` on `string` columns.
+> **Config translator highlights (`translate-ef-configs`):** Automatically rewrites legacy `SqlCheckConstraintGenerator` calls—including fluent `cc.Case().When(...).EndWithElse(...)` chains into type-safe `expr.If(...).Then(...)` / `expr.And` / `expr.Or` predicates—and strips redundant `.ToString()` calls inside `In`/`NotIn`/comparisons for non-`string` entity properties (such as `char` or enums) while preserving `.ToString()` on `string` columns.
 
 Once synced, `db-migrator migrate` skips those historical `_translated/*.sql` scripts on that database and only executes new `SharpPersistence.Migrator` scripts going forward.
 

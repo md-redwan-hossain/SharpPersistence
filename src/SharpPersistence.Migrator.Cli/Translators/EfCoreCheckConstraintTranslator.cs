@@ -95,7 +95,8 @@ internal static class EfCoreCheckConstraintTranslator
         out ExpressionSyntax? lambdaExpression,
         out HashSet<string> consumedLocals,
         out bool usesSqlColumnExtensions,
-        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes = null)
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes = null,
+        IReadOnlyList<string>? candidateNamespaces = null)
     {
         lambdaExpression = null;
         consumedLocals = new HashSet<string>(StringComparer.Ordinal);
@@ -112,7 +113,8 @@ internal static class EfCoreCheckConstraintTranslator
             activeEntityTypeName,
             newline,
             consumedLocals,
-            entityPropertyTypes);
+            entityPropertyTypes,
+            candidateNamespaces);
 
         if (!TryTranslateExpression(UnwrapParentheses(constraintArg), context, baseIndent, out var bodyCode) ||
             bodyCode is null)
@@ -737,24 +739,43 @@ internal static class EfCoreCheckConstraintTranslator
             return false;
         }
 
-        var shortEntity = ctx.ActiveEntityTypeName;
-        var dotIdx = shortEntity.LastIndexOf('.');
-        if (dotIdx >= 0)
+        string? declaredType = null;
+        var activeName = ctx.ActiveEntityTypeName;
+        var dotIdx = activeName.LastIndexOf('.');
+        var shortEntity = dotIdx >= 0 ? activeName[(dotIdx + 1)..] : activeName;
+
+        // 1. Exact qualified name if the config already wrote Namespace.Entity
+        if (dotIdx >= 0 && ctx.EntityPropertyTypes.TryGetValue((activeName, propertyName), out declaredType))
         {
-            shortEntity = shortEntity[(dotIdx + 1)..];
+            return IsNonStringDeclaredType(declaredType);
         }
 
-        if (!ctx.EntityPropertyTypes.TryGetValue((shortEntity, propertyName), out var declaredType) &&
-            !ctx.EntityPropertyTypes.TryGetValue((ctx.ActiveEntityTypeName, propertyName), out declaredType))
+        // 2. Namespace-qualified match using the config file's usings and enclosing namespace
+        if (ctx.CandidateNamespaces is { Count: > 0 })
+        {
+            foreach (var ns in ctx.CandidateNamespaces)
+            {
+                if (ctx.EntityPropertyTypes.TryGetValue(($"{ns}.{shortEntity}", propertyName), out declaredType))
+                {
+                    return IsNonStringDeclaredType(declaredType);
+                }
+            }
+        }
+
+        // 3. Fallback to short entity name
+        if (!ctx.EntityPropertyTypes.TryGetValue((shortEntity, propertyName), out declaredType))
         {
             return false;
         }
 
-        return !string.Equals(declaredType, "string", StringComparison.OrdinalIgnoreCase) &&
-               !string.Equals(declaredType, "System.String", StringComparison.OrdinalIgnoreCase) &&
-               !string.Equals(declaredType, "object", StringComparison.OrdinalIgnoreCase) &&
-               !string.Equals(declaredType, "System.Object", StringComparison.OrdinalIgnoreCase);
+        return IsNonStringDeclaredType(declaredType);
     }
+
+    private static bool IsNonStringDeclaredType(string declaredType) =>
+        !string.Equals(declaredType, "string", StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(declaredType, "System.String", StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(declaredType, "object", StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(declaredType, "System.Object", StringComparison.OrdinalIgnoreCase);
 
     private static ExpressionSyntax StripRedundantToString(ExpressionSyntax expr)
     {
@@ -856,7 +877,8 @@ internal static class EfCoreCheckConstraintTranslator
         string? activeEntityTypeName,
         string newline,
         HashSet<string> consumedLocals,
-        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes)
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes,
+        IReadOnlyList<string>? candidateNamespaces)
     {
         public IReadOnlySet<string> GeneratorLocals { get; } = generatorLocals;
         public IReadOnlyDictionary<string, string> NameofColumnLocals { get; } = nameofColumnLocals;
@@ -864,6 +886,7 @@ internal static class EfCoreCheckConstraintTranslator
         public string Newline { get; } = newline;
         public HashSet<string> ConsumedLocals { get; } = consumedLocals;
         public IReadOnlyDictionary<(string EntityName, string PropertyName), string>? EntityPropertyTypes { get; } = entityPropertyTypes;
+        public IReadOnlyList<string>? CandidateNamespaces { get; } = candidateNamespaces;
         public bool UsesSqlColumnExtensions { get; set; }
     }
 }

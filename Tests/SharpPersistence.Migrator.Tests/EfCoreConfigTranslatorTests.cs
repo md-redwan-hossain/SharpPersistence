@@ -833,4 +833,201 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.Contains("expr.Column(x => x.StatusName).In([", result.TranslatedSource);
         Assert.Contains("Budget.MonthlyBudgetPeriod.ToString()", result.TranslatedSource);
     }
+
+    [Fact]
+    public void TranslateDirectory_ResolvesDeeplyNestedProjectReferencesInheritedAndRecordCharProperties()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-translator-{Guid.NewGuid():N}");
+        try
+        {
+            var sharedProjDir = Path.Combine(tempRoot, "src", "SharedKernel");
+            var contractsProjDir = Path.Combine(tempRoot, "src", "Analytics.Contracts");
+            var domainProjDir = Path.Combine(tempRoot, "src", "Modules", "Budgeting", "Budgeting.Domain");
+            var infraProjDir = Path.Combine(tempRoot, "src", "Modules", "Budgeting", "Budgeting.Infrastructure");
+            var entitiesDir = Path.Combine(domainProjDir, "Entities");
+            var configsDir = Path.Combine(infraProjDir, "Persistence", "EfCore", "Configurations");
+            Directory.CreateDirectory(sharedProjDir);
+            Directory.CreateDirectory(contractsProjDir);
+            Directory.CreateDirectory(entitiesDir);
+            Directory.CreateDirectory(configsDir);
+
+            // Multi-hop ProjectReference chain + colliding class name in another namespace.
+            File.WriteAllText(Path.Combine(sharedProjDir, "SharedKernel.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            File.WriteAllText(Path.Combine(contractsProjDir, "Analytics.Contracts.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            File.WriteAllText(Path.Combine(domainProjDir, "Budgeting.Domain.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <ItemGroup><ProjectReference Include="..\..\..\SharedKernel\SharedKernel.csproj" /></ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(infraProjDir, "Budgeting.Infrastructure.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <ItemGroup>
+                    <ProjectReference Include="..\Budgeting.Domain\Budgeting.Domain.csproj" />
+                    <ProjectReference Include="..\..\..\Analytics.Contracts\Analytics.Contracts.csproj" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            File.WriteAllText(Path.Combine(contractsProjDir, "Budget.cs"), "namespace Analytics.Contracts; public class Budget { public string BudgetPeriod { get; set; } = string.Empty; }");
+            File.WriteAllText(Path.Combine(sharedProjDir, "BudgetBase.cs"), "namespace SharedKernel; public abstract class BudgetBase { public char BudgetPeriod { get; set; } }");
+
+            File.WriteAllText(Path.Combine(entitiesDir, "Budget.cs"), """
+                namespace Budgeting.Domain.Entities;
+
+                public class Budget : BudgetBase
+                {
+                    public const char MonthlyBudgetPeriod = 'M';
+                    public const char YearlyBudgetPeriod = 'Y';
+                }
+                """);
+
+            File.WriteAllText(Path.Combine(entitiesDir, "LedgerTag.cs"), """
+                namespace Budgeting.Domain.Entities;
+
+                public record LedgerTag(char Kind)
+                {
+                    public const char ActiveKind = 'A';
+                }
+                """);
+
+            File.WriteAllText(Path.Combine(configsDir, "BudgetConfig.cs"), """
+                using Budgeting.Domain.Entities;
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.EntityFrameworkCore.Metadata.Builders;
+                using SharpPersistence.Enums;
+                using SharpPersistence.Generators;
+
+                namespace Budgeting.Infrastructure.Persistence.EfCore.Configurations;
+
+                public class BudgetConfig : IEntityTypeConfiguration<Budget>
+                {
+                    public void Configure(EntityTypeBuilder<Budget> builder)
+                    {
+                        var cc = new SqlCheckConstraintGenerator(SqlDialect.PostgreSql, SqlNamingConvention.LowerSnakeCase, false);
+                        builder.ToTable(t =>
+                        {
+                            t.HasCheckConstraint(
+                                "budget_valid_period",
+                                cc.In(nameof(Budget.BudgetPeriod), [
+                                    Budget.MonthlyBudgetPeriod.ToString(),
+                                    Budget.YearlyBudgetPeriod.ToString()
+                                ]));
+                        });
+                    }
+                }
+                """);
+
+            File.WriteAllText(Path.Combine(configsDir, "LedgerTagConfig.cs"), """
+                using Budgeting.Domain.Entities;
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.EntityFrameworkCore.Metadata.Builders;
+                using SharpPersistence.Enums;
+                using SharpPersistence.Generators;
+
+                namespace Budgeting.Infrastructure.Persistence.EfCore.Configurations;
+
+                public class LedgerTagConfig : IEntityTypeConfiguration<LedgerTag>
+                {
+                    public void Configure(EntityTypeBuilder<LedgerTag> builder)
+                    {
+                        var cc = new SqlCheckConstraintGenerator(SqlDialect.PostgreSql, SqlNamingConvention.LowerSnakeCase, false);
+                        builder.ToTable(t =>
+                        {
+                            t.HasCheckConstraint(
+                                "ledger_tag_valid_kind",
+                                cc.In(nameof(LedgerTag.Kind), [LedgerTag.ActiveKind.ToString()]));
+                        });
+                    }
+                }
+                """);
+
+            var results = EfCoreConfigTranslator.TranslateDirectory(configsDir, outputDirectory: null, dryRun: true);
+
+            Assert.Equal(2, results.Count);
+
+            var budgetResult = Assert.Single(results, r => r.SourceFilePath.EndsWith("BudgetConfig.cs", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(".ToString()", budgetResult.TranslatedSource);
+            Assert.Contains("Budget.MonthlyBudgetPeriod,", budgetResult.TranslatedSource);
+            Assert.Contains("Budget.YearlyBudgetPeriod", budgetResult.TranslatedSource);
+
+            var tagResult = Assert.Single(results, r => r.SourceFilePath.EndsWith("LedgerTagConfig.cs", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(".ToString()", tagResult.TranslatedSource);
+            Assert.Contains("LedgerTag.ActiveKind", tagResult.TranslatedSource);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void TranslateDirectory_WithoutCsproj_StaysWithinSourceDirectoryOnly()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-translator-fileapp-{Guid.NewGuid():N}");
+        try
+        {
+            // Parent folder has an unrelated entity (simulating a parent directory above a .NET 10 file-based app).
+            Directory.CreateDirectory(tempRoot);
+            File.WriteAllText(Path.Combine(tempRoot, "ParentOnlyEntity.cs"), """
+                public class ParentOnlyEntity
+                {
+                    public const char Active = 'A';
+                    public char Code { get; set; }
+                }
+                """);
+
+            var appDir = Path.Combine(tempRoot, "FileBasedApp");
+            Directory.CreateDirectory(appDir);
+
+            // Local entity inside appDir IS resolved.
+            File.WriteAllText(Path.Combine(appDir, "LocalEntity.cs"), """
+                public class LocalEntity
+                {
+                    public const char Active = 'A';
+                    public char Code { get; set; }
+                }
+                """);
+
+            File.WriteAllText(Path.Combine(appDir, "Configs.cs"), """
+                using Microsoft.EntityFrameworkCore;
+                using Microsoft.EntityFrameworkCore.Metadata.Builders;
+                using SharpPersistence.Enums;
+                using SharpPersistence.Generators;
+
+                public class LocalEntityConfig : IEntityTypeConfiguration<LocalEntity>
+                {
+                    public void Configure(EntityTypeBuilder<LocalEntity> builder)
+                    {
+                        var cc = new SqlCheckConstraintGenerator(SqlDialect.PostgreSql, SqlNamingConvention.LowerSnakeCase, false);
+                        builder.ToTable(t => t.HasCheckConstraint("ck_local", cc.In(nameof(LocalEntity.Code), [LocalEntity.Active.ToString()])));
+                    }
+                }
+
+                public class ParentOnlyEntityConfig : IEntityTypeConfiguration<ParentOnlyEntity>
+                {
+                    public void Configure(EntityTypeBuilder<ParentOnlyEntity> builder)
+                    {
+                        var cc = new SqlCheckConstraintGenerator(SqlDialect.PostgreSql, SqlNamingConvention.LowerSnakeCase, false);
+                        builder.ToTable(t => t.HasCheckConstraint("ck_parent", cc.In(nameof(ParentOnlyEntity.Code), [ParentOnlyEntity.Active.ToString()])));
+                    }
+                }
+                """);
+
+            var results = EfCoreConfigTranslator.TranslateDirectory(appDir, outputDirectory: null, dryRun: true);
+
+            var translated = Assert.Single(results).TranslatedSource;
+            Assert.Contains("expr.Column(x => x.Code).In([LocalEntity.Active])", translated);
+            Assert.Contains("expr.Column(x => x.Code).In([ParentOnlyEntity.Active.ToString()])", translated);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

@@ -32,7 +32,7 @@ internal sealed class DbMigratorOptions
     public PostgresMigratorOptions PostgreSql { get; } = new();
     public OracleMigratorOptions Oracle { get; } = new();
 
-    public void OverrideRootPath(string rootPath) => RootPath = rootPath;
+    internal void OverrideRootPath(string rootPath) => RootPath = rootPath;
 
     public bool IsMigrationUndoAllowed(IServiceProvider serviceProvider) =>
         AllowMigrationUndoPredicate is not null && AllowMigrationUndoPredicate(serviceProvider);

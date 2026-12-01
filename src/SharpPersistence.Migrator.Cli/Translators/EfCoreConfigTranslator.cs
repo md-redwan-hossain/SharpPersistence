@@ -98,7 +98,12 @@ internal static class EfCoreConfigTranslator
         }
 
         var newline = sourceCode.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        var rewriter = new EfCoreConfigSyntaxRewriter(addEntityConfigurationAttribute, newline, entityPropertyTypes);
+        var candidateNamespaces = ExtractCandidateNamespaces(root);
+        var rewriter = new EfCoreConfigSyntaxRewriter(
+            addEntityConfigurationAttribute,
+            newline,
+            entityPropertyTypes,
+            candidateNamespaces);
         var rewrittenRoot = (CompilationUnitSyntax)rewriter.Visit(root);
         if (namespaceTransform is not null)
         {
@@ -497,10 +502,48 @@ internal static class EfCoreConfigTranslator
         return root.WithUsings(SyntaxFactory.List(keptUsings));
     }
 
+    private static List<string> ExtractCandidateNamespaces(CompilationUnitSyntax root)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
+
+        foreach (var nsDecl in root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>())
+        {
+            var ns = nsDecl.Name.WithoutTrivia().ToFullString();
+            while (!string.IsNullOrWhiteSpace(ns))
+            {
+                if (seen.Add(ns))
+                {
+                    result.Add(ns);
+                }
+
+                var dot = ns.LastIndexOf('.');
+                ns = dot > 0 ? ns[..dot] : string.Empty;
+            }
+        }
+
+        foreach (var u in root.Usings)
+        {
+            if (u.Alias is not null || u.StaticKeyword.IsKind(SyntaxKind.StaticKeyword) || u.Name is null)
+            {
+                continue;
+            }
+
+            var ns = u.Name.WithoutTrivia().ToFullString();
+            if (!string.IsNullOrWhiteSpace(ns) && seen.Add(ns))
+            {
+                result.Add(ns);
+            }
+        }
+
+        return result;
+    }
+
     private sealed class EfCoreConfigSyntaxRewriter(
         bool addEntityConfigurationAttribute,
         string newline,
-        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes = null) : CSharpSyntaxRewriter
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes = null,
+        IReadOnlyList<string>? candidateNamespaces = null) : CSharpSyntaxRewriter
     {
         private string? _activeBuilderParam;
         private string? _activeEntityTypeName;
@@ -905,7 +948,8 @@ internal static class EfCoreConfigTranslator
                         out var checkLambda,
                         out var checkConsumedLocals,
                         out var usesSqlColumnExt,
-                        entityPropertyTypes) &&
+                        entityPropertyTypes,
+                        candidateNamespaces) &&
                     checkLambda is not null)
                 {
                     foreach (var local in checkConsumedLocals)

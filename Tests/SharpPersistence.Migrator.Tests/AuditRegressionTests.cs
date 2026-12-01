@@ -69,7 +69,7 @@ public sealed class AuditRegressionTests
 
         try
         {
-            File.WriteAllText(Path.Combine(tempDir, "Demo.slnx"), "<Solution />");
+            File.WriteAllText(Path.Combine(tempDir, "Demo.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
             File.WriteAllText(Path.Combine(entitiesDir, "BudgetLine.cs"), """
                 namespace Demo.Entities;
                 public sealed class BudgetLine
@@ -179,5 +179,69 @@ public sealed class AuditRegressionTests
         var dropExtIdx = diff.SqlScript.IndexOf("DROP EXTENSION", StringComparison.OrdinalIgnoreCase);
         Assert.True(dropTableIdx >= 0, diff.SqlScript);
         Assert.True(dropExtIdx > dropTableIdx, $"Expected DROP EXTENSION after DROP TABLE. SQL:\n{diff.SqlScript}");
+    }
+
+    [Theory]
+    [InlineData(SqlDialect.PostgreSql, "VALIDATE CONSTRAINT")]
+    [InlineData(SqlDialect.Oracle, "ENABLE VALIDATE")]
+    public void StandaloneSchemaDiffer_EmitsValidateConstraintOp_WhenFkAndCheckConstraintBecomeValidated(
+        SqlDialect dialect,
+        string expectedSqlFragment)
+    {
+        static DatabaseModel BuildModel(bool isNotValid) => new()
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Demo.Customer",
+                    TableName = "customers",
+                    PrimaryKey = new PrimaryKeySchema { Name = "pk_customers", ColumnNames = ["id"], PropertyNames = ["Id"] },
+                    Columns = [new ColumnSchema { ColumnName = "id", PropertyName = "Id", SqlType = "bigint", ClrTypeName = "long" }]
+                },
+                new TableSchema
+                {
+                    EntityName = "Demo.Order",
+                    TableName = "orders",
+                    PrimaryKey = new PrimaryKeySchema { Name = "pk_orders", ColumnNames = ["id"], PropertyNames = ["Id"] },
+                    Columns =
+                    [
+                        new ColumnSchema { ColumnName = "id", PropertyName = "Id", SqlType = "bigint", ClrTypeName = "long" },
+                        new ColumnSchema { ColumnName = "customer_id", PropertyName = "CustomerId", SqlType = "bigint", ClrTypeName = "long" },
+                        new ColumnSchema { ColumnName = "amount", PropertyName = "Amount", SqlType = "bigint", ClrTypeName = "long" }
+                    ],
+                    ForeignKeys =
+                    [
+                        new ForeignKeySchema
+                        {
+                            Name = "fk_orders_customer",
+                            DependentColumns = ["customer_id"],
+                            PrincipalEntityName = "Demo.Customer",
+                            PrincipalTable = "customers",
+                            PrincipalColumns = ["id"],
+                            IsNotValid = isNotValid
+                        }
+                    ],
+                    CheckConstraints =
+                    [
+                        new CheckConstraintSchema
+                        {
+                            Name = "ck_orders_amount",
+                            Sql = "\"amount\" > 0",
+                            IsNotValid = isNotValid
+                        }
+                    ]
+                }
+            ]
+        };
+
+        var phase1 = StandaloneSchemaDiffer.GenerateDiff(BuildModel(isNotValid: true), null, dialect, interactiveRenamePrompt: false);
+        var phase2 = StandaloneSchemaDiffer.GenerateDiff(BuildModel(isNotValid: false), phase1.UpdatedSnapshotJson, dialect, interactiveRenamePrompt: false);
+
+        Assert.True(phase2.HasChanges, "Expected ValidateConstraintOp changes when flipping IsNotValid from true to false.");
+        Assert.Contains(expectedSqlFragment, phase2.SqlScript, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("fk_orders_customer", phase2.SqlScript, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ck_orders_amount", phase2.SqlScript, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DROP CONSTRAINT", phase2.SqlScript, StringComparison.OrdinalIgnoreCase);
     }
 }

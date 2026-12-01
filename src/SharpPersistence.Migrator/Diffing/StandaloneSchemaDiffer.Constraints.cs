@@ -39,6 +39,11 @@ internal static partial class StandaloneSchemaDiffer
                 if (!newMatched[j] &&
                     ForeignKeyEquals(o, newFks[j], renamedTableMap, depColRenameMap, depTypeChangedCols, principalColRenamesByOldTable, principalTypeChangedColsByOldTable, dialect))
                 {
+                    if (o.IsNotValid && !newFks[j].IsNotValid)
+                    {
+                        ops.Add(new ValidateConstraintOp(oldTable.Schema, oldTable.TableName, newFks[j].Name));
+                    }
+
                     oldMatched[i] = true;
                     newMatched[j] = true;
                     break;
@@ -88,6 +93,11 @@ internal static partial class StandaloneSchemaDiffer
                     ForeignKeyEquals(o, newFks[j], renamedTableMap, depColRenameMap, depTypeChangedCols, principalColRenamesByOldTable, principalTypeChangedColsByOldTable, dialect))
                 {
                     ops.Add(new RenameConstraintOp(oldTable.Schema, oldTable.TableName, o.Name, newFks[j].Name));
+                    if (o.IsNotValid && !newFks[j].IsNotValid)
+                    {
+                        ops.Add(new ValidateConstraintOp(oldTable.Schema, oldTable.TableName, newFks[j].Name));
+                    }
+
                     oldMatched[i] = true;
                     newMatched[j] = true;
                     break;
@@ -252,6 +262,11 @@ internal static partial class StandaloneSchemaDiffer
             {
                 if (!newMatched[j] && !newBlocked[j] && string.Equals(o.Sql, newCks[j].Sql, StringComparison.Ordinal))
                 {
+                    if (o.IsNotValid && !newCks[j].IsNotValid)
+                    {
+                        ops.Add(new ValidateConstraintOp(newTable.Schema, newTable.TableName, newCks[j].Name));
+                    }
+
                     oldMatched[i] = true;
                     newMatched[j] = true;
                     break;
@@ -289,6 +304,11 @@ internal static partial class StandaloneSchemaDiffer
                 if (!newMatched[j])
                 {
                     ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, oldCks[i].Name, newCks[j].Name));
+                    if (oldCks[i].IsNotValid && !newCks[j].IsNotValid)
+                    {
+                        ops.Add(new ValidateConstraintOp(newTable.Schema, newTable.TableName, newCks[j].Name));
+                    }
+
                     oldMatched[i] = true;
                     newMatched[j] = true;
                     break;

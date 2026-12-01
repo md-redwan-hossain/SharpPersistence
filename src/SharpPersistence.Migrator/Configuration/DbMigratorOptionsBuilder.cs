@@ -64,7 +64,7 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
-    public DbMigratorOptionsBuilder UseRootPath(string rootPath)
+    internal DbMigratorOptionsBuilder UseRootPath(string rootPath)
     {
         State.Options.RootPath = rootPath;
         return this;
