@@ -10,13 +10,15 @@ This guide walks you through installing `SharpPersistence.Migrator`, mapping ent
 
 ## 1. Install the Packages and CLI Tool
 
-Install `SharpPersistence.Abstractions` in your domain project, the provider package in your infrastructure and migrator console projects, and the global `db-migrator` CLI:
+Install `SharpPersistence.Abstractions` in your domain project, the provider package in your infrastructure and migrator console projects (plus the EF Core bridge package in infrastructure if you also use EF Core `DbContext`s), and the global `db-migrator` CLI:
 
 ::: code-group
 
 ```powershell [PostgreSQL]
 dotnet add MyApp.Domain package SharpPersistence.Abstractions
 dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.PostgreSql
+# Optional: if bridging schemas to EF Core DbContext at runtime:
+dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.EfCore.PostgreSql
 dotnet add MyApp.DbMigrator package SharpPersistence.Migrator.PostgreSql
 dotnet add MyApp.DbMigrator package Npgsql
 dotnet tool install --global SharpPersistence.Migrator.Cli
@@ -25,6 +27,8 @@ dotnet tool install --global SharpPersistence.Migrator.Cli
 ```powershell [Oracle]
 dotnet add MyApp.Domain package SharpPersistence.Abstractions
 dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.Oracle
+# Optional: if bridging schemas to EF Core DbContext at runtime (net10.0):
+dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.EfCore.Oracle
 dotnet add MyApp.DbMigrator package SharpPersistence.Migrator.Oracle
 dotnet add MyApp.DbMigrator package Oracle.ManagedDataAccess.Core
 dotnet tool install --global SharpPersistence.Migrator.Cli

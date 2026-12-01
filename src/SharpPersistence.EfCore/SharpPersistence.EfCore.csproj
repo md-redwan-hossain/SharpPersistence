@@ -4,7 +4,7 @@
         <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>11.1.0</Version>
+        <Version>11.1.1</Version>
         <Title>SharpPersistence.EfCore</Title>
         <PackageTags>sql database repository generic-repository unit-of-work check-constraint</PackageTags>
         <NoWarn>CS1591</NoWarn>
@@ -13,8 +13,8 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.EntityFrameworkCore"/>
-        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational"/>
+        <PackageReference Include="Microsoft.EntityFrameworkCore" VersionOverride="10.0.15" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" VersionOverride="10.0.15" />
     </ItemGroup>
 
     <ItemGroup>
