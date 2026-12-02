@@ -709,7 +709,12 @@ internal static class EfCoreConfigTranslator
                             continue;
                         }
 
-                        var visitedStmt = (ExpressionStatementSyntax)Visit(exprStmt);
+                        var visitedStmt = (ExpressionStatementSyntax?)Visit(exprStmt);
+                        if (visitedStmt is null)
+                        {
+                            continue;
+                        }
+
                         visitedStmt = FlagEfOnlyCalls(visitedStmt);
                         newStatements.Add(visitedStmt);
                     }
@@ -800,6 +805,22 @@ internal static class EfCoreConfigTranslator
                     statements.RemoveAt(i);
                 }
             }
+        }
+
+        public override SyntaxNode? VisitExpressionStatement(ExpressionStatementSyntax node)
+        {
+            if (_activeBuilderParam is not null &&
+                node.Expression is InvocationExpressionSyntax inv &&
+                inv.Expression is MemberAccessExpressionSyntax member &&
+                string.Equals(member.Name.Identifier.ValueText, "HasFilter", StringComparison.Ordinal) &&
+                inv.ArgumentList.Arguments.Count == 1 &&
+                IsNullOrEmptyFilterArgument(inv.ArgumentList.Arguments[0].Expression) &&
+                member.Expression is not InvocationExpressionSyntax)
+            {
+                return null;
+            }
+
+            return base.VisitExpressionStatement(node);
         }
 
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node)
@@ -909,6 +930,17 @@ internal static class EfCoreConfigTranslator
                 {
                     UsesPostgresExtensions = true;
                     return rewrittenOperators;
+                }
+
+                // Strip HasFilter(null) / HasFilter(default) / HasFilter("") - EF Core clears default unique filters with this,
+                // whereas SharpPersistence.Migrator has no default index filter and rejects null predicates.
+                if (_activeBuilderParam is not null &&
+                    string.Equals(methodName, "HasFilter", StringComparison.Ordinal) &&
+                    visited.ArgumentList.Arguments.Count == 1 &&
+                    member.Expression is InvocationExpressionSyntax &&
+                    IsNullOrEmptyFilterArgument(visited.ArgumentList.Arguments[0].Expression))
+                {
+                    return member.Expression.WithTrailingTrivia(visited.GetTrailingTrivia());
                 }
 
                 // Rewrite HasFilter($"{colLocal} IS NULL") -> HasFilter(expr => expr.Column(x => x.Prop).IsNull())
@@ -1508,6 +1540,17 @@ internal static class EfCoreConfigTranslator
                 .FirstOrDefault(t => t.IsKind(SyntaxKind.WhitespaceTrivia));
             return ws == default ? SyntaxFactory.Whitespace(string.Empty) : ws;
         }
+
+        private static bool IsNullOrEmptyFilterArgument(ExpressionSyntax expr) =>
+            expr switch
+            {
+                LiteralExpressionSyntax lit when lit.IsKind(SyntaxKind.NullLiteralExpression) => true,
+                LiteralExpressionSyntax lit when lit.IsKind(SyntaxKind.DefaultLiteralExpression) => true,
+                DefaultExpressionSyntax => true,
+                LiteralExpressionSyntax lit when lit.IsKind(SyntaxKind.StringLiteralExpression)
+                    && string.IsNullOrWhiteSpace(lit.Token.ValueText) => true,
+                _ => false
+            };
 
         private static string GetIndentationString(SyntaxNode node) =>
             GetIndentationTrivia(node).ToString();

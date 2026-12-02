@@ -115,10 +115,10 @@ public sealed class EntityConventionTests
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()
-            .MapTableNames((entityType, defaultName) =>
-                typeof(ILookupEntity).IsAssignableFrom(entityType)
-                    ? $"lk_{defaultName}"
-                    : defaultName)
+            .MapTableNames(ctx =>
+                ctx.SatisfiesType<ILookupEntity>()
+                    ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}"
+                    : ctx.CurrentTableName)
             .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
             {
                 m.Entity<ICreateTracking>(e =>
@@ -151,7 +151,7 @@ public sealed class EntityConventionTests
             options.PropertyConventions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention);
+            options.TableNameConventions);
 
         Assert.Equal([nameof(IdentityRegistry), nameof(BillingRegistry)], sorted.Select(r => r.GetType().Name).ToArray());
 
@@ -163,7 +163,7 @@ public sealed class EntityConventionTests
             options.SqlExpressionOptions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements,
             [.. options.Registries]);
 
@@ -341,7 +341,7 @@ public sealed class EntityConventionTests
             options.SqlExpressionOptions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements,
             [.. options.Registries]);
 
@@ -359,5 +359,73 @@ public sealed class EntityConventionTests
         // IdentityRegistry keeps global 200
         var userTable = schema.Tables.Single(t => t.TableName == "user");
         Assert.Equal(200, userTable.Columns.Single(c => c.PropertyName == nameof(User.Name)).MaxLength);
+    }
+
+    private interface IGenericLookup<TKey, TTitle>
+    {
+        TKey Id { get; }
+        TTitle Title { get; }
+    }
+
+    private abstract class GenericBaseEntity<TKey>
+    {
+        public TKey Id { get; set; } = default!;
+    }
+
+    private sealed class CurrencyLookup : GenericBaseEntity<short>, IGenericLookup<short, string>
+    {
+        public string Title { get; set; } = string.Empty;
+    }
+
+    private sealed class PlainNote : GenericBaseEntity<long>
+    {
+        public string Body { get; set; } = string.Empty;
+    }
+
+    private sealed class TableNameContextRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.HasDefaultSchema("catalog");
+            registry.Map<CurrencyLookup>();
+            registry.Map<PlainNote>();
+        }
+    }
+
+    [Fact]
+    public void MapTableNames_TableNameContext_SupportsOpenGenerics_TransformCase_SchemaName_AndChaining()
+    {
+        var optionsBuilder = new DbMigratorOptionsBuilder();
+        optionsBuilder
+            .UseOracle()
+            .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
+            .PluralizeTableNames()
+            .MapTableNames(ctx =>
+                ctx.SatisfiesType(typeof(IGenericLookup<,>))
+                    ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}"
+                    : ctx.CurrentTableName)
+            .MapTableNames(ctx =>
+                ctx.SatisfiesType(typeof(GenericBaseEntity<>)) &&
+                string.Equals(ctx.SchemaName, "catalog", StringComparison.OrdinalIgnoreCase) &&
+                ctx.IdentifierCase == SqlIdentifierCase.UpperSnakeCase
+                    ? $"{ctx.CurrentTableName}{ctx.TransformCase("_v2")}"
+                    : ctx.CurrentTableName)
+            .AddRegistry<TableNameContextRegistry>();
+
+        var options = optionsBuilder.Build();
+        var schema = SchemaScanner.ScanRegistries(
+            options.Dialect,
+            options.IdentifierCase,
+            options.PropertyConventions,
+            options.PostgreSql.Enums,
+            options.SqlExpressionOptions,
+            options.PluralizeTableNames,
+            options.EntityConventions,
+            options.TableNameConventions,
+            options.EntityReplacements,
+            [.. options.Registries]);
+
+        Assert.Contains(schema.Tables, t => t.TableName == "LK_CURRENCY_LOOKUPS_V2");
+        Assert.Contains(schema.Tables, t => t.TableName == "PLAIN_NOTES_V2");
     }
 }

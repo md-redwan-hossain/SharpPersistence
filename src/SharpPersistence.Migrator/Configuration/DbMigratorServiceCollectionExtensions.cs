@@ -33,7 +33,7 @@ public static class DbMigratorServiceCollectionExtensions
                 options.SqlExpressionOptions,
                 options.PluralizeTableNames,
                 options.EntityConventions,
-                options.TableNameConvention,
+                options.TableNameConventions,
                 options.EntityReplacements,
                 [.. options.Registries]);
             schema.Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null;

@@ -16,6 +16,9 @@ import { SqlCodeBlock } from "./ui/sql-code-block";
 
 interface Props {
   scriptId: string;
+  ddlsUrl?: string;
+  checkLiveUrl?: string;
+  showHistoryBadge?: boolean;
 }
 
 function getDdlStatusBadge(
@@ -51,7 +54,14 @@ function getDdlStatusBadge(
   }
 }
 
-export function RunlistDdlPanel({ scriptId }: Props) {
+export function RunlistDdlPanel({
+  scriptId,
+  ddlsUrl,
+  checkLiveUrl,
+  showHistoryBadge = true,
+}: Props) {
+  const resolvedDdlsUrl = ddlsUrl ?? API_ROUTES.runlistDdls(scriptId);
+  const resolvedCheckLiveUrl = checkLiveUrl ?? API_ROUTES.runlistCheckLive(scriptId);
   const [ddlCache, setDdlCache] = useState<Record<string, UiDdlStatement[]>>({});
   const [results, setResults] = useState<Record<number, UiDdlCheckResult>>({});
   const [checkingRow, setCheckingRow] = useState<Record<number, boolean>>({});
@@ -91,7 +101,7 @@ export function RunlistDdlPanel({ scriptId }: Props) {
     if (hasCachedDdls) return;
 
     const controller = new AbortController();
-    fetchValidatedJson(API_ROUTES.runlistDdls(scriptId), UiScriptDdlsSchema, controller.signal)
+    fetchValidatedJson(resolvedDdlsUrl, UiScriptDdlsSchema, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
         setDdlCache((prev) => ({ ...prev, [scriptId]: data.statements }));
@@ -102,7 +112,7 @@ export function RunlistDdlPanel({ scriptId }: Props) {
       });
 
     return () => controller.abort();
-  }, [scriptId, hasCachedDdls]);
+  }, [scriptId, hasCachedDdls, resolvedDdlsUrl]);
 
   useEffect(() => {
     if (!modalStmt) return;
@@ -161,7 +171,7 @@ export function RunlistDdlPanel({ scriptId }: Props) {
     setAllError(null);
     try {
       const data = await fetchValidatedJson(
-        API_ROUTES.runlistCheckLive(targetScriptId),
+        resolvedCheckLiveUrl,
         UiScriptLiveCheckSchema,
         controller.signal
       );
@@ -203,7 +213,7 @@ export function RunlistDdlPanel({ scriptId }: Props) {
         <div className="px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/70">
           <div className="flex items-center gap-2 text-xs font-semibold">
             <span>DDL Operations ({statements.length})</span>
-            {historyStatus !== null && (
+            {showHistoryBadge && historyStatus !== null && (
               <Badge variant={historyStatus ? "success" : "warning"}>
                 {historyStatus ? "In history" : "Not in history"}
               </Badge>

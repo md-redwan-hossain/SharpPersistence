@@ -1,8 +1,11 @@
+using Microsoft.EntityFrameworkCore;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.EfCore;
+using SharpPersistence.Migrator.EfCore.PostgreSql;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
@@ -111,7 +114,7 @@ public sealed class EntityTypeReplacementTests
             options.PropertyConventions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements);
 
         Assert.Equal(
@@ -126,7 +129,7 @@ public sealed class EntityTypeReplacementTests
             options.SqlExpressionOptions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements,
             [.. options.Registries]);
 
@@ -170,7 +173,7 @@ public sealed class EntityTypeReplacementTests
             options.PropertyConventions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements);
 
         var names = sorted.Select(r => r.GetType().Name).ToList();
@@ -268,5 +271,299 @@ public sealed class EntityTypeReplacementTests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    private sealed class KeylessRefUser
+    {
+        public string? Email { get; set; }
+    }
+
+    private sealed class RichUser
+    {
+        public long Id { get; set; }
+        public string Email { get; set; } = "";
+        public string SecretHash { get; set; } = "";
+        public RichUserStatus Status { get; set; }
+    }
+
+    private enum RichUserStatus
+    {
+        Active = 1,
+        Suspended = 2
+    }
+
+    private sealed class RefUserWithPrimitiveStatus
+    {
+        public long Id { get; set; }
+        public string Status { get; set; } = "";
+    }
+
+    private sealed class InvoiceWithNav
+    {
+        public long Id { get; set; }
+        public long CreatedById { get; set; }
+        public RefUser? CreatedBy { get; set; }
+    }
+
+    private sealed class InvoiceWithNavConfig : IEntityConfiguration<InvoiceWithNav>
+    {
+        public void Configure(EntityBuilder<InvoiceWithNav> builder)
+        {
+            builder.HasForeignKey(x => x.CreatedById).References<RefUser>(u => u.Id);
+        }
+    }
+
+    private sealed class InvoiceWithNavRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Map<InvoiceWithNav, InvoiceWithNavConfig>();
+        }
+    }
+
+    private sealed class RichUserConfig : IEntityConfiguration<RichUser>
+    {
+        public void Configure(EntityBuilder<RichUser> builder)
+        {
+            builder.ToTable("acm_users").HasSchema("acm");
+            builder.Property(x => x.Email).HasColumnName("user_email").HasMaxLength(200);
+            builder.Property(x => x.Status).HasConversion(
+                new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<RichUserStatus, string>(
+                    v => v.ToString(),
+                    v => Enum.Parse<RichUserStatus>(v)));
+        }
+    }
+
+    private sealed class RichAccessControlRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Map<RichUser, RichUserConfig>();
+        }
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_MapsReplacedProjectionToOwningTableAndSubsetColumns()
+    {
+        var migratorOptions = new DbMigratorOptionsBuilder()
+            .UsePostgreSql()
+            .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
+            .PluralizeTableNames()
+            .ReplaceEntityTypes(r =>
+            {
+                r.Replace<RefUser, RichUser>();
+                r.Replace<KeylessRefUser, RichUser>();
+            })
+            .AddRegistry<RichAccessControlRegistry>()
+            .AddRegistry<BillingRegistry>()
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            migratorOptions.Dialect,
+            migratorOptions.IdentifierCase,
+            migratorOptions.PropertyConventions,
+            migratorOptions.PostgreSql.Enums,
+            migratorOptions.SqlExpressionOptions,
+            migratorOptions.PluralizeTableNames,
+            migratorOptions.EntityConventions,
+            migratorOptions.TableNameConventions,
+            migratorOptions.EntityReplacements,
+            [.. migratorOptions.Registries]);
+
+        var optionsBuilder = new DbContextOptionsBuilder();
+        optionsBuilder.UseNpgsql("Host=localhost;Database=dummy;Username=u;Password=p");
+        var modelBuilder = new ModelBuilder();
+
+        modelBuilder.ApplyDatabaseModelForPostgreSql(
+            schema,
+            [typeof(Invoice), typeof(RefUser), typeof(KeylessRefUser)]);
+
+        var efModel = modelBuilder.FinalizeModel();
+
+        var refUserEntity = efModel.FindEntityType(typeof(RefUser));
+        Assert.NotNull(refUserEntity);
+        Assert.Equal("acm_users", refUserEntity.GetTableName());
+        Assert.Equal("acm", refUserEntity.GetSchema());
+        Assert.True(refUserEntity.IsTableExcludedFromMigrations());
+        Assert.NotNull(refUserEntity.FindPrimaryKey());
+        Assert.Single(refUserEntity.GetProperties());
+
+        var keylessEntity = efModel.FindEntityType(typeof(KeylessRefUser));
+        Assert.NotNull(keylessEntity);
+        Assert.Equal("acm_users", keylessEntity.GetTableName());
+        Assert.Equal("acm", keylessEntity.GetSchema());
+        Assert.True(keylessEntity.IsTableExcludedFromMigrations());
+        Assert.Null(keylessEntity.FindPrimaryKey());
+        var emailProp = keylessEntity.FindProperty(nameof(KeylessRefUser.Email));
+        Assert.NotNull(emailProp);
+        Assert.Equal("user_email", emailProp.GetColumnName());
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_SkipsIncompatibleValueConverterOnTwin_AndIgnoresUnboundReplacedNavigation()
+    {
+        var migratorOptions = new DbMigratorOptionsBuilder()
+            .UsePostgreSql()
+            .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
+            .PluralizeTableNames()
+            .ReplaceEntityTypes(r =>
+            {
+                r.Replace<RefUser, RichUser>();
+                r.Replace<RefUserWithPrimitiveStatus, RichUser>();
+            })
+            .AddRegistry<RichAccessControlRegistry>()
+            .AddRegistry<InvoiceWithNavRegistry>()
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            migratorOptions.Dialect,
+            migratorOptions.IdentifierCase,
+            migratorOptions.PropertyConventions,
+            migratorOptions.PostgreSql.Enums,
+            migratorOptions.SqlExpressionOptions,
+            migratorOptions.PluralizeTableNames,
+            migratorOptions.EntityConventions,
+            migratorOptions.TableNameConventions,
+            migratorOptions.EntityReplacements,
+            [.. migratorOptions.Registries]);
+
+        var modelBuilder = new ModelBuilder();
+        modelBuilder.ApplyDatabaseModelForPostgreSql(
+            schema,
+            [typeof(InvoiceWithNav), typeof(RefUserWithPrimitiveStatus)]);
+
+        var efModel = modelBuilder.FinalizeModel();
+
+        // Twin exposing primitive string Status does not crash on RichUser's ValueConverter<RichUserStatus, string>
+        var twinEntity = efModel.FindEntityType(typeof(RefUserWithPrimitiveStatus));
+        Assert.NotNull(twinEntity);
+        var statusProp = twinEntity.FindProperty(nameof(RefUserWithPrimitiveStatus.Status));
+        Assert.NotNull(statusProp);
+        Assert.Null(statusProp.GetValueConverter());
+
+        // InvoiceWithNav.CreatedBy points to RefUser (replaced, not in includedEntityTypes) -> must be ignored
+        Assert.Null(efModel.FindEntityType(typeof(RefUser)));
+        var invoiceEntity = efModel.FindEntityType(typeof(InvoiceWithNav));
+        Assert.NotNull(invoiceEntity);
+        Assert.Null(invoiceEntity.FindNavigation(nameof(InvoiceWithNav.CreatedBy)));
+    }
+
+    [Fact]
+    public void SchemaFinalizer_ResolveEntityReplacement_FollowsChainedReplacements()
+    {
+        var replacements = new Dictionary<Type, Type>
+        {
+            [typeof(KeylessRefUser)] = typeof(RefUser),
+            [typeof(RefUser)] = typeof(RichUser)
+        };
+
+        Assert.Equal(typeof(RichUser), SchemaFinalizer.ResolveEntityReplacement(typeof(KeylessRefUser), replacements));
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_ThrowsClearError_WhenOwningEntityAndReplacedTwinOrTwoKeyedTwinsShareDbContext()
+    {
+        var migratorOptions = new DbMigratorOptionsBuilder()
+            .UsePostgreSql()
+            .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
+            .PluralizeTableNames()
+            .ReplaceEntityTypes(r =>
+            {
+                r.Replace<KeylessRefUser, RichUser>();
+                r.Replace<RefUser, RichUser>();
+                r.Replace<RefUserWithPrimitiveStatus, RichUser>();
+            })
+            .AddRegistry<RichAccessControlRegistry>()
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            migratorOptions.Dialect,
+            migratorOptions.IdentifierCase,
+            migratorOptions.PropertyConventions,
+            migratorOptions.PostgreSql.Enums,
+            migratorOptions.SqlExpressionOptions,
+            migratorOptions.PluralizeTableNames,
+            migratorOptions.EntityConventions,
+            migratorOptions.TableNameConventions,
+            migratorOptions.EntityReplacements,
+            [.. migratorOptions.Registries]);
+
+        var owningAndTwinEx = Assert.Throws<InvalidOperationException>(() =>
+            new ModelBuilder().ApplyDatabaseModelForPostgreSql(schema, [typeof(RichUser), typeof(RefUser)]));
+        Assert.Contains("RefUser", owningAndTwinEx.Message);
+        Assert.Contains("RichUser", owningAndTwinEx.Message);
+        Assert.Contains("acm.acm_users", owningAndTwinEx.Message);
+
+        var twoKeyedTwinsEx = Assert.Throws<InvalidOperationException>(() =>
+            new ModelBuilder().ApplyDatabaseModelForPostgreSql(schema, [typeof(KeylessRefUser), typeof(RefUser), typeof(RefUserWithPrimitiveStatus)]));
+        Assert.Contains("RefUser", twoKeyedTwinsEx.Message);
+        Assert.Contains("RefUserWithPrimitiveStatus", twoKeyedTwinsEx.Message);
+        Assert.Contains("acm.acm_users", twoKeyedTwinsEx.Message);
+    }
+
+    private sealed class InvoiceWithCustomFkNav
+    {
+        public long Id { get; set; }
+        public long AuthorUserId { get; set; }
+        public RefUser? CreatedBy { get; set; }
+    }
+
+    private sealed class InvoiceWithCustomFkNavConfig : IEntityConfiguration<InvoiceWithCustomFkNav>
+    {
+        public void Configure(EntityBuilder<InvoiceWithCustomFkNav> builder)
+        {
+            builder.HasForeignKey(x => x.AuthorUserId)
+                .References<RefUser>(u => u.Id)
+                .HasConstraintName("fk_invoice_author_user");
+        }
+    }
+
+    private sealed class InvoiceWithCustomFkNavRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Map<InvoiceWithCustomFkNav, InvoiceWithCustomFkNavConfig>();
+        }
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_ConfiguresForeignKeyToIncludedReplacedTwin_WithoutShadowFkProperty()
+    {
+        var migratorOptions = new DbMigratorOptionsBuilder()
+            .UsePostgreSql()
+            .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
+            .PluralizeTableNames()
+            .ReplaceEntityTypes(r => r.Replace<RefUser, RichUser>())
+            .AddRegistry<RichAccessControlRegistry>()
+            .AddRegistry<InvoiceWithCustomFkNavRegistry>()
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            migratorOptions.Dialect,
+            migratorOptions.IdentifierCase,
+            migratorOptions.PropertyConventions,
+            migratorOptions.PostgreSql.Enums,
+            migratorOptions.SqlExpressionOptions,
+            migratorOptions.PluralizeTableNames,
+            migratorOptions.EntityConventions,
+            migratorOptions.TableNameConventions,
+            migratorOptions.EntityReplacements,
+            [.. migratorOptions.Registries]);
+
+        var modelBuilder = new ModelBuilder();
+        modelBuilder.ApplyDatabaseModelForPostgreSql(
+            schema,
+            [typeof(InvoiceWithCustomFkNav), typeof(RefUser)]);
+
+        var efModel = modelBuilder.FinalizeModel();
+        var invoiceEntity = efModel.FindEntityType(typeof(InvoiceWithCustomFkNav));
+        Assert.NotNull(invoiceEntity);
+        Assert.Null(invoiceEntity.FindProperty("CreatedById"));
+
+        var fks = invoiceEntity.GetForeignKeys().ToList();
+        var fk = Assert.Single(fks);
+        Assert.Equal("fk_invoice_author_user", fk.GetConstraintName());
+        Assert.Equal(typeof(RefUser), fk.PrincipalEntityType.ClrType);
+        Assert.Equal([nameof(InvoiceWithCustomFkNav.AuthorUserId)], fk.Properties.Select(p => p.Name));
     }
 }

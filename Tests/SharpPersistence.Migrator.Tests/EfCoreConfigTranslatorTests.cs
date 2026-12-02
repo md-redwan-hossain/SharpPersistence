@@ -1030,4 +1030,51 @@ public sealed class EfCoreConfigTranslatorTests
             }
         }
     }
+
+    [Fact]
+    public void TranslateSource_StripsNullAndEmptyHasFilterOnIndexes()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            public class SampleEntity
+            {
+                public long Id { get; set; }
+                public string Code { get; set; } = string.Empty;
+                public string Name { get; set; } = string.Empty;
+            }
+
+            public class SampleEntityConfig : IEntityTypeConfiguration<SampleEntity>
+            {
+                public void Configure(EntityTypeBuilder<SampleEntity> builder)
+                {
+                    builder.HasIndex(x => x.Code)
+                        .IsUnique()
+                        .HasDatabaseName("UQ_SAMPLE_CODE")
+                        .HasFilter(null);
+
+                    builder.HasIndex(x => x.Name)
+                        .HasFilter(default(string))
+                        .IsUnique();
+
+                    builder.HasIndex(x => new { x.Code, x.Name })
+                        .HasFilter("");
+
+                    var idx = builder.HasIndex(x => x.Code);
+                    idx.HasFilter(null);
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(source, "SampleEntityConfig.cs");
+
+        Assert.NotNull(result);
+        Assert.DoesNotContain("HasFilter", result.TranslatedSource);
+        Assert.DoesNotContain("idx;", result.TranslatedSource);
+        Assert.Contains(".HasDatabaseName(\"UQ_SAMPLE_CODE\");", result.TranslatedSource);
+        Assert.Contains("builder.HasIndex(x => x.Name)", result.TranslatedSource);
+        Assert.Contains(".IsUnique();", result.TranslatedSource);
+        Assert.Contains("builder.HasIndex(x => new { x.Code, x.Name });", result.TranslatedSource);
+    }
 }

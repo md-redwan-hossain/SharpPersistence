@@ -842,8 +842,16 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         // 6. SET DEFAULT (after TYPE change and DROP IDENTITY)
         if (!alt.NewCol.IsIdentity && hasNewDefault && (defaultChanged || typeChanged))
         {
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
+            inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine("          AND NOT a.attisdropped");
+            inner.AppendLine("    ) THEN");
             inner.AppendLine(
-                $"    ALTER TABLE {table} ALTER COLUMN {col} SET DEFAULT ({alt.NewCol.DefaultValueSql});");
+                $"        ALTER TABLE {table} ALTER COLUMN {col} SET DEFAULT ({alt.NewCol.DefaultValueSql});");
+            inner.AppendLine("    END IF;");
         }
 
         if (inner.Length > 0)

@@ -168,5 +168,5 @@ SELECT id, total FROM orders WHERE status = 'active';
 string sql = parsedSqlStorage.GetActiveOrdersSql();
 ```
 
-- **Diagnostics (`SPSQL001`–`SPSQL006`):** Flags empty/unclosed blocks, duplicate `#end#`, duplicate tags across files, and unknown constant string tags passed to `IParsedSqlStorage[string]` / `TryGetParsedSql(...)` (`SPSQL006`, including cross-assembly tag checks).
+- **Diagnostics (`SPSQL001`–`SPSQL005`):** Flags empty/unclosed blocks, duplicate `#end#`, duplicate tags across files, and generated C# method name collisions.
 - **MSBuild opt-outs:** Set `<SharpPersistenceAutoCopySqlFiles>false</SharpPersistenceAutoCopySqlFiles>` or `<SharpPersistenceGenerateSqlExtensions>false</SharpPersistenceGenerateSqlExtensions>` in your `.csproj` if needed.

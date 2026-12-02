@@ -22,6 +22,21 @@ internal sealed class SchemaDriftVerifier
     public Task<IReadOnlyList<SchemaDriftItem>> VerifyAsync(DbConnection conn, CancellationToken ct) =>
         VerifyAsync(conn, preScannedRegistries: null, ct);
 
+    internal async Task<(bool TableExists, IReadOnlyList<SchemaDriftItem> Items)> VerifySingleTableAsync(
+        DbConnection conn,
+        string registryName,
+        TableSchema table,
+        CancellationToken ct)
+    {
+        var single = new List<(string RegistryName, TableSchema Table)>(1) { (registryName, table) };
+        var liveTables = ToCaseInsensitiveLookup(await _dialect.ReadLiveColumnsAsync(conn, single, ct).ConfigureAwait(false));
+        var liveObjectsByTable = ToCaseInsensitiveLookup(await _dialect.ReadLiveTableObjectsAsync(conn, single, ct).ConfigureAwait(false));
+        var drift = new List<SchemaDriftItem>();
+
+        var tableExists = VerifyTable(registryName, table, liveTables, liveObjectsByTable, drift);
+        return (tableExists, drift);
+    }
+
     internal async Task<IReadOnlyList<SchemaDriftItem>> VerifyAsync(
         DbConnection conn,
         IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedRegistries,
@@ -49,41 +64,76 @@ internal sealed class SchemaDriftVerifier
 
         var liveTables = await _dialect.ReadLiveColumnsAsync(conn, expectedTables, ct).ConfigureAwait(false);
         var liveObjectsByTable = await _dialect.ReadLiveTableObjectsAsync(conn, expectedTables, ct).ConfigureAwait(false);
-        var drift = new List<SchemaDriftItem>();
 
+        return VerifyCore(expectedTables, liveTables, liveObjectsByTable);
+    }
+
+    internal IReadOnlyList<SchemaDriftItem> VerifyCore(
+        IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
+        IReadOnlyDictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>> liveTables,
+        IReadOnlyDictionary<(string Schema, string TableName), LiveTableObjects> liveObjectsByTable)
+    {
+        var liveColsLookup = ToCaseInsensitiveLookup(liveTables);
+        var liveObjectsLookup = ToCaseInsensitiveLookup(liveObjectsByTable);
+        var drift = new List<SchemaDriftItem>();
         foreach (var (registryName, table) in expectedTables)
         {
-            var shortEntityName = GetShortEntityName(table.EntityName);
-            var lookupSchema = _dialect.NormalizeSchemaName(table.Schema);
-            var key = (lookupSchema, table.TableName);
-            if (!liveTables.TryGetValue(key, out var liveCols))
-            {
-                drift.Add(new SchemaDriftItem(
-                    registryName,
-                    table.QualifiedName,
-                    null,
-                    "MissingTable",
-                    $"Table '{table.QualifiedName}' does not exist in the target database.",
-                    EntityName: shortEntityName,
-                    Expected: $"Table '{table.QualifiedName}'",
-                    Actual: "Missing"));
-                continue;
-            }
-
-            VerifyColumns(registryName, table, shortEntityName, liveCols, drift);
-
-            if (liveObjectsByTable.Count > 0 || HasExpectedTableObjects(table))
-            {
-                liveObjectsByTable.TryGetValue(key, out var liveObjects);
-                liveObjects ??= new LiveTableObjects();
-                VerifyPrimaryKey(registryName, table, shortEntityName, liveObjects, drift);
-                VerifyForeignKeys(registryName, table, shortEntityName, liveObjects, drift);
-                VerifyIndexes(registryName, table, shortEntityName, liveObjects, drift);
-                VerifyCheckConstraints(registryName, table, shortEntityName, liveObjects, drift);
-            }
+            VerifyTable(registryName, table, liveColsLookup, liveObjectsLookup, drift);
         }
 
         return drift;
+    }
+
+    private bool VerifyTable(
+        string registryName,
+        TableSchema table,
+        IReadOnlyDictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>> liveTables,
+        IReadOnlyDictionary<(string Schema, string TableName), LiveTableObjects> liveObjectsByTable,
+        List<SchemaDriftItem> drift)
+    {
+        var shortEntityName = GetShortEntityName(table.EntityName);
+        var lookupSchema = _dialect.NormalizeSchemaName(table.Schema);
+        if (!liveTables.TryGetValue((lookupSchema, table.TableName), out var liveCols))
+        {
+            drift.Add(new SchemaDriftItem(
+                registryName,
+                table.QualifiedName,
+                null,
+                "MissingTable",
+                $"Table '{table.QualifiedName}' does not exist in the target database.",
+                EntityName: shortEntityName,
+                Expected: $"Table '{table.QualifiedName}'",
+                Actual: "Missing"));
+            return false;
+        }
+
+        VerifyColumns(registryName, table, shortEntityName, liveCols, drift);
+
+        if (liveObjectsByTable.Count > 0 || HasExpectedTableObjects(table))
+        {
+            var liveObjects = liveObjectsByTable.GetValueOrDefault((lookupSchema, table.TableName)) ?? new LiveTableObjects();
+            VerifyPrimaryKey(registryName, table, shortEntityName, liveObjects, drift);
+            VerifyForeignKeys(registryName, table, shortEntityName, liveObjects, drift);
+            VerifyIndexes(registryName, table, shortEntityName, liveObjects, drift);
+            VerifyCheckConstraints(registryName, table, shortEntityName, liveObjects, drift);
+        }
+
+        return true;
+    }
+
+    private static IReadOnlyDictionary<(string Schema, string TableName), T> ToCaseInsensitiveLookup<T>(
+        IReadOnlyDictionary<(string Schema, string TableName), T> dict)
+    {
+        if (dict.Count == 0 ||
+            (dict is Dictionary<(string Schema, string TableName), T> concrete &&
+             ReferenceEquals(concrete.Comparer, SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)))
+        {
+            return dict;
+        }
+
+        return new Dictionary<(string Schema, string TableName), T>(
+            dict,
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
     }
 
     private static bool HasExpectedTableObjects(TableSchema table) =>
@@ -101,11 +151,14 @@ internal sealed class SchemaDriftVerifier
     {
         var expectedCols = table.Columns
             .Where(c => !c.IsSystemColumn)
-            .ToDictionary(c => c.ColumnName, StringComparer.Ordinal);
+            .ToDictionary(c => c.ColumnName, StringComparer.OrdinalIgnoreCase);
+        var liveLookup = liveCols.Comparer.Equals(StringComparer.OrdinalIgnoreCase)
+            ? liveCols
+            : new Dictionary<string, LiveColumnInfo>(liveCols, StringComparer.OrdinalIgnoreCase);
 
         foreach (var col in expectedCols.Values)
         {
-            if (!liveCols.TryGetValue(col.ColumnName, out var liveCol))
+            if (!liveLookup.TryGetValue(col.ColumnName, out var liveCol))
             {
                 drift.Add(new SchemaDriftItem(
                     registryName,

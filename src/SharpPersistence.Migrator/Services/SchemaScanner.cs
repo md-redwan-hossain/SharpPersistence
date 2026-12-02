@@ -40,7 +40,7 @@ internal static class SchemaScanner
         SqlExpressionBuilderOptions? sqlExpressionOptions,
         bool pluralizeTableNames,
         IReadOnlyList<EntityConventionRule>? entityConventions,
-        Func<Type, string, string>? tableNameConvention,
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions,
         IReadOnlyDictionary<Type, Type>? entityReplacements,
         params IEntityRegistry[] registries)
     {
@@ -52,7 +52,7 @@ internal static class SchemaScanner
             sqlExpressionOptions,
             pluralizeTableNames,
             entityConventions,
-            tableNameConvention);
+            tableNameConventions);
         return SchemaFinalizer.FinalizeSchema(buildersByType, includedEntityTypes: null, sequences, pgEnums, entityReplacements);
     }
 
@@ -70,7 +70,7 @@ internal static class SchemaScanner
             options.SqlExpressionOptions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements);
 
     public static DatabaseModel ScanRegistry(
@@ -83,7 +83,7 @@ internal static class SchemaScanner
         SqlExpressionBuilderOptions? sqlExpressionOptions = null,
         bool pluralizeTableNames = false,
         IReadOnlyList<EntityConventionRule>? entityConventions = null,
-        Func<Type, string, string>? tableNameConvention = null,
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null,
         IReadOnlyDictionary<Type, Type>? entityReplacements = null)
     {
         var contextRegistries = allRegistries is { Count: > 0 }
@@ -99,7 +99,7 @@ internal static class SchemaScanner
             sqlExpressionOptions,
             pluralizeTableNames,
             entityConventions,
-            tableNameConvention);
+            tableNameConventions);
         var ownedTypes = evaluated.Mappings.Keys.ToHashSet();
         var ownedSequences = BuildSequenceSchemas(evaluated, dialect);
 
@@ -120,7 +120,7 @@ internal static class SchemaScanner
             options.SqlExpressionOptions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements);
 
     public static IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> ScanAllByRegistry(
@@ -133,7 +133,7 @@ internal static class SchemaScanner
         SqlExpressionBuilderOptions? sqlExpressionOptions = null,
         bool pluralizeTableNames = false,
         IReadOnlyList<EntityConventionRule>? entityConventions = null,
-        Func<Type, string, string>? tableNameConvention = null,
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null,
         IReadOnlyDictionary<Type, Type>? entityReplacements = null)
     {
         var targets = targetRegistries ?? allRegistries;
@@ -150,7 +150,7 @@ internal static class SchemaScanner
             sqlExpressionOptions,
             pluralizeTableNames,
             entityConventions,
-            tableNameConvention);
+            tableNameConventions);
 
         return FinalizeByRegistry(
             targets,
@@ -202,7 +202,7 @@ internal static class SchemaScanner
         SqlExpressionBuilderOptions? sqlExpressionOptions,
         bool pluralizeTableNames,
         IReadOnlyList<EntityConventionRule>? entityConventions,
-        Func<Type, string, string>? tableNameConvention)
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions)
     {
         var buildersByType = new Dictionary<Type, TableDefinition>();
         var evaluatedByRegistry = new Dictionary<IEntityRegistry, EntityRegistryBuilder>(registries.Count);
@@ -237,7 +237,7 @@ internal static class SchemaScanner
                     nullabilityContext,
                     pluralizeTableNames,
                     effectiveEntityConventions,
-                    tableNameConvention);
+                    tableNameConventions);
 
                 buildersByType[entityType] = tableBuilder;
             }
@@ -254,7 +254,7 @@ internal static class SchemaScanner
         SqlExpressionBuilderOptions? sqlExpressionOptions,
         bool pluralizeTableNames,
         IReadOnlyList<EntityConventionRule>? entityConventions,
-        Func<Type, string, string>? tableNameConvention)
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions)
     {
         var (builders, _, sequences) = BuildTableBuildersCore(
             registries,
@@ -264,7 +264,7 @@ internal static class SchemaScanner
             sqlExpressionOptions,
             pluralizeTableNames,
             entityConventions,
-            tableNameConvention);
+            tableNameConventions);
         return (builders, sequences);
     }
 
@@ -299,19 +299,23 @@ internal static class SchemaScanner
         NullabilityInfoContext? nullabilityContext = null,
         bool pluralizeTableNames = false,
         IReadOnlyList<EntityConventionRule>? entityConventions = null,
-        Func<Type, string, string>? tableNameConvention = null)
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null)
     {
         nullabilityContext ??= new NullabilityInfoContext();
         var rawTableName = pluralizeTableNames
             ? entityType.Name.Pluralize(inputIsKnownToBeSingular: false)
             : entityType.Name;
         var defaultTableName = NamingFormatter.Format(rawTableName, identifierCase);
-        if (tableNameConvention is not null)
+        if (tableNameConventions is { Count: > 0 })
         {
-            var customTableName = tableNameConvention(entityType, defaultTableName);
-            if (!string.IsNullOrWhiteSpace(customTableName))
+            foreach (var convention in tableNameConventions)
             {
-                defaultTableName = customTableName.Trim();
+                var ctx = new TableNameContext(entityType, defaultTableName, defaultSchema, identifierCase);
+                var customTableName = convention(ctx);
+                if (!string.IsNullOrWhiteSpace(customTableName))
+                {
+                    defaultTableName = customTableName.Trim();
+                }
             }
         }
 

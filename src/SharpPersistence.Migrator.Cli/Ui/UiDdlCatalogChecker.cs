@@ -13,7 +13,10 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 
 internal static partial class UiDdlCatalogChecker
 {
-    public static IReadOnlyList<UiDdlStatementDto> ParseScriptDdls(string sql, SqlDialect dialect)
+    public static IReadOnlyList<UiDdlStatementDto> ParseScriptDdls(
+        string sql,
+        SqlDialect dialect,
+        bool includeRenames = false)
     {
         if (string.IsNullOrWhiteSpace(sql))
             return [];
@@ -44,7 +47,7 @@ internal static partial class UiDdlCatalogChecker
                 {
                     var innerRaw = em.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
                     var innerSanitized = SqlDdlPatterns.StripCommentsAndLiterals(innerRaw).Trim();
-                    if (innerSanitized.Length > 0 && TryParseDdl(innerSanitized, trimmed, result.Count, out var innerDto))
+                    if (innerSanitized.Length > 0 && TryParseDdl(innerSanitized, trimmed, result.Count, includeRenames, out var innerDto))
                     {
                         result.Add(innerDto);
                     }
@@ -59,7 +62,7 @@ internal static partial class UiDdlCatalogChecker
                 foreach (var part in doSanitized.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     var candidate = StripPlPgSqlLeadIn(part);
-                    if (candidate.Length > 0 && TryParseDdl(candidate, trimmed, result.Count, out var innerDto))
+                    if (candidate.Length > 0 && TryParseDdl(candidate, trimmed, result.Count, includeRenames, out var innerDto))
                     {
                         result.Add(innerDto);
                     }
@@ -69,7 +72,7 @@ internal static partial class UiDdlCatalogChecker
             }
 
             var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(noComments).Trim();
-            if (sanitized.Length > 0 && TryParseDdl(sanitized, trimmed, result.Count, out var dto))
+            if (sanitized.Length > 0 && TryParseDdl(sanitized, trimmed, result.Count, includeRenames, out var dto))
             {
                 result.Add(dto);
             }
@@ -168,7 +171,12 @@ internal static partial class UiDdlCatalogChecker
         return current;
     }
 
-    private static bool TryParseDdl(string clean, string originalSql, int index, [NotNullWhen(true)] out UiDdlStatementDto? dto)
+    private static bool TryParseDdl(
+        string clean,
+        string originalSql,
+        int index,
+        bool includeRenames,
+        [NotNullWhen(true)] out UiDdlStatementDto? dto)
     {
         dto = null;
         Match m;
@@ -288,6 +296,46 @@ internal static partial class UiDdlCatalogChecker
             var (schema, typeName) = SplitQualified(m.Groups[1].Value);
             dto = new UiDdlStatementDto(index, "DROP", "Type", schema, null, typeName, FormatTarget(schema, typeName), originalSql);
             return true;
+        }
+
+        if (includeRenames)
+        {
+            if ((m = RenameColumnRx().Match(clean)).Success)
+            {
+                var (schema, table) = SplitQualified(m.Groups[1].Value);
+                var oldCol = Unquote(m.Groups[2].Value);
+                dto = new UiDdlStatementDto(index, "RENAME", "Column", schema, table, oldCol, $"{FormatTarget(schema, table)}.{oldCol}", originalSql);
+                return true;
+            }
+
+            if ((m = RenameConstraintRx().Match(clean)).Success)
+            {
+                var (schema, table) = SplitQualified(m.Groups[1].Value);
+                var oldCon = Unquote(m.Groups[2].Value);
+                dto = new UiDdlStatementDto(index, "RENAME", "Constraint", schema, table, oldCon, oldCon, originalSql);
+                return true;
+            }
+
+            if ((m = RenameTableRx().Match(clean)).Success)
+            {
+                var (schema, oldTable) = SplitQualified(m.Groups[1].Value);
+                dto = new UiDdlStatementDto(index, "RENAME", "Table", schema, oldTable, oldTable, FormatTarget(schema, oldTable), originalSql);
+                return true;
+            }
+
+            if ((m = RenameIndexRx().Match(clean)).Success)
+            {
+                var (schema, oldIdx) = SplitQualified(m.Groups[1].Value);
+                dto = new UiDdlStatementDto(index, "RENAME", "Index", schema, null, oldIdx, FormatTarget(schema, oldIdx), originalSql);
+                return true;
+            }
+
+            if ((m = RenameSequenceRx().Match(clean)).Success)
+            {
+                var (schema, oldSeq) = SplitQualified(m.Groups[1].Value);
+                dto = new UiDdlStatementDto(index, "RENAME", "Sequence", schema, null, oldSeq, FormatTarget(schema, oldSeq), originalSql);
+                return true;
+            }
         }
 
         return false;
@@ -673,4 +721,19 @@ internal static partial class UiDdlCatalogChecker
 
     [GeneratedRegex(@"\A\s*DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex DropTypeRx();
+
+    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+COLUMN\s+(""(?:[^""]|"""")+""|\w+)\s+TO\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex RenameColumnRx();
+
+    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+CONSTRAINT\s+(""(?:[^""]|"""")+""|\w+)\s+TO\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex RenameConstraintRx();
+
+    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+TO\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex RenameTableRx();
+
+    [GeneratedRegex(@"\A\s*ALTER\s+INDEX\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+TO\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex RenameIndexRx();
+
+    [GeneratedRegex(@"\A\s*ALTER\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+TO\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex RenameSequenceRx();
 }

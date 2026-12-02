@@ -32,6 +32,13 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct) =>
         OracleLiveSchemaReader.ReadLiveTableObjectsAsync(conn, expectedTables, ct);
+    public Task<IReadOnlyList<(string Schema, string Table)>> ReadLiveTableNamesAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        CancellationToken ct) =>
+        OracleLiveSchemaReader.ReadLiveTableNamesAsync(conn, schemas, ct);
+    public async Task<string?> ResolveDefaultSchemaAsync(DbConnection conn, CancellationToken ct) =>
+        await OracleLiveSchemaReader.ReadCurrentUserAsync(conn, ct).ConfigureAwait(false);
     public bool AreSqlTypesCompatible(string depSqlType, string prinSqlType) =>
         string.Equals(depSqlType, prinSqlType, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(NormalizeTypeName(depSqlType), NormalizeTypeName(prinSqlType), StringComparison.OrdinalIgnoreCase);
@@ -354,7 +361,20 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             pRes.Direction = ParameterDirection.Output;
             cmd.Parameters.Add(pRes);
 
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (
+                ex.Message.Contains("DBMS_LOCK", StringComparison.OrdinalIgnoreCase) &&
+                (ex.Message.Contains("PLS-00201", StringComparison.OrdinalIgnoreCase) ||
+                 ex.Message.Contains("ORA-06550", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException(
+                    "Oracle user lacks EXECUTE privilege on SYS.DBMS_LOCK (required for migration locking). " +
+                    "Ask a DBA to run: GRANT EXECUTE ON SYS.DBMS_LOCK TO <user>;",
+                    ex);
+            }
 
             var res = Convert.ToInt32(pRes.Value, CultureInfo.InvariantCulture);
             switch (res)
@@ -408,7 +428,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = string.IsNullOrWhiteSpace(options.HistorySchema)
             ? $"SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'"
-            : $"SELECT COUNT(*) FROM ALL_TABLES WHERE OWNER = '{EscapeLiteral(options.HistorySchema)}' AND TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'";
+            : $"SELECT COUNT(*) FROM ALL_TABLES WHERE UPPER(OWNER) = UPPER('{EscapeLiteral(options.HistorySchema)}') AND TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'";
 
         var count = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
         return count > 0;
@@ -522,9 +542,11 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 resetCmd.CommandText = "ALTER SESSION SET DDL_LOCK_TIMEOUT = 0";
                 await resetCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex)
             {
-                // Session setting clears when the connection closes.
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Failed to reset Oracle DDL_LOCK_TIMEOUT; evicting pooled session to prevent session-state leakage: {ex.Message}");
+                OracleCommandHelper.TryClearPool(conn);
             }
         });
     }
@@ -892,9 +914,13 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
 
             await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
-            // Lock is automatically released when the Oracle session closes.
+            // ODP.NET connection pooling keeps the underlying Oracle session alive on Dispose();
+            // evict the pooled connection so the session-level DBMS_LOCK is immediately released.
+            System.Diagnostics.Trace.TraceWarning(
+                $"Failed to release Oracle migration lock (id={lockId}); clearing connection pool to force session termination: {ex.Message}");
+            OracleCommandHelper.TryClearPool(conn);
         }
     }
 }
@@ -902,6 +928,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
 internal static class OracleCommandHelper
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo?> BindByNameCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo?> ClearPoolCache = new();
 
     public static void EnableBindByName(DbCommand cmd)
     {
@@ -912,5 +939,19 @@ internal static class OracleCommandHelper
         });
 
         prop?.SetValue(cmd, true);
+    }
+
+    public static void TryClearPool(DbConnection conn)
+    {
+        try
+        {
+            var method = ClearPoolCache.GetOrAdd(conn.GetType(), static type =>
+                type.GetMethod("ClearPool", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, [type]));
+            method?.Invoke(null, [conn]);
+        }
+        catch
+        {
+            // Best-effort pool eviction.
+        }
     }
 }

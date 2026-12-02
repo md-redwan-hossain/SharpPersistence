@@ -80,7 +80,7 @@ public sealed class EntityProvenanceAnalyzerTests
             options);
 
         Assert.Equal("ProvenanceTokenConfig", report.ConfigClassName);
-        Assert.Equal("Default (LowerSnakeCase, pluralized)", report.TableNameSource);
+        Assert.Equal("Default (lower_snake_case, pluralized)", report.TableNameSource);
         Assert.NotNull(report.PrimaryKey);
         Assert.Equal("Default ('Id' convention)", report.PrimaryKey!.SetBy);
 
@@ -95,13 +95,13 @@ public sealed class EntityProvenanceAnalyzerTests
         Assert.Equal("255 (Global: ConfigureProperties<string>)", maxLenFacet.Overrode);
 
         var softDel = Assert.Single(report.Columns, c => c.PropertyName == nameof(ProvenanceToken.IsSoftDeleted));
-        Assert.Equal("Global: ConfigureEntities (After)", softDel.SetBy);
+        Assert.Equal("Global: ConfigureEntities (After Config Class)", softDel.SetBy);
 
         var tokenIx = Assert.Single(report.Indexes, i => i.Name == "ix_provenance_tokens_token_hash");
         Assert.Equal("Entity Config: ProvenanceTokenConfig", tokenIx.SetBy);
 
         var softDelIx = Assert.Single(report.Indexes, i => i.Name == "ix_provenance_tokens_soft_delete");
-        Assert.Equal("Global: ConfigureEntities (After)", softDelIx.SetBy);
+        Assert.Equal("Global: ConfigureEntities (After Config Class)", softDelIx.SetBy);
 
         var check = Assert.Single(report.CheckConstraints, c => c.Name == "ck_provenance_tokens_name");
         Assert.Equal("Entity Config: ProvenanceTokenConfig", check.SetBy);
@@ -173,7 +173,7 @@ public sealed class EntityProvenanceAnalyzerTests
             finalizedTable);
 
         var alphaIx = Assert.Single(report.Indexes, i => i.Name == "ix_a_customer_alpha");
-        Assert.Equal("Global: ConfigureEntities (After)", alphaIx.SetBy);
+        Assert.Equal("Global: ConfigureEntities (After Config Class)", alphaIx.SetBy);
 
         var zebraIx = Assert.Single(report.Indexes, i => i.Name == "ix_z_customer_zebra");
         Assert.Equal("Entity Config: ProvenanceCustomerConfig", zebraIx.SetBy);

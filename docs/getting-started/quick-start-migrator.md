@@ -288,8 +288,8 @@ if (!DbMigratorState.IsDesignTime)
 Apply property defaults across your entire solution (`ConfigureProperties<T>`), run `Before`/`After` entity conventions (`ConfigureEntities`), customize table naming (`MapTableNames`), or swap shared `Ref*` entity types across modules (`ReplaceEntityTypes`). See [Global Conventions & Entity Replacements](/migrator/conventions-and-entity-replacements).
 
 ```csharp
-opt.MapTableNames((entityType, defaultName) =>
-        typeof(ILookupEntity).IsAssignableFrom(entityType) ? $"lk_{defaultName}" : defaultName)
+opt.MapTableNames(ctx =>
+        ctx.SatisfiesType<ILookupEntity>() ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}" : ctx.CurrentTableName)
     .ConfigureProperties<string>(c => c.HasMaxLength(255))
     .ConfigureProperties<DateTime>(c => c.HasDefaultValueSql("NOW()"))
     .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>

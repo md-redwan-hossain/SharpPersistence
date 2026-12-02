@@ -34,18 +34,62 @@ interface Props {
 
 const NODE_W = 240;
 const NODE_H = 104;
-const COL_GAP = 110;
-const ROW_GAP = 36;
+const COL_GAP = 150;
+const ROW_GAP = 52;
+const PORT_PAD = 18;
+const PILL_W = 56;
+const PILL_H = 22;
+
+function cubicPoint(
+  t: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number
+) {
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+  return {
+    x: mt2 * mt * x0 + 3 * mt2 * t * x1 + 3 * mt * t2 * x2 + t2 * t * x3,
+    y: mt2 * mt * y0 + 3 * mt2 * t * y1 + 3 * mt * t2 * y2 + t2 * t * y3,
+  };
+}
+
+function rectsOverlap(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  pad = 4
+) {
+  return (
+    ax - pad < bx + bw &&
+    ax + aw + pad > bx &&
+    ay - pad < by + bh &&
+    ay + ah + pad > by
+  );
+}
 
 export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenInEntities }: Props) {
   const [loading, setLoading] = useState(dependencies === null);
   const [error, setError] = useState<string | null>(null);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [wheelZoomEnabled, setWheelZoomEnabled] = useState(false);
   const [pan, setPan] = useState({ x: 32, y: 32 });
   const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const dragMovedRef = useRef(false);
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -78,7 +122,7 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
   }, [dependencies, onLoaded]);
 
   const layout = useMemo(() => {
-    if (!dependencies) return { positions: new Map<string, { x: number; y: number; node: UiDependencyNode }>(), width: 800, height: 320 };
+    if (!dependencies) return { positions: new Map<string, { x: number; y: number; colIdx: number; node: UiDependencyNode }>(), width: 800, height: 320 };
 
     const depthByReg = new Map<string, number>();
     for (const n of dependencies.nodes) {
@@ -108,7 +152,7 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
     }
 
     const sortedCols = [...columns.keys()].sort((a, b) => a - b);
-    const positions = new Map<string, { x: number; y: number; node: UiDependencyNode }>();
+    const positions = new Map<string, { x: number; y: number; colIdx: number; node: UiDependencyNode }>();
     let maxRows = 1;
 
     sortedCols.forEach((colKey, colIdx) => {
@@ -118,6 +162,7 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
         positions.set(node.registryName, {
           x: colIdx * (NODE_W + COL_GAP),
           y: rowIdx * (NODE_H + ROW_GAP),
+          colIdx,
           node,
         });
       });
@@ -127,6 +172,141 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
     const height = Math.max(280, maxRows * (NODE_H + ROW_GAP) + 80);
     return { positions, width, height };
   }, [dependencies]);
+
+  const edgeRoutes = useMemo(() => {
+    const routes = new Map<string, { pathD: string; labelX: number; labelY: number }>();
+    if (!dependencies) return routes;
+
+    const outgoingByNode = new Map<string, UiDependencyEdge[]>();
+    const incomingByNode = new Map<string, UiDependencyEdge[]>();
+
+    for (const edge of dependencies.edges) {
+      if (!layout.positions.has(edge.fromRegistry) || !layout.positions.has(edge.toRegistry)) continue;
+      const outList = outgoingByNode.get(edge.fromRegistry) ?? [];
+      outList.push(edge);
+      outgoingByNode.set(edge.fromRegistry, outList);
+
+      const inList = incomingByNode.get(edge.toRegistry) ?? [];
+      inList.push(edge);
+      incomingByNode.set(edge.toRegistry, inList);
+    }
+
+    const startYByEdge = new Map<string, number>();
+    const endYByEdge = new Map<string, number>();
+
+    for (const [reg, list] of outgoingByNode) {
+      const pos = layout.positions.get(reg)!;
+      list.sort((a, b) => {
+        const ay = layout.positions.get(a.toRegistry)!.y;
+        const by = layout.positions.get(b.toRegistry)!.y;
+        return ay !== by ? ay - by : a.toRegistry.localeCompare(b.toRegistry);
+      });
+      const usable = NODE_H - PORT_PAD * 2;
+      list.forEach((edge, idx) => {
+        const y = list.length === 1 ? pos.y + NODE_H / 2 : pos.y + PORT_PAD + (usable * idx) / (list.length - 1);
+        startYByEdge.set(edge.id, y);
+      });
+    }
+
+    for (const [reg, list] of incomingByNode) {
+      const pos = layout.positions.get(reg)!;
+      list.sort((a, b) => {
+        const ay = layout.positions.get(a.fromRegistry)!.y;
+        const by = layout.positions.get(b.fromRegistry)!.y;
+        return ay !== by ? ay - by : a.fromRegistry.localeCompare(b.fromRegistry);
+      });
+      const usable = NODE_H - PORT_PAD * 2;
+      list.forEach((edge, idx) => {
+        const y = list.length === 1 ? pos.y + NODE_H / 2 : pos.y + PORT_PAD + (usable * idx) / (list.length - 1);
+        endYByEdge.set(edge.id, y);
+      });
+    }
+
+    const allNodes = [...layout.positions.values()];
+    const placedPills: Array<{ x: number; y: number }> = [];
+    const candidateTs = [0.5, 0.38, 0.62, 0.3, 0.7, 0.24, 0.76];
+
+    for (const edge of dependencies.edges) {
+      const from = layout.positions.get(edge.fromRegistry);
+      const to = layout.positions.get(edge.toRegistry);
+      if (!from || !to) continue;
+
+      const startX = from.x;
+      const startY = startYByEdge.get(edge.id) ?? from.y + NODE_H / 2;
+      const endX = to.x + NODE_W;
+      const endY = endYByEdge.get(edge.id) ?? to.y + NODE_H / 2;
+
+      const colSpan = Math.abs(from.colIdx - to.colIdx);
+      let c1x = (startX + endX) / 2;
+      let c1y = startY;
+      let c2x = (startX + endX) / 2;
+      let c2y = endY;
+
+      // Only lift long-span edges that would pass through a card in an intermediate column
+      if (colSpan > 1) {
+        const minCol = Math.min(from.colIdx, to.colIdx);
+        const maxCol = Math.max(from.colIdx, to.colIdx);
+        const blocking = allNodes.filter((n) => {
+          if (n.colIdx <= minCol || n.colIdx >= maxCol) return false;
+          const tAtNode = (n.x + NODE_W / 2 - startX) / (endX - startX || 1);
+          const lineY = startY + (endY - startY) * tAtNode;
+          return lineY >= n.y - 12 && lineY <= n.y + NODE_H + 12;
+        });
+
+        if (blocking.length > 0) {
+          const minBlockY = Math.min(...blocking.map((b) => b.y));
+          const maxBlockY = Math.max(...blocking.map((b) => b.y + NODE_H));
+          const aboveY = minBlockY - ROW_GAP / 2;
+          const belowY = maxBlockY + ROW_GAP / 2;
+          const avgY = (startY + endY) / 2;
+          const corridorY = Math.abs(aboveY - avgY) <= Math.abs(belowY - avgY) ? aboveY : belowY;
+
+          c1x = startX - Math.min(72, Math.abs(startX - endX) * 0.25);
+          c2x = endX + Math.min(72, Math.abs(startX - endX) * 0.25);
+          c1y = corridorY;
+          c2y = corridorY;
+        }
+      }
+
+      const pathD = `M ${startX} ${startY} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${endX} ${endY}`;
+
+      // Pick a pill position on the curve that avoids cards and other pills
+      let chosen = cubicPoint(0.5, startX, startY, c1x, c1y, c2x, c2y, endX, endY);
+      let foundClean = false;
+
+      for (const t of candidateTs) {
+        const pt = cubicPoint(t, startX, startY, c1x, c1y, c2x, c2y, endX, endY);
+        const px = pt.x - PILL_W / 2;
+        const py = pt.y - PILL_H / 2;
+        const hitsCard = allNodes.some((n) => rectsOverlap(px, py, PILL_W, PILL_H, n.x, n.y, NODE_W, NODE_H, 4));
+        const hitsPill = placedPills.some((p) => rectsOverlap(px, py, PILL_W, PILL_H, p.x, p.y, PILL_W, PILL_H, 4));
+        if (!hitsCard && !hitsPill) {
+          chosen = pt;
+          foundClean = true;
+          break;
+        }
+      }
+
+      if (!foundClean) {
+        for (const dy of [-26, 26, -52, 52]) {
+          const pt = { x: chosen.x, y: chosen.y + dy };
+          const px = pt.x - PILL_W / 2;
+          const py = pt.y - PILL_H / 2;
+          const hitsCard = allNodes.some((n) => rectsOverlap(px, py, PILL_W, PILL_H, n.x, n.y, NODE_W, NODE_H, 4));
+          const hitsPill = placedPills.some((p) => rectsOverlap(px, py, PILL_W, PILL_H, p.x, p.y, PILL_W, PILL_H, 4));
+          if (!hitsCard && !hitsPill) {
+            chosen = pt;
+            break;
+          }
+        }
+      }
+
+      placedPills.push({ x: chosen.x - PILL_W / 2, y: chosen.y - PILL_H / 2 });
+      routes.set(edge.id, { pathD, labelX: chosen.x, labelY: chosen.y });
+    }
+
+    return routes;
+  }, [dependencies, layout]);
 
   const activeEdge: UiDependencyEdge | null = useMemo(() => {
     if (!dependencies || !selectedEdgeId) return null;
@@ -163,14 +343,16 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
     <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto p-3 sm:p-6">
       <div className="max-w-6xl mx-auto space-y-5">
         {/* Summary Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <Badge variant="secondary">{dependencies.nodes.length} registries</Badge>
-            <Badge variant="info">{dependencies.edges.length} cross-registry links</Badge>
-            <Badge variant="violet">{dependencies.entityTypeReplacements.length} entity type replacements</Badge>
-            <span className="hidden sm:inline">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="secondary">{dependencies.nodes.length} registries</Badge>
+              <Badge variant="info">{dependencies.edges.length} cross-registry links</Badge>
+              <Badge variant="violet">{dependencies.entityTypeReplacements.length} entity type replacements</Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
               Left-to-right topological dependency order. Click any registry or edge to inspect.
-            </span>
+            </p>
           </div>
 
           <div className="flex items-center gap-1">
@@ -223,16 +405,26 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
             className="relative h-[360px] sm:h-[420px] bg-muted/20 overflow-hidden select-none cursor-grab active:cursor-grabbing touch-none"
             onPointerDown={(e) => {
               if ((e.target as HTMLElement).closest("[data-interactive='true']")) return;
+              dragMovedRef.current = false;
               setDragging({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y });
             }}
             onPointerMove={(e) => {
               if (!dragging) return;
+              if (Math.abs(e.clientX - dragging.startX) > 3 || Math.abs(e.clientY - dragging.startY) > 3) {
+                dragMovedRef.current = true;
+              }
               setPan({
                 x: dragging.origX + (e.clientX - dragging.startX),
                 y: dragging.origY + (e.clientY - dragging.startY),
               });
             }}
-            onPointerUp={() => setDragging(null)}
+            onPointerUp={(e) => {
+              if (dragging && !dragMovedRef.current && !(e.target as HTMLElement).closest("[data-interactive='true']")) {
+                setSelectedNode(null);
+                setSelectedEdgeId(null);
+              }
+              setDragging(null);
+            }}
             onPointerLeave={() => setDragging(null)}
           >
             <svg width="100%" height="100%">
@@ -246,135 +438,167 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
               </defs>
 
               <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-                {/* Edges */}
-                {dependencies.edges.map((edge) => {
-                  const from = layout.positions.get(edge.fromRegistry);
-                  const to = layout.positions.get(edge.toRegistry);
-                  if (!from || !to) return null;
-
-                  const isHighlighted =
+                {(() => {
+                  const hasSelection = selectedNode !== null || selectedEdgeId !== null;
+                  const isEdgeActive = (edge: UiDependencyEdge) =>
                     selectedEdgeId === edge.id ||
                     selectedNode === edge.fromRegistry ||
-                    selectedNode === edge.toRegistry;
-                  const isDimmed = (selectedNode !== null || selectedEdgeId !== null) && !isHighlighted;
+                    selectedNode === edge.toRegistry ||
+                    (!hasSelection && hoveredEdgeId === edge.id) ||
+                    (hasSelection && hoveredEdgeId === edge.id);
 
-                  const startX = from.x;
-                  const startY = from.y + NODE_H / 2;
-                  const endX = to.x + NODE_W;
-                  const endY = to.y + NODE_H / 2;
-                  const midX = (startX + endX) / 2;
-                  const midY = (startY + endY) / 2;
-                  const pathD = `M ${startX} ${startY} C ${midX} ${startY}, ${midX} ${endY}, ${endX} ${endY}`;
+                  const backgroundEdges: UiDependencyEdge[] = [];
+                  const foregroundEdges: UiDependencyEdge[] = [];
 
-                  return (
-                    <g
-                      key={edge.id}
-                      data-interactive="true"
-                      className="cursor-pointer"
-                      opacity={isDimmed ? 0.25 : 1}
-                      onClick={() => {
-                        setSelectedEdgeId(edge.id);
-                        setSelectedNode(null);
-                      }}
-                    >
-                      <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
-                      <path
-                        d={pathD}
-                        fill="none"
-                        strokeWidth={isHighlighted ? 2.5 : 1.75}
-                        className={isHighlighted ? "stroke-sky-500" : "stroke-muted-foreground/50"}
-                        markerEnd={isHighlighted ? "url(#dep-arrow-active)" : "url(#dep-arrow)"}
-                      />
-                      <g transform={`translate(${midX}, ${midY})`}>
-                        <rect
-                          x={-28}
-                          y={-11}
-                          width={56}
-                          height={22}
-                          rx={11}
-                          className={
-                            isHighlighted
-                              ? "fill-sky-500/15 stroke-sky-500"
-                              : "fill-card stroke-border"
-                          }
-                          strokeWidth={1}
+                  for (const edge of dependencies.edges) {
+                    if (!edgeRoutes.has(edge.id)) continue;
+                    if (isEdgeActive(edge)) {
+                      foregroundEdges.push(edge);
+                    } else {
+                      backgroundEdges.push(edge);
+                    }
+                  }
+
+                  const renderEdge = (edge: UiDependencyEdge, isForeground: boolean) => {
+                    const route = edgeRoutes.get(edge.id);
+                    if (!route) return null;
+
+                    const isSelectedOrConnected =
+                      selectedEdgeId === edge.id ||
+                      selectedNode === edge.fromRegistry ||
+                      selectedNode === edge.toRegistry;
+                    const isHovered = hoveredEdgeId === edge.id;
+                    const isHighlighted = isSelectedOrConnected || isHovered;
+                    const isDimmed = hasSelection && !isSelectedOrConnected;
+
+                    return (
+                      <g
+                        key={edge.id}
+                        data-interactive={isDimmed ? undefined : "true"}
+                        className={isDimmed ? "pointer-events-none" : "cursor-pointer"}
+                        opacity={isDimmed ? 0.2 : 1}
+                        onMouseEnter={isDimmed ? undefined : () => setHoveredEdgeId(edge.id)}
+                        onMouseLeave={isDimmed ? undefined : () => setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))}
+                        onClick={
+                          isDimmed
+                            ? undefined
+                            : (e) => {
+                                e.stopPropagation();
+                                setSelectedEdgeId(edge.id);
+                                setSelectedNode(null);
+                              }
+                        }
+                      >
+                        <path d={route.pathD} fill="none" stroke="transparent" strokeWidth={8} />
+                        <path
+                          d={route.pathD}
+                          fill="none"
+                          strokeWidth={isHighlighted ? 2.5 : 1.75}
+                          className={isHighlighted ? "stroke-sky-500" : "stroke-muted-foreground/50"}
+                          markerEnd={isHighlighted ? "url(#dep-arrow-active)" : "url(#dep-arrow)"}
                         />
-                        <text
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          className={`text-[10px] font-mono font-semibold ${
-                            isHighlighted ? "fill-sky-600 dark:fill-sky-400" : "fill-muted-foreground"
-                          }`}
-                        >
-                          {edge.foreignKeys.length} FK{edge.foreignKeys.length === 1 ? "" : "s"}
-                        </text>
+                        <g transform={`translate(${route.labelX}, ${route.labelY})`}>
+                          <rect
+                            x={-PILL_W / 2}
+                            y={-PILL_H / 2}
+                            width={PILL_W}
+                            height={PILL_H}
+                            rx={11}
+                            className={
+                              isHighlighted
+                                ? "fill-background stroke-sky-500"
+                                : "fill-card stroke-border"
+                            }
+                            strokeWidth={isForeground && isHighlighted ? 1.5 : 1}
+                          />
+                          <text
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            className={`text-[10px] font-mono font-semibold ${
+                              isHighlighted ? "fill-sky-600 dark:fill-sky-400" : "fill-muted-foreground"
+                            }`}
+                          >
+                            {edge.foreignKeys.length} FK{edge.foreignKeys.length === 1 ? "" : "s"}
+                          </text>
+                        </g>
                       </g>
-                    </g>
-                  );
-                })}
-
-                {/* Nodes */}
-                {[...layout.positions.values()].map(({ x, y, node }) => {
-                  const isSelected = selectedNode === node.registryName;
-                  const isConnectedToSelection =
-                    selectedNode !== null &&
-                    dependencies.edges.some(
-                      (e) =>
-                        (e.fromRegistry === selectedNode && e.toRegistry === node.registryName) ||
-                        (e.toRegistry === selectedNode && e.fromRegistry === node.registryName)
                     );
-                  const isConnectedToEdge =
-                    activeEdge !== null &&
-                    (activeEdge.fromRegistry === node.registryName || activeEdge.toRegistry === node.registryName);
-                  const isDimmed =
-                    (selectedNode !== null && !isSelected && !isConnectedToSelection) ||
-                    (activeEdge !== null && !isConnectedToEdge);
+                  };
 
                   return (
-                    <g
-                      key={node.registryName}
-                      data-interactive="true"
-                      transform={`translate(${x}, ${y})`}
-                      opacity={isDimmed ? 0.35 : 1}
-                      className="cursor-pointer"
-                      onClick={() => {
-                        setSelectedNode(node.registryName);
-                        setSelectedEdgeId(null);
-                      }}
-                    >
-                      <rect
-                        width={NODE_W}
-                        height={NODE_H}
-                        rx={12}
-                        className={`fill-card ${
-                          isSelected ? "stroke-sky-500" : "stroke-border hover:stroke-foreground/40"
-                        }`}
-                        strokeWidth={isSelected ? 2 : 1.25}
-                      />
-                      <foreignObject width={NODE_W} height={NODE_H}>
-                        <div className="h-full p-3 flex flex-col justify-between">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-foreground truncate" title={node.registryName}>
-                              {node.registryName}
-                            </span>
-                            <span className="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-blue-600 text-white shadow-xs shrink-0">
-                              #{node.order}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono text-muted-foreground">
-                            <span>{node.entityCount} entities</span>
-                            {node.excludedCount > 0 && <span>· {node.excludedCount} RO</span>}
-                            <span>· {node.schemas.slice(0, 2).join(", ")}</span>
-                          </div>
-                          <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground border-t border-border/60 pt-1.5">
-                            <span>In: {node.incomingCount} FKs</span>
-                            <span>Out: {node.outgoingCount} FKs</span>
-                          </div>
-                        </div>
-                      </foreignObject>
-                    </g>
+                    <>
+                      {/* Layer 1: Background / dimmed edges */}
+                      {backgroundEdges.map((edge) => renderEdge(edge, false))}
+
+                      {/* Layer 2: Registry cards */}
+                      {[...layout.positions.values()].map(({ x, y, node }) => {
+                        const isSelected = selectedNode === node.registryName;
+                        const isConnectedToSelection =
+                          selectedNode !== null &&
+                          dependencies.edges.some(
+                            (e) =>
+                              (e.fromRegistry === selectedNode && e.toRegistry === node.registryName) ||
+                              (e.toRegistry === selectedNode && e.fromRegistry === node.registryName)
+                          );
+                        const isConnectedToEdge =
+                          activeEdge !== null &&
+                          (activeEdge.fromRegistry === node.registryName || activeEdge.toRegistry === node.registryName);
+                        const isDimmed =
+                          (selectedNode !== null && !isSelected && !isConnectedToSelection) ||
+                          (activeEdge !== null && !isConnectedToEdge);
+
+                        return (
+                          <g
+                            key={node.registryName}
+                            data-interactive="true"
+                            transform={`translate(${x}, ${y})`}
+                            opacity={isDimmed ? 0.35 : 1}
+                            className="cursor-pointer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedNode(node.registryName);
+                              setSelectedEdgeId(null);
+                            }}
+                          >
+                            <rect
+                              width={NODE_W}
+                              height={NODE_H}
+                              rx={12}
+                              className={`fill-card ${
+                                isSelected ? "stroke-sky-500" : "stroke-border hover:stroke-foreground/40"
+                              }`}
+                              strokeWidth={isSelected ? 2 : 1.25}
+                            />
+                            <foreignObject width={NODE_W} height={NODE_H}>
+                              <div className="h-full p-3 flex flex-col justify-between">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold text-foreground truncate" title={node.registryName}>
+                                    {node.registryName}
+                                  </span>
+                                  <span className="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-blue-600 text-white shadow-xs shrink-0">
+                                    #{node.order}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1 text-[10px] font-mono text-muted-foreground">
+                                  <span>{node.entityCount} entities</span>
+                                  {node.excludedCount > 0 && <span>· {node.excludedCount} RO</span>}
+                                  <span>· {node.schemas.slice(0, 2).join(", ")}</span>
+                                </div>
+                                <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground border-t border-border/60 pt-1.5">
+                                  <span>In: {node.incomingCount} FKs</span>
+                                  <span>Out: {node.outgoingCount} FKs</span>
+                                </div>
+                              </div>
+                            </foreignObject>
+                          </g>
+                        );
+                      })}
+
+                      {/* Layer 3: Active / hovered edges & pills on top */}
+                      {foregroundEdges.map((edge) => renderEdge(edge, true))}
+                    </>
                   );
-                })}
+                })()}
               </g>
             </svg>
           </div>

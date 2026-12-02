@@ -21,6 +21,17 @@ internal static class PostgresLiveSchemaReader
             ? $"AND n.nspname IN ({string.Join(", ", schemas.Select(s => $"'{EscapeLiteral(s)}'"))})"
             : "AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
 
+        var tableNames = expectedTables
+            .Select(t => t.Table.TableName)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var relTableFilter = tableNames.Count is > 0 and <= 1000
+            ? $"\n  AND c.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            : string.Empty;
+        var idxTableFilter = tableNames.Count is > 0 and <= 1000
+            ? $"\n  AND t.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            : string.Empty;
+
         var result = new Dictionary<(string Schema, string Table), LiveTableObjects>();
         static LiveTableObjects GetOrAdd(Dictionary<(string, string), LiveTableObjects> map, string schema, string table)
         {
@@ -46,7 +57,7 @@ internal static class PostgresLiveSchemaReader
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE con.contype = 'p'
                   AND c.relkind IN ('r', 'p')
-                  {schemaFilter}
+                  {schemaFilter}{relTableFilter}
                 """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -78,7 +89,7 @@ internal static class PostgresLiveSchemaReader
                 JOIN pg_catalog.pg_namespace fn ON fn.oid = fc.relnamespace
                 WHERE con.contype = 'f'
                   AND c.relkind IN ('r', 'p')
-                  {schemaFilter}
+                  {schemaFilter}{relTableFilter}
                 """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -123,7 +134,7 @@ internal static class PostgresLiveSchemaReader
                       SELECT 1 FROM pg_catalog.pg_constraint con
                       WHERE con.conindid = i.indexrelid AND con.contype = 'x'
                   )
-                  {schemaFilter}
+                  {schemaFilter}{idxTableFilter}
                 """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -149,7 +160,7 @@ internal static class PostgresLiveSchemaReader
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE con.contype = 'c'
                   AND c.relkind IN ('r', 'p')
-                  {schemaFilter}
+                  {schemaFilter}{relTableFilter}
                 """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -265,6 +276,14 @@ internal static class PostgresLiveSchemaReader
             ? $"AND n.nspname IN ({string.Join(", ", schemas.Select(s => $"'{EscapeLiteral(s)}'"))})"
             : "AND n.nspname NOT IN ('pg_catalog', 'information_schema')";
 
+        var tableNames = expectedTables
+            .Select(t => t.Table.TableName)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var relTableFilter = tableNames.Count is > 0 and <= 1000
+            ? $"\n              AND c.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            : string.Empty;
+
         var result = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>();
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = $"""
@@ -275,7 +294,7 @@ internal static class PostgresLiveSchemaReader
             WHERE a.attnum > 0
               AND NOT a.attisdropped
               AND c.relkind IN ('r', 'p')
-              {schemaFilter}
+              {schemaFilter}{relTableFilter}
             """;
 
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -293,6 +312,41 @@ internal static class PostgresLiveSchemaReader
         return result;
     }
 
+
+    public static async Task<IReadOnlyList<(string Schema, string Table)>> ReadLiveTableNamesAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        CancellationToken ct)
+    {
+        var normalized = schemas
+            .Select(NormalizeSchemaName)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (normalized.Count == 0)
+        {
+            return [];
+        }
+
+        var inClause = string.Join(", ", normalized.Select(s => $"'{EscapeLiteral(s)}'"));
+        var result = new List<(string Schema, string Table)>();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT n.nspname, c.relname
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p')
+              AND n.nspname IN ({inClause})
+            ORDER BY n.nspname, c.relname
+            """;
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            result.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        return result;
+    }
 
     private static string NormalizeSchemaName(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();

@@ -1,0 +1,540 @@
+using System.Data.Common;
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Configuration;
+using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Models;
+
+namespace SharpPersistence.Migrator.Services;
+
+internal sealed class SchemaAdaptationAnalyzer
+{
+    private readonly DbMigratorOptions _options;
+    private readonly IMigrationDialect _dialect;
+
+    public SchemaAdaptationAnalyzer(DbMigratorOptions options)
+    {
+        _options = options;
+        _dialect = MigrationDialectRegistry.Get(options);
+    }
+
+    public async Task<AdaptationReport> AnalyzeAsync(
+        DbConnection conn,
+        string? registryFilter = null,
+        CancellationToken ct = default)
+    {
+        var scannedRegistries = RegistryDependencyResolver.SortAndScanTopologically(_options);
+
+        var allMappedTables = new List<(string RegistryName, TableSchema Table)>();
+        var targetTables = new List<(string RegistryName, TableSchema Table)>();
+
+        foreach (var (registry, model) in scannedRegistries)
+        {
+            var registryName = registry.GetType().Name;
+            var matchesFilter = string.IsNullOrWhiteSpace(registryFilter) ||
+                                string.Equals(registryName, registryFilter.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            foreach (var table in model.Tables)
+            {
+                allMappedTables.Add((registryName, table));
+                if (matchesFilter && !table.ExcludeFromMigrations)
+                {
+                    targetTables.Add((registryName, table));
+                }
+            }
+        }
+
+        if (targetTables.Count == 0)
+        {
+            return new AdaptationReport(_options.Dialect.ToString(), [], []);
+        }
+
+        var hasUnqualified = allMappedTables.Any(t => string.IsNullOrWhiteSpace(t.Table.Schema));
+        var hasExplicit = allMappedTables.Any(t => !string.IsNullOrWhiteSpace(t.Table.Schema));
+        var defaultSchema = hasUnqualified && hasExplicit
+            ? await _dialect.ResolveDefaultSchemaAsync(conn, ct).ConfigureAwait(false)
+            : null;
+
+        var activeSchemas = targetTables
+            .Select(t => ResolveEffectiveSchema(t.Table.Schema, defaultSchema))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var liveColumns = await _dialect.ReadLiveColumnsAsync(conn, targetTables, ct).ConfigureAwait(false);
+        var liveObjects = await _dialect.ReadLiveTableObjectsAsync(conn, targetTables, ct).ConfigureAwait(false);
+        var liveTableNames = await _dialect.ReadLiveTableNamesAsync(conn, activeSchemas, ct).ConfigureAwait(false);
+
+        return AnalyzeCore(allMappedTables, targetTables, liveColumns, liveObjects, liveTableNames, defaultSchema);
+    }
+
+    public async Task<OtherTableInspection?> InspectOtherTableAsync(
+        DbConnection conn,
+        string schema,
+        string tableName,
+        CancellationToken ct = default)
+    {
+        var normalizedSchema = _dialect.NormalizeSchemaName(schema);
+        var probeTable = new TableSchema
+        {
+            EntityName = tableName,
+            Schema = string.IsNullOrWhiteSpace(schema) ? null : schema.Trim(),
+            TableName = tableName.Trim()
+        };
+
+        var probeList = new List<(string RegistryName, TableSchema Table)>(1) { (string.Empty, probeTable) };
+        var liveColumns = await _dialect.ReadLiveColumnsAsync(conn, probeList, ct).ConfigureAwait(false);
+        var liveObjects = await _dialect.ReadLiveTableObjectsAsync(conn, probeList, ct).ConfigureAwait(false);
+
+        var liveColsByKey = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            liveColumns,
+            SchemaTableKeyComparer.Instance);
+        if (!liveColsByKey.TryGetValue((normalizedSchema, probeTable.TableName), out var colEntry))
+        {
+            return null;
+        }
+
+        var liveObjByKey = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            liveObjects,
+            SchemaTableKeyComparer.Instance);
+        var objEntry = liveObjByKey.GetValueOrDefault((normalizedSchema, probeTable.TableName)) ?? new LiveTableObjects();
+        var pkCols = new HashSet<string>(
+            objEntry.PrimaryKey?.Columns ?? [],
+            StringComparer.OrdinalIgnoreCase);
+
+        var cols = colEntry
+            .OrderByDescending(kv => pkCols.Contains(kv.Key))
+            .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(kv => new OtherTableColumn(
+                kv.Key,
+                kv.Value.SqlType,
+                kv.Value.IsNullable,
+                pkCols.Contains(kv.Key)))
+            .ToList();
+
+        var fks = objEntry.ForeignKeys.Values
+            .OrderBy(fk => fk.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(fk => new OtherTableForeignKey(
+                fk.Name,
+                fk.DependentColumns,
+                fk.PrincipalSchema,
+                fk.PrincipalTable,
+                fk.PrincipalColumns,
+                fk.OnDelete.ToString(),
+                fk.IsValidated))
+            .ToList();
+
+        var indexes = objEntry.Indexes.Values
+            .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(i => new OtherTableIndex(i.Name, i.KeyColumns, i.IsUnique, i.HasExpressionKey))
+            .ToList();
+
+        var checks = objEntry.CheckConstraints.Values
+            .OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(c => new OtherTableCheckConstraint(c.Name, c.IsValidated))
+            .ToList();
+
+        return new OtherTableInspection(
+            normalizedSchema,
+            probeTable.TableName,
+            cols,
+            fks,
+            indexes,
+            checks);
+    }
+
+    internal AdaptationReport AnalyzeCore(
+        IReadOnlyList<(string RegistryName, TableSchema Table)> allMappedTables,
+        IReadOnlyList<(string RegistryName, TableSchema Table)> targetTables,
+        IReadOnlyDictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>> liveColumns,
+        IReadOnlyDictionary<(string Schema, string Table), LiveTableObjects> liveObjects,
+        IReadOnlyList<(string Schema, string Table)> liveTableNames,
+        string? defaultSchema = null)
+    {
+        var tableLookupByKey = new Dictionary<(string Schema, string Table), TableSchema>(SchemaTableKeyComparer.Instance);
+        foreach (var (_, table) in allMappedTables)
+        {
+            var key = (ResolveEffectiveSchema(table.Schema, defaultSchema), table.TableName);
+            tableLookupByKey.TryAdd(key, table);
+        }
+
+        var liveColsByKey = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            liveColumns,
+            SchemaTableKeyComparer.Instance);
+        var liveObjByKey = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            liveObjects,
+            SchemaTableKeyComparer.Instance);
+
+        var reports = new List<AdaptedTableReport>();
+        foreach (var (registryName, table) in targetTables)
+        {
+            var lookupSchema = _dialect.NormalizeSchemaName(table.Schema);
+            if (!liveColsByKey.TryGetValue((lookupSchema, table.TableName), out var liveCols))
+            {
+                // DB is the source of truth in Adapt; skip tables that do not exist in the live DB.
+                continue;
+            }
+
+            var liveObj = liveObjByKey.GetValueOrDefault((lookupSchema, table.TableName)) ?? new LiveTableObjects();
+            var colMismatches = new List<AdaptedColumnMismatch>();
+            var unmappedCols = new List<AdaptedUnmappedColumn>();
+            var constraints = new List<AdaptedConstraintSuggestion>();
+
+            AnalyzeColumns(table, liveCols, colMismatches, unmappedCols);
+            AnalyzePrimaryKey(table, liveObj, constraints);
+            AnalyzeForeignKeys(table, liveObj, tableLookupByKey, defaultSchema, constraints);
+            AnalyzeIndexes(table, liveObj, constraints);
+            AnalyzeCheckConstraints(table, liveObj, constraints);
+
+            reports.Add(new AdaptedTableReport(
+                registryName,
+                GetShortEntityName(table.EntityName),
+                lookupSchema,
+                table.TableName,
+                table.QualifiedName,
+                colMismatches,
+                unmappedCols,
+                constraints));
+        }
+
+        var otherTablesBySchema = liveTableNames
+            .Where(t => !IsHistoryTable(t.Table))
+            .Where(t => !tableLookupByKey.ContainsKey((ResolveEffectiveSchema(t.Schema, defaultSchema), t.Table)))
+            .GroupBy(t => ResolveEffectiveSchema(t.Schema, defaultSchema), StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new OtherSchemaTables(
+                g.Key,
+                g.Select(x => x.Table)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                    .ToList()))
+            .Where(g => g.TableNames.Count > 0)
+            .ToList();
+
+        return new AdaptationReport(_options.Dialect.ToString(), reports, otherTablesBySchema);
+    }
+
+    private void AnalyzeColumns(
+        TableSchema table,
+        Dictionary<string, LiveColumnInfo> liveCols,
+        List<AdaptedColumnMismatch> mismatches,
+        List<AdaptedUnmappedColumn> unmapped)
+    {
+        var csharpCols = table.Columns
+            .Where(c => !c.IsSystemColumn)
+            .ToDictionary(c => c.ColumnName, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (liveColName, liveCol) in liveCols.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (csharpCols.TryGetValue(liveColName, out var csharpCol))
+            {
+                var isTypeMismatch = !_dialect.AreSqlTypesCompatible(csharpCol.SqlType, liveCol.SqlType);
+                var isOracleVirtualComputed = _options.Dialect == SqlDialect.Oracle &&
+                                              !string.IsNullOrWhiteSpace(csharpCol.ComputedColumnSql);
+                var isNullMismatch = !isOracleVirtualComputed && liveCol.IsNullable != csharpCol.IsNullable;
+
+                if (isTypeMismatch || isNullMismatch)
+                {
+                    var propName = string.IsNullOrWhiteSpace(csharpCol.PropertyName)
+                        ? AdaptationSnippetGenerator.ToPascalCase(csharpCol.ColumnName)
+                        : csharpCol.PropertyName;
+
+                    var snippet = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+                        propName,
+                        liveCol.SqlType,
+                        liveCol.IsNullable,
+                        includeType: isTypeMismatch,
+                        includeNullability: isNullMismatch) ?? string.Empty;
+
+                    mismatches.Add(new AdaptedColumnMismatch(
+                        propName,
+                        csharpCol.ColumnName,
+                        csharpCol.SqlType,
+                        csharpCol.IsNullable,
+                        liveCol.SqlType,
+                        liveCol.IsNullable,
+                        isTypeMismatch,
+                        isNullMismatch,
+                        snippet));
+                }
+            }
+            else
+            {
+                var propSnippet = AdaptationSnippetGenerator.BuildUnmappedPropertySnippet(
+                    _options.Dialect,
+                    liveColName,
+                    liveCol.SqlType,
+                    liveCol.IsNullable,
+                    out var suggestedProp);
+
+                var defaultColName = NamingFormatter.Format(suggestedProp, _options.IdentifierCase);
+                var configSnippet = AdaptationSnippetGenerator.BuildUnmappedColumnConfigSnippet(
+                    suggestedProp,
+                    liveColName,
+                    defaultColName,
+                    liveCol.SqlType);
+
+                unmapped.Add(new AdaptedUnmappedColumn(
+                    liveColName,
+                    suggestedProp,
+                    liveCol.SqlType,
+                    liveCol.IsNullable,
+                    propSnippet,
+                    configSnippet));
+            }
+        }
+    }
+
+    private static void AnalyzePrimaryKey(
+        TableSchema table,
+        LiveTableObjects liveObj,
+        List<AdaptedConstraintSuggestion> suggestions)
+    {
+        var livePk = liveObj.PrimaryKey;
+        if (livePk is null || livePk.Columns.Count == 0)
+        {
+            return;
+        }
+
+        var csharpPk = table.PrimaryKey;
+        var sameCols = csharpPk is not null &&
+                       csharpPk.ColumnNames.SequenceEqual(livePk.Columns, StringComparer.OrdinalIgnoreCase);
+        if (sameCols)
+        {
+            return;
+        }
+
+        var colToProp = BuildColumnToPropertyMap(table);
+        var mappedProps = TryMapColumns(livePk.Columns, colToProp, out var unmappedCols);
+        var snippet = mappedProps is not null
+            ? AdaptationSnippetGenerator.BuildPrimaryKeyConfigSnippet(mappedProps, livePk.Name)
+            : null;
+        var note = unmappedCols.Count > 0
+            ? $"Primary key column(s) not mapped in C#: {string.Join(", ", unmappedCols)}."
+            : null;
+
+        var summary = csharpPk is null
+            ? $"Live DB has primary key '{livePk.Name}' ({string.Join(", ", livePk.Columns)}), not mapped in C#."
+            : $"Live DB primary key ({string.Join(", ", livePk.Columns)}) differs from C# ({string.Join(", ", csharpPk.ColumnNames)}).";
+
+        suggestions.Add(new AdaptedConstraintSuggestion("PrimaryKey", livePk.Name, summary, snippet, note));
+    }
+
+    private void AnalyzeForeignKeys(
+        TableSchema table,
+        LiveTableObjects liveObj,
+        Dictionary<(string Schema, string Table), TableSchema> tableLookupByKey,
+        string? defaultSchema,
+        List<AdaptedConstraintSuggestion> suggestions)
+    {
+        var colToProp = BuildColumnToPropertyMap(table);
+
+        foreach (var liveFk in liveObj.ForeignKeys.Values.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var livePrinSchema = ResolveEffectiveSchema(liveFk.PrincipalSchema, defaultSchema);
+            var matched = table.ForeignKeys.FirstOrDefault(fk =>
+                string.Equals(fk.Name, liveFk.Name, StringComparison.OrdinalIgnoreCase) ||
+                (fk.DependentColumns.SequenceEqual(liveFk.DependentColumns, StringComparer.OrdinalIgnoreCase) &&
+                 string.Equals(_dialect.NormalizeSchemaName(fk.PrincipalSchema), livePrinSchema, StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(fk.PrincipalTable, liveFk.PrincipalTable, StringComparison.OrdinalIgnoreCase) &&
+                 fk.PrincipalColumns.SequenceEqual(liveFk.PrincipalColumns, StringComparer.OrdinalIgnoreCase)));
+
+            var onDeleteMatches = matched is not null && matched.OnDelete == liveFk.OnDelete;
+            var validatedMatches = matched is not null && (!liveFk.IsValidated) == matched.IsNotValid;
+            if (matched is not null && onDeleteMatches && validatedMatches)
+            {
+                continue;
+            }
+
+            var depProps = TryMapColumns(liveFk.DependentColumns, colToProp, out var unmappedDep);
+            tableLookupByKey.TryGetValue((livePrinSchema, liveFk.PrincipalTable), out var principalTable);
+
+            string? snippet = null;
+            string? note = null;
+
+            if (unmappedDep.Count > 0)
+            {
+                note = $"Dependent column(s) not mapped in C#: {string.Join(", ", unmappedDep)}.";
+            }
+            else if (principalTable is null)
+            {
+                var target = string.IsNullOrWhiteSpace(livePrinSchema)
+                    ? liveFk.PrincipalTable
+                    : $"{livePrinSchema}.{liveFk.PrincipalTable}";
+                note = $"Target table '{target}' is not mapped to a C# entity.";
+            }
+            else
+            {
+                var prinColToProp = BuildColumnToPropertyMap(principalTable);
+                var prinProps = TryMapColumns(liveFk.PrincipalColumns, prinColToProp, out var unmappedPrin);
+                if (unmappedPrin.Count > 0)
+                {
+                    note = $"Target column(s) on '{GetShortEntityName(principalTable.EntityName)}' not mapped in C#: {string.Join(", ", unmappedPrin)}.";
+                }
+                else
+                {
+                    snippet = AdaptationSnippetGenerator.BuildForeignKeyConfigSnippet(
+                        depProps!,
+                        GetShortEntityName(principalTable.EntityName),
+                        prinProps!,
+                        liveFk.Name,
+                        liveFk.OnDelete,
+                        liveFk.IsValidated);
+                }
+            }
+
+            var targetDisplay = string.IsNullOrWhiteSpace(livePrinSchema)
+                ? liveFk.PrincipalTable
+                : $"{livePrinSchema}.{liveFk.PrincipalTable}";
+            var summary = matched is null
+                ? $"FK ({string.Join(", ", liveFk.DependentColumns)}) -> {targetDisplay}({string.Join(", ", liveFk.PrincipalColumns)}), ON DELETE {liveFk.OnDelete}"
+                : $"FK '{liveFk.Name}' differs from C# (Live: ON DELETE {liveFk.OnDelete}{(liveFk.IsValidated ? "" : ", NOT VALIDATED")}).";
+
+            suggestions.Add(new AdaptedConstraintSuggestion("ForeignKey", liveFk.Name, summary, snippet, note));
+        }
+    }
+
+    private static void AnalyzeIndexes(
+        TableSchema table,
+        LiveTableObjects liveObj,
+        List<AdaptedConstraintSuggestion> suggestions)
+    {
+        var colToProp = BuildColumnToPropertyMap(table);
+
+        foreach (var liveIdx in liveObj.Indexes.Values.OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var matched = table.Indexes.FirstOrDefault(idx =>
+                string.Equals(idx.Name, liveIdx.Name, StringComparison.OrdinalIgnoreCase) ||
+                (!liveIdx.HasExpressionKey &&
+                 !idx.HasExpressionKeys &&
+                 idx.IsUnique == liveIdx.IsUnique &&
+                 idx.Keys.Where(k => !k.IsExpression && !string.IsNullOrWhiteSpace(k.ColumnName)).Select(k => k.ColumnName!).SequenceEqual(liveIdx.KeyColumns, StringComparer.OrdinalIgnoreCase)));
+
+            if (matched is not null && matched.IsUnique == liveIdx.IsUnique)
+            {
+                continue;
+            }
+
+            string? snippet = null;
+            string? note = null;
+
+            if (liveIdx.HasExpressionKey)
+            {
+                note = "Expression/function-based index; configure manually with HasFunctionalIndex if needed.";
+            }
+            else
+            {
+                var mappedProps = TryMapColumns(liveIdx.KeyColumns, colToProp, out var unmappedCols);
+                if (unmappedCols.Count > 0)
+                {
+                    note = $"Index column(s) not mapped in C#: {string.Join(", ", unmappedCols)}.";
+                }
+                else if (mappedProps is { Count: > 0 })
+                {
+                    snippet = AdaptationSnippetGenerator.BuildIndexConfigSnippet(mappedProps, liveIdx.Name, liveIdx.IsUnique);
+                }
+            }
+
+            var colsLabel = liveIdx.HasExpressionKey
+                ? "expression"
+                : string.Join(", ", liveIdx.KeyColumns);
+            var uniqueLabel = liveIdx.IsUnique ? "UNIQUE INDEX" : "INDEX";
+            var summary = matched is null
+                ? $"{uniqueLabel} ({colsLabel}) exists in DB but is not mapped in C#."
+                : $"{uniqueLabel} ({colsLabel}) uniqueness differs from C#.";
+
+            suggestions.Add(new AdaptedConstraintSuggestion("Index", liveIdx.Name, summary, snippet, note));
+        }
+    }
+
+    private static void AnalyzeCheckConstraints(
+        TableSchema table,
+        LiveTableObjects liveObj,
+        List<AdaptedConstraintSuggestion> suggestions)
+    {
+        foreach (var liveCk in liveObj.CheckConstraints.Values.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var matched = table.CheckConstraints.Any(c =>
+                string.Equals(c.Name, liveCk.Name, StringComparison.OrdinalIgnoreCase));
+            if (matched)
+            {
+                continue;
+            }
+
+            suggestions.Add(new AdaptedConstraintSuggestion(
+                "CheckConstraint",
+                liveCk.Name,
+                $"Check constraint '{liveCk.Name}' exists in DB{(liveCk.IsValidated ? "" : " (NOT VALIDATED)")} but is not mapped in C#.",
+                ConfigSnippet: null,
+                Note: "Add via builder.HasCheckConstraint(...) if you want this check managed in C#."));
+        }
+    }
+
+    private static Dictionary<string, string> BuildColumnToPropertyMap(TableSchema table)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var col in table.Columns)
+        {
+            if (!col.IsSystemColumn && !string.IsNullOrWhiteSpace(col.PropertyName))
+            {
+                map.TryAdd(col.ColumnName, col.PropertyName);
+            }
+        }
+
+        return map;
+    }
+
+    private static List<string>? TryMapColumns(
+        IReadOnlyList<string> columns,
+        Dictionary<string, string> colToProp,
+        out List<string> unmapped)
+    {
+        unmapped = [];
+        var mapped = new List<string>(columns.Count);
+        foreach (var col in columns)
+        {
+            if (colToProp.TryGetValue(col, out var prop))
+            {
+                mapped.Add(prop);
+            }
+            else
+            {
+                unmapped.Add(col);
+            }
+        }
+
+        return unmapped.Count == 0 ? mapped : null;
+    }
+
+    private string ResolveEffectiveSchema(string? schema, string? defaultSchema)
+    {
+        var normalized = _dialect.NormalizeSchemaName(schema);
+        return string.IsNullOrEmpty(normalized) && !string.IsNullOrWhiteSpace(defaultSchema)
+            ? defaultSchema.Trim()
+            : normalized;
+    }
+
+    private static bool IsHistoryTable(string tableName) =>
+        string.Equals(tableName, DbMigratorConsts.HistoryTableName, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(tableName, "__EFMigrationsHistory", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(tableName, "__ef_migrations_history", StringComparison.OrdinalIgnoreCase);
+
+    private static string GetShortEntityName(string entityName)
+    {
+        var lastDot = entityName.LastIndexOf('.');
+        return lastDot >= 0 && lastDot < entityName.Length - 1 ? entityName[(lastDot + 1)..] : entityName;
+    }
+
+    internal sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
+    {
+        public static readonly SchemaTableKeyComparer Instance = new();
+
+        public bool Equals((string Schema, string Table) x, (string Schema, string Table) y) =>
+            string.Equals(x.Schema, y.Schema, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.Table, y.Table, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Schema, string Table) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Schema ?? string.Empty),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Table ?? string.Empty));
+    }
+}

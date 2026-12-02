@@ -240,7 +240,7 @@ internal sealed class MigrationDoctor
                         nullabilityContext,
                         _options.PluralizeTableNames,
                         effectiveEntityConventions,
-                        _options.TableNameConvention);
+                        _options.TableNameConventions);
 
                     allTableDefinitions[entityType] = (regName, tableDef);
                 }

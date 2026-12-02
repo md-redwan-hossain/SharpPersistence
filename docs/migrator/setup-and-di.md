@@ -62,7 +62,7 @@ builder.Services.AddDbMigrator(opt =>
 | `UseNamingConvention(case)` | Dialect default | `LowerSnakeCase`, `UpperSnakeCase`, `PascalCase`, `CamelCase`, `LowerCase`, or `UpperCase` |
 | `PluralizeTableNames(bool)` | `false` | Pluralizes convention-derived table names (`Order` → `orders`, `OrderCategory` → `order_categories`) |
 | `UseHistorySchema(schema)` | `public` (PG) / current user (Oracle) | Customizes the schema for the fixed `__db_migrator_logs` tracking table |
-| `MapTableNames(fn)` | — | Maps convention-derived table names (`(entityType, defaultName) => ...`) |
+| `MapTableNames(fn)` | — | Composable table name mapper (`ctx => ...` with `EntityType`, `CurrentTableName`, `SchemaName`, `IdentifierCase`, `SatisfiesType`, `TransformCase`) |
 | `UseCommandTimeout(seconds)` | `300` | Per-statement DDL execution timeout in seconds (`0` for unlimited) |
 | `ConfigureMigrationExecution(cfg)` | — | Lock wait timeout (`WithLockWaitTimeout` -> PG `lock_timeout` / Oracle `DDL_LOCK_TIMEOUT`), per-statement timeout (`WithStatementTimeout`, bypassed for `CONCURRENTLY` index ops), and lock-timeout retries (`WithMaxLockRetries`, `WithInitialRetryDelay` on PG `55P03` / Oracle `ORA-00054`) |
 | `ConfigureProperties<T>(action)` | — | Global CLR-type conventions (e.g. all `string` max length `255`, or `Enum`) |
@@ -129,8 +129,8 @@ opt.ConfigureProperties<string>(c => c.HasMaxLength(200))
 Apply shared foreign keys, primary keys, lookup indexes, or table-naming rules across interfaces and base classes without reflection—and replace `Ref*` types in your startup project so modules stay isolated:
 
 ```csharp
-opt.MapTableNames((entityType, defaultName) =>
-    typeof(ILookupEntity).IsAssignableFrom(entityType) ? $"lk_{defaultName}" : defaultName);
+opt.MapTableNames(ctx =>
+    ctx.SatisfiesType<ILookupEntity>() ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}" : ctx.CurrentTableName);
 
 opt.ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
     m.Entity<ICreateTracking>(e =>
@@ -267,7 +267,11 @@ using SharpPersistence.Migrator.EfCore.Attributes;
 [EntityRegistryItem<OutboxMessage>(Exclude = true)]
 public sealed partial class BillingDbContext : DbContext
 {
-    // Manual properties for an entity automatically suppress duplicate generation
+    // Manual properties for an entity automatically suppress duplicate generation.
+    // Declaring DbSet<T> or IQueryable<T> for an [Entity]/[Entity<TGroup>] twin
+    // (such as AcmUser mapped via ReplaceEntityTypes) also includes it in OnModelCreating
+    // and projects only its declared columns onto the owning table at runtime.
+    public IQueryable<AcmUser> AcmUsers => Set<AcmUser>().AsNoTracking();
     public DbSet<PortfolioProduct> ProductPortfolios => Set<PortfolioProduct>();
 
     // Optional hook called at the end of generated OnModelCreating

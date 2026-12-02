@@ -34,23 +34,279 @@ internal static class EfCoreModelBridge
                 kvp => kvp.Key,
                 StringComparer.Ordinal);
 
-        var targetList = (includedSet is not null
-                ? includedSet
-                    .Where(schema.ByClrType.ContainsKey)
-                    .Select(t => (ClrType: t, Table: schema.ByClrType[t]))
-                : schema.ByClrType.Select(kvp => (ClrType: kvp.Key, Table: kvp.Value)))
-            .ToList();
-
-        foreach (var (clrType, table) in targetList)
+        var targetList = new List<(Type ClrType, TableSchema Table, bool IsReplacedProjection)>();
+        Dictionary<Type, Type>? replacedPrincipalMap = null;
+        if (includedSet is not null)
         {
-            ApplyTableAndColumns(modelBuilder, clrType, table, providerBridge, schema.ByClrType, includedSet);
+            foreach (var t in includedSet)
+            {
+                if (TryResolveReplacementTarget(schema, t, out var owningClrType, out var owningTable))
+                {
+                    targetList.Add((t, owningTable, IsReplacedProjection: true));
+                    if (HasPrimaryKeyProperties(t, owningTable))
+                    {
+                        replacedPrincipalMap ??= [];
+                        replacedPrincipalMap.TryAdd(owningClrType, t);
+                    }
+                }
+                else if (schema.ByClrType.TryGetValue(t, out var ownTable))
+                {
+                    targetList.Add((t, ownTable, IsReplacedProjection: false));
+                }
+            }
+        }
+        else
+        {
+            foreach (var kvp in schema.ByClrType)
+            {
+                targetList.Add((kvp.Key, kvp.Value, IsReplacedProjection: false));
+            }
+        }
+
+        if (schema.EntityReplacements.Count > 0 && targetList.Count > 1)
+        {
+            ValidateNoDuplicateTableMappings(targetList);
+        }
+
+        foreach (var (clrType, table, isReplacedProjection) in targetList)
+        {
+            if (isReplacedProjection)
+            {
+                ApplyReplacedProjection(
+                    modelBuilder,
+                    clrType,
+                    table,
+                    providerBridge,
+                    schema.ByClrType,
+                    schema.EntityReplacements,
+                    includedSet);
+            }
+            else
+            {
+                ApplyTableAndColumns(
+                    modelBuilder,
+                    clrType,
+                    table,
+                    providerBridge,
+                    schema.ByClrType,
+                    schema.EntityReplacements,
+                    includedSet);
+            }
         }
 
         // Configure FKs in a second pass so all principal entity types and primary keys exist,
         // and use IMutableEntityType.AddForeignKey so multiple FKs to the same principal do not overwrite each other.
-        foreach (var (clrType, table) in targetList)
+        foreach (var (clrType, table, isReplacedProjection) in targetList)
         {
-            ApplyForeignKeys(modelBuilder, clrType, table, clrTypeByEntityName, includedSet);
+            if (isReplacedProjection)
+            {
+                continue;
+            }
+
+            ApplyForeignKeys(modelBuilder, clrType, table, clrTypeByEntityName, includedSet, replacedPrincipalMap);
+        }
+    }
+
+    private static bool TryResolveReplacementTarget(
+        DatabaseModel schema,
+        Type clrType,
+        out Type owningClrType,
+        out TableSchema owningTable)
+    {
+        if (schema.EntityReplacements.Count == 0)
+        {
+            owningClrType = null!;
+            owningTable = null!;
+            return false;
+        }
+
+        var current = clrType;
+        for (var i = 0; i < 8; i++)
+        {
+            if (!schema.EntityReplacements.TryGetValue(current, out var next) || next == current)
+            {
+                break;
+            }
+
+            current = next;
+        }
+
+        if (current != clrType && schema.ByClrType.TryGetValue(current, out owningTable!))
+        {
+            owningClrType = current;
+            return true;
+        }
+
+        owningClrType = null!;
+        owningTable = null!;
+        return false;
+    }
+
+    private static void ValidateNoDuplicateTableMappings(
+        List<(Type ClrType, TableSchema Table, bool IsReplacedProjection)> targetList)
+    {
+        var seenByTable = new Dictionary<TableSchema, (Type ClrType, bool IsReplacedProjection)>(
+            targetList.Count,
+            ReferenceEqualityComparer.Instance);
+
+        foreach (var (clrType, table, isReplacedProjection) in targetList)
+        {
+            if (!seenByTable.TryGetValue(table, out var existing))
+            {
+                seenByTable[table] = (clrType, isReplacedProjection);
+                continue;
+            }
+
+            if (existing.IsReplacedProjection != isReplacedProjection)
+            {
+                var twinType = isReplacedProjection ? clrType : existing.ClrType;
+                var owningType = isReplacedProjection ? existing.ClrType : clrType;
+                throw new InvalidOperationException(
+                    $"Both '{twinType.Name}' (replaced projection) and '{owningType.Name}' map to the same table '{table.QualifiedName}' on this DbContext. " +
+                    "Remove either the manual twin property or the owning [BindEntityRegistry] binding.");
+            }
+
+            if (isReplacedProjection && HasPrimaryKeyProperties(clrType, table))
+            {
+                if (HasPrimaryKeyProperties(existing.ClrType, table))
+                {
+                    throw new InvalidOperationException(
+                        $"Both '{existing.ClrType.Name}' and '{clrType.Name}' map to the same table '{table.QualifiedName}' on this DbContext. " +
+                        "Keep only one keyed read-only twin per owning table on a DbContext.");
+                }
+
+                seenByTable[table] = (clrType, isReplacedProjection);
+            }
+        }
+    }
+
+    private static bool HasPrimaryKeyProperties(Type clrType, TableSchema table)
+    {
+        if (table.PrimaryKey is not { PropertyNames.Count: > 0 } pk)
+        {
+            return false;
+        }
+
+        var props = PublicInstancePropertyCache.GetOrAdd(
+            clrType,
+            static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
+
+        foreach (var pkPropName in pk.PropertyNames)
+        {
+            var found = false;
+            foreach (var propInfo in props)
+            {
+                if (propInfo.GetIndexParameters().Length == 0 &&
+                    string.Equals(propInfo.Name, pkPropName, StringComparison.Ordinal))
+                {
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void ApplyReplacedProjection(
+        ModelBuilder modelBuilder,
+        Type clrType,
+        TableSchema owningTable,
+        IEfCoreProviderBridge providerBridge,
+        IReadOnlyDictionary<Type, TableSchema> allTablesByClrType,
+        IReadOnlyDictionary<Type, Type> entityReplacements,
+        HashSet<Type>? includedSet)
+    {
+        modelBuilder.Entity(clrType, entity =>
+        {
+            entity.ToTable(owningTable.TableName, owningTable.Schema, static tb => tb.ExcludeFromMigrations());
+
+            var props = PublicInstancePropertyCache.GetOrAdd(
+                clrType,
+                static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
+            var propNames = new HashSet<string>(props.Length, StringComparer.Ordinal);
+            foreach (var propInfo in props)
+            {
+                if (propInfo.GetIndexParameters().Length == 0)
+                {
+                    propNames.Add(propInfo.Name);
+                }
+            }
+
+            if (owningTable.PrimaryKey is { PropertyNames.Count: > 0 } pk &&
+                pk.PropertyNames.All(propNames.Contains))
+            {
+                entity.HasKey([.. pk.PropertyNames]);
+            }
+            else
+            {
+                entity.HasNoKey();
+            }
+
+            var mappedColumns = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var col in owningTable.Columns)
+            {
+                if (col.IsOwnedColumn || !propNames.Contains(col.PropertyName))
+                {
+                    continue;
+                }
+
+                mappedColumns.Add(col.PropertyName);
+                ApplyColumnFacets(entity.Property(col.PropertyName), col, providerBridge);
+            }
+
+            IgnoreUnboundNavigations(
+                entity,
+                props,
+                owningTable.IgnoredProperties,
+                mappedColumns,
+                allTablesByClrType,
+                entityReplacements,
+                includedSet,
+                ignoreListedProperties: true);
+        });
+    }
+
+    private static void IgnoreUnboundNavigations(
+        EntityTypeBuilder entity,
+        PropertyInfo[] props,
+        IReadOnlyCollection<string> ignoredProperties,
+        HashSet<string>? skipPropertyNames,
+        IReadOnlyDictionary<Type, TableSchema> allTablesByClrType,
+        IReadOnlyDictionary<Type, Type> entityReplacements,
+        HashSet<Type>? includedSet,
+        bool ignoreListedProperties)
+    {
+        foreach (var propInfo in props)
+        {
+            if (propInfo.GetIndexParameters().Length > 0 ||
+                (skipPropertyNames is not null && skipPropertyNames.Contains(propInfo.Name)))
+            {
+                continue;
+            }
+
+            if (ignoredProperties.Contains(propInfo.Name))
+            {
+                if (ignoreListedProperties)
+                {
+                    entity.Ignore(propInfo.Name);
+                }
+
+                continue;
+            }
+
+            var targetType = UnwrapNavigationTargetType(propInfo.PropertyType);
+            if (targetType is not null &&
+                (allTablesByClrType.ContainsKey(targetType) || entityReplacements.ContainsKey(targetType)) &&
+                (includedSet is null || !includedSet.Contains(targetType)))
+            {
+                entity.Ignore(propInfo.Name);
+            }
         }
     }
 
@@ -94,6 +350,7 @@ internal static class EfCoreModelBridge
         TableSchema table,
         IEfCoreProviderBridge providerBridge,
         IReadOnlyDictionary<Type, TableSchema> allTablesByClrType,
+        IReadOnlyDictionary<Type, Type> entityReplacements,
         HashSet<Type>? includedSet)
     {
         modelBuilder.Entity(clrType, entity =>
@@ -126,21 +383,15 @@ internal static class EfCoreModelBridge
                 var props = PublicInstancePropertyCache.GetOrAdd(
                     clrType,
                     static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
-                foreach (var propInfo in props)
-                {
-                    if (propInfo.GetIndexParameters().Length > 0 || table.IgnoredProperties.Contains(propInfo.Name))
-                    {
-                        continue;
-                    }
-
-                    var targetType = UnwrapNavigationTargetType(propInfo.PropertyType);
-                    if (targetType is not null &&
-                        allTablesByClrType.ContainsKey(targetType) &&
-                        !includedSet.Contains(targetType))
-                    {
-                        entity.Ignore(propInfo.Name);
-                    }
-                }
+                IgnoreUnboundNavigations(
+                    entity,
+                    props,
+                    table.IgnoredProperties,
+                    skipPropertyNames: null,
+                    allTablesByClrType,
+                    entityReplacements,
+                    includedSet,
+                    ignoreListedProperties: false);
             }
 
             if (table.QueryFilter is not null)
@@ -288,7 +539,8 @@ internal static class EfCoreModelBridge
         Type clrType,
         TableSchema table,
         IReadOnlyDictionary<string, Type> clrTypeByEntityName,
-        HashSet<Type>? includedSet)
+        HashSet<Type>? includedSet,
+        Dictionary<Type, Type>? replacedPrincipalMap)
     {
         if (table.ForeignKeys.Count == 0)
         {
@@ -314,14 +566,31 @@ internal static class EfCoreModelBridge
             foreach (var fk in table.ForeignKeys)
             {
                 if (string.IsNullOrWhiteSpace(fk.PrincipalEntityName) ||
-                    !clrTypeByEntityName.TryGetValue(fk.PrincipalEntityName, out var principalClrType) ||
-                    (includedSet is not null && !includedSet.Contains(principalClrType)))
+                    !clrTypeByEntityName.TryGetValue(fk.PrincipalEntityName, out var principalClrType))
                 {
                     continue;
                 }
 
+                var isReplacedProjectionPrincipal = false;
+                if (includedSet is not null && !includedSet.Contains(principalClrType))
+                {
+                    if (replacedPrincipalMap is null || !replacedPrincipalMap.TryGetValue(principalClrType, out principalClrType))
+                    {
+                        continue;
+                    }
+
+                    isReplacedProjectionPrincipal = true;
+                }
+
                 var principalEntityBuilder = modelBuilder.Entity(principalClrType);
                 var principalEntity = principalEntityBuilder.Metadata;
+
+                if (isReplacedProjectionPrincipal &&
+                    ((fk.PrincipalProperties.Count > 0 && fk.PrincipalProperties.Any(p => principalEntity.FindProperty(p) is null)) ||
+                     (fk.PrincipalProperties.Count == 0 && principalEntity.FindPrimaryKey() is null)))
+                {
+                    continue;
+                }
 
                 var depProps = new List<IMutableProperty>(fk.DependentProperties.Count);
                 foreach (var p in fk.DependentProperties)
@@ -449,13 +718,22 @@ internal static class EfCoreModelBridge
             }
         }
 
+        var propUnderlyingClrType = Nullable.GetUnderlyingType(prop.Metadata.ClrType) ?? prop.Metadata.ClrType;
         if (col.ValueConverter is ValueConverter valueConverter)
         {
-            prop.HasConversion(valueConverter);
+            var converterModelType = Nullable.GetUnderlyingType(valueConverter.ModelClrType) ?? valueConverter.ModelClrType;
+            if (propUnderlyingClrType == converterModelType)
+            {
+                prop.HasConversion(valueConverter);
+            }
         }
         else if (col.ProviderClrType is not null)
         {
-            prop.HasConversion(col.ProviderClrType);
+            var providerUnderlyingType = Nullable.GetUnderlyingType(col.ProviderClrType) ?? col.ProviderClrType;
+            if (propUnderlyingClrType != providerUnderlyingType)
+            {
+                prop.HasConversion(col.ProviderClrType);
+            }
         }
 
         if (col.MaxLength.HasValue)

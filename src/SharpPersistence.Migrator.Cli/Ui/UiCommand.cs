@@ -93,6 +93,15 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     : Results.Json(provenance, UiDataService.JsonOptions);
             });
 
+            app.MapGet("/api/tables/{registry}/{entity}/live-diff", async (string registry, string entity, CancellationToken ct) =>
+            {
+                var diff = await dataService.CheckTableLiveDiffAsync(registry, entity, ct);
+
+                return diff is null
+                    ? Results.NotFound(new { error = $"Entity '{entity}' in registry '{registry}' not found." })
+                    : Results.Json(diff, UiDataService.JsonOptions);
+            });
+
             app.MapGet("/api/erd", (string? registry) =>
                 Results.Json(dataService.BuildErd(registry), UiDataService.JsonOptions));
 
@@ -166,6 +175,60 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             {
                 var doctor = await dataService.BuildDoctorAsync(checkDb ?? false, ct);
                 return Results.Json(doctor, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/repair/files", () =>
+                Results.Json(dataService.ListRepairFiles(), UiDataService.JsonOptions));
+
+            app.MapGet("/api/repair/files/{fileName}", (string fileName) =>
+            {
+                var sql = dataService.ReadRepairFileSql(fileName);
+                return sql is null
+                    ? Results.NotFound(new { error = "Repair file not found." })
+                    : Results.Text(sql, "text/plain; charset=utf-8");
+            });
+
+            app.MapGet("/api/repair/files/{fileName}/ddls", (string fileName) =>
+            {
+                var sql = dataService.ReadRepairFileSql(fileName);
+                if (sql is null)
+                    return Results.NotFound(new { error = "Repair file not found." });
+
+                var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, loaded.Manager.Options.Dialect);
+                return Results.Json(new UiScriptDdlsDto(fileName, stmts), UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/repair/files/{fileName}/check-live", async (string fileName, CancellationToken ct) =>
+            {
+                var sql = dataService.ReadRepairFileSql(fileName);
+                if (sql is null)
+                    return Results.NotFound(new { error = "Repair file not found." });
+
+                var result = await UiDdlCatalogChecker.CheckScriptAsync(
+                    loaded.Manager.Options,
+                    loaded.Manager.ConnectionOpener,
+                    fileName,
+                    sql,
+                    ct);
+                return Results.Json(result, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/repair/scan", async (string? registry, CancellationToken ct) =>
+            {
+                var result = await dataService.ScanRepairAsync(registry, ct);
+                return Results.Json(result, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/adapt/report", async (string? registry, CancellationToken ct) =>
+            {
+                var result = await dataService.GetAdaptReportAsync(registry, ct);
+                return Results.Json(result, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/adapt/other-table", async (string? schema, string table, CancellationToken ct) =>
+            {
+                var result = await dataService.InspectOtherTableAsync(schema ?? string.Empty, table, ct);
+                return Results.Json(result, UiDataService.JsonOptions);
             });
 
             AnsiConsole.MarkupLine(

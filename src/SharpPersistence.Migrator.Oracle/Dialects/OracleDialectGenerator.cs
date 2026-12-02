@@ -303,7 +303,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
         if (parts.Count > 0)
         {
-            sb.AppendLine($"ALTER SEQUENCE {Qualify(op.NewSeq.Schema, op.NewSeq.Name)} {string.Join(" ", parts)};");
+            AppendCatalogGuardedDdl(
+                sb,
+                BuildSequenceExistsQuery(op.NewSeq.Schema, op.NewSeq.Name),
+                executeWhenExists: true,
+                $"ALTER SEQUENCE {Qualify(op.NewSeq.Schema, op.NewSeq.Name)} {string.Join(" ", parts)}");
         }
     }
 
@@ -407,27 +411,47 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         if (modifyIdentity)
         {
             var startValueChanged = (alc.OldCol.IdentityOptions?.StartValue ?? 1) != (alc.NewCol.IdentityOptions?.StartValue ?? 1);
-            sb.AppendLine($"ALTER TABLE {table} MODIFY ({col} {FormatOracleIdentityClause(alc.NewCol, includeStartWith: startValueChanged)});");
+            AppendCatalogGuardedDdl(
+                sb,
+                BuildIdentityColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
+                executeWhenExists: true,
+                $"ALTER TABLE {table} MODIFY ({col} {FormatOracleIdentityClause(alc.NewCol, includeStartWith: startValueChanged)})");
         }
 
-        var parts = new List<string> { col };
+        var typeChanged = !string.Equals(alc.OldCol.SqlType, alc.NewCol.SqlType, StringComparison.OrdinalIgnoreCase);
+        var defaultChanged = !string.Equals(alc.OldCol.DefaultValueSql, alc.NewCol.DefaultValueSql, StringComparison.Ordinal);
+        var hasNewDefault = !string.IsNullOrWhiteSpace(alc.NewCol.DefaultValueSql);
 
-        if (!string.Equals(alc.OldCol.SqlType, alc.NewCol.SqlType, StringComparison.OrdinalIgnoreCase))
+        if (typeChanged && hadOldDefault && !alc.NewCol.IsIdentity && !addIdentity)
         {
-            parts.Add(alc.NewCol.SqlType);
+            AppendCatalogGuardedDdl(
+                sb,
+                BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
+                executeWhenExists: true,
+                $"ALTER TABLE {table} MODIFY ({col} DEFAULT NULL)");
+        }
+
+        if (typeChanged)
+        {
+            AppendCatalogGuardedDdl(
+                sb,
+                BuildColumnTypeDiffersQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, alc.NewCol.SqlType),
+                executeWhenExists: true,
+                $"ALTER TABLE {table} MODIFY ({col} {alc.NewCol.SqlType})");
         }
 
         if (!alc.NewCol.IsIdentity && !addIdentity &&
-            !string.Equals(alc.OldCol.DefaultValueSql, alc.NewCol.DefaultValueSql, StringComparison.Ordinal))
+            (hasNewDefault ? (defaultChanged || (typeChanged && hadOldDefault)) : (defaultChanged && !typeChanged)))
         {
-            parts.Add(string.IsNullOrWhiteSpace(alc.NewCol.DefaultValueSql)
-                ? "DEFAULT NULL"
-                : $"DEFAULT {NormalizeOracleDefault(alc.NewCol.DefaultValueSql, alc.NewCol.SqlType)}");
-        }
+            var defaultClause = hasNewDefault
+                ? $"DEFAULT {NormalizeOracleDefault(alc.NewCol.DefaultValueSql!, alc.NewCol.SqlType)}"
+                : "DEFAULT NULL";
 
-        if (parts.Count > 1)
-        {
-            sb.AppendLine($"ALTER TABLE {table} MODIFY ({string.Join(" ", parts)});");
+            AppendCatalogGuardedDdl(
+                sb,
+                BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
+                executeWhenExists: true,
+                $"ALTER TABLE {table} MODIFY ({col} {defaultClause})");
         }
 
         if (alc.OldCol.IsNullable != alc.NewCol.IsNullable)
@@ -557,6 +581,110 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         string.IsNullOrWhiteSpace(schema)
             ? $"SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLUMNS WHERE TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}' AND NULLABLE = '{expectedNullable}';"
             : $"SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_COLUMNS WHERE OWNER = '{EscapeLiteral(schema)}' AND TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}' AND NULLABLE = '{expectedNullable}';";
+
+    private static string BuildColumnTypeDiffersQuery(string? schema, string tableName, string columnName, string targetSqlType)
+    {
+        var matchPredicate = BuildOracleTypeMatchPredicate(targetSqlType);
+        return string.IsNullOrWhiteSpace(schema)
+            ? $"SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLUMNS WHERE TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}' AND NOT ({matchPredicate});"
+            : $"SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_COLUMNS WHERE OWNER = '{EscapeLiteral(schema)}' AND TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}' AND NOT ({matchPredicate});";
+    }
+
+    private static string BuildOracleTypeMatchPredicate(string targetSqlType)
+    {
+        var upper = (targetSqlType ?? string.Empty).Trim().ToUpperInvariant();
+        if (TryParseOracleTypeArgs(upper, out var baseType, out var arg1, out var arg2, out var lengthUnit))
+        {
+            if (baseType is "VARCHAR2" or "NVARCHAR2" or "CHAR" or "NCHAR")
+            {
+                if (lengthUnit == "BYTE")
+                {
+                    return $"DATA_TYPE = '{baseType}' AND DATA_LENGTH = {arg1} AND CHAR_USED = 'B'";
+                }
+
+                if (lengthUnit == "CHAR")
+                {
+                    return $"DATA_TYPE = '{baseType}' AND CHAR_LENGTH = {arg1} AND CHAR_USED = 'C'";
+                }
+
+                return $"DATA_TYPE = '{baseType}' AND CHAR_LENGTH = {arg1}";
+            }
+
+            if (baseType == "RAW")
+            {
+                return $"DATA_TYPE = 'RAW' AND DATA_LENGTH = {arg1}";
+            }
+
+            if (baseType == "NUMBER")
+            {
+                var scale = arg2 ?? 0;
+                return $"DATA_TYPE = 'NUMBER' AND NVL(DATA_PRECISION, -1) = {arg1} AND NVL(DATA_SCALE, 0) = {scale}";
+            }
+        }
+
+        if (upper == "NUMBER")
+        {
+            return "DATA_TYPE = 'NUMBER' AND DATA_PRECISION IS NULL AND DATA_SCALE IS NULL";
+        }
+
+        var normalizedDataType = upper switch
+        {
+            "TIMESTAMP" => "TIMESTAMP(6)",
+            "TIMESTAMP WITH TIME ZONE" => "TIMESTAMP(6) WITH TIME ZONE",
+            "TIMESTAMP WITH LOCAL TIME ZONE" => "TIMESTAMP(6) WITH LOCAL TIME ZONE",
+            _ => upper
+        };
+
+        return $"UPPER(DATA_TYPE) = '{EscapeLiteral(normalizedDataType)}'";
+    }
+
+    private static bool TryParseOracleTypeArgs(
+        string upperType,
+        out string baseType,
+        out int arg1,
+        out int? arg2,
+        out string? lengthUnit)
+    {
+        baseType = string.Empty;
+        arg1 = 0;
+        arg2 = null;
+        lengthUnit = null;
+
+        var open = upperType.IndexOf('(');
+        var close = upperType.IndexOf(')', open + 1);
+        if (open <= 0 || close <= open + 1 || close != upperType.Length - 1)
+        {
+            return false;
+        }
+
+        baseType = upperType[..open].Trim();
+        var inner = upperType[(open + 1)..close].Trim();
+        var parts = inner.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+        {
+            return false;
+        }
+
+        var firstTokens = parts[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (firstTokens.Length == 0 ||
+            !int.TryParse(firstTokens[0], NumberStyles.None, CultureInfo.InvariantCulture, out arg1))
+        {
+            return false;
+        }
+
+        if (firstTokens.Length >= 2 && firstTokens[1] is "BYTE" or "CHAR")
+        {
+            lengthUnit = firstTokens[1];
+        }
+
+        if (parts.Length >= 2 &&
+            int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsed2))
+        {
+            arg2 = parsed2;
+        }
+
+        return true;
+    }
 
     private static void AppendCatalogGuardedRename(
         StringBuilder sb,

@@ -40,4 +40,7 @@ public sealed class DatabaseModel
 
     [JsonIgnore]
     internal Dictionary<string, Type> ClrTypeByEntityName { get; } = new(StringComparer.Ordinal);
+
+    [JsonIgnore]
+    internal Dictionary<Type, Type> EntityReplacements { get; } = [];
 }

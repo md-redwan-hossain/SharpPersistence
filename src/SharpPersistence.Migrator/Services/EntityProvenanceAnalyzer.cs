@@ -30,23 +30,31 @@ internal static class EntityProvenanceAnalyzer
             ? entityType.Name.Pluralize(inputIsKnownToBeSingular: false)
             : entityType.Name;
         var formattedDefaultTable = NamingFormatter.Format(rawTableName, options.IdentifierCase);
+        var formattedCaseName = NamingFormatter.Format(options.IdentifierCase.ToString(), options.IdentifierCase);
         var defaultNamingLabel = options.PluralizeTableNames
-            ? $"Default ({options.IdentifierCase}, pluralized)"
-            : $"Default ({options.IdentifierCase})";
+            ? $"Default ({formattedCaseName}, pluralized)"
+            : $"Default ({formattedCaseName})";
 
         var tableNameChain = new List<string> { defaultNamingLabel };
         var effectiveTableName = formattedDefaultTable;
 
-        if (options.TableNameConvention is not null)
+        if (options.TableNameConventions is { Count: > 0 })
         {
-            var custom = options.TableNameConvention(entityType, formattedDefaultTable);
-            if (!string.IsNullOrWhiteSpace(custom))
+            for (var i = 0; i < options.TableNameConventions.Count; i++)
             {
-                var trimmed = custom.Trim();
-                if (!string.Equals(trimmed, formattedDefaultTable, StringComparison.Ordinal))
+                var ctx = new TableNameContext(entityType, effectiveTableName, defaultSchema, options.IdentifierCase);
+                var custom = options.TableNameConventions[i](ctx);
+                if (!string.IsNullOrWhiteSpace(custom))
                 {
-                    effectiveTableName = trimmed;
-                    tableNameChain.Add("Global: MapTableNames");
+                    var trimmed = custom.Trim();
+                    if (!string.Equals(trimmed, effectiveTableName, StringComparison.Ordinal))
+                    {
+                        effectiveTableName = trimmed;
+                        var label = options.TableNameConventions.Count > 1
+                            ? $"Global: MapTableNames (#{i + 1})"
+                            : "Global: MapTableNames";
+                        tableNameChain.Add(label);
+                    }
                 }
             }
         }
@@ -217,7 +225,9 @@ internal static class EntityProvenanceAnalyzer
             return;
         }
 
-        var phaseText = phase == ModelCreationPhase.BeforeEntityConfigClass ? "Before" : "After";
+        var phaseText = phase == ModelCreationPhase.BeforeEntityConfigClass
+            ? "Before Config Class"
+            : "After Config Class";
         var ruleIdx = 0;
 
         using var _ = tb.BeginConventionScope();

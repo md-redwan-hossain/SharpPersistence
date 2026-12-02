@@ -740,6 +740,105 @@ function ScriptIssueCard({ group }: { group: ScriptIssueGroup }) {
   );
 }
 
+const DUPLICATE_OBJ_RE =
+  /^Duplicate\s+(constraint|index|table|sequence)\s+name\s+'([^']+)'\s+in\s+schema\s+'([^']+)'\s+on\s+both\s+([^\s]+)\s+and\s+([^\s]+?)\.?$/i;
+
+interface DuplicateTableRef {
+  registry: string | null;
+  table: string;
+}
+
+interface DuplicateIssueGroup {
+  key: string;
+  kind: string;
+  name: string;
+  schema: string;
+  severity: "Error" | "Warning" | "Pass";
+  tables: DuplicateTableRef[];
+  registries: string[];
+  hint: string | null;
+}
+
+function parseTableRef(raw: string): DuplicateTableRef {
+  const dotIdx = raw.indexOf(".");
+  if (dotIdx > 0 && dotIdx < raw.length - 1) {
+    return { registry: raw.slice(0, dotIdx), table: raw.slice(dotIdx + 1) };
+  }
+  return { registry: null, table: raw };
+}
+
+function renderMessageWithCode(message: string) {
+  const parts = message.split(/('[^']+')/g);
+  return parts.map((part, idx) => {
+    if (part.length >= 2 && part.startsWith("'") && part.endsWith("'")) {
+      return (
+        <code
+          key={idx}
+          className="px-1.5 py-0.5 mx-0.5 rounded bg-muted font-mono text-[11px] text-foreground"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function DuplicateIssueCard({ group }: { group: DuplicateIssueGroup }) {
+  const isError = group.severity === "Error";
+  const multiRegistry = group.registries.length > 1;
+  return (
+    <div className="rounded-lg border border-border bg-card p-3.5 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {isError ? (
+            <XCircle className="w-4 h-4 text-rose-500 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+          )}
+          <span className="text-xs text-muted-foreground">Duplicate {group.kind}</span>
+          <code className="px-2 py-0.5 rounded bg-muted font-mono text-xs font-semibold text-foreground">
+            {group.name}
+          </code>
+          <Badge variant="secondary" className="font-mono">
+            {group.schema}
+          </Badge>
+          {!multiRegistry && group.registries.length === 1 && (
+            <span className="text-[11px] text-muted-foreground font-mono">
+              {group.registries[0]}
+            </span>
+          )}
+        </div>
+        <span className="text-[11px] font-mono text-muted-foreground shrink-0">
+          {group.tables.length} {group.tables.length === 1 ? "table" : "tables"}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5 pl-6">
+        {group.tables.map((t) => (
+          <span
+            key={`${t.registry ?? ""}.${t.table}`}
+            title={t.registry ? `${t.registry}.${t.table}` : t.table}
+            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-border/80 bg-muted/60 text-[11px] font-mono text-foreground"
+          >
+            {multiRegistry && t.registry && (
+              <span className="text-muted-foreground">{t.registry}.</span>
+            )}
+            <span>{t.table}</span>
+          </span>
+        ))}
+      </div>
+
+      {group.hint && (
+        <div className="flex items-center gap-1.5 pl-6 text-[11px] text-muted-foreground">
+          <Lightbulb className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          <span>{group.hint}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CheckSection({
   title,
   items,
@@ -747,11 +846,64 @@ function CheckSection({
   title: string;
   items: UiDoctorItem[];
 }) {
-  const { plainItems, scriptGroups } = useMemo(() => {
+  const [schemaFilter, setSchemaFilter] = useState<string>("ALL");
+
+  const { plainItems, scriptGroups, duplicateGroups, duplicateSchemas, errorCount, warningCount } = useMemo(() => {
     const plain: UiDoctorItem[] = [];
     const groupsMap = new Map<string, ScriptIssueGroup>();
+    const dupMap = new Map<string, { group: DuplicateIssueGroup; tableKeys: Set<string>; regSet: Set<string> }>();
+    let errs = 0;
+    let warns = 0;
 
     for (const item of items) {
+      if (item.severity === "Error") errs++;
+      else if (item.severity === "Warning") warns++;
+
+      const dupMatch = DUPLICATE_OBJ_RE.exec(item.message);
+      if (dupMatch) {
+        const kind = dupMatch[1].toLowerCase();
+        const name = dupMatch[2];
+        const schema = dupMatch[3];
+        const left = parseTableRef(dupMatch[4]);
+        const right = parseTableRef(dupMatch[5]);
+        const key = `${kind}|${schema}|${name}`;
+
+        let entry = dupMap.get(key);
+        if (!entry) {
+          entry = {
+            group: {
+              key,
+              kind,
+              name,
+              schema,
+              severity: item.severity,
+              tables: [],
+              registries: [],
+              hint: item.hint ?? null,
+            },
+            tableKeys: new Set<string>(),
+            regSet: new Set<string>(),
+          };
+          dupMap.set(key, entry);
+        }
+
+        if (item.severity === "Error") entry.group.severity = "Error";
+        if (!entry.group.hint && item.hint) entry.group.hint = item.hint;
+
+        for (const ref of [left, right]) {
+          const tk = `${ref.registry ?? ""}.${ref.table}`;
+          if (!entry.tableKeys.has(tk)) {
+            entry.tableKeys.add(tk);
+            entry.group.tables.push(ref);
+          }
+          if (ref.registry && !entry.regSet.has(ref.registry)) {
+            entry.regSet.add(ref.registry);
+            entry.group.registries.push(ref.registry);
+          }
+        }
+        continue;
+      }
+
       const parsed = SCRIPT_MSG_RE.exec(item.message);
       const scriptName = item.scriptName ?? parsed?.[1] ?? null;
       const scriptId = item.scriptId ?? parsed?.[2] ?? null;
@@ -788,18 +940,92 @@ function CheckSection({
       }
     }
 
-    return { plainItems: plain, scriptGroups: Array.from(groupsMap.values()) };
+    const dups = Array.from(dupMap.values())
+      .map((e) => {
+        e.group.tables.sort((a, b) => a.table.localeCompare(b.table));
+        return e.group;
+      })
+      .sort((a, b) => a.schema.localeCompare(b.schema) || b.tables.length - a.tables.length || a.name.localeCompare(b.name));
+
+    const schemas = Array.from(new Set(dups.map((d) => d.schema))).sort((a, b) => a.localeCompare(b));
+
+    return {
+      plainItems: plain,
+      scriptGroups: Array.from(groupsMap.values()),
+      duplicateGroups: dups,
+      duplicateSchemas: schemas,
+      errorCount: errs,
+      warningCount: warns,
+    };
   }, [items]);
+
+  const visibleDuplicateGroups = useMemo(
+    () => (schemaFilter === "ALL" ? duplicateGroups : duplicateGroups.filter((g) => g.schema === schemaFilter)),
+    [duplicateGroups, schemaFilter]
+  );
 
   return (
     <Card className="overflow-hidden">
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <CardTitle>{title}</CardTitle>
+          {errorCount > 0 && (
+            <Badge variant="destructive">
+              {errorCount} {errorCount === 1 ? "error" : "errors"}
+            </Badge>
+          )}
+          {warningCount > 0 && (
+            <Badge variant="warning">
+              {warningCount} {warningCount === 1 ? "warning" : "warnings"}
+            </Badge>
+          )}
+        </div>
+        {duplicateSchemas.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setSchemaFilter("ALL")}
+              className={`px-2 py-0.5 rounded-full text-[11px] font-mono transition cursor-pointer ${
+                schemaFilter === "ALL"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              All ({duplicateGroups.length})
+            </button>
+            {duplicateSchemas.map((s) => {
+              const count = duplicateGroups.filter((g) => g.schema === s).length;
+              const active = schemaFilter === s;
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setSchemaFilter(s)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono transition cursor-pointer ${
+                    active
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-muted text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {s} ({count})
+                </button>
+              );
+            })}
+          </div>
+        )}
       </CardHeader>
       {items.length === 0 ? (
         <div className="px-4 sm:px-5 py-3 text-xs text-muted-foreground">No issues reported.</div>
       ) : (
         <div className="divide-y divide-border/70">
+          {visibleDuplicateGroups.length > 0 && (
+            <div className="p-4 sm:p-5 space-y-3">
+              {visibleDuplicateGroups.map((group) => (
+                <DuplicateIssueCard key={group.key} group={group} />
+              ))}
+            </div>
+          )}
+
           {plainItems.map((item, idx) => (
             <div key={`plain-${idx}`} className="px-4 sm:px-5 py-3 flex items-start gap-3 text-xs">
               {item.severity === "Pass" && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />}
@@ -814,11 +1040,14 @@ function CheckSection({
                         : item.entityName ?? item.tableName}
                     </Badge>
                   )}
-                  <span className="text-foreground break-words">{item.message}</span>
+                  <span className="text-foreground break-words leading-relaxed">
+                    {renderMessageWithCode(item.message)}
+                  </span>
                 </div>
                 {item.hint && (
-                  <div className="mt-1 text-muted-foreground break-words">
-                    {"\u2192"} {item.hint}
+                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground break-words">
+                    <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>{item.hint}</span>
                   </div>
                 )}
               </div>

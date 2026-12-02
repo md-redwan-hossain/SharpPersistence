@@ -15,7 +15,7 @@
 | `SharpPersistence.Migrator.EfCore.PostgreSql` | Infrastructure (PostgreSQL) | PostgreSQL EF Core runtime model bridge (`ApplyDatabaseModelForPostgreSql`), configuring Npgsql identity columns (`UseIdentityByDefaultColumn`, `UseIdentityAlwaysColumn`, `HasIdentityOptions`). Transitively includes `SharpPersistence.Migrator.EfCore` and `SharpPersistence.Migrator.PostgreSql`. |
 | `SharpPersistence.Migrator.EfCore.Oracle` | Infrastructure (Oracle, `net10.0`) | Oracle EF Core runtime model bridge (`ApplyDatabaseModelForOracle`), configuring Oracle identity columns (`UseIdentityColumn`). Transitively includes `SharpPersistence.Migrator.EfCore` and `SharpPersistence.Migrator.Oracle`. |
 | `SharpPersistence.Migrator.EfCore` | Shared Base (Transitive) | Shared EF Core bridge abstractions (`[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and EF Core `ValueConverter` extensions). Installed automatically by the PostgreSQL or Oracle bridge package. |
-| `SharpPersistence.Migrator.Cli` | Global / Local .NET Tool (`net10.0`) | `db-migrator` CLI (`config`, `ui`, `doctor`, `generate`, `migrate`, `undo`, `runlist`, `status`, `pending-scripts`, `pending-model-changes`, `annotate-entities`, `translate-ef-configs`, `translate-ef-migrations`, `sync-ef-history`). |
+| `SharpPersistence.Migrator.Cli` | Global / Local .NET Tool (`net10.0`) | `db-migrator` CLI (`config`, `ui`, `doctor`, `generate`, `migrate`, `undo`, `repair`, `adapt`, `runlist`, `status`, `pending-scripts`, `pending-model-changes`, `annotate-entities`, `translate-ef-configs`, `translate-ef-migrations`, `sync-ef-history`). |
 
 ## Install NuGet Packages
 
