@@ -1,0 +1,175 @@
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Configuration;
+using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Models;
+using SharpPersistence.Migrator.Services;
+
+namespace SharpPersistence.Migrator.Tests;
+
+public sealed class SchemaDriftVerifierTests
+{
+    private static DbMigratorOptions CreatePostgresOptions() =>
+        new()
+        {
+            Dialect = SqlDialect.PostgreSql,
+            IdentifierCase = SqlIdentifierCase.LowerSnakeCase
+        };
+
+    [Fact]
+    public void VerifyCore_DetectsMissingTable_MissingColumn_ExtraColumn_TypeAndNullabilityDrift()
+    {
+        var verifier = new SchemaDriftVerifier(CreatePostgresOptions());
+
+        var orders = new TableSchema
+        {
+            EntityName = "App.Order",
+            Schema = "sales",
+            TableName = "orders",
+            PrimaryKey = new PrimaryKeySchema { Name = "pk_orders", ColumnNames = ["id"] },
+            Columns =
+            [
+                new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false },
+                new ColumnSchema { PropertyName = "Code", ColumnName = "code", SqlType = "character varying(100)", IsNullable = false },
+                new ColumnSchema { PropertyName = "MissingCol", ColumnName = "missing_col", SqlType = "text", IsNullable = true }
+            ]
+        };
+
+        var missingTable = new TableSchema
+        {
+            EntityName = "App.Invoice",
+            Schema = "sales",
+            TableName = "invoices",
+            Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>>
+        {
+            [("sales", "orders")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ID"] = new LiveColumnInfo(false, "bigint"), // case difference must match consistently with Adapt
+                ["CODE"] = new LiveColumnInfo(true, "character varying(50)"),
+                ["extra_col"] = new LiveColumnInfo(true, "integer")
+            }
+        };
+
+        var liveObjects = new Dictionary<(string Schema, string TableName), LiveTableObjects>
+        {
+            [("sales", "orders")] = new()
+            {
+                PrimaryKey = new LivePrimaryKeyInfo("pk_orders", ["id"])
+            }
+        };
+
+        var items = verifier.VerifyCore(
+            [("SalesRegistry", orders), ("SalesRegistry", missingTable)],
+            liveCols,
+            liveObjects);
+
+        Assert.Contains(items, i => i.Kind == "MissingTable" && i.TableName == "sales.invoices");
+        Assert.Contains(items, i => i.Kind == "MissingColumn" && i.ColumnName == "missing_col");
+        Assert.Contains(items, i => i.Kind == "ExtraColumn" && i.ColumnName == "extra_col");
+        Assert.Contains(items, i => i.Kind == "TypeMismatch" && i.ColumnName == "code");
+        Assert.Contains(items, i => i.Kind == "NullabilityMismatch" && i.ColumnName == "code");
+        // ID matched case-insensitively without false MissingColumn/ExtraColumn
+        Assert.DoesNotContain(items, i => string.Equals(i.ColumnName, "id", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void VerifyCore_DetectsMissingPrimaryKey_ForeignKeyMismatch_AndMissingIndex()
+    {
+        var verifier = new SchemaDriftVerifier(CreatePostgresOptions());
+
+        var orders = new TableSchema
+        {
+            EntityName = "App.Order",
+            Schema = "sales",
+            TableName = "orders",
+            PrimaryKey = new PrimaryKeySchema { Name = "pk_orders", ColumnNames = ["id"] },
+            Columns =
+            [
+                new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false },
+                new ColumnSchema { PropertyName = "CustomerId", ColumnName = "customer_id", SqlType = "bigint", IsNullable = false }
+            ],
+            ForeignKeys =
+            [
+                new ForeignKeySchema
+                {
+                    Name = "fk_orders_customer",
+                    DependentColumns = ["customer_id"],
+                    PrincipalSchema = "sales",
+                    PrincipalTable = "customers",
+                    PrincipalColumns = ["id"],
+                    OnDelete = DbReferentialAction.Cascade,
+                    IsNotValid = false
+                }
+            ],
+            Indexes =
+            [
+                new IndexSchema
+                {
+                    Name = "ix_orders_customer_id",
+                    IsUnique = false,
+                    Keys = [new IndexKeySchema { ColumnName = "customer_id" }]
+                }
+            ]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>>
+        {
+            [("sales", "orders")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["id"] = new LiveColumnInfo(false, "bigint"),
+                ["customer_id"] = new LiveColumnInfo(false, "bigint")
+            }
+        };
+
+        var liveObj = new LiveTableObjects();
+        liveObj.ForeignKeys["fk_orders_customer"] = new LiveForeignKeyInfo(
+            "fk_orders_customer",
+            ["customer_id"],
+            "sales",
+            "customers",
+            ["id"],
+            DbReferentialAction.NoAction,
+            IsValidated: false);
+
+        var items = verifier.VerifyCore(
+            [("SalesRegistry", orders)],
+            liveCols,
+            new Dictionary<(string, string), LiveTableObjects> { [("sales", "orders")] = liveObj });
+
+        Assert.Contains(items, i => i.Kind == "MissingPrimaryKey");
+        Assert.Contains(items, i => i.Kind == "ForeignKeyMismatch");
+        Assert.Contains(items, i => i.Kind == "MissingIndex");
+    }
+
+    [Fact]
+    public void VerifyCore_MatchesSchemaAndTableNamesCaseInsensitively()
+    {
+        var verifier = new SchemaDriftVerifier(CreatePostgresOptions());
+        var orders = new TableSchema
+        {
+            EntityName = "App.Order",
+            Schema = "sales",
+            TableName = "orders",
+            PrimaryKey = new PrimaryKeySchema { Name = "pk_orders", ColumnNames = ["id"] },
+            Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false }]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>>
+        {
+            [("SALES", "ORDERS")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ID"] = new LiveColumnInfo(false, "bigint")
+            }
+        };
+        var liveObjs = new Dictionary<(string Schema, string TableName), LiveTableObjects>
+        {
+            [("SALES", "ORDERS")] = new() { PrimaryKey = new LivePrimaryKeyInfo("pk_orders", ["id"]) }
+        };
+
+        var items = verifier.VerifyCore([("SalesRegistry", orders)], liveCols, liveObjs);
+        Assert.Empty(items);
+    }
+}

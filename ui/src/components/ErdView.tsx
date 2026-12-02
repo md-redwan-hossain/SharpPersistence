@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Mouse, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { Filter, Loader2, Mouse, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
   fetchValidatedJson,
@@ -188,6 +188,21 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
 
   const [wheelZoomEnabled, setWheelZoomEnabled] = useState(false);
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set());
+  const [selectedCardKey, setSelectedCardKey] = useState<string | null>(null);
+  const didDragRef = useRef(false);
+
+  useEffect(() => {
+    setSelectedCardKey(null);
+  }, [activeRegistry, entityMode]);
+
+  useEffect(() => {
+    if (selectedCardKey === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedCardKey(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedCardKey]);
 
   const toggleNodeExpanded = (key: string) => {
     setExpandedNodes((prev) => {
@@ -371,35 +386,52 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     return { cards, edges };
   }, [layout, pan.x, pan.y, zoom, viewport.width, viewport.height]);
 
+  const connectedKeys = useMemo(() => {
+    const set = new Set<string>();
+    if (!selectedCardKey) return set;
+    for (const edge of layout.edges) {
+      if (edge.fromKey === selectedCardKey) set.add(edge.toKey);
+      if (edge.toKey === selectedCardKey) set.add(edge.fromKey);
+    }
+    return set;
+  }, [layout.edges, selectedCardKey]);
+
+  const orderedEdges = useMemo(() => {
+    if (!selectedCardKey) return visibleScene.edges;
+    const background: typeof visibleScene.edges = [];
+    const foreground: typeof visibleScene.edges = [];
+    for (const edge of visibleScene.edges) {
+      if (edge.fromKey === selectedCardKey || edge.toKey === selectedCardKey) {
+        foreground.push(edge);
+      } else {
+        background.push(edge);
+      }
+    }
+    return [...background, ...foreground];
+  }, [visibleScene.edges, selectedCardKey]);
+
   return (
     <div className="flex flex-col h-[calc(100vh-6.5rem)] lg:h-[calc(100vh-3.5rem)]">
       {/* Toolbar */}
       <div className="px-3 sm:px-4 py-2 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant={activeRegistry === "ALL" ? "default" : "outline"}
-            onClick={() => setActiveRegistry("ALL")}
-          >
-            All ({filteredTotalCount})
-          </Button>
-          {overview.registries.map((r) => (
-            <Button
-              key={r.name}
-              size="sm"
-              variant={activeRegistry === r.name ? "default" : "outline"}
-              onClick={() => setActiveRegistry(r.name)}
-            >
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{ backgroundColor: registryColorMap.get(r.name) }}
-              />
-              {r.name} ({registryFilteredCounts.get(r.name) ?? 0})
-            </Button>
-          ))}
-        </div>
-
         <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Filter className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5 pointer-events-none" />
+            <select
+              aria-label="Filter by registry"
+              value={activeRegistry}
+              onChange={(e) => setActiveRegistry(e.target.value)}
+              className="h-8 pl-8 pr-7 rounded-md border border-input bg-background text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            >
+              <option value="ALL">All registries ({filteredTotalCount})</option>
+              {overview.registries.map((r) => (
+                <option key={r.name} value={r.name}>
+                  {r.name} ({registryFilteredCounts.get(r.name) ?? 0})
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-xs">
             {(
               [
@@ -425,8 +457,9 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
               );
             })}
           </div>
+        </div>
 
-          <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1">
             <Button
               size="icon"
               variant="outline"
@@ -466,7 +499,6 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
               <span>Wheel Zoom: {wheelZoomEnabled ? "On" : "Off"}</span>
             </Button>
           </div>
-        </div>
       </div>
 
       {/* Pan/Zoom SVG Canvas */}
@@ -474,12 +506,16 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
         ref={canvasRef}
         className="flex-1 overflow-hidden bg-muted/20 relative cursor-grab active:cursor-grabbing select-none"
         onMouseDown={(e) => {
+          didDragRef.current = false;
           setDragging({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y });
         }}
         onMouseMove={(e) => {
           if (!dragging) return;
           const dx = e.clientX - dragging.startX;
           const dy = e.clientY - dragging.startY;
+          if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+            didDragRef.current = true;
+          }
           setPan({
             x: dragging.origX + dx,
             y: dragging.origY + dy,
@@ -487,9 +523,15 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
         }}
         onMouseUp={() => setDragging(null)}
         onMouseLeave={() => setDragging(null)}
+        onClick={() => {
+          if (!didDragRef.current && selectedCardKey !== null) {
+            setSelectedCardKey(null);
+          }
+        }}
         onTouchStart={(e) => {
           if (e.touches.length !== 1) return;
           const t = e.touches[0];
+          didDragRef.current = false;
           setDragging({ startX: t.clientX, startY: t.clientY, origX: pan.x, origY: pan.y });
         }}
         onTouchMove={(e) => {
@@ -497,6 +539,9 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
           const t = e.touches[0];
           const dx = t.clientX - dragging.startX;
           const dy = t.clientY - dragging.startY;
+          if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+            didDragRef.current = true;
+          }
           setPan({
             x: dragging.origX + dx,
             y: dragging.origY + dy,
@@ -518,24 +563,43 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
         ) : (
           <svg className="w-full h-full">
             <defs>
-              <marker id="fk-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              <marker id="fk-arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" className="fill-muted-foreground/60" />
+              </marker>
+              <marker id="fk-arrow-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#0ea5e9" />
+              </marker>
+              <marker id="fk-arrow-in" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
               </marker>
             </defs>
 
             <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-              {visibleScene.edges.map((edge) => {
+              {orderedEdges.map((edge) => {
                 const midX = (edge.fromX + edge.toX) / 2;
                 const d = `M ${edge.fromX} ${edge.fromY} C ${midX} ${edge.fromY}, ${midX} ${edge.toY}, ${edge.toX} ${edge.toY}`;
+                const isOutgoing = selectedCardKey !== null && edge.fromKey === selectedCardKey;
+                const isIncoming = selectedCardKey !== null && edge.toKey === selectedCardKey;
+                const isActive = isOutgoing || isIncoming;
+                const isDimmed = selectedCardKey !== null && !isActive;
+
+                const stroke = isOutgoing ? "#0ea5e9" : isIncoming ? "#10b981" : undefined;
+                const markerEnd = isOutgoing
+                  ? "url(#fk-arrow-out)"
+                  : isIncoming
+                    ? "url(#fk-arrow-in)"
+                    : "url(#fk-arrow-muted)";
+
                 return (
                   <path
                     key={edge.id}
                     d={d}
                     fill="none"
-                    stroke="#38bdf8"
-                    strokeOpacity={0.65}
-                    strokeWidth={1.5}
-                    markerEnd="url(#fk-arrow)"
+                    stroke={stroke}
+                    className={isActive ? undefined : "stroke-muted-foreground/50"}
+                    strokeOpacity={isActive ? 1 : isDimmed ? 0.14 : 0.7}
+                    strokeWidth={isActive ? 2.4 : 1.5}
+                    markerEnd={markerEnd}
                   >
                     <title>{`${edge.name} (ON DELETE ${edge.onDelete})`}</title>
                   </path>
@@ -545,14 +609,28 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
               {visibleScene.cards.map(([key, pos]) => {
                 const color = registryColorMap.get(pos.node.registryName) ?? "#0ea5e9";
                 const subtitleStartY = 10 + pos.titleLines.length * TITLE_LINE_H + 11;
+                const isSelected = selectedCardKey === key;
+                const isConnected = selectedCardKey !== null && connectedKeys.has(key);
+                const isDimmed = selectedCardKey !== null && !isSelected && !isConnected;
                 return (
-                  <g key={key} transform={`translate(${pos.x}, ${pos.y})`}>
+                  <g
+                    key={key}
+                    transform={`translate(${pos.x}, ${pos.y})`}
+                    opacity={isDimmed ? 0.28 : 1}
+                    style={isDimmed ? { filter: "blur(1.2px)", transition: "opacity 150ms ease, filter 150ms ease" } : { transition: "opacity 150ms ease, filter 150ms ease" }}
+                    className="cursor-pointer"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (didDragRef.current) return;
+                      setSelectedCardKey((prev) => (prev === key ? null : key));
+                    }}
+                  >
                     <rect
                       width={CARD_W}
                       height={pos.h}
                       rx={10}
-                      className="fill-card stroke-border"
-                      strokeWidth={1.2}
+                      className={`fill-card ${isSelected ? "stroke-sky-500" : "stroke-border"}`}
+                      strokeWidth={isSelected ? 2 : 1.2}
                     />
                     <rect width={CARD_W} height={4} rx={2} fill={color} />
 

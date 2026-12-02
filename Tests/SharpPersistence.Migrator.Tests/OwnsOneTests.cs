@@ -85,7 +85,7 @@ public sealed class OwnsOneTests
             options.SqlExpressionOptions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements,
             [.. options.Registries]);
 

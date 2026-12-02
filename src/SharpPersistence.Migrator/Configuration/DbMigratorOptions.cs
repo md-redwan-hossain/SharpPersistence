@@ -16,7 +16,7 @@ internal sealed class DbMigratorOptions
     public SqlDialect Dialect { get; internal set; }
     public SqlIdentifierCase IdentifierCase { get; internal set; }
     public bool PluralizeTableNames { get; internal set; }
-    public Func<Type, string, string>? TableNameConvention { get; internal set; }
+    public IReadOnlyList<Func<TableNameContext, string>> TableNameConventions { get; internal set; } = [];
     public Func<IServiceProvider, DbConnection>? ConnectionFactory { get; internal set; }
     public string? HistorySchema { get; internal set; }
     public string? RootPath { get; internal set; }

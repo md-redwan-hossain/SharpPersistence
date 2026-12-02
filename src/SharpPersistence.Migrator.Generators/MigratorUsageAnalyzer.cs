@@ -54,7 +54,9 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
                     if (replacementBuilderType is not null &&
                         string.Equals(methodName, KnownNames.Methods.Replace, StringComparison.Ordinal))
                     {
-                        if (syntaxCtx.SemanticModel.GetSymbolInfo(invSyntax, syntaxCtx.CancellationToken).Symbol is IMethodSymbol method &&
+                        if (invSyntax.ArgumentList.Arguments.Count == 0 &&
+                            GetInvokedSimpleName(invSyntax.Expression) is GenericNameSyntax { TypeArgumentList.Arguments.Count: 2 } &&
+                            syntaxCtx.SemanticModel.GetSymbolInfo(invSyntax, syntaxCtx.CancellationToken).Symbol is IMethodSymbol method &&
                             method.TypeArguments.Length == 2 &&
                             SymbolEqualityComparer.Default.Equals(method.ContainingType, replacementBuilderType))
                         {
@@ -104,13 +106,16 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         });
     }
 
-    private static string? GetInvokedMethodName(ExpressionSyntax expr) => expr switch
+    private static SimpleNameSyntax? GetInvokedSimpleName(ExpressionSyntax expr) => expr switch
     {
-        MemberAccessExpressionSyntax ma => ma.Name.Identifier.ValueText,
-        MemberBindingExpressionSyntax mb => mb.Name.Identifier.ValueText,
-        SimpleNameSyntax sn => sn.Identifier.ValueText,
+        MemberAccessExpressionSyntax ma => ma.Name,
+        MemberBindingExpressionSyntax mb => mb.Name,
+        SimpleNameSyntax sn => sn,
         _ => null
     };
+
+    private static string? GetInvokedMethodName(ExpressionSyntax expr) =>
+        GetInvokedSimpleName(expr)?.Identifier.ValueText;
 
     private static bool HasEnclosingOwnsOneSyntax(InvocationExpressionSyntax invocation)
     {

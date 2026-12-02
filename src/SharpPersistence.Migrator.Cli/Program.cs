@@ -4,8 +4,16 @@ using SharpPersistence.Migrator.Cli.Translators;
 using SharpPersistence.Migrator.Cli.Ui;
 using Spectre.Console.Cli;
 
-var app = CliAppFactory.Create();
-return await app.RunAsync(args);
+try
+{
+    var app = CliAppFactory.Create();
+    return await app.RunAsync(args);
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(ex.ToString());
+    return 1;
+}
 
 internal static class CliAppFactory
 {
@@ -15,6 +23,7 @@ internal static class CliAppFactory
         app.Configure(config =>
         {
             config.SetApplicationName("db-migrator");
+            config.PropagateExceptions();
 
             config.AddCommand<DiffCommand>("generate")
                 .WithDescription("Compare entity configurations against your latest migration scripts and generate SQL.")
@@ -29,6 +38,18 @@ internal static class CliAppFactory
                 .WithExample("undo", "--registry", "SalesRegistry", "--steps", "1")
                 .WithExample("undo", "--registry", "SalesRegistry", "--to", "019ac0e8b3a27f1d9c4e5b2a1f8d3c01")
                 .WithExample("undo", "--resume");
+
+            config.AddCommand<RepairCommand>("repair")
+                .WithDescription("Scan applied migration scripts against the live database and generate an idempotent repair SQL script for missing objects.")
+                .WithExample("repair")
+                .WithExample("repair", "--name", "RestoreOrdersFk", "--registry", "SalesRegistry")
+                .WithExample("repair", "--dry-run");
+
+            config.AddCommand<AdaptCommand>("adapt")
+                .WithDescription("Compare the live database against compiled entity registries (DB as source of truth) and report alignment suggestions and unmapped schema tables.")
+                .WithExample("adapt")
+                .WithExample("adapt", "--registry", "SalesRegistry", "--only-issues")
+                .WithExample("adapt", "--json");
 
             config.AddCommand<StatusCommand>("status")
                 .WithDescription("Show applied, pending, and checksum-mismatched migration scripts.");

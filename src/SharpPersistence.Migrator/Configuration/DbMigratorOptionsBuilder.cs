@@ -16,6 +16,7 @@ public class DbMigratorOptionsBuilder
         public List<IEntityRegistry> Registries { get; } = [];
         public List<PropertyConventionRule> PropertyConventions { get; } = [];
         public List<EntityConventionRule> EntityConventions { get; } = [];
+        public List<Func<TableNameContext, string>> TableNameConventions { get; } = [];
         public Dictionary<Type, Type> EntityReplacements { get; } = [];
         public List<PostgresExtensionSchema> Extensions { get; } = [];
         public List<(Type EnumType, string? Name, string? Schema)> EnumRegistrations { get; } = [];
@@ -49,10 +50,10 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
-    public DbMigratorOptionsBuilder MapTableNames(Func<Type, string, string> mapper)
+    public DbMigratorOptionsBuilder MapTableNames(Func<TableNameContext, string> mapper)
     {
         ArgumentNullException.ThrowIfNull(mapper);
-        State.Options.TableNameConvention = mapper;
+        State.TableNameConventions.Add(mapper);
         return this;
     }
 
@@ -168,6 +169,7 @@ public class DbMigratorOptionsBuilder
             .ToList();
         State.Options.PropertyConventions = [.. State.PropertyConventions];
         State.Options.EntityConventions = [.. State.EntityConventions];
+        State.Options.TableNameConventions = [.. State.TableNameConventions];
         State.Options.EntityReplacements = new Dictionary<Type, Type>(State.EntityReplacements);
         State.Options.PostgreSql.Extensions = State.Extensions
             .GroupBy(e => e.Name, StringComparer.Ordinal)

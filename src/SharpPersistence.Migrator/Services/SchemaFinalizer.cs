@@ -57,6 +57,14 @@ internal static class SchemaFinalizer
                 : null
         };
 
+        if (entityReplacements is { Count: > 0 })
+        {
+            foreach (var (fromType, toType) in entityReplacements)
+            {
+                schema.EntityReplacements[fromType] = toType;
+            }
+        }
+
         if (!skipDuplicateCheck && builders.Count > 0)
         {
             var firstDialect = builders.Values.First().Dialect;
@@ -578,12 +586,23 @@ internal static class SchemaFinalizer
         Type principalType,
         IReadOnlyDictionary<Type, Type>? entityReplacements)
     {
-        if (entityReplacements is { Count: > 0 } && entityReplacements.TryGetValue(principalType, out var target))
+        if (entityReplacements is not { Count: > 0 })
         {
-            return target;
+            return principalType;
         }
 
-        return principalType;
+        var current = principalType;
+        for (var i = 0; i < 8; i++)
+        {
+            if (!entityReplacements.TryGetValue(current, out var next) || next == current)
+            {
+                break;
+            }
+
+            current = next;
+        }
+
+        return current;
     }
 
     private static void BuildForeignKeys(

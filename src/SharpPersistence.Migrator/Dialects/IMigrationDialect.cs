@@ -90,6 +90,13 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct) =>
         Task.FromResult(new Dictionary<(string Schema, string Table), LiveTableObjects>());
+    Task<IReadOnlyList<(string Schema, string Table)>> ReadLiveTableNamesAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<(string Schema, string Table)>>([]);
+    Task<string?> ResolveDefaultSchemaAsync(DbConnection conn, CancellationToken ct) =>
+        Task.FromResult<string?>(null);
     IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(string? serverVersion, IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models) => [];
     Task<IReadOnlyList<DoctorCheckItem>> CheckServerFeatureCompatibilityAsync(
         DbConnection conn,

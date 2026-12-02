@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { FileCode2, GitCompareArrows } from "lucide-react";
-import type { UiDryRun } from "../schemas/apiSchemas";
+import { Database, FileCode2, GitCompareArrows, Wrench } from "lucide-react";
+import type { UiAdaptReport, UiDryRun, UiRepairScan } from "../schemas/apiSchemas";
 import { Badge } from "./ui/badge";
 import { RunlistView } from "./RunlistView";
 import { DryRunView } from "./DryRunView";
+import { RepairView } from "./RepairView";
+import { AdaptView } from "./AdaptView";
 
-type SubTab = "runlist" | "dry-run";
+type SubTab = "runlist" | "dry-run" | "repair" | "adapt";
 
 interface Props {
   runlistCount: number;
@@ -15,6 +17,16 @@ interface Props {
 
 export function MigrationsView({ runlistCount, dryRun, onDryRunLoaded }: Props) {
   const [subTab, setSubTab] = useState<SubTab>("runlist");
+  const [repairScan, setRepairScan] = useState<UiRepairScan | null>(null);
+  const [adaptReport, setAdaptReport] = useState<UiAdaptReport | null>(null);
+
+  const missingCount = repairScan
+    ? repairScan.registriesWithMissing.reduce((acc, r) => acc + r.missingObjects.length, 0)
+    : 0;
+
+  const adaptNeedsAlignment = adaptReport
+    ? adaptReport.tables.filter((t) => !t.isAligned).length
+    : 0;
 
   return (
     <div className="flex flex-col">
@@ -55,19 +67,61 @@ export function MigrationsView({ runlistCount, dryRun, onDryRunLoaded }: Props) 
               </Badge>
             )}
           </button>
+
+          <button
+            onClick={() => setSubTab("repair")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+              subTab === "repair"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            Repair
+            {repairScan && missingCount > 0 && (
+              <Badge variant="warning" className="ml-0.5 px-1.5 py-0 text-[10px]">
+                {missingCount}
+              </Badge>
+            )}
+          </button>
+
+          <button
+            onClick={() => setSubTab("adapt")}
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+              subTab === "adapt"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            Adapt
+            {adaptReport && adaptNeedsAlignment > 0 && (
+              <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[10px]">
+                {adaptNeedsAlignment}
+              </Badge>
+            )}
+          </button>
         </div>
 
         <span className="text-[11px] text-muted-foreground hidden sm:inline">
           {subTab === "runlist"
             ? "Effective migration script execution order"
-            : "Read-only preview of pending changes vs. DbMigrator/Snapshots"}
+            : subTab === "dry-run"
+              ? "Read-only preview of pending changes vs. DbMigrator/Snapshots"
+              : subTab === "repair"
+                ? "Read-only live scan for missing objects from applied scripts"
+                : "Read-only brownfield adaptation report (live DB as source of truth)"}
         </span>
       </div>
 
       {subTab === "runlist" ? (
         <RunlistView />
-      ) : (
+      ) : subTab === "dry-run" ? (
         <DryRunView dryRun={dryRun} onLoaded={onDryRunLoaded} />
+      ) : subTab === "repair" ? (
+        <RepairView scan={repairScan} onScanLoaded={setRepairScan} />
+      ) : (
+        <AdaptView report={adaptReport} onReportLoaded={setAdaptReport} />
       )}
     </div>
   );

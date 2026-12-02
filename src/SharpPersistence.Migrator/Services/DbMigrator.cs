@@ -335,50 +335,79 @@ internal sealed class DbMigrator : IDbMigrator
             .Where(static s => !string.IsNullOrWhiteSpace(s))
             .ToList();
 
-        var i = 0;
-        while (i < statements.Count)
+        IAsyncDisposable? activeSessionTimeoutScope = null;
+        bool? activeSessionScopeIsConcurrent = null;
+        try
         {
-            if (_dialect.SupportsTransactionalDdl && IsTransactionBeginStatement(statements[i]))
+            var i = 0;
+            while (i < statements.Count)
             {
-                var commitIdx = -1;
-                for (var j = i + 1; j < statements.Count; j++)
+                if (_dialect.SupportsTransactionalDdl && IsTransactionBeginStatement(statements[i]))
                 {
-                    if (IsTransactionCommitStatement(statements[j]))
+                    var commitIdx = -1;
+                    for (var j = i + 1; j < statements.Count; j++)
                     {
-                        commitIdx = j;
-                        break;
+                        if (IsTransactionCommitStatement(statements[j]))
+                        {
+                            commitIdx = j;
+                            break;
+                        }
+                    }
+
+                    if (commitIdx > i)
+                    {
+                        if (activeSessionTimeoutScope is not null)
+                        {
+                            await activeSessionTimeoutScope.DisposeAsync().ConfigureAwait(false);
+                            activeSessionTimeoutScope = null;
+                            activeSessionScopeIsConcurrent = null;
+                        }
+
+                        var batch = statements.GetRange(i + 1, commitIdx - i - 1);
+                        if (batch.Count > 0)
+                        {
+                            await ExecuteWithLockRetryAsync(
+                                ct => ExecuteStatementBatchInTransactionAsync(conn, batch, ct),
+                                cancellationToken).ConfigureAwait(false);
+                        }
+
+                        i = commitIdx + 1;
+                        continue;
                     }
                 }
 
-                if (commitIdx > i)
+                var stmt = statements[i];
+                var isConcurrent = ContainsConcurrentlyToken(SqlDdlPatterns.StripCommentsAndLiterals(stmt));
+                if (activeSessionScopeIsConcurrent != isConcurrent)
                 {
-                    var batch = statements.GetRange(i + 1, commitIdx - i - 1);
-                    if (batch.Count > 0)
+                    if (activeSessionTimeoutScope is not null)
                     {
-                        await ExecuteWithLockRetryAsync(
-                            ct => ExecuteStatementBatchInTransactionAsync(conn, batch, ct),
-                            cancellationToken).ConfigureAwait(false);
+                        await activeSessionTimeoutScope.DisposeAsync().ConfigureAwait(false);
+                        activeSessionTimeoutScope = null;
                     }
 
-                    i = commitIdx + 1;
-                    continue;
+                    activeSessionTimeoutScope = await _dialect
+                        .ApplySessionTimeoutsAsync(conn, _options.Execution, isConcurrent, cancellationToken)
+                        .ConfigureAwait(false);
+                    activeSessionScopeIsConcurrent = isConcurrent;
                 }
+
+                await ExecuteWithLockRetryAsync(async ct =>
+                {
+                    await using var execCmd = conn.CreateCommand();
+                    execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrent);
+                    execCmd.CommandText = stmt;
+                    await execCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }, cancellationToken).ConfigureAwait(false);
+                i++;
             }
-
-            var stmt = statements[i];
-            var isConcurrent = ContainsConcurrentlyToken(SqlDdlPatterns.StripCommentsAndLiterals(stmt));
-            await ExecuteWithLockRetryAsync(async ct =>
+        }
+        finally
+        {
+            if (activeSessionTimeoutScope is not null)
             {
-                await using var sessionTimeoutScope = await _dialect
-                    .ApplySessionTimeoutsAsync(conn, _options.Execution, isConcurrent, ct)
-                    .ConfigureAwait(false);
-
-                await using var execCmd = conn.CreateCommand();
-                execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrent);
-                execCmd.CommandText = stmt;
-                await execCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }, cancellationToken).ConfigureAwait(false);
-            i++;
+                await activeSessionTimeoutScope.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -418,51 +447,11 @@ internal sealed class DbMigrator : IDbMigrator
         }
     }
 
-    internal static bool IsTransactionBeginStatement(string stmt)
-    {
-        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
-        var span = sanitized.AsSpan();
-        var pos = 0;
-        var first = ReadSqlKeywordToken(span, ref pos);
-        if (first.IsEmpty)
-        {
-            return false;
-        }
+    internal static bool IsTransactionBeginStatement(string stmt) =>
+        SqlTransactionScanner.IsTransactionBeginStatement(stmt);
 
-        var second = ReadSqlKeywordToken(span, ref pos);
-        if (first.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
-        {
-            return second.IsEmpty ||
-                   second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("ISOLATION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("READ", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("DEFERRABLE", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("NOT", StringComparison.OrdinalIgnoreCase);
-        }
-
-        return first.Equals("START", StringComparison.OrdinalIgnoreCase) &&
-               second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase);
-    }
-
-    internal static bool IsTransactionCommitStatement(string stmt)
-    {
-        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
-        var span = sanitized.AsSpan();
-        var pos = 0;
-        var first = ReadSqlKeywordToken(span, ref pos);
-        if (first.IsEmpty)
-        {
-            return false;
-        }
-
-        var second = ReadSqlKeywordToken(span, ref pos);
-        return (first.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
-                first.Equals("END", StringComparison.OrdinalIgnoreCase)) &&
-               (second.IsEmpty ||
-                second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
-                second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase));
-    }
+    internal static bool IsTransactionCommitStatement(string stmt) =>
+        SqlTransactionScanner.IsTransactionCommitStatement(stmt);
 
     private int ResolveCommandTimeoutSeconds(bool isConcurrentStatement)
     {
@@ -484,128 +473,14 @@ internal sealed class DbMigrator : IDbMigrator
         return TimeSpan.FromMilliseconds(Math.Min(baseMs + jitterMs, 60_000));
     }
 
-    internal static bool ContainsNonOuterTransactionalControl(string sql)
-    {
-        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql);
-        if (ContainsConcurrentlyToken(sanitized))
-        {
-            return true;
-        }
+    internal static bool ContainsNonOuterTransactionalControl(string sql) =>
+        SqlTransactionScanner.ContainsNonOuterTransactionalControl(sql);
 
-        return ContainsTransactionControlTokens(sanitized);
-    }
+    internal static bool ContainsTransactionControlTokens(string sanitizedSql) =>
+        SqlTransactionScanner.ContainsTransactionControlTokens(sanitizedSql);
 
-    internal static bool ContainsTransactionControlTokens(string sanitizedSql)
-    {
-        var span = sanitizedSql.AsSpan();
-        var i = 0;
-        while (i < span.Length)
-        {
-            while (i < span.Length && (char.IsWhiteSpace(span[i]) || span[i] == ';'))
-            {
-                i++;
-            }
-
-            if (i >= span.Length)
-            {
-                break;
-            }
-
-            var stmtStart = i;
-            while (i < span.Length && span[i] != ';')
-            {
-                i++;
-            }
-
-            var stmt = span[stmtStart..i].Trim();
-            if (IsTransactionControlOrNonTransactionalStatement(stmt))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsTransactionControlOrNonTransactionalStatement(ReadOnlySpan<char> stmt)
-    {
-        var pos = 0;
-        var first = ReadSqlKeywordToken(stmt, ref pos);
-        if (first.IsEmpty)
-        {
-            return false;
-        }
-
-        if (first.Equals("VACUUM", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        var second = ReadSqlKeywordToken(stmt, ref pos);
-        if (first.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
-        {
-            return second.IsEmpty ||
-                   second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("ISOLATION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("READ", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("DEFERRABLE", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("NOT", StringComparison.OrdinalIgnoreCase);
-        }
-
-        if (first.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
-            first.Equals("ROLLBACK", StringComparison.OrdinalIgnoreCase) ||
-            first.Equals("END", StringComparison.OrdinalIgnoreCase))
-        {
-            return second.IsEmpty ||
-                   second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("AND", StringComparison.OrdinalIgnoreCase);
-        }
-
-        if (first.Equals("START", StringComparison.OrdinalIgnoreCase) &&
-            second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        return false;
-    }
-
-    private static ReadOnlySpan<char> ReadSqlKeywordToken(ReadOnlySpan<char> span, ref int pos)
-    {
-        while (pos < span.Length && char.IsWhiteSpace(span[pos]))
-        {
-            pos++;
-        }
-
-        var start = pos;
-        while (pos < span.Length && (char.IsLetterOrDigit(span[pos]) || span[pos] == '_'))
-        {
-            pos++;
-        }
-
-        return span[start..pos];
-    }
-
-    internal static bool ContainsConcurrentlyToken(string sanitizedSql)
-    {
-        var idx = 0;
-        while ((idx = sanitizedSql.IndexOf("CONCURRENTLY", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
-        {
-            var beforeOk = idx == 0 || (!char.IsLetterOrDigit(sanitizedSql[idx - 1]) && sanitizedSql[idx - 1] != '_' && sanitizedSql[idx - 1] != '"');
-            var afterIdx = idx + "CONCURRENTLY".Length;
-            var afterOk = afterIdx >= sanitizedSql.Length || (!char.IsLetterOrDigit(sanitizedSql[afterIdx]) && sanitizedSql[afterIdx] != '_' && sanitizedSql[afterIdx] != '"');
-            if (beforeOk && afterOk)
-            {
-                return true;
-            }
-
-            idx = afterIdx;
-        }
-
-        return false;
-    }
+    internal static bool ContainsConcurrentlyToken(string sanitizedSql) =>
+        SqlTransactionScanner.ContainsConcurrentlyToken(sanitizedSql);
 
     public async Task<IReadOnlyList<string>> SyncEfCoreHistoryAsync(
         bool dryRun = false,

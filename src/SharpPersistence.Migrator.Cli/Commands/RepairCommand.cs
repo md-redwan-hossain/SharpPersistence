@@ -1,0 +1,93 @@
+using Spectre.Console;
+using Spectre.Console.Cli;
+
+namespace SharpPersistence.Migrator.Cli;
+
+internal sealed class RepairCommand : AsyncCommand<RepairSettings>
+{
+    public override async Task<int> ExecuteAsync(CommandContext context, RepairSettings settings)
+    {
+        var loaded = TargetAssemblyLoader.CreateManagerContext(settings);
+        try
+        {
+            ScriptRepairScanResult scan = null!;
+            await AnsiConsole.Status()
+                .Spinner(Spinner.Known.Dots)
+                .StartAsync("Scanning applied migration scripts against live database...", async _ =>
+                {
+                    scan = await ScriptRepairService.ScanLiveAsync(
+                        loaded.Manager,
+                        settings.RegistryFilter,
+                        CancellationToken.None).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+
+            if (!scan.Connected || !string.IsNullOrEmpty(scan.Error))
+            {
+                AnsiConsole.MarkupLine($"[red]Repair scan failed:[/] {Markup.Escape(scan.Error ?? "Could not connect to database.")}");
+                return 1;
+            }
+
+            if (scan.PendingScriptsCount > 0)
+            {
+                AnsiConsole.MarkupLine(
+                    $"[yellow]Note:[/] {scan.PendingScriptsCount} pending script(s) have not been applied yet and were skipped.");
+            }
+
+            if (scan.MissingEntries.Count == 0)
+            {
+                AnsiConsole.MarkupLine(
+                    $"[green]All {scan.SurvivingObjectsChecked} surviving object(s) across {scan.AppliedScriptsScanned} applied script(s) exist in the live database.[/] No repair script needed.");
+                return 0;
+            }
+
+            var table = new Table()
+                .Border(TableBorder.Rounded)
+                .AddColumn("Type")
+                .AddColumn("Target")
+                .AddColumn("Registry")
+                .AddColumn("Source Script");
+
+            foreach (var item in scan.MissingEntries)
+            {
+                table.AddRow(
+                    $"[yellow]{Markup.Escape(item.Statement.ObjectType)}[/]",
+                    Markup.Escape(item.Statement.Target),
+                    Markup.Escape(item.RegistryName),
+                    $"[dim]{item.ScriptId:N}[/] {Markup.Escape(item.DisplayMigrationName)}");
+            }
+
+            AnsiConsole.MarkupLine(
+                $"[yellow]Found {scan.MissingEntries.Count} missing object(s)[/] (checked {scan.SurvivingObjectsChecked} surviving object(s) across {scan.AppliedScriptsScanned} applied script(s) in {scan.ElapsedMs} ms):");
+            AnsiConsole.Write(table);
+
+            if (settings.DryRun)
+            {
+                AnsiConsole.WriteLine();
+                AnsiConsole.MarkupLine("[cyan]-- Dry Run Repair SQL (no file written) --[/]");
+                Console.WriteLine(scan.RepairSql);
+                return 0;
+            }
+
+            var repairsDir = ScriptRepairService.ResolveRepairsDirectory(loaded.Manager);
+            Directory.CreateDirectory(repairsDir);
+
+            var fileName = ScriptRepairService.BuildRepairFileName(settings.Name, scan.RepairSql, DateTimeOffset.UtcNow);
+            var fullPath = Path.Combine(repairsDir, fileName);
+            await File.WriteAllTextAsync(fullPath, scan.RepairSql).ConfigureAwait(false);
+
+            var displayPath = Path.GetRelativePath(Directory.GetCurrentDirectory(), fullPath);
+            if (displayPath.StartsWith("..", StringComparison.Ordinal))
+            {
+                displayPath = fullPath;
+            }
+
+            AnsiConsole.MarkupLine($"[green]Generated idempotent repair script:[/] [cyan]{Markup.Escape(displayPath)}[/]");
+            AnsiConsole.MarkupLine("[dim]Review carefully before executing. Files in _repairs/ are excluded from db-migrator-runlist.jsonc and migrate.[/]");
+            return 0;
+        }
+        finally
+        {
+            await TargetAssemblyLoader.DisposeAsync(loaded.ServiceScopeOwner).ConfigureAwait(false);
+        }
+    }
+}

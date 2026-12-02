@@ -30,6 +30,7 @@ db-migrator translate-ef-configs --source-path src/Infrastructure/Configurations
 * Flattens `builder.ToTable("orders", t => { t.HasCheckConstraint(...); t.ExcludeFromMigrations(); })`
 * Rewrites `HasOne<TPrincipal>().WithMany()/WithOne().HasForeignKey(...).HasConstraintName(...).OnDelete(DeleteBehavior.X)` -> `HasForeignKey(...).References<TPrincipal>(...).IsOneToOne().HasConstraintName(...).OnDelete(DbReferentialAction.X)`
 * Rewrites `HasMethod("gin")` -> `HasMethod(PostgresIndexMethod.Gin)`
+* Strips no-op `HasFilter(null)`, `HasFilter(default)`, and `HasFilter("")` calls (chained or standalone)
 * Rewrites `HasIdentityOptions(...)` -> `HasIdentityOptions(new IdentityColumnOptions { ... })`
 * Updates `using` directives and flags EF-only calls (`OwnsOne`, `HasData`, `HasTrigger`, etc.) with `// TODO(SharpPersistence.Migrator): ...` comments
 
@@ -80,4 +81,4 @@ db-migrator sync-ef-history --project src/DbMigrator/DbMigrator.csproj
 db-migrator sync-ef-history --project src/DbMigrator/DbMigrator.csproj --schema sales_module --ef-history-table custom_ef_history
 ```
 
-Finally, run `db-migrator doctor --check-db` to confirm your translated configs, registries, and live database match.
+Finally, run `db-migrator doctor --check-db` to confirm your translated configs, registries, and live database match, or run `db-migrator adapt` (or open **Migrations → Adapt** in `db-migrator ui`) whenever the live database is the source of truth and you need copyable C# property and fluent configuration snippets to align your entities with it.

@@ -10,7 +10,7 @@ A modular .NET 10 / .NET 11 persistence and database migration toolkit for **Pos
 - **EF Core Bridge (`SharpPersistence.Migrator.EfCore`)**: Single-source-of-truth schema configurations shared directly with EF Core `DbContext`s via compile-time Roslyn source generators (`[BindEntityRegistry]`, `[Entity]`).
 - **Type-Safe SQL Expressions & SQL File Parser (`SharpPersistence`)**: Dialect-aware check constraints, filters, computed columns, functional indexes, and Roslyn-generated typed SQL file storage.
 - **Repositories & Unit of Work (`SharpPersistence.EfCore`)**: Clean `IRepositoryCore<T>`, `IUnitOfWork`, and fluent `IEntityQuery<T>` abstractions.
-- **CLI & Browser UI (`SharpPersistence.Migrator.Cli`)**: `db-migrator` global tool (`generate`, `migrate`, `undo`, `doctor`, `runlist`, `ui`, and EF Core config/migration translators).
+- **CLI & Browser UI (`SharpPersistence.Migrator.Cli`)**: `db-migrator` global tool (`generate`, `migrate`, `undo`, `repair`, `adapt`, `doctor`, `runlist`, `ui`, and EF Core config/migration translators).
 
 ## Quick Install
 

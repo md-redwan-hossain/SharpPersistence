@@ -1,4 +1,4 @@
-﻿using System.Data.Common;
+using System.Data.Common;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Models;
 
@@ -22,13 +22,9 @@ internal static class OracleLiveSchemaReader
             .ToList();
         var hasUnqualified = expectedTables.Any(t => string.IsNullOrWhiteSpace(t.Table.Schema));
 
-        string currentUser = string.Empty;
-        if (hasUnqualified)
-        {
-            await using var userCmd = conn.CreateCommand();
-            userCmd.CommandText = "SELECT USER FROM DUAL";
-            currentUser = Convert.ToString(await userCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) ?? string.Empty;
-        }
+        var currentUser = hasUnqualified
+            ? await ReadCurrentUserAsync(conn, ct).ConfigureAwait(false)
+            : string.Empty;
 
         var owners = new List<string>(explicitSchemas);
         if (hasUnqualified && !string.IsNullOrWhiteSpace(currentUser) && !owners.Contains(currentUser, StringComparer.OrdinalIgnoreCase))
@@ -41,10 +37,21 @@ internal static class OracleLiveSchemaReader
             return result;
         }
 
-        var ownerFilter = $"c.OWNER IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o)}'"))})";
+        var tableNames = expectedTables
+            .Select(t => t.Table.TableName)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var constraintTableFilter = tableNames.Count is > 0 and <= 1000
+            ? $"\n  AND c.TABLE_NAME IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            : string.Empty;
+        var indexTableFilter = tableNames.Count is > 0 and <= 1000
+            ? $"\n  AND i.TABLE_NAME IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            : string.Empty;
+
+        var ownerFilter = $"UPPER(c.OWNER) IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o.ToUpperInvariant())}'"))})";
         string NormalizeOwner(string owner) =>
             hasUnqualified && string.Equals(owner, currentUser, StringComparison.OrdinalIgnoreCase) &&
-            !explicitSchemas.Contains(owner, StringComparer.Ordinal)
+            !explicitSchemas.Contains(owner, StringComparer.OrdinalIgnoreCase)
                 ? string.Empty
                 : owner;
 
@@ -67,7 +74,7 @@ internal static class OracleLiveSchemaReader
                 FROM ALL_CONSTRAINTS c
                 JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
                 WHERE c.CONSTRAINT_TYPE = 'P'
-                  AND {ownerFilter}
+                  AND {ownerFilter}{constraintTableFilter}
                 ORDER BY c.OWNER, c.TABLE_NAME, cc.POSITION
                 """;
             var pkCols = new Dictionary<(string Schema, string Table, string Name), List<string>>();
@@ -100,7 +107,7 @@ internal static class OracleLiveSchemaReader
                 JOIN ALL_CONSTRAINTS r ON r.OWNER = c.R_OWNER AND r.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME
                 JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.POSITION = cc.POSITION
                 WHERE c.CONSTRAINT_TYPE = 'R'
-                  AND {ownerFilter}
+                  AND {ownerFilter}{constraintTableFilter}
                 ORDER BY c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.POSITION
                 """;
             var fkMap = new Dictionary<(string Schema, string Table, string Name), (List<string> DepCols, string PrinSchema, string PrinTable, List<string> PrinCols, DbReferentialAction OnDelete, bool Validated)>();
@@ -134,13 +141,13 @@ internal static class OracleLiveSchemaReader
         // 3. Indexes (excluding primary-key and LOB indexes)
         await using (var cmd = conn.CreateCommand())
         {
-            var idxOwnerFilter = $"i.TABLE_OWNER IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o)}'"))})";
+            var idxOwnerFilter = $"UPPER(i.TABLE_OWNER) IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o.ToUpperInvariant())}'"))})";
             cmd.CommandText = $"""
                 SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME
                 FROM ALL_INDEXES i
                 JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
                 WHERE i.INDEX_TYPE <> 'LOB'
-                  AND {idxOwnerFilter}
+                  AND {idxOwnerFilter}{indexTableFilter}
                   AND NOT EXISTS (
                       SELECT 1 FROM ALL_CONSTRAINTS pk
                       WHERE pk.OWNER = i.TABLE_OWNER
@@ -179,7 +186,7 @@ internal static class OracleLiveSchemaReader
                 FROM ALL_CONSTRAINTS c
                 WHERE c.CONSTRAINT_TYPE = 'C'
                   AND c.GENERATED = 'USER NAME'
-                  AND {ownerFilter}
+                  AND {ownerFilter}{constraintTableFilter}
                 """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -348,7 +355,7 @@ internal static class OracleLiveSchemaReader
                 OracleCommandHelper.EnableBindByName(cmd);
                 var inClause = string.Join(", ", chunk.Select(t => $"'{EscapeLiteral(t)}'"));
                 cmd.CommandText =
-                    $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE OWNER = :owner AND TABLE_NAME IN ({inClause})";
+                    $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE UPPER(OWNER) = UPPER(:owner) AND TABLE_NAME IN ({inClause})";
                 var p = cmd.CreateParameter();
                 p.ParameterName = "owner";
                 p.Value = owner;
@@ -399,6 +406,61 @@ internal static class OracleLiveSchemaReader
         return dataType;
     }
 
+
+    public static async Task<string> ReadCurrentUserAsync(DbConnection conn, CancellationToken ct)
+    {
+        await using var userCmd = conn.CreateCommand();
+        userCmd.CommandText = "SELECT USER FROM DUAL";
+        return Convert.ToString(await userCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) ?? string.Empty;
+    }
+
+    public static async Task<IReadOnlyList<(string Schema, string Table)>> ReadLiveTableNamesAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        CancellationToken ct)
+    {
+        var result = new List<(string Schema, string Table)>();
+        var hasUnqualified = schemas.Any(string.IsNullOrWhiteSpace);
+        var explicitSchemas = schemas
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (hasUnqualified && explicitSchemas.Count > 0)
+        {
+            var currentUser = await ReadCurrentUserAsync(conn, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(currentUser) &&
+                explicitSchemas.Contains(currentUser, StringComparer.OrdinalIgnoreCase))
+            {
+                hasUnqualified = false;
+            }
+        }
+
+        if (hasUnqualified)
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME";
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                result.Add((string.Empty, reader.GetString(0)));
+            }
+        }
+
+        if (explicitSchemas.Count > 0)
+        {
+            var inClause = string.Join(", ", explicitSchemas.Select(s => $"'{EscapeLiteral(s.ToUpperInvariant())}'"));
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE UPPER(OWNER) IN ({inClause}) ORDER BY OWNER, TABLE_NAME";
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                result.Add((reader.GetString(0), reader.GetString(1)));
+            }
+        }
+
+        return result;
+    }
 
     private static string Quote(string identifier) =>
         $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";

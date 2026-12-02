@@ -17,7 +17,7 @@ internal static class RegistryDependencyResolver
             options.PropertyConventions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements,
             options.PostgreSql.Enums,
             options.SqlExpressionOptions);
@@ -30,7 +30,7 @@ internal static class RegistryDependencyResolver
             options.PropertyConventions,
             options.PluralizeTableNames,
             options.EntityConventions,
-            options.TableNameConvention,
+            options.TableNameConventions,
             options.EntityReplacements,
             options.PostgreSql.Enums,
             options.SqlExpressionOptions);
@@ -42,7 +42,7 @@ internal static class RegistryDependencyResolver
         IReadOnlyList<PropertyConventionRule>? propertyConventions = null,
         bool pluralizeTableNames = false,
         IReadOnlyList<EntityConventionRule>? entityConventions = null,
-        Func<Type, string, string>? tableNameConvention = null,
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null,
         IReadOnlyDictionary<Type, Type>? entityReplacements = null,
         IReadOnlyList<PostgresEnumSchema>? pgEnums = null,
         SqlExpressionBuilderOptions? sqlExpressionOptions = null)
@@ -59,7 +59,7 @@ internal static class RegistryDependencyResolver
             propertyConventions,
             pluralizeTableNames,
             entityConventions,
-            tableNameConvention,
+            tableNameConventions,
             entityReplacements,
             pgEnums,
             sqlExpressionOptions);
@@ -74,7 +74,7 @@ internal static class RegistryDependencyResolver
         IReadOnlyList<PropertyConventionRule>? propertyConventions = null,
         bool pluralizeTableNames = false,
         IReadOnlyList<EntityConventionRule>? entityConventions = null,
-        Func<Type, string, string>? tableNameConvention = null,
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null,
         IReadOnlyDictionary<Type, Type>? entityReplacements = null,
         IReadOnlyList<PostgresEnumSchema>? pgEnums = null,
         SqlExpressionBuilderOptions? sqlExpressionOptions = null)
@@ -108,7 +108,7 @@ internal static class RegistryDependencyResolver
             sqlExpressionOptions: sqlExpressionOptions,
             pluralizeTableNames: pluralizeTableNames,
             entityConventions: entityConventions,
-            tableNameConvention: tableNameConvention,
+            tableNameConventions: tableNameConventions,
             entityReplacements: entityReplacements);
 
         if (registries.Count == 1)

@@ -1,4 +1,4 @@
-using SharpPersistence.Migrator.Enums;
+﻿using SharpPersistence.Migrator.Enums;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using SharpPersistence.Migrator.Models;
@@ -16,6 +16,7 @@ internal sealed class UiDataService
     };
 
     private readonly LoadedMigrationContext _loaded;
+    private readonly UiLiveDbService _liveDb;
     private readonly IReadOnlyList<(string RegistryName, DatabaseModel Model)> _scannedRegistries;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
@@ -27,6 +28,7 @@ internal sealed class UiDataService
     public UiDataService(LoadedMigrationContext loaded)
     {
         _loaded = loaded;
+        _liveDb = new UiLiveDbService(loaded);
         var options = loaded.Manager.Options;
         var scannedByRegistry = RegistryDependencyResolver.SortAndScanTopologically(options);
         var scanned = new List<(string, DatabaseModel)>(scannedByRegistry.Count);
@@ -588,4 +590,67 @@ internal sealed class UiDataService
         DbReferentialAction.Restrict => "RESTRICT",
         _ => "NO ACTION"
     };
+
+    public UiRepairFilesDto ListRepairFiles()
+    {
+        var repairsDir = ScriptRepairService.ResolveRepairsDirectory(_loaded.Manager);
+        if (!Directory.Exists(repairsDir))
+        {
+            return new UiRepairFilesDto([]);
+        }
+
+        var files = new DirectoryInfo(repairsDir)
+            .GetFiles("*.sql", SearchOption.TopDirectoryOnly)
+            .OrderByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(f => new UiRepairFileItemDto(
+                f.Name,
+                f.Length,
+                f.LastWriteTimeUtc.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", System.Globalization.CultureInfo.InvariantCulture)))
+            .ToList();
+
+        return new UiRepairFilesDto(files);
+    }
+
+    public string? ReadRepairFileSql(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) ||
+            !fileName.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Contains('/') ||
+            fileName.Contains('\\') ||
+            fileName.Contains("..", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var repairsDir = Path.GetFullPath(ScriptRepairService.ResolveRepairsDirectory(_loaded.Manager));
+        if (!Directory.Exists(repairsDir))
+        {
+            return null;
+        }
+
+        var fullPath = Path.GetFullPath(Path.Combine(repairsDir, fileName));
+        var normalizedRoot = repairsDir.EndsWith(Path.DirectorySeparatorChar)
+            ? repairsDir
+            : repairsDir + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
+        {
+            return null;
+        }
+
+        return File.ReadAllText(fullPath);
+    }
+
+    public Task<UiRepairScanDto> ScanRepairAsync(string? registryFilter, CancellationToken ct) =>
+        _liveDb.ScanRepairAsync(registryFilter, ct);
+
+    public async Task<UiTableLiveDiffDto?> CheckTableLiveDiffAsync(string registryName, string entityName, CancellationToken ct) =>
+        _tableLookup.TryGetValue((registryName, entityName), out var table)
+            ? await _liveDb.CheckTableLiveDiffAsync(registryName, table, ct).ConfigureAwait(false)
+            : null;
+
+    public Task<UiAdaptReportDto> GetAdaptReportAsync(string? registryFilter, CancellationToken ct) =>
+        _liveDb.GetAdaptReportAsync(registryFilter, ct);
+
+    public Task<UiAdaptOtherTableInspectionDto> InspectOtherTableAsync(string schema, string tableName, CancellationToken ct) =>
+        _liveDb.InspectOtherTableAsync(schema, tableName, ct);
 }

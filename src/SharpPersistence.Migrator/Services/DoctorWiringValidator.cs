@@ -12,7 +12,7 @@ internal sealed class DoctorWiringValidator(DbMigratorOptions options)
         {
             new(
                 DoctorSeverity.Pass,
-                $"Migrator configured (Database: {options.Dialect}, Naming: {options.IdentifierCase})")
+                $"Migrator configured (Database: {options.Dialect}, Naming: {NamingFormatter.Format(options.IdentifierCase.ToString(), options.IdentifierCase)})")
         };
 
         if (options.ConnectionFactory is not null)

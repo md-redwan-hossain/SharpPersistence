@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -22,11 +22,14 @@ import {
   fetchValidatedJson,
   UiEntityProvenanceSchema,
   UiTableDetailSchema,
+  UiTableLiveDiffSchema,
   type UiEntityProvenance,
   type UiOverview,
   type UiTableDetail,
+  type UiTableLiveDiff,
   type UiTableSummary,
 } from "../schemas/apiSchemas";
+import { LiveDbDiffModal } from "./LiveDbDiffModal";
 import { ProvenanceModal, type ProvenanceTarget } from "./ProvenanceModal";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -56,6 +59,7 @@ const SIDEBAR_PAGE_SIZE = 100;
 
 export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) {
   const [search, setSearch] = useState("");
+  const [entityMode, setEntityMode] = useState<"regular" | "readonly" | "all">("regular");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -72,31 +76,44 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
     [overview.registries]
   );
 
+  const modeCounts = useMemo(() => {
+    let regular = 0;
+    let readOnly = 0;
+    for (const t of allSummaries) {
+      if (t.excludeFromMigrations) readOnly++;
+      else regular++;
+    }
+    return { regular, readOnly, all: regular + readOnly };
+  }, [allSummaries]);
+
   const filteredRegistries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return overview.registries;
     return overview.registries
       .map((r) => ({
         ...r,
-        tables: r.tables.filter(
-          (t) =>
+        tables: r.tables.filter((t) => {
+          if (entityMode === "regular" && t.excludeFromMigrations) return false;
+          if (entityMode === "readonly" && !t.excludeFromMigrations) return false;
+          if (!q) return true;
+          return (
             t.shortEntityName.toLowerCase().includes(q) ||
             t.entityName.toLowerCase().includes(q) ||
             t.tableName.toLowerCase().includes(q) ||
             t.qualifiedName.toLowerCase().includes(q) ||
             r.name.toLowerCase().includes(q)
-        ),
+          );
+        }),
       }))
       .filter((r) => r.tables.length > 0);
-  }, [overview.registries, search]);
+  }, [overview.registries, search, entityMode]);
 
   const activeSummary = useMemo(() => {
     if (selectedKey) {
       const found = allSummaries.find((t) => tableKey(t) === selectedKey);
       if (found) return found;
     }
-    return allSummaries[0] ?? null;
-  }, [allSummaries, selectedKey]);
+    return filteredRegistries[0]?.tables[0] ?? allSummaries[0] ?? null;
+  }, [allSummaries, filteredRegistries, selectedKey]);
 
   const activeKey = activeSummary ? tableKey(activeSummary) : null;
   const activeDetail = activeKey ? detailCache[activeKey] ?? null : null;
@@ -202,6 +219,50 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
     return () => controller.abort();
   }, [activeSummary, activeKey, hasCachedDetail]);
 
+  const [liveDiffOpen, setLiveDiffOpen] = useState(false);
+  const [liveDiff, setLiveDiff] = useState<UiTableLiveDiff | null>(null);
+  const [loadingLiveDiff, setLoadingLiveDiff] = useState(false);
+  const [liveDiffError, setLiveDiffError] = useState<string | null>(null);
+  const liveDiffAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    liveDiffAbortRef.current?.abort();
+    liveDiffAbortRef.current = null;
+    setLiveDiffOpen(false);
+    setLiveDiff(null);
+    setLoadingLiveDiff(false);
+    setLiveDiffError(null);
+    return () => {
+      liveDiffAbortRef.current?.abort();
+      liveDiffAbortRef.current = null;
+    };
+  }, [activeKey]);
+
+  const runLiveDiff = () => {
+    if (!activeSummary) return;
+    liveDiffAbortRef.current?.abort();
+    const controller = new AbortController();
+    liveDiffAbortRef.current = controller;
+
+    setLiveDiffOpen(true);
+    setLoadingLiveDiff(true);
+    setLiveDiffError(null);
+    const url = API_ROUTES.tableLiveDiff(activeSummary.registryName, activeSummary.entityName);
+    fetchValidatedJson(url, UiTableLiveDiffSchema, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setLiveDiff(res);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setLiveDiffError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (controller.signal.aborted) return;
+        setLoadingLiveDiff(false);
+      });
+  };
+
   const jumpToTarget = (principalTable: string, principalSchema: string | null, principalEntity: string) => {
     const target =
       allSummaries.find(
@@ -217,7 +278,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
 
   const sidebarContent = (
     <div className="flex flex-col h-full">
-      <div className="p-3 border-b border-border">
+      <div className="p-3 border-b border-border space-y-2">
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
           <Input
@@ -226,6 +287,32 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
             placeholder="Filter entities or tables..."
             className="pl-8"
           />
+        </div>
+        <div className="grid grid-cols-3 rounded-md border border-border bg-muted/40 p-0.5 text-[11px]">
+          {(
+            [
+              { id: "regular", label: "Regular", count: modeCounts.regular },
+              { id: "readonly", label: "Read Only", count: modeCounts.readOnly },
+              { id: "all", label: "All", count: modeCounts.all },
+            ] as const
+          ).map((opt) => {
+            const isSelected = entityMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setEntityMode(opt.id)}
+                className={`px-1.5 py-1 rounded-sm font-medium transition cursor-pointer whitespace-nowrap truncate ${
+                  isSelected
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+                title={`${opt.label} (${opt.count})`}
+              >
+                {opt.label} ({opt.count})
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -495,15 +582,26 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                         value={activeDetail.checkConstraints.length + activeDetail.exclusionConstraints.length}
                       />
                     </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => openProvenance({ kind: "entity" })}
-                      className="text-xs"
-                    >
-                      <Layers className="w-3.5 h-3.5" />
-                      Config Sources
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={runLiveDiff}
+                        className="text-xs"
+                      >
+                        <Database className="w-3.5 h-3.5" />
+                        Live DB Diff
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => openProvenance({ kind: "entity" })}
+                        className="text-xs"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        Config Sources
+                      </Button>
+                    </div>
                   </div>
                 </div>
               </CardContent>
@@ -895,6 +993,17 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
         loading={loadingProvenance}
         error={provenanceError}
         onClose={() => setProvenanceTarget(null)}
+      />
+
+      <LiveDbDiffModal
+        open={liveDiffOpen}
+        entityName={activeDetail?.shortEntityName ?? activeSummary?.shortEntityName ?? ""}
+        qualifiedName={activeDetail?.qualifiedName ?? activeSummary?.qualifiedName ?? ""}
+        diff={liveDiff}
+        loading={loadingLiveDiff}
+        error={liveDiffError}
+        onRefresh={runLiveDiff}
+        onClose={() => setLiveDiffOpen(false)}
       />
     </div>
   );

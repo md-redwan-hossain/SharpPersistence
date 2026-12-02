@@ -29,6 +29,11 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct) =>
         PostgresLiveSchemaReader.ReadLiveTableObjectsAsync(conn, expectedTables, ct);
+    public Task<IReadOnlyList<(string Schema, string Table)>> ReadLiveTableNamesAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        CancellationToken ct) =>
+        PostgresLiveSchemaReader.ReadLiveTableNamesAsync(conn, schemas, ct);
     public bool AreSqlTypesCompatible(string depSqlType, string prinSqlType) =>
         string.Equals(depSqlType, prinSqlType, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(NormalizeTypeName(depSqlType), NormalizeTypeName(prinSqlType), StringComparison.OrdinalIgnoreCase);

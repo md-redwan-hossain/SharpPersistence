@@ -448,6 +448,181 @@ export type UiScriptDdls = z.infer<typeof UiScriptDdlsSchema>;
 export type UiDdlCheckResult = z.infer<typeof UiDdlCheckResultSchema>;
 export type UiScriptLiveCheck = z.infer<typeof UiScriptLiveCheckSchema>;
 
+export const UiRepairFileItemSchema = z.object({
+  fileName: z.string(),
+  sizeBytes: z.number(),
+  modifiedUtc: z.string(),
+});
+
+export const UiRepairFilesSchema = z.object({
+  files: z.array(UiRepairFileItemSchema),
+});
+
+export const UiRepairMissingObjectSchema = z.object({
+  scriptId: z.string(),
+  registryName: z.string(),
+  scriptName: z.string(),
+  displayMigrationName: z.string(),
+  timestampUtc: z.string(),
+  objectType: z.string(),
+  target: z.string(),
+  sql: z.string(),
+});
+
+export const UiRepairRegistrySchema = z.object({
+  registryName: z.string(),
+  missingObjects: z.array(UiRepairMissingObjectSchema),
+  repairSql: z.string(),
+});
+
+export const UiRepairScanSchema = z.object({
+  connected: z.boolean(),
+  appliedScriptsScanned: z.number(),
+  pendingScriptsCount: z.number(),
+  survivingObjectsChecked: z.number(),
+  elapsedMs: z.number(),
+  error: z.string().nullable().optional(),
+  inSyncRegistries: z.array(z.string()),
+  registriesWithMissing: z.array(UiRepairRegistrySchema),
+  combinedRepairSql: z.string(),
+});
+
+export type UiRepairFileItem = z.infer<typeof UiRepairFileItemSchema>;
+export type UiRepairFiles = z.infer<typeof UiRepairFilesSchema>;
+export type UiRepairMissingObject = z.infer<typeof UiRepairMissingObjectSchema>;
+export type UiRepairRegistry = z.infer<typeof UiRepairRegistrySchema>;
+export type UiRepairScan = z.infer<typeof UiRepairScanSchema>;
+
+export const UiLiveDiffItemSchema = z.object({
+  category: z.string(),
+  severity: z.enum(["Error", "Warning", "Info"]),
+  kind: z.string(),
+  target: z.string().nullable().optional(),
+  expected: z.string().nullable().optional(),
+  actual: z.string().nullable().optional(),
+  message: z.string(),
+});
+
+export const UiTableLiveDiffSchema = z.object({
+  registryName: z.string(),
+  entityName: z.string(),
+  qualifiedName: z.string(),
+  excludeFromMigrations: z.boolean(),
+  connected: z.boolean(),
+  tableExists: z.boolean(),
+  elapsedMs: z.number(),
+  error: z.string().nullable().optional(),
+  items: z.array(UiLiveDiffItemSchema),
+});
+
+export type UiLiveDiffItem = z.infer<typeof UiLiveDiffItemSchema>;
+export type UiTableLiveDiff = z.infer<typeof UiTableLiveDiffSchema>;
+
+export const UiAdaptColumnMismatchSchema = z.object({
+  propertyName: z.string(),
+  columnName: z.string(),
+  cSharpSqlType: z.string(),
+  cSharpIsNullable: z.boolean(),
+  liveSqlType: z.string(),
+  liveIsNullable: z.boolean(),
+  isTypeMismatch: z.boolean(),
+  isNullabilityMismatch: z.boolean(),
+  configSnippet: z.string(),
+});
+
+export const UiAdaptUnmappedColumnSchema = z.object({
+  columnName: z.string(),
+  suggestedPropertyName: z.string(),
+  liveSqlType: z.string(),
+  liveIsNullable: z.boolean(),
+  propertySnippet: z.string(),
+  configSnippet: z.string().nullable().optional(),
+});
+
+export const UiAdaptConstraintSuggestionSchema = z.object({
+  kind: z.string(),
+  name: z.string(),
+  summary: z.string(),
+  configSnippet: z.string().nullable().optional(),
+  note: z.string().nullable().optional(),
+});
+
+export const UiAdaptTableSchema = z.object({
+  registryName: z.string(),
+  entityName: z.string(),
+  schema: z.string(),
+  tableName: z.string(),
+  qualifiedName: z.string(),
+  isAligned: z.boolean(),
+  columnMismatches: z.array(UiAdaptColumnMismatchSchema),
+  unmappedColumns: z.array(UiAdaptUnmappedColumnSchema),
+  constraintSuggestions: z.array(UiAdaptConstraintSuggestionSchema),
+});
+
+export const UiAdaptOtherSchemaTablesSchema = z.object({
+  schema: z.string(),
+  tableNames: z.array(z.string()),
+});
+
+export const UiAdaptReportSchema = z.object({
+  connected: z.boolean(),
+  dialect: z.string(),
+  elapsedMs: z.number(),
+  error: z.string().nullable().optional(),
+  tables: z.array(UiAdaptTableSchema),
+  otherTablesBySchema: z.array(UiAdaptOtherSchemaTablesSchema),
+});
+
+export const UiAdaptOtherTableColumnSchema = z.object({
+  name: z.string(),
+  sqlType: z.string(),
+  isNullable: z.boolean(),
+  isPrimaryKey: z.boolean(),
+});
+
+export const UiAdaptOtherTableForeignKeySchema = z.object({
+  name: z.string(),
+  columns: z.array(z.string()),
+  principalSchema: z.string(),
+  principalTable: z.string(),
+  principalColumns: z.array(z.string()),
+  onDelete: z.string(),
+  isValidated: z.boolean(),
+});
+
+export const UiAdaptOtherTableIndexSchema = z.object({
+  name: z.string(),
+  columns: z.array(z.string()),
+  isUnique: z.boolean(),
+  hasExpressionKey: z.boolean(),
+});
+
+export const UiAdaptOtherTableCheckSchema = z.object({
+  name: z.string(),
+  isValidated: z.boolean(),
+});
+
+export const UiAdaptOtherTableInspectionSchema = z.object({
+  connected: z.boolean(),
+  found: z.boolean(),
+  schema: z.string(),
+  tableName: z.string(),
+  elapsedMs: z.number(),
+  error: z.string().nullable().optional(),
+  columns: z.array(UiAdaptOtherTableColumnSchema),
+  foreignKeys: z.array(UiAdaptOtherTableForeignKeySchema),
+  indexes: z.array(UiAdaptOtherTableIndexSchema),
+  checkConstraints: z.array(UiAdaptOtherTableCheckSchema),
+});
+
+export type UiAdaptColumnMismatch = z.infer<typeof UiAdaptColumnMismatchSchema>;
+export type UiAdaptUnmappedColumn = z.infer<typeof UiAdaptUnmappedColumnSchema>;
+export type UiAdaptConstraintSuggestion = z.infer<typeof UiAdaptConstraintSuggestionSchema>;
+export type UiAdaptTable = z.infer<typeof UiAdaptTableSchema>;
+export type UiAdaptOtherSchemaTables = z.infer<typeof UiAdaptOtherSchemaTablesSchema>;
+export type UiAdaptReport = z.infer<typeof UiAdaptReportSchema>;
+export type UiAdaptOtherTableInspection = z.infer<typeof UiAdaptOtherTableInspectionSchema>;
+
 export async function postValidatedJson<T>(
   url: string,
   body: unknown,

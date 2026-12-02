@@ -203,3 +203,33 @@ internal sealed class PendingModelChangesSettings : SharedSettings
     [Description("Return exit code 1 if any un-migrated model changes are detected.")]
     public bool Fail { get; init; }
 }
+
+internal sealed class RepairSettings : SharedSettings
+{
+    [CommandOption("-n|--name <NAME>")]
+    [Description("Optional label included in the repair filename ({yyyyMMddHHmmss}_{name}_{hash}.sql).")]
+    public string? Name { get; init; }
+
+    [CommandOption("-r|--registry <REGISTRY>")]
+    [Description("Optional registry class name to filter.")]
+    public string? RegistryFilter { get; init; }
+
+    [CommandOption("--dry-run")]
+    [Description("Preview the generated repair SQL in the console without writing a file.")]
+    public bool DryRun { get; init; }
+}
+
+internal sealed class AdaptSettings : SharedSettings
+{
+    [CommandOption("-r|--registry <REGISTRY>")]
+    [Description("Optional registry class name to filter.")]
+    public string? RegistryFilter { get; init; }
+
+    [CommandOption("--only-issues")]
+    [Description("Show only tables that have alignment differences against the live database.")]
+    public bool OnlyIssues { get; init; }
+
+    [CommandOption("--json")]
+    [Description("Output the adaptation report as JSON.")]
+    public bool Json { get; init; }
+}

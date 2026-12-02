@@ -314,3 +314,143 @@ internal sealed record UiScriptLiveCheckDto(
     long ElapsedMs,
     string? Error,
     IReadOnlyList<UiDdlCheckResultDto> Results);
+
+internal sealed record UiRepairFileItemDto(
+    string FileName,
+    long SizeBytes,
+    string ModifiedUtc);
+
+internal sealed record UiRepairFilesDto(
+    IReadOnlyList<UiRepairFileItemDto> Files);
+
+internal sealed record UiRepairMissingObjectDto(
+    string ScriptId,
+    string RegistryName,
+    string ScriptName,
+    string DisplayMigrationName,
+    string TimestampUtc,
+    string ObjectType,
+    string Target,
+    string Sql);
+
+internal sealed record UiRepairRegistryDto(
+    string RegistryName,
+    IReadOnlyList<UiRepairMissingObjectDto> MissingObjects,
+    string RepairSql);
+
+internal sealed record UiRepairScanDto(
+    bool Connected,
+    int AppliedScriptsScanned,
+    int PendingScriptsCount,
+    int SurvivingObjectsChecked,
+    long ElapsedMs,
+    string? Error,
+    IReadOnlyList<string> InSyncRegistries,
+    IReadOnlyList<UiRepairRegistryDto> RegistriesWithMissing,
+    string CombinedRepairSql);
+
+internal sealed record UiLiveDiffItemDto(
+    string Category,
+    string Severity,
+    string Kind,
+    string? Target,
+    string? Expected,
+    string? Actual,
+    string Message);
+
+internal sealed record UiTableLiveDiffDto(
+    string RegistryName,
+    string EntityName,
+    string QualifiedName,
+    bool ExcludeFromMigrations,
+    bool Connected,
+    bool TableExists,
+    long ElapsedMs,
+    string? Error,
+    IReadOnlyList<UiLiveDiffItemDto> Items);
+
+internal sealed record UiAdaptColumnMismatchDto(
+    string PropertyName,
+    string ColumnName,
+    string CSharpSqlType,
+    bool CSharpIsNullable,
+    string LiveSqlType,
+    bool LiveIsNullable,
+    bool IsTypeMismatch,
+    bool IsNullabilityMismatch,
+    string ConfigSnippet);
+
+internal sealed record UiAdaptUnmappedColumnDto(
+    string ColumnName,
+    string SuggestedPropertyName,
+    string LiveSqlType,
+    bool LiveIsNullable,
+    string PropertySnippet,
+    string? ConfigSnippet);
+
+internal sealed record UiAdaptConstraintSuggestionDto(
+    string Kind,
+    string Name,
+    string Summary,
+    string? ConfigSnippet,
+    string? Note);
+
+internal sealed record UiAdaptTableDto(
+    string RegistryName,
+    string EntityName,
+    string Schema,
+    string TableName,
+    string QualifiedName,
+    bool IsAligned,
+    IReadOnlyList<UiAdaptColumnMismatchDto> ColumnMismatches,
+    IReadOnlyList<UiAdaptUnmappedColumnDto> UnmappedColumns,
+    IReadOnlyList<UiAdaptConstraintSuggestionDto> ConstraintSuggestions);
+
+internal sealed record UiAdaptOtherSchemaTablesDto(
+    string Schema,
+    IReadOnlyList<string> TableNames);
+
+internal sealed record UiAdaptReportDto(
+    bool Connected,
+    string Dialect,
+    long ElapsedMs,
+    string? Error,
+    IReadOnlyList<UiAdaptTableDto> Tables,
+    IReadOnlyList<UiAdaptOtherSchemaTablesDto> OtherTablesBySchema);
+
+internal sealed record UiAdaptOtherTableColumnDto(
+    string Name,
+    string SqlType,
+    bool IsNullable,
+    bool IsPrimaryKey);
+
+internal sealed record UiAdaptOtherTableForeignKeyDto(
+    string Name,
+    IReadOnlyList<string> Columns,
+    string PrincipalSchema,
+    string PrincipalTable,
+    IReadOnlyList<string> PrincipalColumns,
+    string OnDelete,
+    bool IsValidated);
+
+internal sealed record UiAdaptOtherTableIndexDto(
+    string Name,
+    IReadOnlyList<string> Columns,
+    bool IsUnique,
+    bool HasExpressionKey);
+
+internal sealed record UiAdaptOtherTableCheckDto(
+    string Name,
+    bool IsValidated);
+
+internal sealed record UiAdaptOtherTableInspectionDto(
+    bool Connected,
+    bool Found,
+    string Schema,
+    string TableName,
+    long ElapsedMs,
+    string? Error,
+    IReadOnlyList<UiAdaptOtherTableColumnDto> Columns,
+    IReadOnlyList<UiAdaptOtherTableForeignKeyDto> ForeignKeys,
+    IReadOnlyList<UiAdaptOtherTableIndexDto> Indexes,
+    IReadOnlyList<UiAdaptOtherTableCheckDto> CheckConstraints);

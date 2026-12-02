@@ -416,8 +416,10 @@ internal sealed class MigrationRunlistManager
         {
             overridesPath = ResolveOverridesPath();
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Trace.TraceWarning(
+                $"Failed to resolve runlist overrides path while checking for stale IDs: {ex.Message}");
             return [];
         }
 
@@ -455,8 +457,10 @@ internal sealed class MigrationRunlistManager
 
             return stale;
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Trace.TraceWarning(
+                $"Failed to parse runlist overrides file '{overridesPath}' while checking for stale IDs: {ex.Message}");
             return [];
         }
     }
@@ -647,6 +651,11 @@ internal sealed class MigrationRunlistManager
         foreach (var dir in dirs)
         {
             var folder = Path.GetFileName(dir);
+            if (string.Equals(folder, DbMigratorConsts.RepairsDirectoryName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             var files = Directory.GetFiles(dir, "*.sql", SearchOption.AllDirectories)
                 .Where(f => !f.EndsWith(DbMigratorConsts.UndoScriptSuffix, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(f => Path.GetRelativePath(dir, f).Replace('\\', '/'), StringComparer.Ordinal);

@@ -279,4 +279,69 @@ public sealed class OracleDialectGeneratorTests
         Assert.Contains("MODIFY CONSTRAINT \"FK_ORDERS_CUSTOMER\" ENABLE VALIDATE", phase2Sql);
         Assert.Contains("MODIFY CONSTRAINT \"NN_ORDERS_REGION\" ENABLE VALIDATE", phase2Sql);
     }
+
+    [Fact]
+    public void GenerateSql_AlterColumnAndAlterSequence_AreCatalogGuardedForTypeLengthPrecisionDefaultsAndSequence()
+    {
+        var generator = new OracleDialectGenerator(OracleDbCompatibility.Oracle19);
+        var ops = new SchemaOperation[]
+        {
+            new AlterColumnOp(
+                "ACM",
+                "USERS",
+                new ColumnSchema { ColumnName = "CODE", SqlType = "VARCHAR2(100)", IsNullable = false, DefaultValueSql = "'OLD'" },
+                new ColumnSchema { ColumnName = "CODE", SqlType = "VARCHAR2(50)", IsNullable = false, DefaultValueSql = "'NEW'" }),
+            new AlterColumnOp(
+                null,
+                "USERS",
+                new ColumnSchema { ColumnName = "RAW_TAG", SqlType = "VARCHAR2(100 BYTE)", IsNullable = true },
+                new ColumnSchema { ColumnName = "RAW_TAG", SqlType = "VARCHAR2(50 BYTE)", IsNullable = true }),
+            new AlterColumnOp(
+                "ACM",
+                "INVOICES",
+                new ColumnSchema { ColumnName = "AMOUNT", SqlType = "NUMBER(12,2)", IsNullable = false },
+                new ColumnSchema { ColumnName = "AMOUNT", SqlType = "NUMBER(18,2)", IsNullable = false }),
+            new AlterColumnOp(
+                "ACM",
+                "INVOICES",
+                new ColumnSchema { ColumnName = "QTY", SqlType = "NUMBER", IsNullable = false },
+                new ColumnSchema { ColumnName = "QTY", SqlType = "NUMBER(10)", IsNullable = false }),
+            new AlterColumnOp(
+                null,
+                "EVENTS",
+                new ColumnSchema { ColumnName = "CREATED_AT", SqlType = "DATE", IsNullable = false, DefaultValueSql = "SYSDATE" },
+                new ColumnSchema { ColumnName = "CREATED_AT", SqlType = "TIMESTAMP", IsNullable = false, DefaultValueSql = null }),
+            new AlterSequenceOp(
+                new SequenceSchema { Schema = "ACM", Name = "SEQ_ORDERS", IncrementBy = 1 },
+                new SequenceSchema { Schema = "ACM", Name = "SEQ_ORDERS", IncrementBy = 10 })
+        };
+
+        var sql = generator.GenerateSql(ops);
+
+        // VARCHAR2(50) guarded by ALL_TAB_COLUMNS + CHAR_LENGTH = 50; old default cleared before type MODIFY, new default set after
+        var clearCodeDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" DEFAULT NULL)';", StringComparison.Ordinal);
+        var modifyCodeTypePos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" VARCHAR2(50))';", StringComparison.Ordinal);
+        var setCodeDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" DEFAULT ''NEW'')';", StringComparison.Ordinal);
+        Assert.Contains("FROM ALL_TAB_COLUMNS WHERE OWNER = 'ACM' AND TABLE_NAME = 'USERS' AND COLUMN_NAME = 'CODE' AND NOT (DATA_TYPE = 'VARCHAR2' AND CHAR_LENGTH = 50);", sql);
+        Assert.True(clearCodeDefaultPos >= 0 && clearCodeDefaultPos < modifyCodeTypePos && modifyCodeTypePos < setCodeDefaultPos);
+
+        // VARCHAR2(50 BYTE) guarded by DATA_LENGTH + CHAR_USED = 'B'
+        Assert.Contains("AND NOT (DATA_TYPE = 'VARCHAR2' AND DATA_LENGTH = 50 AND CHAR_USED = 'B');", sql);
+
+        // NUMBER(18,2) and NUMBER -> NUMBER(10) guarded with NVL(DATA_PRECISION, -1) so NULL precision evaluates to FALSE (never UNKNOWN)
+        Assert.Contains("AND NOT (DATA_TYPE = 'NUMBER' AND NVL(DATA_PRECISION, -1) = 18 AND NVL(DATA_SCALE, 0) = 2);", sql);
+        Assert.Contains("AND NOT (DATA_TYPE = 'NUMBER' AND NVL(DATA_PRECISION, -1) = 10 AND NVL(DATA_SCALE, 0) = 0);", sql);
+
+        // Bare TIMESTAMP normalized to TIMESTAMP(6) and DEFAULT NULL emitted once before type MODIFY (not LONG DATA_DEFAULT)
+        Assert.Contains("AND NOT (UPPER(DATA_TYPE) = 'TIMESTAMP(6)');", sql);
+        Assert.DoesNotContain("DATA_DEFAULT", sql);
+        var clearCreatedAtDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"EVENTS\" MODIFY (\"CREATED_AT\" DEFAULT NULL)';", StringComparison.Ordinal);
+        var modifyCreatedAtTypePos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"EVENTS\" MODIFY (\"CREATED_AT\" TIMESTAMP)';", StringComparison.Ordinal);
+        Assert.True(clearCreatedAtDefaultPos >= 0 && clearCreatedAtDefaultPos < modifyCreatedAtTypePos);
+        Assert.Equal(clearCreatedAtDefaultPos, sql.LastIndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"EVENTS\" MODIFY (\"CREATED_AT\" DEFAULT NULL)';", StringComparison.Ordinal));
+
+        // ALTER SEQUENCE guarded by ALL_SEQUENCES
+        Assert.Contains("FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = 'ACM' AND SEQUENCE_NAME = 'SEQ_ORDERS';", sql);
+        Assert.Contains("EXECUTE IMMEDIATE 'ALTER SEQUENCE \"ACM\".\"SEQ_ORDERS\" INCREMENT BY 10';", sql);
+    }
 }

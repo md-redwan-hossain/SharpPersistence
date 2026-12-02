@@ -8,6 +8,8 @@ export const API_ROUTES = {
     `/api/tables/${encodeURIComponent(registryName)}/${encodeURIComponent(entityName)}`,
   tableProvenance: (registryName: string, entityName: string) =>
     `/api/tables/${encodeURIComponent(registryName)}/${encodeURIComponent(entityName)}/provenance`,
+  tableLiveDiff: (registryName: string, entityName: string) =>
+    `/api/tables/${encodeURIComponent(registryName)}/${encodeURIComponent(entityName)}/live-diff`,
   erd: (registry: string) =>
     registry === "ALL" ? "/api/erd" : `/api/erd?registry=${encodeURIComponent(registry)}`,
   runlist: "/api/runlist",
@@ -15,4 +17,18 @@ export const API_ROUTES = {
   runlistDdls: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/ddls`,
   runlistCheckLive: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/check-live`,
   ddlCheckLive: "/api/ddl/check-live",
+  repairFiles: "/api/repair/files",
+  repairFileSql: (fileName: string) => `/api/repair/files/${encodeURIComponent(fileName)}`,
+  repairFileDdls: (fileName: string) => `/api/repair/files/${encodeURIComponent(fileName)}/ddls`,
+  repairFileCheckLive: (fileName: string) => `/api/repair/files/${encodeURIComponent(fileName)}/check-live`,
+  repairScan: (registry?: string) =>
+    registry && registry !== "ALL"
+      ? `/api/repair/scan?registry=${encodeURIComponent(registry)}`
+      : "/api/repair/scan",
+  adaptReport: (registry?: string) =>
+    registry && registry !== "ALL"
+      ? `/api/adapt/report?registry=${encodeURIComponent(registry)}`
+      : "/api/adapt/report",
+  adaptOtherTable: (schema: string, table: string) =>
+    `/api/adapt/other-table?schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(table)}`,
 } as const;

@@ -228,7 +228,7 @@ export function ProvenanceModal({ target, provenance, loading, error, onClose }:
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-muted/40 border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
-                        <th className="px-3 py-2 font-semibold">Facet</th>
+                        <th className="px-3 py-2 font-semibold">Setting</th>
                         <th className="px-3 py-2 font-semibold">Effective Value</th>
                         <th className="px-3 py-2 font-semibold">Set By</th>
                         <th className="px-3 py-2 font-semibold">Overrode</th>

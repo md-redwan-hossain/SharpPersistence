@@ -855,4 +855,21 @@ public sealed class PostgresDialectGeneratorTests
         Assert.True(beginPos > dropPos, $"Expected concurrent drop before BEGIN;, got:\n{diff.SqlScript}");
         Assert.DoesNotContain("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_hot";""", diff.SqlScript);
     }
+
+    [Fact]
+    public void GenerateSql_AlterColumnSetDefault_IsGuardedByPgAttributeExistence()
+    {
+        var generator = new PostgresDialectGenerator();
+        var sql = generator.GenerateSql([
+            new AlterColumnOp(
+                "public",
+                "orders",
+                new ColumnSchema { ColumnName = "status", SqlType = "character varying(50)", IsNullable = false, DefaultValueSql = null },
+                new ColumnSchema { ColumnName = "status", SqlType = "character varying(50)", IsNullable = false, DefaultValueSql = "'PENDING'" })
+        ]);
+
+        Assert.Contains("FROM pg_catalog.pg_attribute a", sql);
+        Assert.Contains("WHERE n.nspname = 'public' AND t.relname = 'orders' AND a.attname = 'status'", sql);
+        Assert.Contains("ALTER TABLE \"public\".\"orders\" ALTER COLUMN \"status\" SET DEFAULT ('PENDING');", sql);
+    }
 }

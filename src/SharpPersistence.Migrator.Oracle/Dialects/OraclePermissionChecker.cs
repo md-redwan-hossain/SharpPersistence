@@ -75,6 +75,11 @@ internal static class OraclePermissionChecker
                 .ConfigureAwait(false);
         }
 
+        if (!privs.Contains("EXECUTE ANY PROCEDURE"))
+        {
+            await CheckDbmsLockAccessAsync(conn, currentUser, checks, ct).ConfigureAwait(false);
+        }
+
         if (checks.Count == 0)
         {
             checks.Add(new DoctorCheckItem(
@@ -153,6 +158,35 @@ internal static class OraclePermissionChecker
         if (req.IndexDropSchemas.Any(s => !IsOwn(s)))
         {
             Require("DROP ANY INDEX", "required to drop indexes in another schema");
+        }
+    }
+
+    private static async Task CheckDbmsLockAccessAsync(
+        DbConnection conn,
+        string currentUser,
+        List<DoctorCheckItem> checks,
+        CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText =
+                "SELECT COUNT(*) FROM ALL_TAB_PRIVS WHERE TABLE_SCHEMA = 'SYS' AND TABLE_NAME = 'DBMS_LOCK' AND PRIVILEGE = 'EXECUTE'";
+            var count = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+            if (count == 0)
+            {
+                checks.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Oracle user '{currentUser}' lacks EXECUTE privilege on SYS.DBMS_LOCK (required for migration locking).",
+                    Hint: $"""GRANT EXECUTE ON SYS.DBMS_LOCK TO "{currentUser}";"""));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            checks.Add(new DoctorCheckItem(
+                DoctorSeverity.Warning,
+                $"Could not verify EXECUTE privilege on SYS.DBMS_LOCK for Oracle user '{currentUser}': {ex.Message}",
+                Hint: $"""Ensure the user has been granted: GRANT EXECUTE ON SYS.DBMS_LOCK TO "{currentUser}";"""));
         }
     }
 

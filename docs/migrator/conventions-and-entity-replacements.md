@@ -67,11 +67,13 @@ options.ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
 ## Table Naming (`MapTableNames`)
 
 ```csharp
-options.MapTableNames((entityType, defaultTableName) =>
-    typeof(ILookupEntity).IsAssignableFrom(entityType)
-        ? $"lk_{defaultTableName}"
-        : defaultTableName);
+options.MapTableNames(ctx =>
+    ctx.SatisfiesType(typeof(ILookupEntity<,>))
+        ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}"
+        : ctx.CurrentTableName);
 ```
+
+`MapTableNames` calls are composable and run in registration order. `TableNameContext` exposes `EntityType`, `CurrentTableName`, `SchemaName`, `IdentifierCase`, `SatisfiesType<T>()` / `SatisfiesType(Type)` (supports closed types and open generic interfaces/base classes), and `TransformCase(string)`.
 
 ## Overriding a Convention on One Entity
 

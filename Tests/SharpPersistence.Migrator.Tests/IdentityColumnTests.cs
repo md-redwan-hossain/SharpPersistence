@@ -204,10 +204,9 @@ public sealed class IdentityColumnTests
         };
 
         var alterSql = generator.GenerateSql([new AlterColumnOp(null, "ORDERS", oldCol, col)]);
+        Assert.Contains("USER_TAB_IDENTITY_COLS", alterSql);
         Assert.Contains(
-            """
-            ALTER TABLE "ORDERS" MODIFY ("ID" GENERATED ALWAYS AS IDENTITY (START WITH 100 INCREMENT BY 5 CACHE 10 NOCYCLE));
-            """,
+            """ALTER TABLE "ORDERS" MODIFY ("ID" GENERATED ALWAYS AS IDENTITY (START WITH 100 INCREMENT BY 5 CACHE 10 NOCYCLE))""",
             alterSql);
     }
 

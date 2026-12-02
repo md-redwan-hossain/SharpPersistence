@@ -381,17 +381,15 @@ internal static class DbContextBindingAnalyzer
             boundGroupSet.Add(reg.GroupFullName);
         }
 
+        var allDiscoveredEntities = new HashSet<string>(StringComparer.Ordinal);
         var entitiesByGroup = new Dictionary<string, Dictionary<string, LocalDiscoveredEntity>>(boundGroupSet.Count, StringComparer.Ordinal);
         void IndexEntities(EquatableArray<LocalDiscoveredEntity> items)
         {
-            if (boundGroupSet.Count == 0)
-            {
-                return;
-            }
-
             foreach (var item in items)
             {
-                if (!boundGroupSet.Contains(item.GroupFullName))
+                allDiscoveredEntities.Add(item.FullTypeName);
+
+                if (boundGroupSet.Count == 0 || !boundGroupSet.Contains(item.GroupFullName))
                 {
                     continue;
                 }
@@ -493,6 +491,26 @@ internal static class DbContextBindingAnalyzer
                     IsReadOnly = isReadOnly
                 });
             }
+        }
+
+        // Also include manually declared DbSet<T> / IQueryable<T> entity properties on the DbContext
+        // (e.g. read-only cross-module twins such as IQueryable<AcmUser> => Set<AcmUser>().AsNoTracking())
+        // when T is marked with [Entity] / [Entity<TGroup>].
+        foreach (var existingEntityType in existingEntityProps)
+        {
+            if (seenEntities.Contains(existingEntityType) || !allDiscoveredEntities.Contains(existingEntityType))
+            {
+                continue;
+            }
+
+            if (itemOverrides.TryGetValue(existingEntityType, out var itemOverride) && itemOverride.Exclude)
+            {
+                matchedOverrideKeys.Add(existingEntityType);
+                continue;
+            }
+
+            seenEntities.Add(existingEntityType);
+            boundEntityTypeNames.Add(existingEntityType);
         }
 
         foreach (var kv in itemOverrides)

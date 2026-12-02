@@ -634,4 +634,65 @@ public sealed class DbContextBindingGeneratorTests
                 o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged,
                 $"Expected Cached/Unchanged for DbContextBindingGenerator emit output, got {o.Reason}"));
     }
+
+    [Fact]
+    public void DbContextBindingGenerator_IncludesManualDbSetAndIQueryableMarkedEntities_InIncludedEntityTypes()
+    {
+        const string source = """
+            using System.Linq;
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            namespace ManualTwinDemo;
+
+            public readonly record struct BillingGroup : IEntityGroup;
+            public readonly record struct AcmGroup : IEntityGroup;
+
+            [Entity<BillingGroup>]
+            public sealed class Invoice { public long Id { get; set; } }
+
+            [Entity<AcmGroup>(ReadOnly = true)]
+            public sealed class AcmUser { public long Id { get; set; } public string Name { get; set; } = ""; }
+
+            [Entity<AcmGroup>(ReadOnly = true)]
+            public sealed class RefPolicy { public long Id { get; set; } }
+
+            public sealed class UnmarkedDto { public string Label { get; set; } = ""; }
+
+            [EntityRegistry<BillingGroup>]
+            public sealed partial class BillingRegistry : IEntityRegistry;
+
+            [BindEntityRegistry<BillingRegistry>]
+            [EntityRegistryItem<ExcludedTwin>(Exclude = true)]
+            public sealed partial class BillingDbContext : DbContext
+            {
+                public DbSet<AcmUser> AcmUsers => Set<AcmUser>();
+                public IQueryable<RefPolicy> RefPolicies => Set<RefPolicy>().AsNoTracking();
+                public IQueryable<ExcludedTwin> ExcludedTwins => Set<ExcludedTwin>().AsNoTracking();
+                public IQueryable<UnmarkedDto> CustomDtos => Enumerable.Empty<UnmarkedDto>().AsQueryable();
+            }
+
+            [Entity<AcmGroup>(ReadOnly = true)]
+            public sealed class ExcludedTwin { public long Id { get; set; } }
+            """;
+
+        var (_, diagnostics, runResult) = RunGenerators("ManualTwinDemo", source);
+        Assert.Empty(diagnostics);
+
+        var generatedText = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("ManualTwinDemo_BillingDbContext.DbContextBinding.g.cs", StringComparison.Ordinal))
+            .GetText(TestContext.Current.CancellationToken)
+            .ToString();
+
+        Assert.Contains("typeof(global::ManualTwinDemo.Invoice)", generatedText);
+        Assert.Contains("typeof(global::ManualTwinDemo.AcmUser)", generatedText);
+        Assert.Contains("typeof(global::ManualTwinDemo.RefPolicy)", generatedText);
+        Assert.DoesNotContain("typeof(global::ManualTwinDemo.ExcludedTwin)", generatedText);
+        Assert.DoesNotContain("typeof(global::ManualTwinDemo.UnmarkedDto)", generatedText);
+        Assert.DoesNotContain("public DbSet<global::ManualTwinDemo.AcmUser>", generatedText);
+        Assert.DoesNotContain("public DbSet<global::ManualTwinDemo.RefPolicy>", generatedText);
+    }
 }
