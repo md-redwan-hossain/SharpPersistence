@@ -518,11 +518,8 @@ internal sealed class SchemaAdaptationAnalyzer
         string.Equals(tableName, "__EFMigrationsHistory", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(tableName, "__ef_migrations_history", StringComparison.OrdinalIgnoreCase);
 
-    private static string GetShortEntityName(string entityName)
-    {
-        var lastDot = entityName.LastIndexOf('.');
-        return lastDot >= 0 && lastDot < entityName.Length - 1 ? entityName[(lastDot + 1)..] : entityName;
-    }
+    private static string GetShortEntityName(string entityName) =>
+        SchemaDriftVerifier.GetShortEntityName(entityName);
 
     internal sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
     {

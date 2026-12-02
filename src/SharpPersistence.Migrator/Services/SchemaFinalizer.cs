@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.Reflection;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Dialects;
@@ -166,7 +168,7 @@ internal static class SchemaFinalizer
                 Scale = cb.Scale,
                 IsUnicode = cb.IsUnicode,
                 DefaultValueSql = cb.HasDefaultValue
-                    ? FormatDefaultLiteral(cb.DefaultValue, tb.Dialect, enumLookup, cb.ValueConverter)
+                    ? FormatDefaultLiteral(cb.DefaultValue, tb.Dialect, enumLookup, cb.ValueConverter, cb.ProviderClrType)
                     : cb.DefaultValueSql,
                 IdentityStrategy = identityStrategy,
                 IdentityOptions = cb.IdentityOptions,
@@ -192,11 +194,14 @@ internal static class SchemaFinalizer
         }
     }
 
+    private static readonly ConcurrentDictionary<Type, PropertyInfo?> ProviderClrTypePropCache = new();
+
     internal static string FormatDefaultLiteral(
         object? value,
         SqlDialect dialect,
         IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup,
-        object? valueConverter = null)
+        object? valueConverter = null,
+        Type? providerClrType = null)
     {
         return value switch
         {
@@ -207,7 +212,7 @@ internal static class SchemaFinalizer
             byte[] bytes => dialect == SqlDialect.Oracle
                 ? $"HEXTORAW('{Convert.ToHexString(bytes)}')"
                 : $"'\\x{Convert.ToHexStringLower(bytes)}'",
-            Enum e => FormatEnumDefaultLiteral(e, dialect, enumLookup, valueConverter),
+            Enum e => FormatEnumDefaultLiteral(e, dialect, enumLookup, valueConverter, providerClrType),
             Guid g => dialect == SqlDialect.Oracle
                 ? $"HEXTORAW('{Convert.ToHexString(g.ToByteArray())}')"
                 : $"'{g}'",
@@ -237,14 +242,15 @@ internal static class SchemaFinalizer
     {
         var sign = ts < TimeSpan.Zero ? "-" : string.Empty;
         var abs = ts.Duration();
-        return $"INTERVAL '{sign}{abs.Days.ToString(CultureInfo.InvariantCulture)} {abs.ToString(@"hh\:mm\:ss\.fffffff", CultureInfo.InvariantCulture)}' DAY(9) TO SECOND(7)";
+        return $"INTERVAL '{sign}{abs.Days.ToString(CultureInfo.InvariantCulture)} {abs.ToString(@"hh\:mm\:ss\.fffffff", CultureInfo.InvariantCulture)}' DAY(8) TO SECOND(7)";
     }
 
     private static string FormatEnumDefaultLiteral(
         Enum value,
         SqlDialect dialect,
         IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup,
-        object? valueConverter)
+        object? valueConverter,
+        Type? providerClrType)
     {
         var enumType = value.GetType();
         if (dialect == SqlDialect.PostgreSql)
@@ -261,8 +267,11 @@ internal static class SchemaFinalizer
             }
         }
 
-        if (valueConverter is not null &&
-            valueConverter.GetType().GetProperty("ProviderClrType")?.GetValue(valueConverter) as Type == typeof(string))
+        if (providerClrType == typeof(string) ||
+            (valueConverter is not null &&
+             ProviderClrTypePropCache.GetOrAdd(
+                 valueConverter.GetType(),
+                 static t => t.GetProperty("ProviderClrType"))?.GetValue(valueConverter) as Type == typeof(string)))
         {
             return $"'{value.ToString().Replace("'", "''", StringComparison.Ordinal)}'";
         }

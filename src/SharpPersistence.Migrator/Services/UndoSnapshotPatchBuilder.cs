@@ -17,7 +17,6 @@ internal static class UndoSnapshotPatchBuilder
         string updatedSnapshotJson,
         string generatedUpSql,
         string? renamedFromSnapshot,
-        IReadOnlyList<string>? linkedRegistries,
         IMigrationDialect dialect,
         Guid? pairedDeferredScriptId = null)
     {
@@ -29,10 +28,7 @@ internal static class UndoSnapshotPatchBuilder
             RenamedFromSnapshot = renamedFromSnapshot,
             GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
             PostSnapshotChecksum = SnapshotJsonSerializer.ComputeSha256(updatedSnapshotJson),
-            PairedDeferredScriptId = pairedDeferredScriptId?.ToString("N"),
-            LinkedRegistries = linkedRegistries is { Count: > 0 }
-                ? linkedRegistries.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList()
-                : null
+            PairedDeferredScriptId = pairedDeferredScriptId?.ToString("N")
         };
 
         if (previousSnapshotJson is null)
@@ -276,9 +272,64 @@ internal static class UndoSnapshotPatchBuilder
         return SnapshotJsonSerializer.SerializeSnapshot(model);
     }
 
+    public static string RemoveForeignKeysFromSnapshot(
+        string snapshotJson,
+        IReadOnlyList<AddForeignKeyOp> fkOps,
+        IMigrationDialect dialect)
+    {
+        if (fkOps.Count == 0 || string.IsNullOrWhiteSpace(snapshotJson))
+        {
+            return snapshotJson;
+        }
+
+        var model = StandaloneSchemaDiffer.DeserializeSnapshot(snapshotJson, dialect.Dialect);
+        if (model is null)
+        {
+            return snapshotJson;
+        }
+
+        var removeByTable = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var op in fkOps)
+        {
+            var tableKey = Key(dialect, op.Schema, op.TableName);
+            if (!removeByTable.TryGetValue(tableKey, out var names))
+            {
+                names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                removeByTable[tableKey] = names;
+            }
+
+            names.Add(op.ForeignKey.Name);
+        }
+
+        foreach (var table in model.Tables)
+        {
+            var tableKey = Key(dialect, table.Schema, table.TableName);
+            if (removeByTable.TryGetValue(tableKey, out var names))
+            {
+                table.ForeignKeys.RemoveAll(fk => names.Contains(fk.Name));
+            }
+        }
+
+        return SnapshotJsonSerializer.SerializeSnapshot(model);
+    }
+
     public static void ApplyPatch(UndoSnapshotPatch patch, string snapshotsDir, IMigrationDialect dialect)
     {
         var snapshotPath = Path.Combine(snapshotsDir, $"{patch.SnapshotName}.json");
+        var targetPath = !string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot)
+            ? Path.Combine(snapshotsDir, $"{patch.RenamedFromSnapshot}.json")
+            : snapshotPath;
+
+        if (!File.Exists(snapshotPath))
+        {
+            // Crash recovery after snapshotPath was already deleted or moved to targetPath before lock advance.
+            if (!patch.SnapshotExistedBefore ||
+                (!string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot) && File.Exists(targetPath)))
+            {
+                return;
+            }
+        }
+
         var currentJson = File.Exists(snapshotPath) ? File.ReadAllText(snapshotPath) : null;
         var updatedJson = ApplyPatchInMemory(patch, currentJson, dialect);
 
@@ -291,10 +342,6 @@ internal static class UndoSnapshotPatchBuilder
 
             return;
         }
-
-        var targetPath = !string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot)
-            ? Path.Combine(snapshotsDir, $"{patch.RenamedFromSnapshot}.json")
-            : snapshotPath;
 
         Directory.CreateDirectory(snapshotsDir);
         WriteAtomic(targetPath, updatedJson);
@@ -309,22 +356,13 @@ internal static class UndoSnapshotPatchBuilder
 
     private static void ApplyPatchToModel(UndoSnapshotPatch patch, DatabaseModel model, IMigrationDialect dialect)
     {
-
         if (patch.RemoveTables is { Count: > 0 })
         {
             var removeSet = patch.RemoveTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
             model.Tables.RemoveAll(t => removeSet.Contains(Key(dialect, t.Schema, t.TableName)));
         }
 
-        if (patch.RestoreTables is { Count: > 0 })
-        {
-            foreach (var restored in patch.RestoreTables)
-            {
-                var k = Key(dialect, restored.Schema, restored.TableName);
-                model.Tables.RemoveAll(t => string.Equals(Key(dialect, t.Schema, t.TableName), k, StringComparison.OrdinalIgnoreCase));
-                model.Tables.Add(restored);
-            }
-        }
+        RestoreItemsInPlace(model.Tables, patch.RestoreTables, t => Key(dialect, t.Schema, t.TableName));
 
         if (patch.RemoveSequences is { Count: > 0 } && model.Sequences is not null)
         {
@@ -339,12 +377,7 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreSequences is { Count: > 0 })
         {
             model.Sequences ??= [];
-            foreach (var restored in patch.RestoreSequences)
-            {
-                var k = Key(dialect, restored.Schema, restored.Name);
-                model.Sequences.RemoveAll(s => string.Equals(Key(dialect, s.Schema, s.Name), k, StringComparison.OrdinalIgnoreCase));
-                model.Sequences.Add(restored);
-            }
+            RestoreItemsInPlace(model.Sequences, patch.RestoreSequences, s => Key(dialect, s.Schema, s.Name));
         }
 
         if (patch.RemoveEnums is { Count: > 0 } && model.Enums is not null)
@@ -360,12 +393,7 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreEnums is { Count: > 0 })
         {
             model.Enums ??= [];
-            foreach (var restored in patch.RestoreEnums)
-            {
-                var k = Key(dialect, restored.Schema, restored.Name);
-                model.Enums.RemoveAll(e => string.Equals(Key(dialect, e.Schema, e.Name), k, StringComparison.OrdinalIgnoreCase));
-                model.Enums.Add(restored);
-            }
+            RestoreItemsInPlace(model.Enums, patch.RestoreEnums, e => Key(dialect, e.Schema, e.Name));
         }
 
         if (patch.RemoveExtensions is { Count: > 0 } && model.Extensions is not null)
@@ -381,11 +409,35 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreExtensions is { Count: > 0 })
         {
             model.Extensions ??= [];
-            foreach (var restored in patch.RestoreExtensions)
+            RestoreItemsInPlace(model.Extensions, patch.RestoreExtensions, e => Key(dialect, e.Schema, e.Name));
+        }
+    }
+
+    private static void RestoreItemsInPlace<T>(List<T> target, List<T>? restoredItems, Func<T, string> getKey)
+    {
+        if (restoredItems is not { Count: > 0 })
+        {
+            return;
+        }
+
+        foreach (var restored in restoredItems)
+        {
+            var k = getKey(restored);
+            var existingIdx = target.FindIndex(item => string.Equals(getKey(item), k, StringComparison.OrdinalIgnoreCase));
+            if (existingIdx >= 0)
             {
-                var k = Key(dialect, restored.Schema, restored.Name);
-                model.Extensions.RemoveAll(e => string.Equals(Key(dialect, e.Schema, e.Name), k, StringComparison.OrdinalIgnoreCase));
-                model.Extensions.Add(restored);
+                target[existingIdx] = restored;
+                for (var i = target.Count - 1; i > existingIdx; i--)
+                {
+                    if (string.Equals(getKey(target[i]), k, StringComparison.OrdinalIgnoreCase))
+                    {
+                        target.RemoveAt(i);
+                    }
+                }
+            }
+            else
+            {
+                target.Add(restored);
             }
         }
     }

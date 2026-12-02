@@ -119,9 +119,12 @@ internal static class DbContextBindingEmitter
                 sb.AppendLine();
             }
 
-            var schemaRef = model.GenerateConstructor
+            var rawSchemaName = model.GenerateConstructor
                 ? KnownNames.Fields.DbModel
                 : GeneratorConstants.EscapeIdentifier(model.ExistingSchemaMemberName!);
+            var schemaRef = string.Equals(model.ExistingSchemaMemberName, "modelBuilder", StringComparison.Ordinal)
+                ? $"this.{rawSchemaName}"
+                : rawSchemaName;
 
             var applyMethodName = model.ProviderKind == EfCoreProviderKind.Oracle
                 ? KnownNames.Methods.ApplyDatabaseModelForOracle

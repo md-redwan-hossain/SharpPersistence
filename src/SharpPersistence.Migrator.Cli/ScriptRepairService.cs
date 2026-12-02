@@ -515,15 +515,27 @@ internal static partial class ScriptRepairService
         }
 
         var indented = IndentLines(terminated, "        ");
+        var tag = "$$";
+        if (indented.Contains(tag, StringComparison.Ordinal) || existsQuery.Contains(tag, StringComparison.Ordinal))
+        {
+            var suffix = 0;
+            do
+            {
+                tag = suffix == 0 ? "$sp_repair$" : $"$sp_repair_{suffix}$";
+                suffix++;
+            }
+            while (indented.Contains(tag, StringComparison.Ordinal) || existsQuery.Contains(tag, StringComparison.Ordinal));
+        }
+
         return $$"""
-            DO $$
+            DO {{tag}}
             BEGIN
                 IF NOT EXISTS (
                     {{existsQuery}}
                 ) THEN
             {{indented}}
                 END IF;
-            END $$;
+            END {{tag}};
             """;
     }
 
@@ -639,7 +651,7 @@ internal static partial class ScriptRepairService
     }
 
     private static string EscapeSqlLiteral(string value) =>
-        value.Replace("'", "''", StringComparison.Ordinal);
+        Dialects.SqlFormatHelper.EscapeLiteral(value);
 
     private static string IndentLines(string text, string indent)
     {

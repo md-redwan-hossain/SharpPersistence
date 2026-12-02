@@ -121,10 +121,30 @@ internal static class CodeFixSyntaxHelpers
             SyntaxFactory.SingletonSeparatedList<BaseTypeSyntax>(
                 SyntaxFactory.SimpleBaseType(SyntaxFactory.ParseTypeName(baseTypeName))));
 
+        var trailingTrivia = classDecl.Identifier.TrailingTrivia;
+        var preservedTrailing = trailingTrivia.Any(t => !t.IsKind(SyntaxKind.WhitespaceTrivia))
+            ? trailingTrivia
+            : SyntaxTriviaList.Empty;
+
         return classDecl
             .WithIdentifier(classDecl.Identifier.WithTrailingTrivia(SyntaxTriviaList.Empty))
-            .WithBaseList(createdBaseList.WithLeadingTrivia(SyntaxFactory.Space))
+            .WithBaseList(createdBaseList
+                .WithLeadingTrivia(SyntaxFactory.Space)
+                .WithTrailingTrivia(preservedTrailing))
             .WithAdditionalAnnotations(Formatter.Annotation);
+    }
+
+    public static SyntaxNode ReplaceWithPartialAncestors(
+        SyntaxNode root,
+        TypeDeclarationSyntax innerDecl,
+        TypeDeclarationSyntax updatedInner)
+    {
+        var nodes = innerDecl.AncestorsAndSelf().OfType<TypeDeclarationSyntax>().ToList();
+        return root.ReplaceNodes(
+            nodes,
+            (original, rewritten) => ReferenceEquals(original, innerDecl)
+                ? updatedInner
+                : EnsureModifiers(rewritten, makePartial: true));
     }
 
     public static SyntaxNode EnsureUsing(SyntaxNode root, string namespaceName)

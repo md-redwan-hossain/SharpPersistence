@@ -1,4 +1,4 @@
-﻿using System.Data.Common;
+using System.Data.Common;
 using System.Globalization;
 using SharpPersistence.Migrator.Dialects;
 
@@ -55,6 +55,13 @@ internal static class OracleDdlCatalogReader
                 if (hasSchema) UiDdlCatalogChecker.AddParam(cmd, "s", req.Schema!);
                 UiDdlCatalogChecker.AddParam(cmd, "n", req.ObjectName);
                 break;
+            case "Type":
+                cmd.CommandText = hasSchema
+                    ? "SELECT COUNT(*) FROM ALL_TYPES WHERE OWNER = :s AND TYPE_NAME = :n"
+                    : "SELECT COUNT(*) FROM USER_TYPES WHERE TYPE_NAME = :n";
+                if (hasSchema) UiDdlCatalogChecker.AddParam(cmd, "s", req.Schema!);
+                UiDdlCatalogChecker.AddParam(cmd, "n", req.ObjectName);
+                break;
             default:
                 return false;
         }
@@ -95,6 +102,8 @@ internal static class OracleDdlCatalogReader
         var existingUserConstraints = new HashSet<(string Table, string Name)>();
         var existingAllSequences = new HashSet<(string Owner, string Name)>();
         var existingUserSequences = new HashSet<string>(StringComparer.Ordinal);
+        var existingAllTypes = new HashSet<(string Owner, string Name)>();
+        var existingUserTypes = new HashSet<string>(StringComparer.Ordinal);
 
         async Task QuerySingleKeyChunksAsync(
             IEnumerable<string> values,
@@ -251,6 +260,16 @@ internal static class OracleDdlCatalogReader
             inClause => $"SELECT SEQUENCE_NAME FROM USER_SEQUENCES WHERE SEQUENCE_NAME IN ({inClause})",
             r => existingUserSequences.Add(r.GetString(0))).ConfigureAwait(false);
 
+        await QueryOwnerAndKeyChunksAsync(
+            statements.Where(s => s.ObjectType == "Type" && !string.IsNullOrWhiteSpace(s.Schema)),
+            (o, n) => $"SELECT OWNER, TYPE_NAME FROM ALL_TYPES WHERE OWNER IN ({o}) AND TYPE_NAME IN ({n})",
+            r => existingAllTypes.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
+
+        await QuerySingleKeyChunksAsync(
+            statements.Where(s => s.ObjectType == "Type" && string.IsNullOrWhiteSpace(s.Schema)).Select(s => s.ObjectName),
+            inClause => $"SELECT TYPE_NAME FROM USER_TYPES WHERE TYPE_NAME IN ({inClause})",
+            r => existingUserTypes.Add(r.GetString(0))).ConfigureAwait(false);
+
         var results = new List<UiDdlCheckResultDto>(statements.Count);
         foreach (var s in statements)
         {
@@ -263,6 +282,7 @@ internal static class OracleDdlCatalogReader
                 "Index" => hasSchema ? existingAllIndexes.Contains((s.Schema!, s.ObjectName)) : existingUserIndexes.Contains(s.ObjectName),
                 "Constraint" => hasSchema ? existingAllConstraints.Contains((s.Schema!, s.TableName ?? string.Empty, s.ObjectName)) : existingUserConstraints.Contains((s.TableName ?? string.Empty, s.ObjectName)),
                 "Sequence" => hasSchema ? existingAllSequences.Contains((s.Schema!, s.ObjectName)) : existingUserSequences.Contains(s.ObjectName),
+                "Type" => hasSchema ? existingAllTypes.Contains((s.Schema!, s.ObjectName)) : existingUserTypes.Contains(s.ObjectName),
                 _ => false
             };
 

@@ -33,19 +33,19 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         foreach (var diagnostic in context.Diagnostics)
         {
             var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-            if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is not { } invocation)
+            if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is not { Expression: MemberAccessExpressionSyntax } invocation)
             {
                 continue;
             }
 
-            var (title, key, removeStmt) = diagnostic.Id == DiagnosticIds.RequiredColumnInsideOptionalOwnedNavigation
-                ? ("Remove .IsRequired() call", $"{DiagnosticIds.RequiredColumnInsideOptionalOwnedNavigation}_RemoveIsRequired", false)
-                : ("Remove invalid entity type replacement", $"{DiagnosticIds.InvalidEntityReplacement}_RemoveInvalidEntityReplacement", true);
+            var (title, key) = diagnostic.Id == DiagnosticIds.RequiredColumnInsideOptionalOwnedNavigation
+                ? ("Remove .IsRequired() call", $"{DiagnosticIds.RequiredColumnInsideOptionalOwnedNavigation}_RemoveIsRequired")
+                : ("Remove invalid entity type replacement", $"{DiagnosticIds.InvalidEntityReplacement}_RemoveInvalidEntityReplacement");
 
             context.RegisterCodeFix(
                 CodeAction.Create(
                     title: title,
-                    createChangedDocument: ct => RemoveChainedInvocationAsync(context.Document, invocation, removeStmt, ct),
+                    createChangedDocument: ct => RemoveChainedInvocationAsync(context.Document, invocation, ct),
                     equivalenceKey: key),
                 diagnostic);
         }
@@ -54,7 +54,6 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
     private static async Task<Document> RemoveChainedInvocationAsync(
         Document document,
         InvocationExpressionSyntax invocation,
-        bool removeWholeStatementIfRoot,
         CancellationToken cancellationToken)
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
@@ -63,7 +62,7 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        if (removeWholeStatementIfRoot && memberAccess.Expression is not InvocationExpressionSyntax)
+        if (memberAccess.Expression is not InvocationExpressionSyntax)
         {
             if (invocation.Parent is ExpressionStatementSyntax stmt)
             {

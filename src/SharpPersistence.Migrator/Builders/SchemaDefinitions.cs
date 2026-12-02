@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Reflection;
 using SharpPersistence.Enums;
@@ -150,22 +151,25 @@ internal sealed class TableDefinition
         return col;
     }
 
-    private static PropertyInfo? FindPublicInstanceProperty(Type type, string propName)
-    {
-        var current = type;
-        while (current is not null)
+    private static readonly ConcurrentDictionary<(Type Type, string PropName), PropertyInfo?> PublicPropertyCache = new();
+
+    private static PropertyInfo? FindPublicInstanceProperty(Type type, string propName) =>
+        PublicPropertyCache.GetOrAdd((type, propName), static key =>
         {
-            var prop = current.GetProperty(propName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
-            if (prop is not null)
+            var current = key.Type;
+            while (current is not null)
             {
-                return prop;
+                var prop = current.GetProperty(key.PropName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                if (prop is not null)
+                {
+                    return prop;
+                }
+
+                current = current.BaseType;
             }
 
-            current = current.BaseType;
-        }
-
-        return null;
-    }
+            return null;
+        });
 
     public void IgnoreProperty(string propName)
     {

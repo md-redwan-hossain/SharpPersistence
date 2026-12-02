@@ -998,4 +998,20 @@ public class RepositoryBaseTests : IAsyncLifetime
             ct);
         purged.ShouldBe(1);
     }
+
+    [Fact]
+    public async Task SumAsync_ShortType_And_NullSelectorGuards_WorkCleanly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        short sumShort = await _repository.Query().SumAsync(e => (short)e.NumericValue, ct);
+        sumShort.ShouldBe((short)10);
+
+        await Should.ThrowAsync<ArgumentNullException>(() =>
+            _repository.Query().SumAsync<int>(null!, ct));
+        await Should.ThrowAsync<ArgumentNullException>(() =>
+            _repository.Query().MinOrNullAsync<int>(null!, ct));
+        await Should.ThrowAsync<ArgumentNullException>(() =>
+            _repository.Query().MaxOrNullAsync<int>(null!, ct));
+    }
 }

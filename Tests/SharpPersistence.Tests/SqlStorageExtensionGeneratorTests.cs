@@ -298,4 +298,20 @@ public sealed class SqlStorageExtensionGeneratorTests
                 o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged,
                 $"Expected Cached/Unchanged for SqlStorageExtensionGenerator outputs after whitespace shift, got {o.Reason}"));
     }
+
+    [Fact]
+    public void SqlStorageExtensionGenerator_HandlesLeadingBom_AndOverlappedStartWithoutFalseSpsql002()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string bomSql = "\uFEFF-- #start# get_bom_item\nSELECT 1;\n-- #end# get_bom_item";
+        var (_, bomDiags, bomRun) = RunGenerator([(@"D:\Repo\App\Bom.sql", bomSql)]);
+        Assert.DoesNotContain(bomDiags, d => d.Severity == DiagnosticSeverity.Error);
+        var bomGenerated = string.Concat(bomRun.GeneratedTrees.Select(t => t.GetText(ct).ToString()));
+        Assert.Contains("GetBomItemSql", bomGenerated);
+
+        const string overlapSql = "-- #start# outer_tag\nSELECT 1;\n-- #start# inner_tag\nSELECT 2;\n-- #end# outer_tag\n-- #end# inner_tag";
+        var (_, overlapDiags, _) = RunGenerator([(@"D:\Repo\App\Overlap2.sql", overlapSql)]);
+        Assert.Contains(overlapDiags, d => d.Id == "SPSQL001");
+        Assert.DoesNotContain(overlapDiags, d => d.Id == "SPSQL002");
+    }
 }

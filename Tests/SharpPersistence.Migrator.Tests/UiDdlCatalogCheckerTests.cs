@@ -60,4 +60,18 @@ public sealed class UiDdlCatalogCheckerTests
         Assert.Contains(stmts, s => s.ObjectType == "Table" && s.Action == "CREATE" && s.Target.Contains("ORDERS", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(stmts, s => s.ObjectType == "Index" && s.Action == "CREATE" && s.Target.Contains("IX_ORDERS_ID", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void ParseScriptDdls_Oracle_NormalizesUnquotedToUpper_PreservesQuoted_AndParsesType()
+    {
+        const string sql = """
+            CREATE TABLE sales."mixedCaseTbl" (id NUMBER);
+            CREATE TYPE sales.order_type AS OBJECT (id NUMBER);
+            """;
+
+        var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, SqlDialect.Oracle);
+
+        Assert.Contains(stmts, s => s.ObjectType == "Table" && s.Schema == "SALES" && s.ObjectName == "mixedCaseTbl");
+        Assert.Contains(stmts, s => s.ObjectType == "Type" && s.Schema == "SALES" && s.ObjectName == "ORDER_TYPE");
+    }
 }

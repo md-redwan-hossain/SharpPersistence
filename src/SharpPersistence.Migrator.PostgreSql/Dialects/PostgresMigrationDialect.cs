@@ -1,4 +1,4 @@
-﻿using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Services;
 using System.Data.Common;
 using System.Security.Cryptography;
@@ -54,6 +54,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
         // PostgreSQL rejects CONCURRENTLY inside multi-statement implicit transaction batches;
         // split into individual top-level statements respecting comments, strings, and dollar-quoted blocks.
+        foreach (var stmt in SplitTopLevelStatements(sql))
+        {
+            yield return stmt;
+        }
+    }
+
+    public IEnumerable<string> SplitTopLevelStatements(string sql)
+    {
         var start = 0;
         var inSingleQuote = false;
         var inDoubleQuote = false;

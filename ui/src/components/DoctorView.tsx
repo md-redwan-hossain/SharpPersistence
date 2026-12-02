@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Lightbulb, Loader2, RefreshCw, X, XCircle } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Lightbulb, Loader2, RefreshCw, Search, X, XCircle } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
   fetchValidatedJson,
@@ -35,10 +35,59 @@ interface RegistryTabData {
   ungroupedItems: UiDoctorItem[];
 }
 
+type DoctorIssueType = "table" | "column" | "foreign-key" | "index" | "check" | "primary-key" | "other";
+type DoctorMissingSource = "db" | "model";
+
+function getDoctorMissingSource(item: UiDoctorItem): DoctorMissingSource | null {
+  const actual = item.actual?.trim().toLowerCase() ?? "";
+  const expected = item.expected?.trim().toLowerCase() ?? "";
+  if (actual === "missing" || actual.includes("missing in db") || actual.includes("not found in db")) {
+    return "db";
+  }
+  if (expected === "not mapped" || expected === "missing" || expected.includes("not mapped")) {
+    return "model";
+  }
+  const msg = item.message.toLowerCase();
+  if (msg.includes("missing in db") || msg.includes("missing in database")) return "db";
+  if (msg.includes("not mapped in c#") || msg.includes("missing in model")) return "model";
+  return null;
+}
+
+function getDoctorIssueType(item: UiDoctorItem): DoctorIssueType {
+  if (item.columnName) {
+    const col = item.columnName.toUpperCase();
+    if (col.startsWith("FK:") || col.startsWith("FOREIGN KEY:") || col.startsWith("FOREIGNKEY:")) {
+      return "foreign-key";
+    }
+    if (col.startsWith("INDEX:") || col.startsWith("IX:")) {
+      return "index";
+    }
+    if (col.startsWith("CHECK:") || col.startsWith("CK:")) {
+      return "check";
+    }
+    if (col.startsWith("PK:") || col.startsWith("PRIMARY KEY:") || col.startsWith("PRIMARYKEY:")) {
+      return "primary-key";
+    }
+    if (
+      col.startsWith("UNIQUE:") ||
+      col.startsWith("UQ:") ||
+      col.startsWith("SEQUENCE:") ||
+      col.startsWith("TRIGGER:")
+    ) {
+      return "other";
+    }
+    return "column";
+  }
+  return item.entityName || item.tableName ? "table" : "other";
+}
+
 export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   const [loading, setLoading] = useState(doctor === null);
   const [error, setError] = useState<string | null>(null);
   const [activeRegistryTab, setActiveRegistryTab] = useState<string>("");
+  const [selectedIssueType, setSelectedIssueType] = useState<DoctorIssueType | "all">("all");
+  const [missingSourceFilter, setMissingSourceFilter] = useState<DoctorMissingSource | "all">("all");
+  const [search, setSearch] = useState("");
   const manualAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -65,6 +114,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
         signal
       );
       if (signal.aborted) return;
+      setActiveRegistryTab("");
       onDoctorLoaded(data);
     } catch (err: unknown) {
       if (signal.aborted) return;
@@ -133,6 +183,109 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
     }
   }, [registryTabs, activeRegistryTab]);
 
+  const activeTab = registryTabs.find((t) => t.registryName === activeRegistryTab) ?? registryTabs[0] ?? null;
+
+  const { issueTypeCounts, missingSourceCounts } = useMemo(() => {
+    const counts: Record<DoctorIssueType, number> = {
+      table: 0,
+      column: 0,
+      "foreign-key": 0,
+      index: 0,
+      check: 0,
+      "primary-key": 0,
+      other: 0,
+    };
+    const missingCounts: Record<DoctorMissingSource, number> = {
+      db: 0,
+      model: 0,
+    };
+    if (!activeTab) return { issueTypeCounts: counts, missingSourceCounts: missingCounts };
+    const record = (item: UiDoctorItem) => {
+      counts[getDoctorIssueType(item)] += 1;
+      const missing = getDoctorMissingSource(item);
+      if (missing) missingCounts[missing] += 1;
+    };
+    for (const item of activeTab.ungroupedItems) {
+      record(item);
+    }
+    for (const group of activeTab.entityGroups) {
+      for (const item of group.tableItems) {
+        record(item);
+      }
+      for (const col of group.columns) {
+        for (const item of col.items) {
+          record(item);
+        }
+      }
+    }
+    return { issueTypeCounts: counts, missingSourceCounts: missingCounts };
+  }, [activeTab]);
+
+  const searchQuery = search.trim().toLowerCase();
+
+  const filteredActiveTab = useMemo(() => {
+    if (!activeTab) return activeTab;
+    if (selectedIssueType === "all" && missingSourceFilter === "all" && !searchQuery) return activeTab;
+
+    const matchesItem = (item: UiDoctorItem) =>
+      (selectedIssueType === "all" || getDoctorIssueType(item) === selectedIssueType) &&
+      (missingSourceFilter === "all" || getDoctorMissingSource(item) === missingSourceFilter);
+
+    const itemMatchesQuery = (item: UiDoctorItem) =>
+      !searchQuery ||
+      item.message.toLowerCase().includes(searchQuery) ||
+      (item.columnName?.toLowerCase().includes(searchQuery) ?? false) ||
+      (item.propertyName?.toLowerCase().includes(searchQuery) ?? false);
+
+    const ungroupedItems = activeTab.ungroupedItems.filter(
+      (item) => matchesItem(item) && itemMatchesQuery(item)
+    );
+    const entityGroups = activeTab.entityGroups
+      .map((group) => {
+        const groupHeaderMatches =
+          !searchQuery ||
+          group.entityKey.toLowerCase().includes(searchQuery) ||
+          (group.tableName?.toLowerCase().includes(searchQuery) ?? false);
+
+        const tableItems = group.tableItems.filter(
+          (item) => matchesItem(item) && (groupHeaderMatches || itemMatchesQuery(item))
+        );
+        const columns = group.columns
+          .map((col) => {
+            const colMatches =
+              groupHeaderMatches ||
+              col.columnName.toLowerCase().includes(searchQuery) ||
+              (col.propertyName?.toLowerCase().includes(searchQuery) ?? false);
+            return {
+              ...col,
+              items: col.items.filter(
+                (item) => matchesItem(item) && (colMatches || itemMatchesQuery(item))
+              ),
+            };
+          })
+          .filter((col) => col.items.length > 0);
+        const totalCount =
+          tableItems.length + columns.reduce((sum, col) => sum + col.items.length, 0);
+        const hasError =
+          tableItems.some((item) => item.severity === "Error") ||
+          columns.some((col) => col.items.some((item) => item.severity === "Error"));
+        return {
+          ...group,
+          tableItems,
+          columns,
+          totalCount,
+          hasError,
+        };
+      })
+      .filter((group) => group.totalCount > 0);
+
+    return {
+      ...activeTab,
+      ungroupedItems,
+      entityGroups,
+    };
+  }, [activeTab, selectedIssueType, missingSourceFilter, searchQuery]);
+
   if (loading && !doctor) {
     return (
       <div className="h-64 flex items-center justify-center gap-2 text-xs text-muted-foreground">
@@ -153,8 +306,6 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   }
 
   if (!doctor) return null;
-
-  const activeTab = registryTabs.find((t) => t.registryName === activeRegistryTab) ?? registryTabs[0] ?? null;
 
   return (
     <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto p-3 sm:p-6">
@@ -184,16 +335,29 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
           </Card>
         )}
 
-        <CheckSection
-          title="DI & Wiring"
-          items={
-            doctor.registryReports.length > 0
-              ? doctor.wiringChecks.filter(
-                  (i) => !(i.severity === "Pass" && /^\d+\s+registr(?:y|ies)\s+wired:/i.test(i.message))
-                )
-              : doctor.wiringChecks
+        <div
+          className={
+            generalDbChecks.length > 0
+              ? "grid grid-cols-1 lg:grid-cols-2 gap-4 items-start"
+              : ""
           }
-        />
+        >
+          <CheckSection
+            title="DI & Wiring"
+            items={[
+              ...(doctor.registryReports.length > 0
+                ? doctor.wiringChecks.filter(
+                    (i) => !(i.severity === "Pass" && /^\d+\s+registr(?:y|ies)\s+wired:/i.test(i.message))
+                  )
+                : doctor.wiringChecks),
+              ...doctor.migrationCoverageChecks,
+            ]}
+          />
+
+          {generalDbChecks.length > 0 && (
+            <CheckSection title="Live Database" items={generalDbChecks} />
+          )}
+        </div>
 
         {/* Registries Summary Table */}
         <Card className="overflow-hidden">
@@ -291,56 +455,40 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
           <CheckSection title="Cross-Registry Checks" items={doctor.crossRegistryChecks} />
         )}
 
-        {doctor.migrationCoverageChecks.length > 0 && (
-          <CheckSection title="Migration Scripts & Runlist" items={doctor.migrationCoverageChecks} />
-        )}
-
-        {generalDbChecks.length > 0 && (
-          <CheckSection title="Live Database" items={generalDbChecks} />
-        )}
-
-        {/* Tabbed Per-Registry Diagnostics */}
+        {/* Per-Registry Diagnostics */}
         {registryTabs.length > 0 && totalRegistryIssues > 0 && (
           <Card className="overflow-hidden">
-            <CardHeader className="flex-col items-stretch gap-0 pb-0">
-              <div className="w-full pb-3">
+            <CardHeader className="flex-col items-stretch gap-3 pb-3 border-b border-border/70">
+              <div className="w-full">
                 <CardTitle>Diagnostics by Registry ({totalRegistryIssues})</CardTitle>
               </div>
-              <div className="w-full flex items-center justify-start gap-2 overflow-x-auto border-b border-border/70 -mx-4 sm:-mx-5 px-4 sm:px-5">
-                {registryTabs.map((tab) => {
-                  const isActive = activeTab?.registryName === tab.registryName;
-                  return (
-                    <button
-                      key={tab.registryName}
-                      type="button"
-                      onClick={() => setActiveRegistryTab(tab.registryName)}
-                      className={`inline-flex items-center gap-2 px-2.5 first:pl-0 py-2 text-xs font-mono border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                        isActive
-                          ? "border-primary text-foreground font-semibold"
-                          : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
-                      }`}
-                    >
-                      <span>{tab.registryName}</span>
-                      {tab.errorCount > 0 ? (
-                        <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
-                          {tab.errorCount}
-                        </Badge>
-                      ) : tab.warningCount > 0 ? (
-                        <Badge variant="warning" className="text-[10px] px-1.5 py-0">
-                          {tab.warningCount}
-                        </Badge>
-                      ) : (
-                        <Badge variant="success" className="text-[10px] px-1.5 py-0">
-                          0
-                        </Badge>
-                      )}
-                    </button>
-                  );
-                })}
+              <div className="w-full flex flex-wrap items-center justify-between gap-2">
+                <select
+                  value={activeTab?.registryName ?? ""}
+                  onChange={(e) => setActiveRegistryTab(e.target.value)}
+                  className="h-8 rounded-md border border-border bg-background px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                >
+                  {registryTabs.map((tab) => (
+                    <option key={tab.registryName} value={tab.registryName}>
+                      {tab.registryName} ({tab.totalCount})
+                    </option>
+                  ))}
+                </select>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Filter entities, tables, or columns..."
+                    className="h-8 w-56 sm:w-64 rounded-md border border-border bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  />
+                </div>
               </div>
             </CardHeader>
 
-            {activeTab && (
+            {activeTab && filteredActiveTab && (
               <div className="p-4 sm:p-5 space-y-3">
                 {activeTab.totalCount === 0 ? (
                   <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400 py-2">
@@ -349,13 +497,99 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                   </div>
                 ) : (
                   <>
-                    {activeTab.ungroupedItems.map((item, idx) => (
-                      <div key={`ungrouped-${idx}`} className="rounded-lg border border-border/70 p-3">
-                        <DiagnosticDetailRow item={item} />
-                      </div>
-                    ))}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-muted-foreground mr-1">Issue types:</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedIssueType("all")}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition cursor-pointer ${
+                          selectedIssueType === "all"
+                            ? "bg-foreground text-background border-foreground"
+                            : "bg-muted/50 text-muted-foreground border-border hover:text-foreground hover:bg-muted"
+                        }`}
+                      >
+                        All
+                      </button>
+                      {(
+                        [
+                          { id: "table", label: "Tables", count: issueTypeCounts.table },
+                          { id: "column", label: "Columns", count: issueTypeCounts.column },
+                          { id: "foreign-key", label: "Foreign Keys", count: issueTypeCounts["foreign-key"] },
+                          { id: "index", label: "Indexes", count: issueTypeCounts.index },
+                          { id: "check", label: "Check Constraints", count: issueTypeCounts.check },
+                          { id: "primary-key", label: "Primary Keys", count: issueTypeCounts["primary-key"] },
+                          ...(issueTypeCounts.other > 0
+                            ? [{ id: "other" as const, label: "Other", count: issueTypeCounts.other }]
+                            : []),
+                        ] as const
+                      ).map((pill) => {
+                        const active = selectedIssueType === pill.id;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setSelectedIssueType(pill.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition cursor-pointer ${
+                              active
+                                ? "bg-foreground text-background border-foreground"
+                                : "bg-muted/50 text-muted-foreground border-border hover:text-foreground hover:bg-muted"
+                            }`}
+                          >
+                            <span>{pill.label}</span>
+                            <span className={`text-[10px] ${active ? "opacity-80" : "text-muted-foreground"}`}>
+                              {pill.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                    {activeTab.entityGroups.map((group) => (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-muted-foreground mr-1">Issue Location:</span>
+                      {(
+                        [
+                          { id: "all", label: "All", count: null },
+                          { id: "db", label: "DB", count: missingSourceCounts.db },
+                          { id: "model", label: "Model", count: missingSourceCounts.model },
+                        ] as const
+                      ).map((pill) => {
+                        const active = missingSourceFilter === pill.id;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setMissingSourceFilter(pill.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition cursor-pointer ${
+                              active
+                                ? "bg-foreground text-background border-foreground"
+                                : "bg-muted/50 text-muted-foreground border-border hover:text-foreground hover:bg-muted"
+                            }`}
+                          >
+                            <span>{pill.label}</span>
+                            {pill.count !== null && (
+                              <span className={`text-[10px] ${active ? "opacity-80" : "text-muted-foreground"}`}>
+                                {pill.count}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {filteredActiveTab.ungroupedItems.length === 0 &&
+                    filteredActiveTab.entityGroups.length === 0 ? (
+                      <div className="rounded-lg border border-border/70 p-6 text-center text-xs text-muted-foreground">
+                        No issues match the selected type in {activeTab.registryName}.
+                      </div>
+                    ) : (
+                      <>
+                        {filteredActiveTab.ungroupedItems.map((item, idx) => (
+                          <div key={`ungrouped-${idx}`} className="rounded-lg border border-border/70 p-3">
+                            <DiagnosticDetailRow item={item} />
+                          </div>
+                        ))}
+
+                        {filteredActiveTab.entityGroups.map((group) => (
                       <div
                         key={group.entityKey}
                         className="rounded-lg border border-border/80 bg-muted/20 overflow-hidden"
@@ -408,6 +642,8 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                         </div>
                       </div>
                     ))}
+                      </>
+                    )}
                   </>
                 )}
               </div>

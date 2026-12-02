@@ -150,8 +150,9 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             ctx.TargetNode is not ClassDeclarationSyntax classDecl ||
+            symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.TypeParameters.Length > 0)
+            symbol.IsGenericType)
         {
             return null;
         }
@@ -174,8 +175,9 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             ctx.TargetNode is not ClassDeclarationSyntax classDecl ||
+            symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.TypeParameters.Length > 0)
+            symbol.IsGenericType)
         {
             return EquatableArray<IndexEntry>.Empty;
         }
@@ -188,7 +190,9 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         foreach (var attr in ctx.Attributes)
         {
             if (attr.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } attrClass ||
-                attrClass.TypeArguments[0] is not INamedTypeSymbol groupSymbol)
+                attrClass.TypeArguments[0] is not INamedTypeSymbol groupSymbol ||
+                groupSymbol.TypeKind == TypeKind.Error ||
+                groupSymbol.IsGenericType)
             {
                 continue;
             }

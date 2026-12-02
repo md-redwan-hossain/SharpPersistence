@@ -123,10 +123,14 @@ export function RepairView({ scan, onScanLoaded }: Props) {
       : "db-migrator repair";
 
   const copyCliCommand = () => {
-    void navigator.clipboard.writeText(cliCommand).then(() => {
-      setCopiedCmd(true);
-      window.setTimeout(() => setCopiedCmd(false), 1800);
-    });
+    if (!navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(cliCommand).then(
+      () => {
+        setCopiedCmd(true);
+        window.setTimeout(() => setCopiedCmd(false), 1800);
+      },
+      () => {},
+    );
   };
 
   const sidebarContent = (
@@ -365,10 +369,6 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                 Checks every surviving object from applied migration scripts against the live database and previews
                 idempotent repair SQL. Read-only — no files or database changes are made.
               </p>
-              <Button size="sm" className="mt-2 gap-1.5" disabled={scanning} onClick={() => void runLiveScan()}>
-                {scanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
-                {scanning ? "Scanning Live DB..." : "Scan Live DB"}
-              </Button>
             </CardContent>
           </Card>
         ) : totalMissing === 0 ? (

@@ -272,4 +272,32 @@ public sealed class MigratorCodeFixTests
         result.ShouldContain("public sealed class OrderConfig");
         result.ShouldNotContain("public OrderConfig()");
     }
+
+    [Fact]
+    public async Task Spm001_And_Spm008_NestedTypes_PreserveInnerEditsAndMakeAncestorsPartial()
+    {
+        const string regSource = """
+            public class OuterModule
+            {
+                [EntityRegistry]
+                public class InnerRegistry { }
+            }
+            """;
+
+        var regResult = await ApplyCodeFixAsync(new EntityRegistryCodeFixProvider(), regSource, "SPM001", "InnerRegistry");
+        regResult.ShouldContain("public partial class OuterModule");
+        regResult.ShouldContain("public sealed partial class InnerRegistry : IEntityRegistry");
+
+        const string ctxSource = """
+            public class OuterModule
+            {
+                [BindEntityRegistry<InnerRegistry>]
+                public class InnerDbContext { }
+            }
+            """;
+
+        var ctxResult = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), ctxSource, "SPM008", "InnerDbContext");
+        ctxResult.ShouldContain("public partial class OuterModule");
+        ctxResult.ShouldContain("public sealed partial class InnerDbContext : DbContext");
+    }
 }

@@ -203,19 +203,19 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            var navProp = ExtractNavigationProperty(enclosingCall.Arguments[0].Value);
-            if (navProp is not null && IsNullableProperty(navProp))
+            var nullableSeg = FindNullableNavigationProperty(enclosingCall.Arguments[0].Value);
+            if (nullableSeg is not null)
             {
                 syntaxCtx.ReportDiagnostic(Diagnostic.Create(
                     GeneratorConstants.RequiredColumnInsideOptionalOwnedNavigation,
                     invocation.Syntax.GetLocation(),
-                    navProp.Name));
+                    nullableSeg.Name));
                 return;
             }
         }
     }
 
-    private static IPropertySymbol? ExtractNavigationProperty(IOperation navigationArgValue)
+    private static IPropertySymbol? FindNullableNavigationProperty(IOperation navigationArgValue)
     {
         var queue = new Queue<IOperation>();
         queue.Enqueue(navigationArgValue);
@@ -223,7 +223,7 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         while (queue.Count > 0)
         {
             var op = queue.Dequeue();
-            if (op is IPropertyReferenceOperation propRef)
+            if (op is IPropertyReferenceOperation propRef && IsNullableProperty(propRef.Property))
             {
                 return propRef.Property;
             }

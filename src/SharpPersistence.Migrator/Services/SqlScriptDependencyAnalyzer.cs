@@ -167,7 +167,7 @@ internal static partial class SqlScriptDependencyAnalyzer
 
         var profiles = new Dictionary<Guid, ScriptDdlProfile>(orderedByTimestamp.Count);
         var sanitizedByScript = new Dictionary<Guid, string>(orderedByTimestamp.Count);
-        var creatorByTable = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var creatorsByTable = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         var creatorByObject = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -182,7 +182,13 @@ internal static partial class SqlScriptDependencyAnalyzer
 
             foreach (var t in profile.ProvidesTables)
             {
-                creatorByTable.TryAdd(t, i);
+                if (!creatorsByTable.TryGetValue(t, out var list))
+                {
+                    list = [];
+                    creatorsByTable[t] = list;
+                }
+
+                list.Add(i);
             }
 
             foreach (var o in profile.ProvidesObjects)
@@ -218,9 +224,22 @@ internal static partial class SqlScriptDependencyAnalyzer
             var profile = profiles[orderedByTimestamp[i].Id];
             foreach (var reqTable in profile.RequiresTables)
             {
-                if (creatorByTable.TryGetValue(reqTable, out var creatorIdx) && creatorIdx != i)
+                if (creatorsByTable.TryGetValue(reqTable, out var creators))
                 {
-                    if (adj[creatorIdx].Add(i))
+                    var creatorIdx = -1;
+                    foreach (var c in creators)
+                    {
+                        if (c < i)
+                        {
+                            creatorIdx = c;
+                        }
+                        else if (creatorIdx < 0 && c != i)
+                        {
+                            creatorIdx = c;
+                        }
+                    }
+
+                    if (creatorIdx >= 0 && creatorIdx != i && adj[creatorIdx].Add(i))
                     {
                         inDegree[i]++;
                     }
@@ -244,9 +263,20 @@ internal static partial class SqlScriptDependencyAnalyzer
                 {
                     foreach (var j in requirers)
                     {
-                        if (j != i && adj[j].Add(i))
+                        if (j < i && adj[j].Add(i))
                         {
                             inDegree[i]++;
+                        }
+                    }
+                }
+
+                if (creatorsByTable.TryGetValue(dropTable, out var recreators))
+                {
+                    foreach (var k in recreators)
+                    {
+                        if (k > i && adj[i].Add(k))
+                        {
+                            inDegree[k]++;
                         }
                     }
                 }
@@ -451,7 +481,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             @"(?!constraint\b|table\b|index\b|schema\b|sequence\b|extension\b|column\b|references\b|from\b|join\b|on\b|into\b|primary\b|unique\b|foreign\b|check\b|exclude\b)" +
             @"(?:""[A-Za-z_][\w$]*""|[A-Za-z_][\w$]*)\s+" +
             $@"){typeRef}";
-        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.Multiline);
+        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
         foreach (var (scriptId, profile) in profiles)
         {

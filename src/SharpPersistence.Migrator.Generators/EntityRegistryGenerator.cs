@@ -27,6 +27,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         public required bool IsPartial { get; init; }
         public required bool ImplementsInterface { get; init; }
         public required bool HasPublicConfigure { get; init; }
+        public required bool HasExplicitConfigure { get; init; }
+        public required bool IsPubliclyAccessible { get; init; }
         public required SourceLocationInfo? Location { get; init; }
     }
 
@@ -38,6 +40,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         public required EquatableArray<string> ContainingTypeDeclarations { get; init; }
         public required string GroupFullName { get; init; }
         public required bool HasPublicConfigure { get; init; }
+        public required bool HasExplicitConfigure { get; init; }
+        public required bool IsPubliclyAccessible { get; init; }
     }
 
     private readonly record struct ConfigCandidate
@@ -59,6 +63,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         public required string? Namespace { get; init; }
         public required EquatableArray<string> ContainingTypeDeclarations { get; init; }
         public required bool HasPublicConfigure { get; init; }
+        public required bool HasExplicitConfigure { get; init; }
         public required EquatableArray<RegistryMapEntry> Entries { get; init; }
     }
 
@@ -107,7 +112,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var defaultRegistries = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.EntityRegistryAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => AnalyzeRegistry(ctx, isGeneric: false))
             .Where(static x => x is not null)
             .Select(static (x, _) => x!)
@@ -117,7 +123,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var genericRegistries = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.GenericEntityRegistryAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => AnalyzeRegistry(ctx, isGeneric: true))
             .Where(static x => x is not null)
             .Select(static (x, _) => x!)
@@ -261,9 +268,15 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 }
 
                 var ordered = validRegs
+                    .Where(static r => r.IsPubliclyAccessible)
                     .Select(static r => r.FullTypeName)
                     .OrderBy(static x => x, StringComparer.Ordinal)
                     .ToImmutableArray();
+                if (ordered.Length == 0)
+                {
+                    return null;
+                }
+
                 return new AggregatorEmitModel(meta.AssemblyName, new EquatableArray<string>(ordered));
             });
 
@@ -348,7 +361,9 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                     Namespace = reg.Namespace,
                     ContainingTypeDeclarations = reg.ContainingTypeDeclarations,
                     GroupFullName = reg.GroupFullName,
-                    HasPublicConfigure = reg.HasPublicConfigure
+                    HasPublicConfigure = reg.HasPublicConfigure,
+                    HasExplicitConfigure = reg.HasExplicitConfigure,
+                    IsPubliclyAccessible = reg.IsPubliclyAccessible
                 });
             }
         }
@@ -407,12 +422,23 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             configByEntity[cfg.EntityFullName] = cfg.ConfigFullName;
         }
 
-        var entitiesByGroup = BuildEntitiesByGroup(refManifests, localDefault, localGrouped);
+        var activeGroups = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var reg in validRegistries)
+        {
+            activeGroups.Add(reg.GroupFullName);
+        }
+
+        var entitiesByGroup = BuildEntitiesByGroup(refManifests, localDefault, localGrouped, activeGroups);
         var usedHintNames = new HashSet<string>(StringComparer.Ordinal);
         var models = ImmutableArray.CreateBuilder<RegistryEmitModel>(validRegistries.Length);
 
         foreach (var reg in validRegistries)
         {
+            if (reg.HasExplicitConfigure)
+            {
+                continue;
+            }
+
             var entriesBuilder = ImmutableArray.CreateBuilder<RegistryMapEntry>();
             if (entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched) && matched.Count > 0)
             {
@@ -425,7 +451,10 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
             var cleanName = GeneratorConstants.StripGlobalPrefix(reg.FullTypeName);
             var baseHint = GeneratorConstants.SanitizeAssemblyName(cleanName);
-            var hintName = $"{baseHint}.g.cs";
+            var needsStableHash = cleanName.IndexOf('_') >= 0 || cleanName.IndexOf('<') >= 0 || cleanName.IndexOf(':') >= 0;
+            var hintName = needsStableHash
+                ? $"{baseHint}_{GeneratorConstants.ComputeStableHashHex(cleanName)}.g.cs"
+                : $"{baseHint}.g.cs";
             if (!usedHintNames.Add(hintName))
             {
                 hintName = $"{baseHint}_{GeneratorConstants.ComputeStableHashHex(cleanName)}.g.cs";
@@ -439,6 +468,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 Namespace = reg.Namespace,
                 ContainingTypeDeclarations = reg.ContainingTypeDeclarations,
                 HasPublicConfigure = reg.HasPublicConfigure,
+                HasExplicitConfigure = reg.HasExplicitConfigure,
                 Entries = new EquatableArray<RegistryMapEntry>(entriesBuilder.ToImmutable())
             });
         }
@@ -531,7 +561,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static EntityGroupEntry? ExtractDefaultLocalEntity(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.TypeParameters.Length > 0)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.IsGenericType)
         {
             return null;
         }
@@ -545,7 +575,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static EquatableArray<EntityGroupEntry> ExtractGroupedLocalEntities(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.TypeParameters.Length > 0)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.IsGenericType)
         {
             return EquatableArray<EntityGroupEntry>.Empty;
         }
@@ -570,7 +600,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static RegistryCandidate? AnalyzeRegistry(GeneratorAttributeSyntaxContext ctx, bool isGeneric)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || ctx.TargetNode is not ClassDeclarationSyntax classDecl)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || ctx.TargetNode is not TypeDeclarationSyntax typeDecl)
         {
             return null;
         }
@@ -598,16 +628,34 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var implementsInterface = iRegistry is not null &&
             symbol.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, iRegistry));
 
-        var hasPublicConfigure = iBuilder is not null && symbol.GetMembers(KnownNames.Methods.Configure)
-            .OfType<IMethodSymbol>()
-            .Any(m => !m.IsStatic &&
-                      !m.IsAbstract &&
-                      m.TypeParameters.Length == 0 &&
-                      m.ExplicitInterfaceImplementations.IsEmpty &&
-                      m.ReturnsVoid &&
-                      m.Parameters.Length == 1 &&
-                      m.Parameters[0].RefKind == RefKind.None &&
-                      SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, iBuilder));
+        var explicitConfigure = false;
+        var hasPublicConfigure = false;
+        if (iBuilder is not null)
+        {
+            foreach (var m in symbol.GetMembers().OfType<IMethodSymbol>())
+            {
+                if (m.IsStatic || m.IsAbstract || m.TypeParameters.Length != 0 || !m.ReturnsVoid ||
+                    m.Parameters.Length != 1 || m.Parameters[0].RefKind != RefKind.None ||
+                    !SymbolEqualityComparer.Default.Equals(m.Parameters[0].Type, iBuilder))
+                {
+                    continue;
+                }
+
+                if (!m.ExplicitInterfaceImplementations.IsEmpty &&
+                    m.ExplicitInterfaceImplementations.Any(ei =>
+                        ei.Name == KnownNames.Methods.Configure &&
+                        iRegistry is not null &&
+                        SymbolEqualityComparer.Default.Equals(ei.ContainingType, iRegistry)))
+                {
+                    explicitConfigure = true;
+                }
+                else if (m.ExplicitInterfaceImplementations.IsEmpty &&
+                         m.Name == KnownNames.Methods.Configure)
+                {
+                    hasPublicConfigure = true;
+                }
+            }
+        }
 
         return new RegistryCandidate
         {
@@ -620,7 +668,9 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             IsPartial = RoslynSymbolHelper.AreAllDeclarationsPartial(symbol),
             ImplementsInterface = implementsInterface,
             HasPublicConfigure = hasPublicConfigure,
-            Location = SourceLocationInfo.From(classDecl.Identifier.GetLocation())
+            HasExplicitConfigure = explicitConfigure,
+            IsPubliclyAccessible = SharedRoslynHelpers.IsPubliclyAccessible(symbol),
+            Location = SourceLocationInfo.From(typeDecl.Identifier.GetLocation())
         };
     }
 
@@ -648,7 +698,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var hasAccessibleCtor = symbol.InstanceConstructors.Any(c =>
             c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public);
 
-        var isValid = symbol.IsSealed && !symbol.IsAbstract && symbol.TypeParameters.Length == 0 &&
+        var isValid = symbol.IsSealed && !symbol.IsAbstract && !symbol.IsGenericType &&
                       implementsExpected && hasAccessibleCtor;
 
         return new ConfigCandidate
@@ -740,7 +790,13 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             return;
         }
 
-        var entitiesByGroup = BuildEntitiesByGroup(refManifests, localDefault, localGrouped);
+        var activeGroups = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var reg in validRegistries)
+        {
+            activeGroups.Add(reg.GroupFullName);
+        }
+
+        var entitiesByGroup = BuildEntitiesByGroup(refManifests, localDefault, localGrouped, activeGroups);
         var registriesByEntity = new Dictionary<string, List<RegistryCandidate>>(StringComparer.Ordinal);
         var allMatchedEntities = new HashSet<string>(StringComparer.Ordinal);
 
@@ -798,14 +854,20 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
     private static Dictionary<string, HashSet<string>> BuildEntitiesByGroup(
         EquatableArray<EquatableArray<LocalDiscoveredEntity>> referencedEntries,
         EquatableArray<EntityGroupEntry> localDefault,
-        EquatableArray<EntityGroupEntry> localGrouped)
+        EquatableArray<EntityGroupEntry> localGrouped,
+        HashSet<string> activeGroups)
     {
-        var map = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var map = new Dictionary<string, HashSet<string>>(activeGroups.Count, StringComparer.Ordinal);
 
         void AddLocal(EquatableArray<EntityGroupEntry> entries)
         {
             foreach (var entry in entries)
             {
+                if (!activeGroups.Contains(entry.GroupFullName))
+                {
+                    continue;
+                }
+
                 if (!map.TryGetValue(entry.GroupFullName, out var set))
                 {
                     set = new HashSet<string>(StringComparer.Ordinal);
@@ -823,6 +885,11 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         {
             foreach (var entry in asmEntries)
             {
+                if (!activeGroups.Contains(entry.GroupFullName))
+                {
+                    continue;
+                }
+
                 if (!map.TryGetValue(entry.GroupFullName, out var set))
                 {
                     set = new HashSet<string>(StringComparer.Ordinal);

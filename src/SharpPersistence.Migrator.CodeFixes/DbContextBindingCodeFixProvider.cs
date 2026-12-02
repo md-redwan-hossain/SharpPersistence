@@ -137,7 +137,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             updated = CodeFixSyntaxHelpers.EnsureBaseType(updated, KnownNames.Types.DbContext, insertFirst: true);
         }
 
-        var newRoot = root.ReplaceNode(classDecl, updated);
+        var newRoot = CodeFixSyntaxHelpers.ReplaceWithPartialAncestors(root, classDecl, updated);
         if (!alreadyDerivesFromDbContext)
         {
             newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.EntityFrameworkCore);
@@ -309,6 +309,19 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
 
             updated = updated.ReplaceNode(ctor, newCtor);
             updated = updated.WithMembers(updated.Members.Insert(0, field));
+        }
+        else
+        {
+            updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
+            var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
+                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
+            var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = schema;");
+            var newCtor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.ValueText)
+                .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
+                .AddParameterListParameters(param)
+                .WithBody(SyntaxFactory.Block(assign))
+                .WithAdditionalAnnotations(Formatter.Annotation);
+            updated = updated.WithMembers(updated.Members.Insert(0, newCtor).Insert(0, field));
         }
 
         var newRoot = root.ReplaceNode(classDecl, updated.WithAdditionalAnnotations(Formatter.Annotation));

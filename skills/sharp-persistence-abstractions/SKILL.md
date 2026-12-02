@@ -16,7 +16,7 @@ Use `IRepositoryCore<TEntity>` (`using SharpPersistence.Abstractions;`) for clea
 
 - **Filter & Sort:** `.Where(predicate)`, `.OrderBy(selector)`, `.OrderByDesc(selector)`
 - **Tracking & Filters:** `.EnableTracking()`, `.IgnoreQueryFilters()`, `.IgnoreQueryFilters(filterKeys)`
-- **Pagination & Projection:** `.OffsetPaginate(page, limit)`, `.Select(selector)` *(returns `IEntityQuery<TResult>`)*
+- **Pagination & Projection:** `.OffsetPaginate(page, limit)`, `.Select(selector)` *(returns `IProjectedEntityQuery<TResult>`)*
 - **Terminals:**
   - `.GetFirstOrDefaultAsync(ct)` -> `Task<T?>` (or `.Select(x => x.ValueProp).GetFirstOrNullAsync(ct)` for nullable struct return)
   - `.GetAllAsync(ct)` -> `Task<IList<T>>`

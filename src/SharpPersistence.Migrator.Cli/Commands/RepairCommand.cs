@@ -11,15 +11,25 @@ internal sealed class RepairCommand : AsyncCommand<RepairSettings>
         try
         {
             ScriptRepairScanResult scan = null!;
-            await AnsiConsole.Status()
-                .Spinner(Spinner.Known.Dots)
-                .StartAsync("Scanning applied migration scripts against live database...", async _ =>
-                {
-                    scan = await ScriptRepairService.ScanLiveAsync(
-                        loaded.Manager,
-                        settings.RegistryFilter,
-                        CancellationToken.None).ConfigureAwait(false);
-                }).ConfigureAwait(false);
+            if (Console.IsOutputRedirected)
+            {
+                scan = await ScriptRepairService.ScanLiveAsync(
+                    loaded.Manager,
+                    settings.RegistryFilter,
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            else
+            {
+                await AnsiConsole.Status()
+                    .Spinner(Spinner.Known.Dots)
+                    .StartAsync("Scanning applied migration scripts against live database...", async _ =>
+                    {
+                        scan = await ScriptRepairService.ScanLiveAsync(
+                            loaded.Manager,
+                            settings.RegistryFilter,
+                            CancellationToken.None).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+            }
 
             if (!scan.Connected || !string.IsNullOrEmpty(scan.Error))
             {

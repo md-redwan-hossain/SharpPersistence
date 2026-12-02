@@ -11,14 +11,26 @@ type SubTab = "runlist" | "dry-run" | "repair" | "adapt";
 
 interface Props {
   runlistCount: number;
+  registries: string[];
   dryRun: UiDryRun | null;
   onDryRunLoaded: (data: UiDryRun) => void;
+  repairScan: UiRepairScan | null;
+  onRepairScanLoaded: (data: UiRepairScan) => void;
+  adaptReport: UiAdaptReport | null;
+  onAdaptReportLoaded: (data: UiAdaptReport) => void;
 }
 
-export function MigrationsView({ runlistCount, dryRun, onDryRunLoaded }: Props) {
+export function MigrationsView({
+  runlistCount,
+  registries,
+  dryRun,
+  onDryRunLoaded,
+  repairScan,
+  onRepairScanLoaded,
+  adaptReport,
+  onAdaptReportLoaded,
+}: Props) {
   const [subTab, setSubTab] = useState<SubTab>("runlist");
-  const [repairScan, setRepairScan] = useState<UiRepairScan | null>(null);
-  const [adaptReport, setAdaptReport] = useState<UiAdaptReport | null>(null);
 
   const missingCount = repairScan
     ? repairScan.registriesWithMissing.reduce((acc, r) => acc + r.missingObjects.length, 0)
@@ -110,7 +122,7 @@ export function MigrationsView({ runlistCount, dryRun, onDryRunLoaded }: Props) 
               ? "Read-only preview of pending changes vs. DbMigrator/Snapshots"
               : subTab === "repair"
                 ? "Read-only live scan for missing objects from applied scripts"
-                : "Read-only brownfield adaptation report (live DB as source of truth)"}
+                : "Read-only DB to C# model adaptation report (live DB as source of truth)"}
         </span>
       </div>
 
@@ -119,9 +131,9 @@ export function MigrationsView({ runlistCount, dryRun, onDryRunLoaded }: Props) 
       ) : subTab === "dry-run" ? (
         <DryRunView dryRun={dryRun} onLoaded={onDryRunLoaded} />
       ) : subTab === "repair" ? (
-        <RepairView scan={repairScan} onScanLoaded={setRepairScan} />
+        <RepairView scan={repairScan} onScanLoaded={onRepairScanLoaded} />
       ) : (
-        <AdaptView report={adaptReport} onReportLoaded={setAdaptReport} />
+        <AdaptView registries={registries} report={adaptReport} onReportLoaded={onAdaptReportLoaded} />
       )}
     </div>
   );

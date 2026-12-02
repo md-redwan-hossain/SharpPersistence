@@ -11,7 +11,6 @@ internal sealed class ParsedSqlStorage : IParsedSqlStorage
 {
     private readonly Dictionary<string, string> _sqlStatements = new(StringComparer.OrdinalIgnoreCase);
     private FrozenDictionary<string, string>? _frozen;
-    private bool _isFrozen;
 
     public string this[string uniqueTag]
     {
@@ -36,7 +35,7 @@ internal sealed class ParsedSqlStorage : IParsedSqlStorage
 
     internal bool TryAdd(string uniqueTag, string sqlStatement)
     {
-        if (_isFrozen)
+        if (_frozen is not null)
         {
             throw new InvalidOperationException("Cannot add SQL statements after storage has been frozen.");
         }
@@ -47,7 +46,6 @@ internal sealed class ParsedSqlStorage : IParsedSqlStorage
     internal void Freeze()
     {
         _frozen = _sqlStatements.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
-        _isFrozen = true;
         _sqlStatements.Clear();
         _sqlStatements.TrimExcess();
     }

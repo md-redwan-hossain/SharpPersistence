@@ -1,8 +1,7 @@
-﻿using System.Data.Common;
+using System.Data.Common;
 using SharpPersistence.Migrator.Models;
-
-using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Enums;
+using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Dialects;
 
@@ -175,92 +174,33 @@ internal static class PostgresLiveSchemaReader
         return result;
     }
 
-    public static async Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
+    public static Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
         DbConnection conn,
         string? schemaFilter,
         string? tableFilter,
         CancellationToken ct)
     {
-        var historyTables = new List<(string Schema, string Table, string Column)>();
-        await using (var discoverCmd = conn.CreateCommand())
-        {
-            var schemaPredicate = string.IsNullOrWhiteSpace(schemaFilter)
-                ? "t.table_schema NOT IN ('pg_catalog', 'information_schema')"
-                : "LOWER(t.table_schema) = LOWER(@schemaFilter)";
-            var tablePredicate = string.IsNullOrWhiteSpace(tableFilter)
-                ? "LOWER(t.table_name) IN ('__efmigrationshistory', '__ef_migrations_history')"
-                : "LOWER(t.table_name) = LOWER(@tableFilter)";
+        var schemaPredicate = string.IsNullOrWhiteSpace(schemaFilter)
+            ? "t.table_schema NOT IN ('pg_catalog', 'information_schema')"
+            : "LOWER(t.table_schema) = LOWER(@schemaFilter)";
+        var tablePredicate = string.IsNullOrWhiteSpace(tableFilter)
+            ? "LOWER(t.table_name) IN ('__efmigrationshistory', '__ef_migrations_history')"
+            : "LOWER(t.table_name) = LOWER(@tableFilter)";
 
-            discoverCmd.CommandText = $"""
-                SELECT t.table_schema, t.table_name, c.column_name
-                FROM information_schema.tables t
-                INNER JOIN information_schema.columns c
-                    ON c.table_schema = t.table_schema
-                   AND c.table_name = t.table_name
-                WHERE t.table_type = 'BASE TABLE'
-                  AND {schemaPredicate}
-                  AND {tablePredicate}
-                  AND LOWER(c.column_name) IN ('migrationid', 'migration_id')
-                ORDER BY t.table_schema, t.table_name;
-                """;
+        var discoverSql = $"""
+            SELECT t.table_schema, t.table_name, c.column_name
+            FROM information_schema.tables t
+            INNER JOIN information_schema.columns c
+                ON c.table_schema = t.table_schema
+               AND c.table_name = t.table_name
+            WHERE t.table_type = 'BASE TABLE'
+              AND {schemaPredicate}
+              AND {tablePredicate}
+              AND LOWER(c.column_name) IN ('migrationid', 'migration_id')
+            ORDER BY t.table_schema, t.table_name;
+            """;
 
-            if (!string.IsNullOrWhiteSpace(schemaFilter))
-            {
-                var pSchema = discoverCmd.CreateParameter();
-                pSchema.ParameterName = "@schemaFilter";
-                pSchema.Value = schemaFilter.Trim();
-                discoverCmd.Parameters.Add(pSchema);
-            }
-
-            if (!string.IsNullOrWhiteSpace(tableFilter))
-            {
-                var pTable = discoverCmd.CreateParameter();
-                pTable.ParameterName = "@tableFilter";
-                pTable.Value = tableFilter.Trim();
-                discoverCmd.Parameters.Add(pTable);
-            }
-
-            await using var discoverReader = await discoverCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await discoverReader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                historyTables.Add((
-                    discoverReader.GetString(0),
-                    discoverReader.GetString(1),
-                    discoverReader.GetString(2)));
-            }
-        }
-
-        if (historyTables.Count == 0)
-        {
-            return new EfCoreHistoryReadResult([], []);
-        }
-
-        var discoveredNames = historyTables
-            .Select(t => $"{t.Schema}.{t.Table}")
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (schema, table, column) in historyTables)
-        {
-            await using var readCmd = conn.CreateCommand();
-            var quotedSchema = $"\"{schema.Replace("\"", "\"\"")}\"";
-            var quotedTable = $"\"{table.Replace("\"", "\"\"")}\"";
-            var quotedCol = $"\"{column.Replace("\"", "\"\"")}\"";
-            readCmd.CommandText = $"SELECT {quotedCol} FROM {quotedSchema}.{quotedTable} ORDER BY {quotedCol};";
-            await using var reader = await readCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                if (!reader.IsDBNull(0))
-                {
-                    ids.Add(reader.GetString(0));
-                }
-            }
-        }
-
-        return new EfCoreHistoryReadResult(
-            discoveredNames,
-            ids.OrderBy(id => id, StringComparer.Ordinal).ToList());
+        return ReadEfCoreMigrationIdsCoreAsync(conn, discoverSql, schemaFilter, tableFilter, "@", ct);
     }
 
     public static async Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
@@ -350,11 +290,5 @@ internal static class PostgresLiveSchemaReader
 
     private static string NormalizeSchemaName(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
-
-    private static string Quote(string identifier) =>
-        $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
-
-    private static string EscapeLiteral(string value) =>
-        value.Replace("'", "''", StringComparison.Ordinal);
 }
 

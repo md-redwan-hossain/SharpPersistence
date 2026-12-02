@@ -190,8 +190,16 @@ internal sealed class MigrationScriptGenerator(
             var deferredSql = result.DeferredSqlScript;
             var renamedFromName = renamedFromPath is not null ? Path.GetFileNameWithoutExtension(renamedFromPath) : null;
             Guid? deferredId = !string.IsNullOrWhiteSpace(deferredSql) ? Guid.CreateVersion7() : null;
+            var circularFkOps = (result.Operations ?? [])
+                .OfType<AddForeignKeyOp>()
+                .Where(static op => op.ForeignKey.IsCircular)
+                .ToList();
+            var hasMainSql = !string.IsNullOrWhiteSpace(mainSql);
+            var mainPostSnapshotJson = hasMainSql && deferredId is not null && circularFkOps.Count > 0
+                ? UndoSnapshotPatchBuilder.RemoveForeignKeysFromSnapshot(result.UpdatedSnapshotJson, circularFkOps, dialect)
+                : result.UpdatedSnapshotJson;
 
-            if (!string.IsNullOrWhiteSpace(mainSql))
+            if (hasMainSql)
             {
                 var mainId = Guid.CreateVersion7();
                 var registrySqlDir = Path.Combine(sqlRootDir, registryName);
@@ -203,7 +211,7 @@ internal sealed class MigrationScriptGenerator(
 
                     var undoSql = UndoSnapshotPatchBuilder.BuildUndoSql(
                         previousJson,
-                        result.UpdatedSnapshotJson,
+                        mainPostSnapshotJson,
                         options.Dialect,
                         options.Oracle.Compatibility);
                     await File.WriteAllTextAsync(GetUndoSqlPath(mainPath), undoSql, ct).ConfigureAwait(false);
@@ -212,10 +220,9 @@ internal sealed class MigrationScriptGenerator(
                         mainId,
                         registryName,
                         previousJson,
-                        result.UpdatedSnapshotJson,
+                        mainPostSnapshotJson,
                         mainSql,
                         renamedFromName,
-                        linkedRegistries: null,
                         dialect,
                         pairedDeferredScriptId: deferredId);
                     Directory.CreateDirectory(undoPatchesDir);
@@ -236,9 +243,7 @@ internal sealed class MigrationScriptGenerator(
                     Directory.CreateDirectory(deferredDir);
                     await File.WriteAllTextAsync(deferredPath, deferredSql, ct).ConfigureAwait(false);
 
-                    var circularFkDrops = (result.Operations ?? [])
-                        .OfType<AddForeignKeyOp>()
-                        .Where(static op => op.ForeignKey.IsCircular)
+                    var circularFkDrops = circularFkOps
                         .Select(static op => (SchemaOperation)new DropForeignKeyOp(op.Schema, op.TableName, op.ForeignKey.Name))
                         .ToList();
                     var deferredUndoSql = circularFkDrops.Count > 0
@@ -246,9 +251,22 @@ internal sealed class MigrationScriptGenerator(
                         : UndoSnapshotPatchBuilder.BuildUndoSql(previousJson, result.UpdatedSnapshotJson, options.Dialect, options.Oracle.Compatibility);
                     await File.WriteAllTextAsync(GetUndoSqlPath(deferredPath), deferredUndoSql, ct).ConfigureAwait(false);
 
-                    var deferredPatch = string.IsNullOrWhiteSpace(mainSql)
-                        ? UndoSnapshotPatchBuilder.BuildRegistryPatch(resolvedDeferredId, registryName, previousJson, result.UpdatedSnapshotJson, deferredSql, renamedFromName, null, dialect)
-                        : UndoSnapshotPatchBuilder.BuildEmptyPatch(resolvedDeferredId, registryName, result.UpdatedSnapshotJson, deferredSql);
+                    UndoSnapshotPatch deferredPatch;
+                    if (!hasMainSql)
+                    {
+                        deferredPatch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
+                            resolvedDeferredId, registryName, previousJson, result.UpdatedSnapshotJson, deferredSql, renamedFromName, dialect);
+                    }
+                    else if (circularFkOps.Count > 0)
+                    {
+                        deferredPatch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
+                            resolvedDeferredId, registryName, mainPostSnapshotJson, result.UpdatedSnapshotJson, deferredSql, renamedFromSnapshot: null, dialect);
+                    }
+                    else
+                    {
+                        deferredPatch = UndoSnapshotPatchBuilder.BuildEmptyPatch(
+                            resolvedDeferredId, registryName, result.UpdatedSnapshotJson, deferredSql);
+                    }
                     Directory.CreateDirectory(undoPatchesDir);
                     await File.WriteAllTextAsync(
                         Path.Combine(undoPatchesDir, $"{resolvedDeferredId:N}.undo.json"),
@@ -462,18 +480,20 @@ internal sealed class MigrationScriptGenerator(
             ? string.Concat(upSqlPath.AsSpan(0, upSqlPath.Length - 4), DbMigratorConsts.UndoScriptSuffix)
             : upSqlPath + DbMigratorConsts.UndoScriptSuffix;
 
-    private (string PreRegistrySql, string DeferredDropSql) PartitionGlobalSql(string sql)
+    internal (string PreRegistrySql, string DeferredDropSql) PartitionGlobalSql(string sql)
     {
         if (string.IsNullOrWhiteSpace(sql))
         {
             return (string.Empty, string.Empty);
         }
 
-        var body = dialect.TryStripOuterTransaction(sql, out var inner) ? inner : sql;
+        var strippedOuter = dialect.TryStripOuterTransaction(sql, out var inner);
+        var body = strippedOuter ? inner : sql;
+        var sawInnerTxToken = false;
         var preStatements = new List<string>();
         var dropStatements = new List<string>();
 
-        foreach (var rawStmt in dialect.SplitScriptStatements(body))
+        foreach (var rawStmt in dialect.SplitTopLevelStatements(body))
         {
             var trimmed = rawStmt.Trim();
             if (string.IsNullOrWhiteSpace(trimmed))
@@ -482,6 +502,15 @@ internal sealed class MigrationScriptGenerator(
             }
 
             var cleaned = SqlDdlPatterns.StripComments(trimmed).TrimStart();
+            if (cleaned.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase) ||
+                cleaned.Equals("BEGIN", StringComparison.OrdinalIgnoreCase) ||
+                cleaned.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase) ||
+                cleaned.Equals("COMMIT", StringComparison.OrdinalIgnoreCase))
+            {
+                sawInnerTxToken = true;
+                continue;
+            }
+
             if (cleaned.StartsWith("DROP EXTENSION", StringComparison.OrdinalIgnoreCase) ||
                 cleaned.StartsWith("DROP TYPE", StringComparison.OrdinalIgnoreCase))
             {
@@ -498,11 +527,21 @@ internal sealed class MigrationScriptGenerator(
             return (sql, string.Empty);
         }
 
-        var preSql = preStatements.Count > 0
-            ? $"BEGIN;{Environment.NewLine}{string.Join(Environment.NewLine, preStatements)}{Environment.NewLine}COMMIT;{Environment.NewLine}"
-            : string.Empty;
-        var dropSql = $"BEGIN;{Environment.NewLine}{string.Join(Environment.NewLine, dropStatements)}{Environment.NewLine}COMMIT;{Environment.NewLine}";
-        return (preSql, dropSql);
+        var wrapInTransaction = strippedOuter || sawInnerTxToken;
+        string FormatPartition(List<string> statements)
+        {
+            if (statements.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            var joined = string.Join(Environment.NewLine, statements);
+            return wrapInTransaction
+                ? $"BEGIN;{Environment.NewLine}{joined}{Environment.NewLine}COMMIT;{Environment.NewLine}"
+                : joined + Environment.NewLine;
+        }
+
+        return (FormatPartition(preStatements), FormatPartition(dropStatements));
     }
 
     private static async Task<Dictionary<string, (string FilePath, string Json, DatabaseModel Model)>> LoadOrphanedSnapshotsAsync(

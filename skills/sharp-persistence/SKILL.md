@@ -111,7 +111,7 @@ builder.ToTable(t =>
 
 ## Using with `SharpPersistence.Migrator`
 
-`EntityBuilder<TEntity>.HasCheckConstraint`, `IndexBuilder<TEntity>.HasFilter`, and `PostgresExclusionConstraintBuilder<TEntity>.HasFilter` accept `Func<ISqlPredicateBuilder<TEntity>, SqlPredicate>`, and `ColumnBuilder<TEntity>.HasComputedColumnSql` accepts `Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression>` (all backed by `SqlExpressionBuilder<TEntity>`, inheriting `Dialect` and `IdentifierCase` automatically). For full migrator setup, registries, and CLI usage, see the `sharp-persistence-migrator` skill.
+`EntityBuilder<TEntity>.HasCheckConstraint`, `IndexBuilder<TEntity, TKey>.HasFilter`, and `PostgresExclusionConstraintBuilder<TEntity>.HasFilter` accept `Func<ISqlPredicateBuilder<TEntity>, SqlPredicate>`, and `ColumnBuilder<TEntity>.HasComputedColumnSql` accepts `Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression>` (all backed by `SqlExpressionBuilder<TEntity>`, inheriting `Dialect` and `IdentifierCase` automatically). For full migrator setup, registries, and CLI usage, see the `sharp-persistence-migrator` skill.
 
 ```csharp
 // Global defaults in AddDbMigrator (defaults: DelimitIdentifiers = true, NestedColumnSeparator = "_")
@@ -160,7 +160,7 @@ builder.HasCheckConstraint(
 -- Queries/Orders.sql
 -- #start# get_active_orders
 SELECT id, total FROM orders WHERE status = 'active';
--- #end#
+-- #end# get_active_orders
 ```
 
 ```csharp

@@ -1,9 +1,8 @@
 using System.Data.Common;
-using SharpPersistence.Migrator.Dialects;
-using SharpPersistence.Migrator.Models;
-
 using System.Globalization;
 using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Models;
+using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Dialects;
 
@@ -39,13 +38,13 @@ internal static class OracleLiveSchemaReader
 
         var tableNames = expectedTables
             .Select(t => t.Table.TableName)
-            .Distinct(StringComparer.Ordinal)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         var constraintTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n  AND c.TABLE_NAME IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            ? $"\n  AND UPPER(c.TABLE_NAME) IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})"
             : string.Empty;
         var indexTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n  AND i.TABLE_NAME IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            ? $"\n  AND UPPER(i.TABLE_NAME) IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})"
             : string.Empty;
 
         var ownerFilter = $"UPPER(c.OWNER) IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o.ToUpperInvariant())}'"))})";
@@ -216,91 +215,32 @@ internal static class OracleLiveSchemaReader
         return result;
     }
 
-    public static async Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
+    public static Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
         DbConnection conn,
         string? schemaFilter,
         string? tableFilter,
         CancellationToken ct)
     {
-        var historyTables = new List<(string Owner, string Table, string Column)>();
-        await using (var discoverCmd = conn.CreateCommand())
-        {
-            var schemaPredicate = string.IsNullOrWhiteSpace(schemaFilter)
-                ? "1 = 1"
-                : "UPPER(t.OWNER) = UPPER(:schemaFilter)";
-            var tablePredicate = string.IsNullOrWhiteSpace(tableFilter)
-                ? "UPPER(t.TABLE_NAME) IN ('__EFMIGRATIONSHISTORY', '__EF_MIGRATIONS_HISTORY')"
-                : "UPPER(t.TABLE_NAME) = UPPER(:tableFilter)";
+        var schemaPredicate = string.IsNullOrWhiteSpace(schemaFilter)
+            ? "1 = 1"
+            : "UPPER(t.OWNER) = UPPER(:schemaFilter)";
+        var tablePredicate = string.IsNullOrWhiteSpace(tableFilter)
+            ? "UPPER(t.TABLE_NAME) IN ('__EFMIGRATIONSHISTORY', '__EF_MIGRATIONS_HISTORY')"
+            : "UPPER(t.TABLE_NAME) = UPPER(:tableFilter)";
 
-            discoverCmd.CommandText = $"""
-                SELECT t.OWNER, t.TABLE_NAME, c.COLUMN_NAME
-                FROM ALL_TABLES t
-                INNER JOIN ALL_TAB_COLUMNS c
-                    ON c.OWNER = t.OWNER
-                   AND c.TABLE_NAME = t.TABLE_NAME
-                WHERE {schemaPredicate}
-                  AND {tablePredicate}
-                  AND UPPER(c.COLUMN_NAME) IN ('MIGRATIONID', 'MIGRATION_ID')
-                ORDER BY t.OWNER, t.TABLE_NAME
-                """;
+        var discoverSql = $"""
+            SELECT t.OWNER, t.TABLE_NAME, c.COLUMN_NAME
+            FROM ALL_TABLES t
+            INNER JOIN ALL_TAB_COLUMNS c
+                ON c.OWNER = t.OWNER
+               AND c.TABLE_NAME = t.TABLE_NAME
+            WHERE {schemaPredicate}
+              AND {tablePredicate}
+              AND UPPER(c.COLUMN_NAME) IN ('MIGRATIONID', 'MIGRATION_ID')
+            ORDER BY t.OWNER, t.TABLE_NAME
+            """;
 
-            if (!string.IsNullOrWhiteSpace(schemaFilter))
-            {
-                var pSchema = discoverCmd.CreateParameter();
-                pSchema.ParameterName = "schemaFilter";
-                pSchema.Value = schemaFilter.Trim();
-                discoverCmd.Parameters.Add(pSchema);
-            }
-
-            if (!string.IsNullOrWhiteSpace(tableFilter))
-            {
-                var pTable = discoverCmd.CreateParameter();
-                pTable.ParameterName = "tableFilter";
-                pTable.Value = tableFilter.Trim();
-                discoverCmd.Parameters.Add(pTable);
-            }
-
-            await using var discoverReader = await discoverCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await discoverReader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                historyTables.Add((
-                    discoverReader.GetString(0),
-                    discoverReader.GetString(1),
-                    discoverReader.GetString(2)));
-            }
-        }
-
-        if (historyTables.Count == 0)
-        {
-            return new EfCoreHistoryReadResult([], []);
-        }
-
-        var discoveredNames = historyTables
-            .Select(t => $"{t.Owner}.{t.Table}")
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (owner, table, column) in historyTables)
-        {
-            await using var readCmd = conn.CreateCommand();
-            var quotedOwner = $"\"{owner.Replace("\"", "\"\"")}\"";
-            var quotedTable = $"\"{table.Replace("\"", "\"\"")}\"";
-            var quotedCol = $"\"{column.Replace("\"", "\"\"")}\"";
-            readCmd.CommandText = $"SELECT {quotedCol} FROM {quotedOwner}.{quotedTable} ORDER BY {quotedCol}";
-            await using var reader = await readCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                if (!reader.IsDBNull(0))
-                {
-                    ids.Add(reader.GetString(0));
-                }
-            }
-        }
-
-        return new EfCoreHistoryReadResult(
-            discoveredNames,
-            ids.OrderBy(id => id, StringComparer.Ordinal).ToList());
+        return ReadEfCoreMigrationIdsCoreAsync(conn, discoverSql, schemaFilter, tableFilter, string.Empty, ct);
     }
 
     public static async Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
@@ -321,12 +261,12 @@ internal static class OracleLiveSchemaReader
             var unqualifiedTables = expectedTables
                 .Where(t => string.IsNullOrWhiteSpace(t.Table.Schema))
                 .Select(t => t.Table.TableName)
-                .Distinct(StringComparer.Ordinal)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = unqualifiedTables.Count is > 0 and <= 1000
-                ? $"SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS WHERE TABLE_NAME IN ({string.Join(", ", unqualifiedTables.Select(t => $"'{EscapeLiteral(t)}'"))})"
+                ? $"SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS WHERE UPPER(TABLE_NAME) IN ({string.Join(", ", unqualifiedTables.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})"
                 : "SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -346,32 +286,31 @@ internal static class OracleLiveSchemaReader
             var ownerTables = expectedTables
                 .Where(t => string.Equals(t.Table.Schema, owner, StringComparison.Ordinal))
                 .Select(t => t.Table.TableName)
-                .Distinct(StringComparer.Ordinal)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            foreach (var chunk in ownerTables.Chunk(1000))
-            {
-                await using var cmd = conn.CreateCommand();
-                OracleCommandHelper.EnableBindByName(cmd);
-                var inClause = string.Join(", ", chunk.Select(t => $"'{EscapeLiteral(t)}'"));
-                cmd.CommandText =
-                    $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE UPPER(OWNER) = UPPER(:owner) AND TABLE_NAME IN ({inClause})";
-                var p = cmd.CreateParameter();
-                p.ParameterName = "owner";
-                p.Value = owner;
-                cmd.Parameters.Add(p);
+            await using var cmd = conn.CreateCommand();
+            OracleCommandHelper.EnableBindByName(cmd);
+            var tableFilter = ownerTables.Count is > 0 and <= 1000
+                ? $" AND UPPER(TABLE_NAME) IN ({string.Join(", ", ownerTables.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})"
+                : string.Empty;
+            cmd.CommandText =
+                $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE UPPER(OWNER) = UPPER(:owner){tableFilter}";
+            var p = cmd.CreateParameter();
+            p.ParameterName = "owner";
+            p.Value = owner;
+            cmd.Parameters.Add(p);
 
-                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                while (await reader.ReadAsync(ct).ConfigureAwait(false))
-                {
-                    MigrationDialectRegistry.AddLiveColumn(
-                        result,
-                        reader.GetString(0),
-                        reader.GetString(1),
-                        reader.GetString(2),
-                        string.Equals(reader.GetString(3), "Y", StringComparison.OrdinalIgnoreCase),
-                        FormatOracleLiveType(reader, 4));
-                }
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                MigrationDialectRegistry.AddLiveColumn(
+                    result,
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    string.Equals(reader.GetString(3), "Y", StringComparison.OrdinalIgnoreCase),
+                    FormatOracleLiveType(reader, 4));
             }
         }
 
@@ -396,11 +335,19 @@ internal static class OracleLiveSchemaReader
             return $"RAW({dataLen.Value})";
         }
 
-        if (string.Equals(dataType, "NUMBER", StringComparison.OrdinalIgnoreCase) && precision.HasValue)
+        if (string.Equals(dataType, "NUMBER", StringComparison.OrdinalIgnoreCase))
         {
-            return scale is > 0
-                ? $"NUMBER({precision.Value},{scale.Value})"
-                : $"NUMBER({precision.Value})";
+            if (precision.HasValue)
+            {
+                return scale is > 0
+                    ? $"NUMBER({precision.Value},{scale.Value})"
+                    : $"NUMBER({precision.Value})";
+            }
+
+            if (scale == 0)
+            {
+                return "NUMBER(38)";
+            }
         }
 
         return dataType;
@@ -461,11 +408,5 @@ internal static class OracleLiveSchemaReader
 
         return result;
     }
-
-    private static string Quote(string identifier) =>
-        $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
-
-    private static string EscapeLiteral(string value) =>
-        value.Replace("'", "''", StringComparison.Ordinal);
 }
 

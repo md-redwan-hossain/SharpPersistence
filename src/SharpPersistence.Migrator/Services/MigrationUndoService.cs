@@ -180,12 +180,6 @@ internal sealed partial class MigrationUndoService
             var patchJson = await File.ReadAllTextAsync(patchPath, ct).ConfigureAwait(false);
             var patch = UndoSnapshotPatchBuilder.DeserializePatch(patchJson);
 
-            if (patch.LinkedRegistries is { Count: > 0 })
-            {
-                throw new InvalidOperationException(
-                    $"Cannot undo '{entry.RegistryName}/{entry.ScriptName}' alone: it is linked to {string.Join(", ", patch.LinkedRegistries)} via a cross-registry table move.");
-            }
-
             if (!string.IsNullOrWhiteSpace(patch.PairedDeferredScriptId) &&
                 Guid.TryParse(patch.PairedDeferredScriptId, out var pairedDeferredId) &&
                 !targetIds.Contains(pairedDeferredId) &&
@@ -674,14 +668,14 @@ internal sealed partial class MigrationUndoService
             if (string.Equals(parts[0], "public", StringComparison.OrdinalIgnoreCase))
             {
                 var barePublicPattern = $@"(?<![\w""\.])""?{Regex.Escape(parts[1])}""?(?![\w""])";
-                return new Regex($"(?:{qualifiedPattern}|{barePublicPattern})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+                return new Regex($"(?:{qualifiedPattern}|{barePublicPattern})", RegexOptions.IgnoreCase);
             }
 
-            return new Regex(qualifiedPattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            return new Regex(qualifiedPattern, RegexOptions.IgnoreCase);
         }
 
         var barePattern = $@"(?<![\w""])(?:""?[\w]+""?\s*\.\s*)?""?{Regex.Escape(parts[0])}""?(?![\w""])";
-        return new Regex(barePattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        return new Regex(barePattern, RegexOptions.IgnoreCase);
     }
 
     [GeneratedRegex(@"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(]+)""?", RegexOptions.IgnoreCase)]

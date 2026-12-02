@@ -80,8 +80,10 @@ internal static class EfCoreFilterExpressionTranslator
                     _ => null
                 };
 
+                var shortActiveName = Services.SchemaDriftVerifier.GetShortEntityName(activeEntityTypeName);
                 if (ownerText is not null &&
-                    !string.Equals(ownerText, activeEntityTypeName, StringComparison.Ordinal))
+                    !string.Equals(ownerText, activeEntityTypeName, StringComparison.Ordinal) &&
+                    !string.Equals(ownerText, shortActiveName, StringComparison.Ordinal))
                 {
                     return false;
                 }
@@ -255,15 +257,8 @@ internal static class EfCoreFilterExpressionTranslator
         return false;
     }
 
-    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expr)
-    {
-        while (expr is ParenthesizedExpressionSyntax paren)
-        {
-            expr = paren.Expression;
-        }
-
-        return expr;
-    }
+    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expr) =>
+        EfCoreCheckConstraintTranslator.UnwrapParentheses(expr);
 
     private enum TokenKind
     {

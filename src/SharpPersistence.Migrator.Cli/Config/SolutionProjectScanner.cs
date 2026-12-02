@@ -388,8 +388,58 @@ internal static partial class SolutionProjectScanner
             return string.Empty;
         }
 
-        var commentIdx = trimmed.IndexOf("//", StringComparison.Ordinal);
-        return commentIdx >= 0 ? trimmed[..commentIdx].TrimEnd() : trimmed;
+        var inString = false;
+        var inVerbatim = false;
+        for (var i = 0; i < trimmed.Length - 1; i++)
+        {
+            var c = trimmed[i];
+            if (!inString)
+            {
+                if (c == '@' && trimmed[i + 1] == '"')
+                {
+                    inString = true;
+                    inVerbatim = true;
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inString = true;
+                    inVerbatim = false;
+                }
+                else if (c == '/' && trimmed[i + 1] == '/')
+                {
+                    return trimmed[..i].TrimEnd();
+                }
+            }
+            else if (inVerbatim)
+            {
+                if (c == '"')
+                {
+                    if (trimmed[i + 1] == '"')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inString = false;
+                        inVerbatim = false;
+                    }
+                }
+            }
+            else
+            {
+                if (c == '\\')
+                {
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+            }
+        }
+
+        return trimmed;
     }
 
     [GeneratedRegex(@"Project\(""\{[^}]+\}""\)\s*=\s*""[^""]+"",\s*""([^""]+\.csproj)""", RegexOptions.IgnoreCase)]

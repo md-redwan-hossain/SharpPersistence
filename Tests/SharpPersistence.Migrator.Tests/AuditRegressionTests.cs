@@ -244,4 +244,238 @@ public sealed class AuditRegressionTests
         Assert.Contains("ck_orders_amount", phase2.SqlScript, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("DROP CONSTRAINT", phase2.SqlScript, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void SchemaFinalizer_HasConversionStringEnum_AndOracleTimeSpanLiteral_FormatAccurately()
+    {
+        var pgLit = SchemaFinalizer.FormatDefaultLiteral(
+            TestRole.Admin,
+            SqlDialect.PostgreSql,
+            new Dictionary<string, PostgresEnumSchema>(),
+            valueConverter: null,
+            providerClrType: typeof(string));
+        Assert.Equal("'Admin'", pgLit);
+
+        var oracleTs = SchemaFinalizer.FormatDefaultLiteral(
+            TimeSpan.FromHours(1),
+            SqlDialect.Oracle,
+            new Dictionary<string, PostgresEnumSchema>());
+        Assert.Contains("DAY(8) TO SECOND(7)", oracleTs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CircularFkDeferredUndoPatch_MatchesMainPostChecksum_AndRenameResumeCrashRecoveryWorks()
+    {
+        var dialect = MigrationDialectRegistry.Get(SqlDialect.PostgreSql);
+        var model = new DatabaseModel
+        {
+            Dialect = SqlDialect.PostgreSql,
+            Tables =
+            [
+                new TableSchema
+                {
+                    Schema = "public",
+                    TableName = "depts",
+                    EntityName = "Depts",
+                    Columns = [new ColumnSchema { ColumnName = "id", PropertyName = "Id", SqlType = "bigint", ClrTypeName = "long" }],
+                    ForeignKeys =
+                    [
+                        new ForeignKeySchema
+                        {
+                            Name = "fk_depts_lead",
+                            DependentColumns = ["id"],
+                            PrincipalEntityName = "Emps",
+                            PrincipalTable = "emps",
+                            PrincipalColumns = ["id"],
+                            IsCircular = true
+                        }
+                    ]
+                }
+            ]
+        };
+
+        var fullJson = SnapshotJsonSerializer.SerializeSnapshot(model);
+        var midJson = UndoSnapshotPatchBuilder.RemoveForeignKeysFromSnapshot(
+            fullJson,
+            [new AddForeignKeyOp("public", "depts", model.Tables[0].ForeignKeys[0])],
+            dialect);
+
+        var mainPatch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
+            Guid.CreateVersion7(), "OrgRegistry", null, midJson, "CREATE TABLE ...", null, dialect);
+        var deferredPatch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
+            Guid.CreateVersion7(), "OrgRegistry", midJson, fullJson, "ALTER TABLE ... ADD CONSTRAINT ...", null, dialect);
+
+        var afterDeferredUndo = UndoSnapshotPatchBuilder.ApplyPatchInMemory(deferredPatch, fullJson, dialect);
+        Assert.NotNull(afterDeferredUndo);
+        Assert.Equal(mainPatch.PostSnapshotChecksum, SnapshotJsonSerializer.ComputeSha256(afterDeferredUndo!));
+
+        // Crash recovery when snapshot already moved to RenamedFromSnapshot path
+        var tmpDir = Path.Combine(Path.GetTempPath(), $"sp_undo_crash_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var oldPath = Path.Combine(tmpDir, "OldReg.json");
+            File.WriteAllText(oldPath, fullJson);
+            var renamePatch = new UndoSnapshotPatch
+            {
+                ScriptId = Guid.CreateVersion7().ToString("N"),
+                SnapshotName = "NewReg",
+                SnapshotExistedBefore = true,
+                RenamedFromSnapshot = "OldReg"
+            };
+            UndoSnapshotPatchBuilder.ApplyPatch(renamePatch, tmpDir, dialect);
+            Assert.Equal(fullJson, File.ReadAllText(oldPath));
+        }
+        finally
+        {
+            Directory.Delete(tmpDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void EfCoreConfigTranslator_SupportsTwoArgHasIndexHasOperators_AndPreservesToTableTrivia()
+    {
+        const string input = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace Demo.Configs;
+
+            public class Item { public long Id { get; set; } public string Name { get; set; } = ""; }
+
+            public class ItemConfig : IEntityTypeConfiguration<Item>
+            {
+                public void Configure(EntityTypeBuilder<Item> builder)
+                {
+                    // Leading comment before ToTable
+                    builder.ToTable("items", "sales", t => t.HasComment("kept"));
+                    builder.HasIndex(x => x.Name, "ix_items_name").HasOperators("gin_trgm_ops");
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(input);
+        Assert.NotNull(result);
+        Assert.Contains("// Leading comment before ToTable", result.TranslatedSource);
+        Assert.Contains(".HasOperator(\"gin_trgm_ops\")", result.TranslatedSource);
+    }
+
+    [Fact]
+    public void PostgresAndOracleValidateNotNull_IncludeFallbackForRenamedColumns()
+    {
+        var oldCol = new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = true };
+        var newCol = new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = false };
+
+        var pgSql = MigrationDialectRegistry.Get(SqlDialect.PostgreSql)
+            .CreateDdlGenerator()
+            .GenerateSql([new AlterColumnOp("public", "orders", oldCol, newCol)]);
+        Assert.Contains("contype = 'n'", pgSql);
+
+        var oraOld = new ColumnSchema { ColumnName = "REGION", SqlType = "NVARCHAR2(50)", IsNullable = false, IsNotValid = true };
+        var oraNew = new ColumnSchema { ColumnName = "REGION", SqlType = "NVARCHAR2(50)", IsNullable = false, IsNotValid = false };
+        var oraSql = MigrationDialectRegistry.Get(SqlDialect.Oracle)
+            .CreateDdlGenerator()
+            .GenerateSql([new AlterColumnOp(null, "ORDERS", oraOld, oraNew)]);
+        Assert.Contains("USER_CONS_COLUMNS", oraSql);
+        Assert.Contains("CONSTRAINT_NAME LIKE 'NN\\_%'", oraSql);
+    }
+
+    [Fact]
+    public void SourceFileEnumerator_DoesNotSkipSiblingDirectoryWithMatchingPrefix()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"sp_enum_{Guid.NewGuid():N}");
+        var excluded = Path.Combine(root, "Migrations");
+        var sibling = Path.Combine(root, "MigrationsOld");
+        Directory.CreateDirectory(excluded);
+        Directory.CreateDirectory(sibling);
+        try
+        {
+            File.WriteAllText(Path.Combine(excluded, "Excluded.cs"), "// x");
+            var kept = Path.Combine(sibling, "Kept.cs");
+            File.WriteAllText(kept, "// ok");
+
+            var files = Cli.Config.SourceFileEnumerator.EnumerateFiles(root, "*.cs", excluded).ToList();
+            Assert.Contains(kept, files);
+            Assert.DoesNotContain(Path.Combine(excluded, "Excluded.cs"), files);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ScriptRepairService_AvoidsDollarDollarCollision_WhenSqlContainsDollarDollar()
+    {
+        var stmt = new Cli.Ui.UiDdlStatementDto(
+            0, "ADD", "Constraint", "sales", "orders", "ck_orders_note", "ck_orders_note",
+            "ALTER TABLE \"sales\".\"orders\" ADD CONSTRAINT \"ck_orders_note\" CHECK (note <> $$bad$$);");
+
+        var wrapped = Cli.ScriptRepairService.EnsureIdempotentSql(stmt, SqlDialect.PostgreSql);
+        Assert.StartsWith("DO $sp_repair$", wrapped);
+        Assert.Contains("END $sp_repair$;", wrapped);
+    }
+
+    [Fact]
+    public void PartitionGlobalSql_HandlesAddEnumValueAndDropType_WithoutNestedBeginCommit()
+    {
+        var opts = new Configuration.DbMigratorOptions { Dialect = SqlDialect.PostgreSql };
+        var dialect = MigrationDialectRegistry.Get(SqlDialect.PostgreSql);
+        var gen = new MigrationScriptGenerator(opts, dialect, new MigrationScriptStore(opts));
+
+        var sql = dialect.CreateDdlGenerator().GenerateSql(
+        [
+            new AddEnumValueOp("public", "order_status", "Archived"),
+            new DropEnumOp("public", "legacy_status")
+        ]);
+
+        var (preSql, deferredDropSql) = gen.PartitionGlobalSql(sql);
+
+        Assert.Contains("ADD VALUE IF NOT EXISTS 'Archived'", preSql);
+        Assert.DoesNotContain("BEGIN;\r\nBEGIN;", preSql);
+        Assert.DoesNotContain("BEGIN;\nBEGIN;", preSql);
+        Assert.Equal(1, preSql.Split("BEGIN;", StringSplitOptions.None).Length - 1);
+        Assert.Equal(1, preSql.Split("COMMIT;", StringSplitOptions.None).Length - 1);
+        Assert.Contains("DROP TYPE IF EXISTS", deferredDropSql);
+        Assert.Equal(1, deferredDropSql.Split("BEGIN;", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
+    public void SqlScriptDependencyAnalyzer_OrdersDropBeforeLaterRecreate_WithoutCycle()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"sp_dep_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            RunlistScriptEntry MakeScript(string ts, string name, string sql)
+            {
+                var id = Guid.CreateVersion7();
+                var path = Path.Combine(dir, $"{id:N}_{ts}_{name}.sql");
+                File.WriteAllText(path, sql);
+                return new RunlistScriptEntry(id, "SalesRegistry", Path.GetFileName(path), path);
+            }
+
+            var s1Create = MakeScript("20260101000001", "create_t", "CREATE TABLE \"public\".\"items\" (\"id\" bigint PRIMARY KEY);");
+            var s2Alter = MakeScript("20260101000002", "alter_t", "ALTER TABLE \"public\".\"items\" ADD COLUMN \"a\" text;");
+            var s3Drop = MakeScript("20260101000003", "drop_t", "DROP TABLE \"public\".\"items\";");
+            var s4Recreate = MakeScript("20260101000004", "recreate_t", "CREATE TABLE \"public\".\"items\" (\"id\" bigint PRIMARY KEY);");
+            var s5AlterNew = MakeScript("20260101000005", "alter_new_t", "ALTER TABLE \"public\".\"items\" ADD COLUMN \"b\" text;");
+
+            var sorted = SqlScriptDependencyAnalyzer.SortByDependenciesAndTimestamp(
+                [s5AlterNew, s3Drop, s4Recreate, s1Create, s2Alter],
+                []);
+
+            var order = sorted.Select(s => s.Id).ToList();
+            Assert.True(order.IndexOf(s1Create.Id) < order.IndexOf(s2Alter.Id));
+            Assert.True(order.IndexOf(s2Alter.Id) < order.IndexOf(s3Drop.Id));
+            Assert.True(order.IndexOf(s3Drop.Id) < order.IndexOf(s4Recreate.Id));
+            Assert.True(order.IndexOf(s4Recreate.Id) < order.IndexOf(s5AlterNew.Id));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private enum TestRole { Admin, User }
 }

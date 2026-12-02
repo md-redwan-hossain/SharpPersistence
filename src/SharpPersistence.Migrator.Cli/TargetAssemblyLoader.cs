@@ -84,8 +84,8 @@ internal static class TargetAssemblyLoader
                 var services = new ServiceCollection();
                 services.AddDbMigrator(options =>
                 {
-                    designFactory.Configure(options, Environment.GetCommandLineArgs());
                     options.UseRootPath(outputRoot);
+                    designFactory.Configure(options, Environment.GetCommandLineArgs());
                 });
 
                 var sp = services.BuildServiceProvider();
@@ -110,7 +110,10 @@ internal static class TargetAssemblyLoader
                 "Call builder.Services.AddDbMigrator(...) in Program.cs or add an IDesignTimeDbMigratorFactory.");
 
         var options = host.Services.GetRequiredService<DbMigratorOptions>();
-        options.OverrideRootPath(outputRoot);
+        if (string.IsNullOrWhiteSpace(options.RootPath))
+        {
+            options.OverrideRootPath(outputRoot);
+        }
 
         WriteLoadedSummary(errConsole, startupDisplayPath, "Program.cs", buildSeconds, hostSw.Elapsed.TotalSeconds, totalSw.Elapsed.TotalSeconds);
         return new LoadedMigrationContext(host, hostManager, outputRoot, hostName, startupDisplayPath, "Program.cs");

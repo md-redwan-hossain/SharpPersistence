@@ -90,7 +90,7 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
         var updated = CodeFixSyntaxHelpers.EnsureModifiers(classDecl, makeSealed: true, makePartial: true);
         updated = CodeFixSyntaxHelpers.EnsureBaseType(updated, KnownNames.Types.EntityRegistryInterface);
 
-        var newRoot = root.ReplaceNode(classDecl, updated);
+        var newRoot = CodeFixSyntaxHelpers.ReplaceWithPartialAncestors(root, classDecl, updated);
         newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorAbstractions);
         return document.WithSyntaxRoot(newRoot);
     }
@@ -123,6 +123,10 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
         {
             if (!existingParamless.Modifiers.Any(SyntaxKind.PublicKeyword))
             {
+                var hasMods = existingParamless.Modifiers.Count > 0;
+                var leadingTrivia = hasMods
+                    ? existingParamless.Modifiers[0].LeadingTrivia
+                    : existingParamless.Identifier.LeadingTrivia;
                 var newModifiers = existingParamless.Modifiers
                     .Where(m => !m.IsKind(SyntaxKind.PrivateKeyword) &&
                                 !m.IsKind(SyntaxKind.ProtectedKeyword) &&
@@ -130,9 +134,15 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
                     .Select(m => SyntaxFactory.Token(m.Kind()).WithTrailingTrivia(SyntaxFactory.Space))
                     .Prepend(SyntaxFactory.Token(SyntaxKind.PublicKeyword).WithTrailingTrivia(SyntaxFactory.Space))
                     .ToList();
+                newModifiers[0] = newModifiers[0].WithLeadingTrivia(leadingTrivia);
                 var publicCtor = existingParamless
                     .WithModifiers(SyntaxFactory.TokenList(newModifiers))
                     .WithAdditionalAnnotations(Formatter.Annotation);
+                if (!hasMods)
+                {
+                    publicCtor = publicCtor.WithIdentifier(publicCtor.Identifier.WithLeadingTrivia(SyntaxTriviaList.Empty));
+                }
+
                 updated = updated.ReplaceNode(existingParamless, publicCtor);
             }
         }

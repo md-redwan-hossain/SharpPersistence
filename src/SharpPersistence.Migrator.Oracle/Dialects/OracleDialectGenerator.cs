@@ -478,11 +478,35 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         else if (!alc.OldCol.IsNullable && !alc.NewCol.IsNullable && alc.OldCol.IsNotValid && !alc.NewCol.IsNotValid)
         {
             var nnName = NamingFormatter.FormatNotNullConstraintName(alc.TableName, alc.NewCol.ColumnName, SqlDialect.Oracle);
-            AppendCatalogGuardedDdl(
-                sb,
-                BuildUnvalidatedConstraintExistsQuery(alc.Schema, alc.TableName, nnName),
-                executeWhenExists: true,
-                $"ALTER TABLE {table} MODIFY CONSTRAINT {Quote(nnName)} ENABLE VALIDATE");
+            var isSchemaQualified = !string.IsNullOrWhiteSpace(alc.Schema);
+            var viewPrefix = isSchemaQualified ? "ALL" : "USER";
+            var ownerJoin = isSchemaQualified ? "cc.OWNER = c.OWNER AND " : string.Empty;
+            var ownerWhere = isSchemaQualified ? $"c.OWNER = '{EscapeLiteral(alc.Schema!)}'\n                  AND " : string.Empty;
+
+            sb.AppendLine("DECLARE");
+            sb.AppendLine("    v_cnt NUMBER := 0;");
+            sb.AppendLine("BEGIN");
+            sb.AppendLine($"    {BuildUnvalidatedConstraintExistsQuery(alc.Schema, alc.TableName, nnName)}");
+            sb.AppendLine("    IF v_cnt > 0 THEN");
+            sb.AppendLine($"        EXECUTE IMMEDIATE 'ALTER TABLE {EscapeLiteral(table)} MODIFY CONSTRAINT {EscapeLiteral(Quote(nnName))} ENABLE VALIDATE';");
+            sb.AppendLine("    ELSE");
+            sb.AppendLine($$"""
+                        FOR r IN (
+                            SELECT c.CONSTRAINT_NAME
+                            FROM {{viewPrefix}}_CONSTRAINTS c
+                            JOIN {{viewPrefix}}_CONS_COLUMNS cc ON {{ownerJoin}}cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
+                            WHERE {{ownerWhere}}c.TABLE_NAME = '{{EscapeLiteral(alc.TableName)}}'
+                              AND cc.COLUMN_NAME = '{{EscapeLiteral(alc.NewCol.ColumnName)}}'
+                              AND c.CONSTRAINT_TYPE = 'C'
+                              AND c.CONSTRAINT_NAME LIKE 'NN\_%' ESCAPE '\'
+                              AND c.VALIDATED <> 'VALIDATED'
+                        ) LOOP
+                            EXECUTE IMMEDIATE 'ALTER TABLE {{EscapeLiteral(table)}} MODIFY CONSTRAINT "' || REPLACE(r.CONSTRAINT_NAME, '"', '""') || '" ENABLE VALIDATE';
+                        END LOOP;
+                """);
+            sb.AppendLine("    END IF;");
+            sb.AppendLine("END;");
+            sb.AppendLine("/");
         }
     }
 
@@ -615,16 +639,26 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                 return $"DATA_TYPE = 'RAW' AND DATA_LENGTH = {arg1}";
             }
 
-            if (baseType == "NUMBER")
+            if (baseType is "NUMBER" or "DECIMAL" or "NUMERIC" or "DEC")
             {
                 var scale = arg2 ?? 0;
+                if (arg1 == 38 && scale == 0)
+                {
+                    return "DATA_TYPE = 'NUMBER' AND ((NVL(DATA_PRECISION, -1) = 38 AND NVL(DATA_SCALE, 0) = 0) OR (DATA_PRECISION IS NULL AND DATA_SCALE = 0))";
+                }
+
                 return $"DATA_TYPE = 'NUMBER' AND NVL(DATA_PRECISION, -1) = {arg1} AND NVL(DATA_SCALE, 0) = {scale}";
             }
         }
 
-        if (upper == "NUMBER")
+        if (upper is "NUMBER" or "DECIMAL" or "NUMERIC" or "DEC")
         {
             return "DATA_TYPE = 'NUMBER' AND DATA_PRECISION IS NULL AND DATA_SCALE IS NULL";
+        }
+
+        if (upper is "INT" or "INTEGER" or "SMALLINT")
+        {
+            return "DATA_TYPE = 'NUMBER' AND ((DATA_PRECISION = 38 AND NVL(DATA_SCALE, 0) = 0) OR (DATA_PRECISION IS NULL AND DATA_SCALE = 0))";
         }
 
         var normalizedDataType = upper switch

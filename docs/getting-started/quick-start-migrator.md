@@ -474,7 +474,7 @@ db-migrator sync-ef-history --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 Inspect schemas, trace lazy per-column/index/FK/constraint configuration sources (**Config Sources**), filter ERD read-only entities (**Regular / Read Only / All**), preview dry-run diffs, and verify live database drift (`doctor --check-db`). See [`db-migrator` CLI Reference](/cli/commands) and [Implementation Details](/migrator/implementation-details).
 
 ```powershell
-# Launch the local browser UI (Entities + Config Sources, ERD, Dependencies, Runlist, Doctor)
+# Launch the local browser UI (Entities + Config Sources, Dependencies, Migrations [Runlist, Dry Run, Repair, Adapt], Doctor, ERD)
 db-migrator ui --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 
 # CI gates: fail if unapplied scripts or ungenerated model changes exist

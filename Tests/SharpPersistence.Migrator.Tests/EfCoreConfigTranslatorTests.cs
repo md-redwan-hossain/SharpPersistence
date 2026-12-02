@@ -775,7 +775,7 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.Contains("expr.If(expr.Column(x => x.StatusFlag).EqualTo(Voucher.Approved))", result.TranslatedSource);
         Assert.Contains("expr.If(expr.Column(x => x.StatusFlag).EqualTo(Voucher.Rejected))", result.TranslatedSource);
         Assert.Contains("expr => expr.Or(", result.TranslatedSource);
-        Assert.Contains("expr.If(expr.Not(expr.Column(x => x.IsSystemGenerated).EqualTo(true)))", result.TranslatedSource);
+        Assert.Contains("expr.If((expr.Column(x => x.IsSystemGenerated).EqualTo(true)).Not())", result.TranslatedSource);
     }
 
     [Fact]

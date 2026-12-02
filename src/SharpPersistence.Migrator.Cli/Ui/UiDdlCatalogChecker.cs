@@ -1,4 +1,4 @@
-﻿using System.Data.Common;
+using System.Data.Common;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -47,7 +47,7 @@ internal static partial class UiDdlCatalogChecker
                 {
                     var innerRaw = em.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
                     var innerSanitized = SqlDdlPatterns.StripCommentsAndLiterals(innerRaw).Trim();
-                    if (innerSanitized.Length > 0 && TryParseDdl(innerSanitized, trimmed, result.Count, includeRenames, out var innerDto))
+                    if (innerSanitized.Length > 0 && TryParseDdl(innerSanitized, trimmed, result.Count, includeRenames, dialect, out var innerDto))
                     {
                         result.Add(innerDto);
                     }
@@ -62,7 +62,7 @@ internal static partial class UiDdlCatalogChecker
                 foreach (var part in doSanitized.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     var candidate = StripPlPgSqlLeadIn(part);
-                    if (candidate.Length > 0 && TryParseDdl(candidate, trimmed, result.Count, includeRenames, out var innerDto))
+                    if (candidate.Length > 0 && TryParseDdl(candidate, trimmed, result.Count, includeRenames, dialect, out var innerDto))
                     {
                         result.Add(innerDto);
                     }
@@ -72,7 +72,7 @@ internal static partial class UiDdlCatalogChecker
             }
 
             var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(noComments).Trim();
-            if (sanitized.Length > 0 && TryParseDdl(sanitized, trimmed, result.Count, includeRenames, out var dto))
+            if (sanitized.Length > 0 && TryParseDdl(sanitized, trimmed, result.Count, includeRenames, dialect, out var dto))
             {
                 result.Add(dto);
             }
@@ -176,6 +176,7 @@ internal static partial class UiDdlCatalogChecker
         string originalSql,
         int index,
         bool includeRenames,
+        SqlDialect dialect,
         [NotNullWhen(true)] out UiDdlStatementDto? dto)
     {
         dto = null;
@@ -183,117 +184,117 @@ internal static partial class UiDdlCatalogChecker
 
         if ((m = CreateSchemaRx().Match(clean)).Success)
         {
-            var schemaName = Unquote(m.Groups[1].Value);
+            var schemaName = Unquote(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "CREATE", "Schema", schemaName, null, schemaName, schemaName, originalSql);
             return true;
         }
 
         if ((m = DropSchemaRx().Match(clean)).Success)
         {
-            var schemaName = Unquote(m.Groups[1].Value);
+            var schemaName = Unquote(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Schema", schemaName, null, schemaName, schemaName, originalSql);
             return true;
         }
 
         if ((m = CreateTableRx().Match(clean)).Success)
         {
-            var (schema, name) = SplitQualified(m.Groups[1].Value);
+            var (schema, name) = SplitQualified(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "CREATE", "Table", schema, name, name, FormatTarget(schema, name), originalSql);
             return true;
         }
 
         if ((m = DropTableRx().Match(clean)).Success)
         {
-            var (schema, name) = SplitQualified(m.Groups[1].Value);
+            var (schema, name) = SplitQualified(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Table", schema, name, name, FormatTarget(schema, name), originalSql);
             return true;
         }
 
         if ((m = AddConstraintRx().Match(clean)).Success)
         {
-            var (schema, table) = SplitQualified(m.Groups[1].Value);
-            var con = Unquote(m.Groups[2].Value);
+            var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
+            var con = Unquote(m.Groups[2].Value, dialect);
             dto = new UiDdlStatementDto(index, "ADD", "Constraint", schema, table, con, con, originalSql);
             return true;
         }
 
         if ((m = DropConstraintRx().Match(clean)).Success)
         {
-            var (schema, table) = SplitQualified(m.Groups[1].Value);
-            var con = Unquote(m.Groups[2].Value);
+            var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
+            var con = Unquote(m.Groups[2].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Constraint", schema, table, con, con, originalSql);
             return true;
         }
 
         if ((m = AddColumnRx().Match(clean)).Success)
         {
-            var (schema, table) = SplitQualified(m.Groups[1].Value);
-            var col = Unquote(m.Groups[2].Value);
+            var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
+            var col = Unquote(m.Groups[2].Value, dialect);
             dto = new UiDdlStatementDto(index, "ADD", "Column", schema, table, col, $"{FormatTarget(schema, table)}.{col}", originalSql);
             return true;
         }
 
         if ((m = DropColumnRx().Match(clean)).Success)
         {
-            var (schema, table) = SplitQualified(m.Groups[1].Value);
-            var col = Unquote(m.Groups[2].Value);
+            var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
+            var col = Unquote(m.Groups[2].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Column", schema, table, col, $"{FormatTarget(schema, table)}.{col}", originalSql);
             return true;
         }
 
         if ((m = CreateIndexRx().Match(clean)).Success)
         {
-            var (ixSchema, idx) = SplitQualified(m.Groups[1].Value);
-            var (schema, table) = SplitQualified(m.Groups[2].Value);
+            var (ixSchema, idx) = SplitQualified(m.Groups[1].Value, dialect);
+            var (schema, table) = SplitQualified(m.Groups[2].Value, dialect);
             dto = new UiDdlStatementDto(index, "CREATE", "Index", ixSchema ?? schema, table, idx, idx, originalSql);
             return true;
         }
 
         if ((m = DropIndexRx().Match(clean)).Success)
         {
-            var (schema, idx) = SplitQualified(m.Groups[1].Value);
+            var (schema, idx) = SplitQualified(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Index", schema, null, idx, FormatTarget(schema, idx), originalSql);
             return true;
         }
 
         if ((m = CreateSequenceRx().Match(clean)).Success)
         {
-            var (schema, seq) = SplitQualified(m.Groups[1].Value);
+            var (schema, seq) = SplitQualified(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "CREATE", "Sequence", schema, null, seq, FormatTarget(schema, seq), originalSql);
             return true;
         }
 
         if ((m = DropSequenceRx().Match(clean)).Success)
         {
-            var (schema, seq) = SplitQualified(m.Groups[1].Value);
+            var (schema, seq) = SplitQualified(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Sequence", schema, null, seq, FormatTarget(schema, seq), originalSql);
             return true;
         }
 
         if ((m = CreateExtensionRx().Match(clean)).Success)
         {
-            var ext = Unquote(m.Groups[1].Value);
+            var ext = Unquote(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "CREATE", "Extension", null, null, ext, ext, originalSql);
             return true;
         }
 
         if ((m = DropExtensionRx().Match(clean)).Success)
         {
-            var ext = Unquote(m.Groups[1].Value);
+            var ext = Unquote(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Extension", null, null, ext, ext, originalSql);
             return true;
         }
 
         if ((m = CreateTypeRx().Match(clean)).Success)
         {
-            var (schema, typeName) = SplitQualified(m.Groups[1].Value);
+            var (schema, typeName) = SplitQualified(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "CREATE", "Type", schema, null, typeName, FormatTarget(schema, typeName), originalSql);
             return true;
         }
 
         if ((m = DropTypeRx().Match(clean)).Success)
         {
-            var (schema, typeName) = SplitQualified(m.Groups[1].Value);
+            var (schema, typeName) = SplitQualified(m.Groups[1].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Type", schema, null, typeName, FormatTarget(schema, typeName), originalSql);
             return true;
         }
@@ -302,37 +303,37 @@ internal static partial class UiDdlCatalogChecker
         {
             if ((m = RenameColumnRx().Match(clean)).Success)
             {
-                var (schema, table) = SplitQualified(m.Groups[1].Value);
-                var oldCol = Unquote(m.Groups[2].Value);
+                var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
+                var oldCol = Unquote(m.Groups[2].Value, dialect);
                 dto = new UiDdlStatementDto(index, "RENAME", "Column", schema, table, oldCol, $"{FormatTarget(schema, table)}.{oldCol}", originalSql);
                 return true;
             }
 
             if ((m = RenameConstraintRx().Match(clean)).Success)
             {
-                var (schema, table) = SplitQualified(m.Groups[1].Value);
-                var oldCon = Unquote(m.Groups[2].Value);
+                var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
+                var oldCon = Unquote(m.Groups[2].Value, dialect);
                 dto = new UiDdlStatementDto(index, "RENAME", "Constraint", schema, table, oldCon, oldCon, originalSql);
                 return true;
             }
 
             if ((m = RenameTableRx().Match(clean)).Success)
             {
-                var (schema, oldTable) = SplitQualified(m.Groups[1].Value);
+                var (schema, oldTable) = SplitQualified(m.Groups[1].Value, dialect);
                 dto = new UiDdlStatementDto(index, "RENAME", "Table", schema, oldTable, oldTable, FormatTarget(schema, oldTable), originalSql);
                 return true;
             }
 
             if ((m = RenameIndexRx().Match(clean)).Success)
             {
-                var (schema, oldIdx) = SplitQualified(m.Groups[1].Value);
+                var (schema, oldIdx) = SplitQualified(m.Groups[1].Value, dialect);
                 dto = new UiDdlStatementDto(index, "RENAME", "Index", schema, null, oldIdx, FormatTarget(schema, oldIdx), originalSql);
                 return true;
             }
 
             if ((m = RenameSequenceRx().Match(clean)).Success)
             {
-                var (schema, oldSeq) = SplitQualified(m.Groups[1].Value);
+                var (schema, oldSeq) = SplitQualified(m.Groups[1].Value, dialect);
                 dto = new UiDdlStatementDto(index, "RENAME", "Sequence", schema, null, oldSeq, FormatTarget(schema, oldSeq), originalSql);
                 return true;
             }
@@ -628,7 +629,7 @@ internal static partial class UiDdlCatalogChecker
             yield return sb.ToString();
     }
 
-    private static (string? Schema, string Name) SplitQualified(string raw)
+    private static (string? Schema, string Name) SplitQualified(string raw, SqlDialect dialect)
     {
         var inQuotes = false;
         for (var i = 0; i < raw.Length; i++)
@@ -646,19 +647,22 @@ internal static partial class UiDdlCatalogChecker
             }
             else if (c == '.' && !inQuotes)
             {
-                return (Unquote(raw[..i]), Unquote(raw[(i + 1)..]));
+                return (Unquote(raw[..i], dialect), Unquote(raw[(i + 1)..], dialect));
             }
         }
 
-        return (null, Unquote(raw));
+        return (null, Unquote(raw, dialect));
     }
 
-    private static string Unquote(string raw)
+    private static string Unquote(string raw, SqlDialect dialect)
     {
         var t = raw.Trim();
-        return t.Length >= 2 && t[0] == '"' && t[^1] == '"'
-            ? t[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal)
-            : t;
+        if (t.Length >= 2 && t[0] == '"' && t[^1] == '"')
+        {
+            return t[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
+        }
+
+        return dialect == SqlDialect.Oracle ? t.ToUpperInvariant() : t;
     }
 
     internal static UiDdlCheckResultDto BuildCheckResult(UiDdlStatementDto s, bool exists)

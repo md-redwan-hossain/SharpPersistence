@@ -20,10 +20,12 @@ import {
   fetchValidatedJson,
   UiOverviewSchema,
   UiSearchResponseSchema,
+  type UiAdaptReport,
   type UiDependencies,
   type UiDoctor,
   type UiDryRun,
   type UiOverview,
+  type UiRepairScan,
   type UiSearchHit,
 } from "./schemas/apiSchemas";
 import { useTheme } from "./hooks/useTheme";
@@ -53,6 +55,8 @@ export function App() {
   const [overview, setOverview] = useState<UiOverview | null>(null);
   const [dependencies, setDependencies] = useState<UiDependencies | null>(null);
   const [dryRun, setDryRun] = useState<UiDryRun | null>(null);
+  const [repairScan, setRepairScan] = useState<UiRepairScan | null>(null);
+  const [adaptReport, setAdaptReport] = useState<UiAdaptReport | null>(null);
   const [doctor, setDoctor] = useState<UiDoctor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("entities");
@@ -431,8 +435,13 @@ export function App() {
       {tab === "migrations" && (
         <MigrationsView
           runlistCount={overview.runlistScriptCount}
+          registries={overview.registries.map((r) => r.name)}
           dryRun={dryRun}
           onDryRunLoaded={setDryRun}
+          repairScan={repairScan}
+          onRepairScanLoaded={setRepairScan}
+          adaptReport={adaptReport}
+          onAdaptReportLoaded={setAdaptReport}
         />
       )}
 

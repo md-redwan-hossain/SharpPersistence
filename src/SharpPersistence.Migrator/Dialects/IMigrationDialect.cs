@@ -57,6 +57,7 @@ internal interface IMigrationDialect : ISqlDialectMetadata
 
     ISqlDialectGenerator CreateDdlGenerator();
     IEnumerable<string> SplitScriptStatements(string sql);
+    IEnumerable<string> SplitTopLevelStatements(string sql) => SplitScriptStatements(sql);
     string FormatEmptyMigration(string migrationName);
     bool TryStripOuterTransaction(string sql, out string innerSql);
 

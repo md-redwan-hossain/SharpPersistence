@@ -167,4 +167,16 @@ public class SqlParserTest
         var ex = Should.Throw<InvalidOperationException>(() => new SqlParser().ParseFromString(overlappingSql));
         ex.Message.ShouldNotBeNullOrWhiteSpace();
     }
+
+    [Fact]
+    public void ParseFromString_HandlesBom_ApostropheInQuotedIdentifier_AndBracesInOverlapTag()
+    {
+        const string bomAndQuotedIdent = "\uFEFF-- #start# QuotedIdentQuery\nSELECT \"col'name\" FROM \"tbl'1\";\n-- #end# QuotedIdentQuery";
+        var parsed = new SqlParser().ParseFromString(bomAndQuotedIdent);
+        parsed["QuotedIdentQuery"].ShouldContain("\"col'name\"");
+
+        const string braceOverlap = "-- #start# {outer}\nSELECT 1;\n-- #start# inner\nSELECT 2;\n-- #end# {outer}\n-- #end# inner";
+        var ex = Should.Throw<InvalidOperationException>(() => new SqlParser().ParseFromString(braceOverlap));
+        ex.Message.ShouldContain("{outer}");
+    }
 }

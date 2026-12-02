@@ -344,14 +344,14 @@ public class SqlNumericComparison<TEntity>
         Context = context;
     }
 
-    public SqlPredicate EqualTo(SqlNumericValue value) => Cmp(SqlOperators.Equal, value.Expression);
+    public SqlPredicate EqualTo(SqlNumericValue value) => Cmp(SqlOperators.Equal, RequireNumericNode(value));
     public SqlPredicate EqualTo(SqlNumericComparison<TEntity> expression) => Cmp(SqlOperators.Equal, expression.Node);
 
     public SqlPredicate EqualTo<TProp>(Expression<Func<TEntity, TProp>> col)
         where TProp : INumber<TProp>
         => Cmp(SqlOperators.Equal, ColExpression(col));
 
-    public SqlPredicate NotEqualTo(SqlNumericValue value) => Cmp(SqlOperators.NotEqual, value.Expression);
+    public SqlPredicate NotEqualTo(SqlNumericValue value) => Cmp(SqlOperators.NotEqual, RequireNumericNode(value));
 
     public SqlPredicate NotEqualTo(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.NotEqual, expression.Node);
@@ -360,7 +360,7 @@ public class SqlNumericComparison<TEntity>
         where TProp : INumber<TProp>
         => Cmp(SqlOperators.NotEqual, ColExpression(col));
 
-    public SqlPredicate GreaterThan(SqlNumericValue value) => Cmp(SqlOperators.GreaterThan, value.Expression);
+    public SqlPredicate GreaterThan(SqlNumericValue value) => Cmp(SqlOperators.GreaterThan, RequireNumericNode(value));
 
     public SqlPredicate GreaterThan(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.GreaterThan, expression.Node);
@@ -370,7 +370,7 @@ public class SqlNumericComparison<TEntity>
         => Cmp(SqlOperators.GreaterThan, ColExpression(col));
 
     public SqlPredicate GreaterThanOrEqual(SqlNumericValue value) =>
-        Cmp(SqlOperators.GreaterThanOrEqual, value.Expression);
+        Cmp(SqlOperators.GreaterThanOrEqual, RequireNumericNode(value));
 
     public SqlPredicate GreaterThanOrEqual(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.GreaterThanOrEqual, expression.Node);
@@ -379,7 +379,7 @@ public class SqlNumericComparison<TEntity>
         where TProp : INumber<TProp>
         => Cmp(SqlOperators.GreaterThanOrEqual, ColExpression(col));
 
-    public SqlPredicate LessThan(SqlNumericValue value) => Cmp(SqlOperators.LessThan, value.Expression);
+    public SqlPredicate LessThan(SqlNumericValue value) => Cmp(SqlOperators.LessThan, RequireNumericNode(value));
 
     public SqlPredicate LessThan(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.LessThan, expression.Node);
@@ -388,7 +388,7 @@ public class SqlNumericComparison<TEntity>
         where TProp : INumber<TProp>
         => Cmp(SqlOperators.LessThan, ColExpression(col));
 
-    public SqlPredicate LessThanOrEqual(SqlNumericValue value) => Cmp(SqlOperators.LessThanOrEqual, value.Expression);
+    public SqlPredicate LessThanOrEqual(SqlNumericValue value) => Cmp(SqlOperators.LessThanOrEqual, RequireNumericNode(value));
 
     public SqlPredicate LessThanOrEqual(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.LessThanOrEqual, expression.Node);
@@ -398,10 +398,10 @@ public class SqlNumericComparison<TEntity>
         => Cmp(SqlOperators.LessThanOrEqual, ColExpression(col));
 
     public SqlPredicate Between(SqlNumericValue lower, SqlNumericValue upper)
-        => new(new SqlBetweenExpression(Node, lower.Expression, upper.Expression, Negated: false), Context);
+        => new(new SqlBetweenExpression(Node, RequireNumericNode(lower, nameof(lower)), RequireNumericNode(upper, nameof(upper)), Negated: false), Context);
 
     public SqlPredicate NotBetween(SqlNumericValue lower, SqlNumericValue upper)
-        => new(new SqlBetweenExpression(Node, lower.Expression, upper.Expression, Negated: true), Context);
+        => new(new SqlBetweenExpression(Node, RequireNumericNode(lower, nameof(lower)), RequireNumericNode(upper, nameof(upper)), Negated: true), Context);
 
     public SqlPredicate In(params SqlNumericValue[] values)
         => BuildIn(values, negated: false);
@@ -418,8 +418,11 @@ public class SqlNumericComparison<TEntity>
         }
 
         return new SqlPredicate(
-            new SqlInExpression(Node, values.Select(v => (SqlExpression)v.Expression).ToList(), negated), Context);
+            new SqlInExpression(Node, values.Select(v => (SqlExpression)RequireNumericNode(v, nameof(values))).ToList(), negated), Context);
     }
+
+    private protected static SqlLiteralExpression RequireNumericNode(SqlNumericValue value, string paramName = "value") =>
+        value.Expression ?? throw new ArgumentException("Numeric value cannot be uninitialized.", paramName);
 
     private SqlPredicate Cmp(string op, SqlExpression right)
         => new(new SqlBinaryExpression(Node, op, right), Context);
@@ -444,7 +447,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
     public SqlNumericExpression<TEntity> Abs()
         => new(new SqlAbsExpression(Node), Context);
 
-    public SqlNumericExpression<TEntity> Plus(SqlNumericValue value) => Op(SqlOperators.Add, value.Expression);
+    public SqlNumericExpression<TEntity> Plus(SqlNumericValue value) => Op(SqlOperators.Add, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> Plus(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Add, expression.Node);
@@ -453,7 +456,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
         where TProp : INumber<TProp>
         => Op(SqlOperators.Add, ColExpression(col));
 
-    public SqlNumericExpression<TEntity> Minus(SqlNumericValue value) => Op(SqlOperators.Subtract, value.Expression);
+    public SqlNumericExpression<TEntity> Minus(SqlNumericValue value) => Op(SqlOperators.Subtract, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> Minus(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Subtract, expression.Node);
@@ -463,7 +466,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
         => Op(SqlOperators.Subtract, ColExpression(col));
 
     public SqlNumericExpression<TEntity> MultiplyBy(SqlNumericValue value) =>
-        Op(SqlOperators.Multiply, value.Expression);
+        Op(SqlOperators.Multiply, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> MultiplyBy(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Multiply, expression.Node);
@@ -472,7 +475,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
         where TProp : INumber<TProp>
         => Op(SqlOperators.Multiply, ColExpression(col));
 
-    public SqlNumericExpression<TEntity> DivideBy(SqlNumericValue value) => Op(SqlOperators.Divide, value.Expression);
+    public SqlNumericExpression<TEntity> DivideBy(SqlNumericValue value) => Op(SqlOperators.Divide, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> DivideBy(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Divide, expression.Node);
@@ -481,7 +484,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
         where TProp : INumber<TProp>
         => Op(SqlOperators.Divide, ColExpression(col));
 
-    public SqlNumericExpression<TEntity> Modulo(SqlNumericValue value) => Op(SqlOperators.Modulo, value.Expression);
+    public SqlNumericExpression<TEntity> Modulo(SqlNumericValue value) => Op(SqlOperators.Modulo, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> Modulo(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Modulo, expression.Node);

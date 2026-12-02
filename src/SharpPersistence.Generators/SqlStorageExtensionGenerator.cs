@@ -85,6 +85,12 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         EquatableArray<SqlBlockRecord> Blocks,
         EquatableArray<SqlDiagnosticRecord> Diagnostics);
 
+    private readonly record struct SqlEmitBlock(string Tag, string SqlPreview);
+
+    private sealed record ParsedSqlEmitFile(
+        string FilePath,
+        EquatableArray<SqlEmitBlock> Blocks);
+
     private readonly record struct SqlEmitMethod(
         string MethodName,
         string Tag,
@@ -103,6 +109,7 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         public int EndCol { get; set; }
         public int EndLineIndex { get; set; }
         public bool EndFound { get; set; }
+        public bool HasOverlapError { get; set; }
     }
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
@@ -128,12 +135,12 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             .Collect()
             .Select(static (arr, _) => new EquatableArray<ParsedSqlFile>(arr));
 
-        var pipeline = parsedSqlFiles
+        // Diagnostic output (carries line/column spans)
+        var diagnosticPipeline = parsedSqlFiles
             .Combine(options)
             .Combine(compilationMeta);
 
-        // Diagnostic output (carries line/column spans)
-        var diagnosticOutput = pipeline.Select(static (input, _) =>
+        var diagnosticOutput = diagnosticPipeline.Select(static (input, _) =>
         {
             var files = input.Left.Left;
             var opts = input.Left.Right;
@@ -191,8 +198,33 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             return new EquatableArray<SqlDiagnosticRecord>(diags.ToImmutable());
         });
 
-        // Code-generation output (no line/column spans so whitespace edits in .sql files stay cached)
-        var emitModel = pipeline.Select(static (input, _) =>
+        // Code-generation output (stripped of line/column spans and diagnostics so whitespace edits in .sql files stay cached)
+        var emitSqlFiles = parsedSqlFiles.Select(static (files, _) =>
+        {
+            var builder = ImmutableArray.CreateBuilder<ParsedSqlEmitFile>(files.Length);
+            foreach (var file in files)
+            {
+                if (file.Blocks.Length == 0)
+                {
+                    continue;
+                }
+
+                var blocks = ImmutableArray.CreateBuilder<SqlEmitBlock>(file.Blocks.Length);
+                foreach (var block in file.Blocks)
+                {
+                    blocks.Add(new SqlEmitBlock(block.Tag, block.SqlPreview));
+                }
+
+                builder.Add(new ParsedSqlEmitFile(file.FilePath, new EquatableArray<SqlEmitBlock>(blocks.ToImmutable())));
+            }
+
+            return new EquatableArray<ParsedSqlEmitFile>(builder.ToImmutable());
+        });
+
+        var emitModel = emitSqlFiles
+            .Combine(options)
+            .Combine(compilationMeta)
+            .Select(static (input, _) =>
         {
             var files = input.Left.Left;
             var opts = input.Left.Right;
@@ -227,7 +259,7 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                         methodName,
                         block.Tag,
                         block.SqlPreview,
-                        GetDisplayPath(block.FilePath, opts.ProjectDir)));
+                        GetDisplayPath(file.FilePath, opts.ProjectDir)));
                 }
             }
 
@@ -239,7 +271,7 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             validMethods.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.MethodName, b.MethodName));
             return new SqlEmitModel(
                 ResolveNamespace(opts.RootNamespace, meta.AssemblyName),
-                $"ParsedSqlStorageExtensions_{SanitizeIdentifier(meta.AssemblyName)}",
+                $"ParsedSqlStorageExtensions_{SharedRoslynHelpers.SanitizeAssemblyName(meta.AssemblyName)}",
                 new EquatableArray<SqlEmitMethod>([.. validMethods]));
         });
 
@@ -319,75 +351,6 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             spc.AddSource("ParsedSqlStorageExtensions.g.cs", sb.ToString());
         });
     }
-    internal static IEnumerable<string> ExtractValidTags(string? content)
-    {
-        if (string.IsNullOrWhiteSpace(content))
-        {
-            yield break;
-        }
-
-        var lines = content!.Split(NewLineSeparators, StringSplitOptions.None);
-        string? activeTag = null;
-        var activeStartLine = -1;
-        var inSingleQuote = false;
-        var inBlockComment = false;
-
-        for (var i = 0; i < lines.Length; i++)
-        {
-            var lineText = lines[i];
-            var wasInsideLiteralOrBlockComment = inSingleQuote || inBlockComment;
-            AdvanceSqlLexicalState(lineText, ref inSingleQuote, ref inBlockComment);
-
-            if (wasInsideLiteralOrBlockComment || string.IsNullOrWhiteSpace(lineText))
-            {
-                continue;
-            }
-
-            if (TryMatchBlockTag(lineText, StartPrefix, out var startTag, out _))
-            {
-                if (!string.IsNullOrEmpty(startTag))
-                {
-                    activeTag = startTag;
-                    activeStartLine = i;
-                }
-            }
-            else if (TryMatchBlockTag(lineText, EndPrefix, out var endTag, out _))
-            {
-                if (!string.IsNullOrEmpty(endTag) &&
-                    activeTag is not null &&
-                    string.Equals(activeTag, endTag, StringComparison.OrdinalIgnoreCase))
-                {
-                    for (var j = activeStartLine + 1; j < i; j++)
-                    {
-                        if (!string.IsNullOrWhiteSpace(lines[j]))
-                        {
-                            yield return endTag;
-                            break;
-                        }
-                    }
-
-                    activeTag = null;
-                    activeStartLine = -1;
-                }
-            }
-        }
-    }
-
-    private static string SanitizeIdentifier(string value)
-    {
-        var sb = new StringBuilder(value.Length);
-        foreach (var c in value)
-        {
-            sb.Append(char.IsLetterOrDigit(c) || c == '_' ? c : '_');
-        }
-
-        if (sb.Length == 0 || char.IsDigit(sb[0]))
-        {
-            sb.Insert(0, '_');
-        }
-
-        return sb.ToString();
-    }
 
     private static ParsedSqlFile ParseSqlFile(string filePath, string? content)
     {
@@ -396,21 +359,34 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             return new ParsedSqlFile(filePath, EquatableArray<SqlBlockRecord>.Empty, EquatableArray<SqlDiagnosticRecord>.Empty);
         }
 
-        var lines = content!.Split(NewLineSeparators, StringSplitOptions.None);
+        if (content![0] == '\uFEFF')
+        {
+            content = content.Substring(1);
+        }
+
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return new ParsedSqlFile(filePath, EquatableArray<SqlBlockRecord>.Empty, EquatableArray<SqlDiagnosticRecord>.Empty);
+        }
+
+        var lines = content.Split(NewLineSeparators, StringSplitOptions.None);
         var blocksByTag = new Dictionary<string, MutableBlockInfo>(StringComparer.OrdinalIgnoreCase);
         var tagOrder = new List<string>();
         var diagnostics = ImmutableArray.CreateBuilder<SqlDiagnosticRecord>();
         string? activeOpenTag = null;
         var inSingleQuote = false;
+        var inDoubleQuote = false;
+        var inBacktickQuote = false;
+        var inBracketQuote = false;
         var inBlockComment = false;
 
         for (var i = 0; i < lines.Length; i++)
         {
             var lineText = lines[i];
-            var wasInsideLiteralOrBlockComment = inSingleQuote || inBlockComment;
-            AdvanceSqlLexicalState(lineText, ref inSingleQuote, ref inBlockComment);
+            var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || inBracketQuote || inBlockComment;
+            AdvanceSqlLexicalState(lineText, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref inBracketQuote, ref inBlockComment);
 
-            if (wasInsideLiteralOrBlockComment || string.IsNullOrWhiteSpace(lineText))
+            if (wasInsideMultiLineToken || string.IsNullOrWhiteSpace(lineText))
             {
                 continue;
             }
@@ -450,8 +426,10 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                         i,
                         col,
                         lineText.Length));
-                    blocksByTag.Remove(activeOpenTag);
-                    tagOrder.Remove(activeOpenTag);
+                    if (blocksByTag.TryGetValue(activeOpenTag, out var prevBlock))
+                    {
+                        prevBlock.HasOverlapError = true;
+                    }
                 }
 
                 blocksByTag[tag] = new MutableBlockInfo
@@ -519,13 +497,21 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             var info = blocksByTag[tag];
             if (!info.EndFound)
             {
-                diagnostics.Add(new SqlDiagnosticRecord(
-                    "SPSQL001",
-                    $"End tag '{tag}' is missing.",
-                    filePath,
-                    info.StartLineIndex,
-                    info.StartCol,
-                    info.EndCol));
+                if (!info.HasOverlapError)
+                {
+                    diagnostics.Add(new SqlDiagnosticRecord(
+                        "SPSQL001",
+                        $"End tag '{tag}' is missing.",
+                        filePath,
+                        info.StartLineIndex,
+                        info.StartCol,
+                        info.EndCol));
+                }
+                continue;
+            }
+
+            if (info.HasOverlapError)
+            {
                 continue;
             }
 
@@ -571,7 +557,13 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             new EquatableArray<SqlDiagnosticRecord>(diagnostics.ToImmutable()));
     }
 
-    private static void AdvanceSqlLexicalState(string line, ref bool inSingleQuote, ref bool inBlockComment)
+    private static void AdvanceSqlLexicalState(
+        string line,
+        ref bool inSingleQuote,
+        ref bool inDoubleQuote,
+        ref bool inBacktickQuote,
+        ref bool inBracketQuote,
+        ref bool inBlockComment)
     {
         for (var i = 0; i < line.Length; i++)
         {
@@ -605,9 +597,72 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                 continue;
             }
 
+            if (inDoubleQuote)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inDoubleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (inBacktickQuote)
+            {
+                if (c == '`')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '`')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inBacktickQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (inBracketQuote)
+            {
+                if (c == ']')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == ']')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inBracketQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
             if (c == '\'')
             {
                 inSingleQuote = true;
+            }
+            else if (c == '"')
+            {
+                inDoubleQuote = true;
+            }
+            else if (c == '`')
+            {
+                inBacktickQuote = true;
+            }
+            else if (c == '[')
+            {
+                inBracketQuote = true;
             }
             else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
             {

@@ -599,6 +599,24 @@ public class SqlCheckConstraintBuilderTests
 
         Should.Throw<ArgumentOutOfRangeException>(() =>
             ((string)pg.RawColumn<double>("score").GreaterThan(double.NaN)));
+
+        // Right-hand Divide / Modulo parenthesization preserves non-associative precedence
+        var line = pg.For<InvoiceLine>();
+        line.Column(x => x.UnitPrice)
+            .Math()
+            .MultiplyBy(line.Column(x => x.Tax).Math().DivideBy(x => x.Quantity))
+            .GreaterThan(0m)
+            .ShouldRender("unit_price * (tax / quantity) > 0");
+
+        // Uninitialized numeric node and invalid dialect fail fast
+        Should.Throw<ArgumentException>(() => line.Column(x => x.Quantity).Math().GreaterThan(default(SqlNumericValue)));
+        var badDialectBuilder = new SqlCheckConstraintBuilder<InvoiceLine>
+        {
+            Dialect = (SqlDialect)250,
+            IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
+            DelimitIdentifiers = true
+        };
+        Should.Throw<ArgumentOutOfRangeException>(() => (string)badDialectBuilder.Column(x => x.Quantity).GreaterThan(0));
     }
 }
 

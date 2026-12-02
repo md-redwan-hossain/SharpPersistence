@@ -17,6 +17,11 @@ internal sealed class SqlParserEngine
         _sqlSource = sqlSource;
         ArgumentNullException.ThrowIfNull(source);
 
+        if (source.StartsWith('\uFEFF'))
+        {
+            source = source[1..];
+        }
+
         if (string.IsNullOrWhiteSpace(source))
         {
             return;
@@ -26,16 +31,19 @@ internal sealed class SqlParserEngine
         var sqlBlocks = new Dictionary<string, SqlBlockInfo>(StringComparer.OrdinalIgnoreCase);
         string? activeTag = null;
         var inSingleQuote = false;
+        var inDoubleQuote = false;
+        var inBacktickQuote = false;
+        var inBracketQuote = false;
         var inBlockComment = false;
 
         for (var i = 0; i < lineRanges.Count; i++)
         {
             var (start, length) = lineRanges[i];
             var lineSpan = source.AsSpan(start, length);
-            var wasInsideLiteralOrBlockComment = inSingleQuote || inBlockComment;
-            AdvanceSqlLexicalState(lineSpan, ref inSingleQuote, ref inBlockComment);
+            var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || inBracketQuote || inBlockComment;
+            AdvanceSqlLexicalState(lineSpan, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref inBracketQuote, ref inBlockComment);
 
-            if (wasInsideLiteralOrBlockComment || lineSpan.IsWhiteSpace())
+            if (wasInsideMultiLineToken || lineSpan.IsWhiteSpace())
             {
                 continue;
             }
@@ -49,8 +57,7 @@ internal sealed class SqlParserEngine
                     if (activeTag is not null)
                     {
                         ValidationErrors.Add(FormatParserExceptionMessage(
-                            $"Nested or overlapping start tag '{{0}}' found before end tag '{activeTag}'.",
-                            actualValue: uniqueTag,
+                            $"Nested or overlapping start tag '{uniqueTag}' found before end tag '{activeTag}'.",
                             lineNumber: line.Number,
                             column: GetColumnPosition(line.Text, StartPrefix),
                             sqlSource: _sqlSource));
@@ -129,7 +136,7 @@ internal sealed class SqlParserEngine
             for (var i = blockInfo.StartLine; i < blockInfo.EndLine - 1; i++)
             {
                 var (lineStart, lineLen) = lineRanges[i];
-                sqlContent.AppendLine(source.Substring(lineStart, lineLen));
+                sqlContent.Append(source.AsSpan(lineStart, lineLen)).AppendLine();
             }
 
             var finalSql = sqlContent.ToString().Trim();
@@ -175,7 +182,13 @@ internal sealed class SqlParserEngine
         return ranges;
     }
 
-    private static void AdvanceSqlLexicalState(ReadOnlySpan<char> line, ref bool inSingleQuote, ref bool inBlockComment)
+    private static void AdvanceSqlLexicalState(
+        ReadOnlySpan<char> line,
+        ref bool inSingleQuote,
+        ref bool inDoubleQuote,
+        ref bool inBacktickQuote,
+        ref bool inBracketQuote,
+        ref bool inBlockComment)
     {
         for (var i = 0; i < line.Length; i++)
         {
@@ -208,9 +221,72 @@ internal sealed class SqlParserEngine
                 continue;
             }
 
+            if (inDoubleQuote)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inDoubleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (inBacktickQuote)
+            {
+                if (c == '`')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '`')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inBacktickQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (inBracketQuote)
+            {
+                if (c == ']')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == ']')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inBracketQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
             if (c == '\'')
             {
                 inSingleQuote = true;
+            }
+            else if (c == '"')
+            {
+                inDoubleQuote = true;
+            }
+            else if (c == '`')
+            {
+                inBacktickQuote = true;
+            }
+            else if (c == '[')
+            {
+                inBracketQuote = true;
             }
             else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
             {

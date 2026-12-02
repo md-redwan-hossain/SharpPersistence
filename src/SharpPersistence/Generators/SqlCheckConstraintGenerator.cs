@@ -49,13 +49,9 @@ public class SqlCheckConstraintGenerator
     public string And(string firstOperand, string secondOperand, params string[] otherOperands)
     {
         var sb = new StringBuilder($"{firstOperand} {SqlOperators.And} {secondOperand}");
-
-        var queue = new Queue<string>(otherOperands);
-
-        while (queue.TryDequeue(out var value))
+        foreach (var value in otherOperands)
         {
-            sb.Append($" {SqlOperators.And} ");
-            sb.Append(value);
+            sb.Append($" {SqlOperators.And} ").Append(value);
         }
 
         return WrapWithParentheses(NormalizeAndTrim(sb));
@@ -64,13 +60,9 @@ public class SqlCheckConstraintGenerator
     public string Or(string firstOperand, string secondOperand, params string[] otherOperands)
     {
         var sb = new StringBuilder($"{firstOperand} {SqlOperators.Or} {secondOperand}");
-
-        var queue = new Queue<string>(otherOperands);
-
-        while (queue.TryDequeue(out var value))
+        foreach (var value in otherOperands)
         {
-            sb.Append($" {SqlOperators.Or} ");
-            sb.Append(value);
+            sb.Append($" {SqlOperators.Or} ").Append(value);
         }
 
         return WrapWithParentheses(NormalizeAndTrim(sb));
@@ -166,13 +158,12 @@ public class SqlCheckConstraintGenerator
     public string NotEqualTo(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
         bool? delimitLeftOperand = null, bool? delimitRightOperand = null)
     {
-        var transformed = TransformCase(leftOperand, rightOperand);
-
+        var left = TransformCase(leftOperand);
         var right = rightOperandType == SqlOperandType.Column
-            ? OperandHandler(transformed.right, delimitRightOperand ?? _delimitString)
-            : SqlString(transformed.right);
+            ? OperandHandler(TransformCase(rightOperand), delimitRightOperand ?? _delimitString)
+            : SqlString(rightOperand);
 
-        return $"{OperandHandler(transformed.left, delimitLeftOperand ?? _delimitString)} {SqlOperators.NotEqual} {right}";
+        return $"{OperandHandler(left, delimitLeftOperand ?? _delimitString)} {SqlOperators.NotEqual} {right}";
     }
 
     public string NotEqualTo(string leftOperand, Enum rightOperand, bool? delimitLeftOperand = null)
@@ -217,11 +208,11 @@ public class SqlCheckConstraintGenerator
     public string EqualTo(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
         bool? delimitLeftOperand = null, bool? delimitRightOperand = null)
     {
-        var transformed = TransformCase(leftOperand, rightOperand);
+        var left = TransformCase(leftOperand);
         var right = rightOperandType == SqlOperandType.Column
-            ? OperandHandler(transformed.right, delimitRightOperand ?? _delimitString)
-            : SqlString(transformed.right);
-        return $"{OperandHandler(transformed.left, delimitLeftOperand ?? _delimitString)} {SqlOperators.Equal} {right}";
+            ? OperandHandler(TransformCase(rightOperand), delimitRightOperand ?? _delimitString)
+            : SqlString(rightOperand);
+        return $"{OperandHandler(left, delimitLeftOperand ?? _delimitString)} {SqlOperators.Equal} {right}";
     }
 
     public string EqualTo(string leftOperand, int rightOperand, SqlDataType leftOperandSqlDataType,
@@ -247,12 +238,12 @@ public class SqlCheckConstraintGenerator
     public string GreaterThan(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
         bool? delimitLeftOperand = null, bool? delimitRightOperand = null)
     {
-        var transformed = TransformCase(leftOperand, rightOperand);
+        var left = TransformCase(leftOperand);
         var right = rightOperandType == SqlOperandType.Column
-            ? OperandHandler(transformed.right, delimitRightOperand ?? _delimitString)
-            : SqlString(transformed.right);
+            ? OperandHandler(TransformCase(rightOperand), delimitRightOperand ?? _delimitString)
+            : SqlString(rightOperand);
 
-        return $"{OperandHandler(transformed.left, delimitLeftOperand ?? _delimitString)} {SqlOperators.GreaterThan} {right}";
+        return $"{OperandHandler(left, delimitLeftOperand ?? _delimitString)} {SqlOperators.GreaterThan} {right}";
     }
 
     public string GreaterThan(string leftOperand, Enum rightOperand, bool? delimitLeftOperand = null)
@@ -277,11 +268,11 @@ public class SqlCheckConstraintGenerator
     public string GreaterThanOrEqual(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
         bool? delimitLeftOperand = null, bool? delimitRightOperand = null)
     {
-        var transformed = TransformCase(leftOperand, rightOperand);
+        var left = TransformCase(leftOperand);
         var right = rightOperandType == SqlOperandType.Column
-            ? OperandHandler(transformed.right, delimitRightOperand ?? _delimitString)
-            : SqlString(transformed.right);
-        return $"{OperandHandler(transformed.left, delimitLeftOperand ?? _delimitString)} {SqlOperators.GreaterThanOrEqual} {right}";
+            ? OperandHandler(TransformCase(rightOperand), delimitRightOperand ?? _delimitString)
+            : SqlString(rightOperand);
+        return $"{OperandHandler(left, delimitLeftOperand ?? _delimitString)} {SqlOperators.GreaterThanOrEqual} {right}";
     }
 
     public string GreaterThanOrEqual(string leftOperand, Enum rightOperand, bool? delimitLeftOperand = null)
@@ -306,11 +297,11 @@ public class SqlCheckConstraintGenerator
     public string LessThan(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
         bool? delimitLeftOperand = null, bool? delimitRightOperand = null)
     {
-        var transformed = TransformCase(leftOperand, rightOperand);
+        var left = TransformCase(leftOperand);
         var right = rightOperandType == SqlOperandType.Column
-            ? OperandHandler(transformed.right, delimitRightOperand ?? _delimitString)
-            : SqlString(transformed.right);
-        return $"{OperandHandler(transformed.left, delimitLeftOperand ?? _delimitString)} {SqlOperators.LessThan} {right}";
+            ? OperandHandler(TransformCase(rightOperand), delimitRightOperand ?? _delimitString)
+            : SqlString(rightOperand);
+        return $"{OperandHandler(left, delimitLeftOperand ?? _delimitString)} {SqlOperators.LessThan} {right}";
     }
 
     public string LessThan(string leftOperand, Enum rightOperand, bool? delimitLeftOperand = null)
@@ -335,11 +326,11 @@ public class SqlCheckConstraintGenerator
     public string LessThanOrEqual(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
         bool? delimitLeftOperand = null, bool? delimitRightOperand = null)
     {
-        var transformed = TransformCase(leftOperand, rightOperand);
+        var left = TransformCase(leftOperand);
         var right = rightOperandType == SqlOperandType.Column
-            ? OperandHandler(transformed.right, delimitRightOperand ?? _delimitString)
-            : SqlString(transformed.right);
-        return $"{OperandHandler(transformed.left, delimitLeftOperand ?? _delimitString)} {SqlOperators.LessThanOrEqual} {right}";
+            ? OperandHandler(TransformCase(rightOperand), delimitRightOperand ?? _delimitString)
+            : SqlString(rightOperand);
+        return $"{OperandHandler(left, delimitLeftOperand ?? _delimitString)} {SqlOperators.LessThanOrEqual} {right}";
     }
 
     public string LessThanOrEqual(string leftOperand, Enum rightOperand, bool? delimitLeftOperand = null)
@@ -379,7 +370,7 @@ public class SqlCheckConstraintGenerator
         double rightOperand, bool? delimitColumnName = null)
     {
         var transformed = TransformCase(columnName);
-        return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.Between} {leftOperand} {SqlOperators.And} {rightOperand}";
+        return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.Between} {leftOperand.ToString(CultureInfo.InvariantCulture)} {SqlOperators.And} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string NotBetween(string columnName, string leftOperand,
@@ -400,7 +391,7 @@ public class SqlCheckConstraintGenerator
         double rightOperand, bool? delimitColumnName = null)
     {
         var transformed = TransformCase(columnName);
-        return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.NotBetween} {leftOperand} {SqlOperators.And} {rightOperand}";
+        return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.NotBetween} {leftOperand.ToString(CultureInfo.InvariantCulture)} {SqlOperators.And} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string IsNull(string leftOperand, bool? delimitLeftOperand = null)
@@ -421,18 +412,12 @@ public class SqlCheckConstraintGenerator
         SqlComparisonOperator comparisonOperator, T value, bool? delimitColumns = null)
         where T : struct, INumber<T>
     {
-        var transformed = columnWithOperators.Select(x => x with
-        {
-            column = OperandHandler(TransformCase(x.column), delimitColumns ?? _delimitString)
-        });
-
         var sb = new StringBuilder();
+        var delimit = delimitColumns ?? _delimitString;
 
-        var queue = new Queue<(string column, SqlMathOperator? mathOperator)>(transformed);
-
-        while (queue.TryDequeue(out var item))
+        foreach (var item in columnWithOperators)
         {
-            sb.Append(item.column);
+            sb.Append(OperandHandler(TransformCase(item.column), delimit));
 
             switch (item.mathOperator)
             {
@@ -471,7 +456,7 @@ public class SqlCheckConstraintGenerator
             Rdbms.PostgreSql => $"length({data})",
             Rdbms.MySql => $"CHAR_LENGTH({data})",
             Rdbms.Oracle => $"LENGTH({data})",
-            _ => data
+            _ => throw new ArgumentOutOfRangeException(nameof(_rdbms), _rdbms, $"Unsupported RDBMS '{_rdbms}'.")
         };
     }
 
@@ -489,7 +474,7 @@ public class SqlCheckConstraintGenerator
     private static string CommaSeparatedCollectionData(ICollection<int> collection) =>
         CommaSeparatedCollectionDataMaker<int, int>(collection);
 
-    private static string CommaSeparatedCollectionData(ICollection<string> collection) =>
+    private string CommaSeparatedCollectionData(ICollection<string> collection) =>
         CommaSeparatedCollectionDataMaker(collection, SqlString);
 
     private static string CommaSeparatedCollectionDataMaker<TCollection, TValue>(
@@ -531,7 +516,13 @@ public class SqlCheckConstraintGenerator
 
     private static string WrapWithParentheses(string text) => $"({text})";
 
-    private static string SqlString(string text) => $"'{text.Replace("'", "''")}'";
+    private string SqlString(string text)
+    {
+        var escaped = _rdbms == Rdbms.MySql
+            ? text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal)
+            : text.Replace("'", "''", StringComparison.Ordinal);
+        return $"'{escaped}'";
+    }
 
     private string DelimitString(string text)
     {
@@ -541,7 +532,7 @@ public class SqlCheckConstraintGenerator
             Rdbms.MySql => $"`{text.Replace("`", "``")}`",
             Rdbms.SqlServer => $"[{text.Replace("]", "]]")}]",
             Rdbms.Oracle => $"\"{text.Replace("\"", "\"\"")}\"",
-            _ => text
+            _ => throw new ArgumentOutOfRangeException(nameof(_rdbms), _rdbms, $"Unsupported RDBMS '{_rdbms}'.")
         };
     }
 

@@ -20,7 +20,7 @@ internal static class SqlCheckRenderer
         SqlDialect.Sqlite => new("\"", "\"", "LENGTH", UseNumericBooleans: false),
         SqlDialect.MySql => new("`", "`", "CHAR_LENGTH", UseNumericBooleans: false),
         SqlDialect.SqlServer => new("[", "]", "LEN", UseNumericBooleans: true),
-        _ => new(string.Empty, string.Empty, string.Empty, UseNumericBooleans: false)
+        _ => throw new ArgumentOutOfRangeException(nameof(dialect), dialect, $"Unsupported SQL dialect '{dialect}'.")
     };
 
     public static string Render(SqlExpression expression, SqlRenderContext ctx) => expression switch
@@ -34,7 +34,7 @@ internal static class SqlCheckRenderer
         SqlCaseTransformExpression ct => $"{ct.FunctionName}({Render(ct.Target, ctx)})",
         SqlCoalesceExpression coal => $"COALESCE({Render(coal.Target, ctx)}, {Render(coal.Fallback, ctx)})",
         SqlNotExpression not => $"{SqlOperators.Not} ({Render(not.Inner, ctx)})",
-        SqlNullCheckExpression nc => $"{Render(nc.Target, ctx)} {(nc.Negated ? $"{SqlOperators.IsNot} {SqlOperators.Null}" : $"{SqlOperators.Is} {SqlOperators.Null}")}",
+        SqlNullCheckExpression nc => $"{FormatNullCheckTarget(nc.Target, ctx)} {(nc.Negated ? $"{SqlOperators.IsNot} {SqlOperators.Null}" : $"{SqlOperators.Is} {SqlOperators.Null}")}",
         SqlBetweenExpression b => $"{Render(b.Target, ctx)} {(b.Negated ? SqlOperators.NotBetween : SqlOperators.Between)} {Render(b.Lower, ctx)} {SqlOperators.And} {Render(b.Upper, ctx)}",
         SqlInExpression i => $"{Render(i.Target, ctx)} {(i.Negated ? SqlOperators.NotIn : SqlOperators.In)} ({string.Join(", ", i.Values.Select(v => Render(v, ctx)))})",
         SqlLogicalExpression log => $"({string.Join($" {log.Operator} ", log.Operands.Select(o => FormatLogicalOperand(o, ctx)))})",
@@ -173,7 +173,19 @@ internal static class SqlCheckRenderer
             return true;
         }
 
-        return isRightOperand && childPrec == parentPrec && parentOp is SqlOperators.Subtract or SqlOperators.Divide or SqlOperators.Modulo;
+        return isRightOperand &&
+               childPrec == parentPrec &&
+               (parentOp is SqlOperators.Subtract or SqlOperators.Divide or SqlOperators.Modulo ||
+                child.Operator is SqlOperators.Divide or SqlOperators.Modulo);
+    }
+
+    private static string FormatNullCheckTarget(SqlExpression target, SqlRenderContext ctx)
+    {
+        var rendered = Render(target, ctx);
+        var needsParens = target is SqlRawExpression or SqlLogicalExpression or SqlNotExpression
+            or SqlCaseExpression or SqlBetweenExpression or SqlInExpression or SqlNullCheckExpression
+            || (target is SqlBinaryExpression bin && GetArithmeticPrecedence(bin.Operator) == 0);
+        return needsParens ? $"({rendered})" : rendered;
     }
 
     private static int GetArithmeticPrecedence(string op) => op switch

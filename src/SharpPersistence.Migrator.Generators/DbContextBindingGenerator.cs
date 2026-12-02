@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using SharpPersistence.Migrator.Constants;
 
@@ -15,10 +16,16 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
                 provider.GlobalOptions.TryGetValue(GeneratorConstants.DisablePropertyName, out var value) &&
                 string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
 
+        var hasDisableDiscoveryAttr = context.CompilationProvider
+            .Select(static (compilation, _) => GeneratorConstants.HasAssemblyAttribute(
+                compilation,
+                GeneratorConstants.DisableEntityDiscoveryAttributeMetadataName));
+
         var boundDbContexts = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.BindEntityRegistryAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, ct) => DbContextBindingAnalyzer.AnalyzeBoundDbContext(ctx, ct))
             .Where(static x => x is not null)
             .Select(static (x, _) => x!);
@@ -85,8 +92,8 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
                 static (node, _) => node is ClassDeclarationSyntax,
                 static (ctx, _) => DbContextBindingAnalyzer.AnalyzeOrphanItemClass(ctx))
             .Where(static arr => arr.Length > 0)
-            .Combine(isDisabled)
-            .Where(static pair => !pair.Right)
+            .Combine(isDisabled.Combine(hasDisableDiscoveryAttr))
+            .Where(static pair => !pair.Right.Left && !pair.Right.Right)
             .Select(static (pair, _) => pair.Left);
 
         var emitModels = finalizedModels
