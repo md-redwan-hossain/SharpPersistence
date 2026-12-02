@@ -1,6 +1,7 @@
 using System.Data.Common;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Services;
 using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Dialects;
@@ -23,15 +24,25 @@ internal static class PostgresLiveSchemaReader
         var tableNames = expectedTables
             .Select(t => t.Table.TableName)
             .Distinct(StringComparer.Ordinal)
-            .ToList();
-        var relTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n  AND c.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            .ToArray();
+        var relTableFilter = tableNames.Length > 0
+            ? "\n  AND c.relname = ANY(@tables)"
             : string.Empty;
-        var idxTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n  AND t.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+        var idxTableFilter = tableNames.Length > 0
+            ? "\n  AND t.relname = ANY(@tables)"
             : string.Empty;
 
-        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>();
+        static void AddTablesParam(DbCommand cmd, string[] tables)
+        {
+            if (tables.Length == 0) return;
+            var p = cmd.CreateParameter();
+            p.ParameterName = "@tables";
+            p.Value = tables;
+            cmd.Parameters.Add(p);
+        }
+
+        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
         static LiveTableObjects GetOrAdd(Dictionary<(string, string), LiveTableObjects> map, string schema, string table)
         {
             var key = (schema, table);
@@ -46,6 +57,7 @@ internal static class PostgresLiveSchemaReader
         // 1. Primary keys
         await using (var cmd = conn.CreateCommand())
         {
+            AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, c.relname, con.conname,
                        (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
@@ -70,6 +82,7 @@ internal static class PostgresLiveSchemaReader
         // 2. Foreign keys
         await using (var cmd = conn.CreateCommand())
         {
+            AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, c.relname, con.conname,
                        (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
@@ -117,6 +130,7 @@ internal static class PostgresLiveSchemaReader
         // 3. Indexes (excluding primary-key and exclusion-constraint backing indexes)
         await using (var cmd = conn.CreateCommand())
         {
+            AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, t.relname, ic.relname, i.indisunique,
                        (SELECT string_agg(COALESCE(a.attname, ''), ',' ORDER BY k.ord)
@@ -152,6 +166,7 @@ internal static class PostgresLiveSchemaReader
         // 4. Check constraints
         await using (var cmd = conn.CreateCommand())
         {
+            AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, c.relname, con.conname, con.convalidated
                 FROM pg_catalog.pg_constraint con
@@ -219,13 +234,21 @@ internal static class PostgresLiveSchemaReader
         var tableNames = expectedTables
             .Select(t => t.Table.TableName)
             .Distinct(StringComparer.Ordinal)
-            .ToList();
-        var relTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n              AND c.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            .ToArray();
+        var relTableFilter = tableNames.Length > 0
+            ? "\n              AND c.relname = ANY(@tables)"
             : string.Empty;
 
-        var result = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>();
+        var result = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
         await using var cmd = conn.CreateCommand();
+        if (tableNames.Length > 0)
+        {
+            var p = cmd.CreateParameter();
+            p.ParameterName = "@tables";
+            p.Value = tableNames;
+            cmd.Parameters.Add(p);
+        }
         cmd.CommandText = $"""
             SELECT n.nspname, c.relname, a.attname, NOT a.attnotnull, pg_catalog.format_type(a.atttypid, a.atttypmod)
             FROM pg_catalog.pg_attribute a

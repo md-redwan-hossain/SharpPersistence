@@ -353,10 +353,12 @@ export function AdaptView({ registries: availableRegistries, report, onReportLoa
   const [otherInspection, setOtherInspection] = useState<UiAdaptOtherTableInspection | null>(null);
   const [otherLoading, setOtherLoading] = useState(false);
   const [otherError, setOtherError] = useState<string | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
   const otherAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
+      scanAbortRef.current?.abort();
       otherAbortRef.current?.abort();
     };
   }, []);
@@ -379,22 +381,32 @@ export function AdaptView({ registries: availableRegistries, report, onReportLoa
   const runScan = async (registryOverride?: string) => {
     const targetRegistry = registryOverride ?? activeRegistry;
     if (!targetRegistry) return;
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
       const data = await fetchValidatedJson(
         API_ROUTES.adaptReport(targetRegistry),
-        UiAdaptReportSchema
+        UiAdaptReportSchema,
+        controller.signal
       );
+      if (controller.signal.aborted) return;
       setScannedRegistry(targetRegistry);
       onReportLoaded(data);
       if (!data.connected && data.error) {
         setError(data.error);
       }
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      if (controller.signal.aborted) return;
       setError(e instanceof Error ? e.message : "Failed to run adaptation scan.");
     } finally {
-      setLoading(false);
+      if (scanAbortRef.current === controller) {
+        setLoading(false);
+      }
     }
   };
 
@@ -430,6 +442,10 @@ export function AdaptView({ registries: availableRegistries, report, onReportLoa
 
   const handleRegistryChange = (nextRegistry: string) => {
     setSelectedRegistry(nextRegistry);
+    otherAbortRef.current?.abort();
+    setSelectedOther(null);
+    setOtherInspection(null);
+    setOtherError(null);
     if (report && nextRegistry !== scannedRegistry) {
       void runScan(nextRegistry);
     }
@@ -746,7 +762,7 @@ export function AdaptView({ registries: availableRegistries, report, onReportLoa
               </button>
               {(
                 [
-                  { id: "mismatch", label: "Type / Null Drift", count: issueTypeCounts.mismatch },
+                  { id: "mismatch", label: "Type / Null Mismatch", count: issueTypeCounts.mismatch },
                   { id: "unmapped-col", label: "Unmapped Columns", count: issueTypeCounts["unmapped-col"] },
                   { id: "foreign-key", label: "Foreign Keys", count: issueTypeCounts["foreign-key"] },
                   { id: "index", label: "Indexes", count: issueTypeCounts.index },
@@ -939,7 +955,7 @@ export function AdaptView({ registries: availableRegistries, report, onReportLoa
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex flex-wrap items-center gap-2 min-w-0">
                                       <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border/80 text-[10px] font-medium text-foreground shrink-0">
-                                        Type / Null Drift
+                                        Type / Null Mismatch
                                       </span>
                                       <span className="font-mono text-[11px] font-semibold text-foreground break-all">
                                         {m.columnName}
@@ -1030,7 +1046,7 @@ export function AdaptView({ registries: availableRegistries, report, onReportLoa
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <div className="flex flex-wrap items-center gap-2 min-w-0">
                                       <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border/80 text-[10px] font-medium text-foreground shrink-0">
-                                        {c.kind}
+                                        {c.kind.replace(/([a-z])([A-Z])/g, "$1 $2")}
                                       </span>
                                       <span className="font-mono text-[11px] font-semibold text-foreground break-all">
                                         {c.name}

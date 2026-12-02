@@ -385,10 +385,6 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                   Note: {scan.pendingScriptsCount} pending script(s) have not been applied yet and were skipped.
                 </p>
               )}
-              <Button variant="outline" size="sm" className="mt-2 gap-1.5" disabled={scanning} onClick={() => void runLiveScan()}>
-                <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
-                Re-scan
-              </Button>
             </CardContent>
           </Card>
         ) : (

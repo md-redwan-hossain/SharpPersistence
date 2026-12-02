@@ -188,11 +188,12 @@ db-migrator repair --dry-run
 
 ### `adapt`
 
-Read-only brownfield schema adaptation report treating the **live database as the source of truth**. Compares compiled entity registries against the live database and outputs copyable C# `public required` auto-properties and fluent configuration snippets for column type/nullability mismatches, unmapped DB columns, missing PKs/FKs/indexes/check constraints, and unmapped tables in the active schemas.
+Read-only **DB to C# Model Adaptation Report** treating the **live database as the source of truth**. Compares compiled entity registries against the live database and outputs copyable C# `public required` auto-properties and fluent configuration snippets for column type/nullability mismatches, unmapped DB columns, missing PKs/FKs/indexes/check constraints, and unmapped tables in the active schemas.
 
 In `db-migrator ui` (**Migrations -> Adapt**), you also get:
+- **Per-registry scan dropdown** + **Scan Live DB**, single-select **Issue types** filter pills (**Type / Null Mismatch**, **Unmapped Columns**, **Foreign Keys**, **Indexes**, **Primary Keys**), **Collapse All / Expand All**, and a compact table view for the **Aligned** tab.
 - **Copy All (Markdown)** / **Copy All (Text)** (top bar) and per-table **Copy Markdown** / **Copy Text** buttons that export structured DB-to-C# alignment changes in Markdown or plain text.
-- **Other Tables in Schema**: clickable list of unmapped live tables grouped by schema, with a purely DB-side inspector (columns, SQL types, nullability, PKs, FKs, indexes, and check constraints).
+- **Unmapped Tables**: clickable list of unmapped live tables grouped by schema, with a purely DB-side inspector (columns, SQL types, nullability, PKs, FKs, indexes, and check constraints).
 
 ```powershell
 # Inspect all registries against the live database

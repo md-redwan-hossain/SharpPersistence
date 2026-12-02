@@ -10,6 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import type { UiLiveDiffItem, UiTableLiveDiff } from "../schemas/apiSchemas";
+import { stripObjectTargetPrefix } from "../lib/objectTarget";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
@@ -55,11 +56,6 @@ function formatCategoryLabel(category: string): string {
   }
 }
 
-function formatTargetLabel(target: string | null | undefined): string | null {
-  if (!target) return null;
-  return target.replace(/^(INDEX|FK|FOREIGN KEY|PK|PRIMARY KEY|CHECK|UNIQUE):\s*/i, "");
-}
-
 function DiffRowsTable({ items }: { items: UiLiveDiffItem[] }) {
   return (
     <div className="rounded-lg border border-border overflow-hidden">
@@ -75,7 +71,7 @@ function DiffRowsTable({ items }: { items: UiLiveDiffItem[] }) {
         </TableHeader>
         <TableBody>
           {items.map((item, idx) => {
-            const targetLabel = formatTargetLabel(item.target);
+            const targetLabel = stripObjectTargetPrefix(item.target);
             return (
               <TableRow key={`${item.category}-${item.target ?? "table"}-${item.kind}-${idx}`}>
                 <TableCell className="whitespace-nowrap">

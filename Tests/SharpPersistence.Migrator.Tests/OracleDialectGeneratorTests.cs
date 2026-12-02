@@ -344,4 +344,21 @@ public sealed class OracleDialectGeneratorTests
         Assert.Contains("FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = 'ACM' AND SEQUENCE_NAME = 'SEQ_ORDERS';", sql);
         Assert.Contains("EXECUTE IMMEDIATE 'ALTER SEQUENCE \"ACM\".\"SEQ_ORDERS\" INCREMENT BY 10';", sql);
     }
+
+    [Fact]
+    public void OracleLiveSchemaReader_BuildUpperInClauses_ChunksTablesAbove900WithoutDroppingFilter()
+    {
+        var tables = Enumerable.Range(1, 1850).Select(i => $"TBL_{i}").ToList();
+
+        var clauses = OracleLiveSchemaReader.BuildUpperInClauses(tables, "c.TABLE_NAME");
+
+        Assert.Equal(3, clauses.Count);
+        Assert.All(clauses, c => Assert.Contains("AND UPPER(c.TABLE_NAME) IN (", c));
+        Assert.Contains("'TBL_1'", clauses[0]);
+        Assert.Contains("'TBL_900'", clauses[0]);
+        Assert.Contains("'TBL_901'", clauses[1]);
+        Assert.Contains("'TBL_1800'", clauses[1]);
+        Assert.Contains("'TBL_1801'", clauses[2]);
+        Assert.Contains("'TBL_1850'", clauses[2]);
+    }
 }

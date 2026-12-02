@@ -85,17 +85,13 @@ internal sealed class SchemaAdaptationAnalyzer
         var liveColumns = await _dialect.ReadLiveColumnsAsync(conn, probeList, ct).ConfigureAwait(false);
         var liveObjects = await _dialect.ReadLiveTableObjectsAsync(conn, probeList, ct).ConfigureAwait(false);
 
-        var liveColsByKey = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
-            liveColumns,
-            SchemaTableKeyComparer.Instance);
+        var liveColsByKey = ToCaseInsensitiveLookup(liveColumns);
         if (!liveColsByKey.TryGetValue((normalizedSchema, probeTable.TableName), out var colEntry))
         {
             return null;
         }
 
-        var liveObjByKey = new Dictionary<(string Schema, string Table), LiveTableObjects>(
-            liveObjects,
-            SchemaTableKeyComparer.Instance);
+        var liveObjByKey = ToCaseInsensitiveLookup(liveObjects);
         var objEntry = liveObjByKey.GetValueOrDefault((normalizedSchema, probeTable.TableName)) ?? new LiveTableObjects();
         var pkCols = new HashSet<string>(
             objEntry.PrimaryKey?.Columns ?? [],
@@ -157,12 +153,8 @@ internal sealed class SchemaAdaptationAnalyzer
             tableLookupByKey.TryAdd(key, table);
         }
 
-        var liveColsByKey = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
-            liveColumns,
-            SchemaTableKeyComparer.Instance);
-        var liveObjByKey = new Dictionary<(string Schema, string Table), LiveTableObjects>(
-            liveObjects,
-            SchemaTableKeyComparer.Instance);
+        var liveColsByKey = ToCaseInsensitiveLookup(liveColumns);
+        var liveObjByKey = ToCaseInsensitiveLookup(liveObjects);
 
         var reports = new List<AdaptedTableReport>();
         foreach (var (registryName, table) in targetTables)
@@ -520,6 +512,25 @@ internal sealed class SchemaAdaptationAnalyzer
 
     private static string GetShortEntityName(string entityName) =>
         SchemaDriftVerifier.GetShortEntityName(entityName);
+
+    private static IReadOnlyDictionary<(string Schema, string Table), T> ToCaseInsensitiveLookup<T>(
+        IReadOnlyDictionary<(string Schema, string Table), T> dict)
+    {
+        if (dict.Count == 0 ||
+            (dict is Dictionary<(string Schema, string Table), T> concrete &&
+             ReferenceEquals(concrete.Comparer, SchemaTableKeyComparer.Instance)))
+        {
+            return dict;
+        }
+
+        var copy = new Dictionary<(string Schema, string Table), T>(dict.Count, SchemaTableKeyComparer.Instance);
+        foreach (var (key, value) in dict)
+        {
+            copy.TryAdd(key, value);
+        }
+
+        return copy;
+    }
 
     internal sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
     {

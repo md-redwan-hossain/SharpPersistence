@@ -131,9 +131,15 @@ internal sealed class SchemaDriftVerifier
             return dict;
         }
 
-        return new Dictionary<(string Schema, string TableName), T>(
-            dict,
+        var copy = new Dictionary<(string Schema, string TableName), T>(
+            dict.Count,
             SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
+        foreach (var (key, value) in dict)
+        {
+            copy.TryAdd(key, value);
+        }
+
+        return copy;
     }
 
     private static bool HasExpectedTableObjects(TableSchema table) =>

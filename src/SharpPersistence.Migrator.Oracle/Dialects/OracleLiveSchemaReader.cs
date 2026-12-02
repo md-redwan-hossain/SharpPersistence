@@ -2,22 +2,42 @@ using System.Data.Common;
 using System.Globalization;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
+using SharpPersistence.Migrator.Services;
 using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Dialects;
 
 internal static class OracleLiveSchemaReader
 {
+    internal const int OracleInChunkSize = 900;
+
+    internal static IReadOnlyList<string> BuildUpperInClauses(IReadOnlyList<string> values, string columnExpr)
+    {
+        if (values.Count == 0)
+        {
+            return [string.Empty];
+        }
+
+        var clauses = new List<string>((values.Count + OracleInChunkSize - 1) / OracleInChunkSize);
+        foreach (var chunk in values.Chunk(OracleInChunkSize))
+        {
+            clauses.Add($"\n  AND UPPER({columnExpr}) IN ({string.Join(", ", chunk.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})");
+        }
+
+        return clauses;
+    }
+
     public static async Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
         DbConnection conn,
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct)
     {
-        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>();
+        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
         var explicitSchemas = expectedTables
             .Where(t => !string.IsNullOrWhiteSpace(t.Table.Schema))
             .Select(t => t.Table.Schema!)
-            .Distinct(StringComparer.Ordinal)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         var hasUnqualified = expectedTables.Any(t => string.IsNullOrWhiteSpace(t.Table.Schema));
 
@@ -40,12 +60,8 @@ internal static class OracleLiveSchemaReader
             .Select(t => t.Table.TableName)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var constraintTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n  AND UPPER(c.TABLE_NAME) IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})"
-            : string.Empty;
-        var indexTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n  AND UPPER(i.TABLE_NAME) IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})"
-            : string.Empty;
+        var constraintTableFilters = BuildUpperInClauses(tableNames, "c.TABLE_NAME");
+        var indexTableFilters = BuildUpperInClauses(tableNames, "i.TABLE_NAME");
 
         var ownerFilter = $"UPPER(c.OWNER) IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o.ToUpperInvariant())}'"))})";
         string NormalizeOwner(string owner) =>
@@ -66,8 +82,10 @@ internal static class OracleLiveSchemaReader
         }
 
         // 1. Primary keys
-        await using (var cmd = conn.CreateCommand())
+        var pkCols = new Dictionary<(string Schema, string Table, string Name), List<string>>();
+        foreach (var constraintTableFilter in constraintTableFilters)
         {
+            await using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
                 SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME
                 FROM ALL_CONSTRAINTS c
@@ -76,7 +94,6 @@ internal static class OracleLiveSchemaReader
                   AND {ownerFilter}{constraintTableFilter}
                 ORDER BY c.OWNER, c.TABLE_NAME, cc.POSITION
                 """;
-            var pkCols = new Dictionary<(string Schema, string Table, string Name), List<string>>();
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
@@ -88,15 +105,17 @@ internal static class OracleLiveSchemaReader
                 }
                 cols.Add(reader.GetString(3));
             }
-            foreach (var ((schema, table, name), cols) in pkCols)
-            {
-                GetOrAdd(result, schema, table).PrimaryKey = new LivePrimaryKeyInfo(name, cols);
-            }
+        }
+        foreach (var ((schema, table, name), cols) in pkCols)
+        {
+            GetOrAdd(result, schema, table).PrimaryKey = new LivePrimaryKeyInfo(name, cols);
         }
 
         // 2. Foreign keys
-        await using (var cmd = conn.CreateCommand())
+        var fkMap = new Dictionary<(string Schema, string Table, string Name), (List<string> DepCols, string PrinSchema, string PrinTable, List<string> PrinCols, DbReferentialAction OnDelete, bool Validated)>();
+        foreach (var constraintTableFilter in constraintTableFilters)
         {
+            await using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
                 SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME,
                        r.OWNER, r.TABLE_NAME, rcc.COLUMN_NAME,
@@ -109,7 +128,6 @@ internal static class OracleLiveSchemaReader
                   AND {ownerFilter}{constraintTableFilter}
                 ORDER BY c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.POSITION
                 """;
-            var fkMap = new Dictionary<(string Schema, string Table, string Name), (List<string> DepCols, string PrinSchema, string PrinTable, List<string> PrinCols, DbReferentialAction OnDelete, bool Validated)>();
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
@@ -130,17 +148,19 @@ internal static class OracleLiveSchemaReader
                 entry.DepCols.Add(reader.GetString(3));
                 entry.PrinCols.Add(reader.GetString(6));
             }
-            foreach (var ((schema, table, name), entry) in fkMap)
-            {
-                GetOrAdd(result, schema, table).ForeignKeys[name] = new LiveForeignKeyInfo(
-                    name, entry.DepCols, entry.PrinSchema, entry.PrinTable, entry.PrinCols, entry.OnDelete, entry.Validated);
-            }
+        }
+        foreach (var ((schema, table, name), entry) in fkMap)
+        {
+            GetOrAdd(result, schema, table).ForeignKeys[name] = new LiveForeignKeyInfo(
+                name, entry.DepCols, entry.PrinSchema, entry.PrinTable, entry.PrinCols, entry.OnDelete, entry.Validated);
         }
 
         // 3. Indexes (excluding primary-key and LOB indexes)
-        await using (var cmd = conn.CreateCommand())
+        var idxOwnerFilter = $"UPPER(i.TABLE_OWNER) IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o.ToUpperInvariant())}'"))})";
+        var idxMap = new Dictionary<(string Schema, string Table, string Name), (bool IsUnique, bool HasExpressionKey, List<string> Cols)>();
+        foreach (var indexTableFilter in indexTableFilters)
         {
-            var idxOwnerFilter = $"UPPER(i.TABLE_OWNER) IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o.ToUpperInvariant())}'"))})";
+            await using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
                 SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME
                 FROM ALL_INDEXES i
@@ -156,7 +176,6 @@ internal static class OracleLiveSchemaReader
                   )
                 ORDER BY i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, ic.COLUMN_POSITION
                 """;
-            var idxMap = new Dictionary<(string Schema, string Table, string Name), (bool IsUnique, bool HasExpressionKey, List<string> Cols)>();
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
@@ -171,15 +190,16 @@ internal static class OracleLiveSchemaReader
                 }
                 entry.Cols.Add(reader.GetString(5));
             }
-            foreach (var ((schema, table, name), entry) in idxMap)
-            {
-                GetOrAdd(result, schema, table).Indexes[name] = new LiveIndexInfo(name, entry.Cols, entry.IsUnique, entry.HasExpressionKey);
-            }
+        }
+        foreach (var ((schema, table, name), entry) in idxMap)
+        {
+            GetOrAdd(result, schema, table).Indexes[name] = new LiveIndexInfo(name, entry.Cols, entry.IsUnique, entry.HasExpressionKey);
         }
 
         // 4. User-defined check constraints (excluding system-generated NOT NULL constraints)
-        await using (var cmd = conn.CreateCommand())
+        foreach (var constraintTableFilter in constraintTableFilters)
         {
+            await using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
                 SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, c.VALIDATED
                 FROM ALL_CONSTRAINTS c
@@ -248,12 +268,13 @@ internal static class OracleLiveSchemaReader
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct)
     {
-        var result = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>();
+        var result = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
         var hasUnqualified = expectedTables.Any(t => string.IsNullOrWhiteSpace(t.Table.Schema));
         var explicitSchemas = expectedTables
             .Where(t => !string.IsNullOrWhiteSpace(t.Table.Schema))
             .Select(t => t.Table.Schema!)
-            .Distinct(StringComparer.Ordinal)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         if (hasUnqualified)
@@ -264,53 +285,56 @@ internal static class OracleLiveSchemaReader
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = unqualifiedTables.Count is > 0 and <= 1000
-                ? $"SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS WHERE UPPER(TABLE_NAME) IN ({string.Join(", ", unqualifiedTables.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})"
-                : "SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS";
-            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            foreach (var tableFilter in BuildUpperInClauses(unqualifiedTables, "TABLE_NAME"))
             {
-                MigrationDialectRegistry.AddLiveColumn(
-                    result,
-                    string.Empty,
-                    reader.GetString(0),
-                    reader.GetString(1),
-                    string.Equals(reader.GetString(2), "Y", StringComparison.OrdinalIgnoreCase),
-                    FormatOracleLiveType(reader, 3));
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = string.IsNullOrEmpty(tableFilter)
+                    ? "SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS"
+                    : $"SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS WHERE 1 = 1{tableFilter}";
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    MigrationDialectRegistry.AddLiveColumn(
+                        result,
+                        string.Empty,
+                        reader.GetString(0),
+                        reader.GetString(1),
+                        string.Equals(reader.GetString(2), "Y", StringComparison.OrdinalIgnoreCase),
+                        FormatOracleLiveType(reader, 3));
+                }
             }
         }
 
         foreach (var owner in explicitSchemas)
         {
             var ownerTables = expectedTables
-                .Where(t => string.Equals(t.Table.Schema, owner, StringComparison.Ordinal))
+                .Where(t => string.Equals(t.Table.Schema, owner, StringComparison.OrdinalIgnoreCase))
                 .Select(t => t.Table.TableName)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            await using var cmd = conn.CreateCommand();
-            OracleCommandHelper.EnableBindByName(cmd);
-            var tableFilter = ownerTables.Count is > 0 and <= 1000
-                ? $" AND UPPER(TABLE_NAME) IN ({string.Join(", ", ownerTables.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})"
-                : string.Empty;
-            cmd.CommandText =
-                $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE UPPER(OWNER) = UPPER(:owner){tableFilter}";
-            var p = cmd.CreateParameter();
-            p.ParameterName = "owner";
-            p.Value = owner;
-            cmd.Parameters.Add(p);
-
-            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            foreach (var tableFilter in BuildUpperInClauses(ownerTables, "TABLE_NAME"))
             {
-                MigrationDialectRegistry.AddLiveColumn(
-                    result,
-                    reader.GetString(0),
-                    reader.GetString(1),
-                    reader.GetString(2),
-                    string.Equals(reader.GetString(3), "Y", StringComparison.OrdinalIgnoreCase),
-                    FormatOracleLiveType(reader, 4));
+                await using var cmd = conn.CreateCommand();
+                OracleCommandHelper.EnableBindByName(cmd);
+                cmd.CommandText =
+                    $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE UPPER(OWNER) = UPPER(:owner){tableFilter}";
+                var p = cmd.CreateParameter();
+                p.ParameterName = "owner";
+                p.Value = owner;
+                cmd.Parameters.Add(p);
+
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    MigrationDialectRegistry.AddLiveColumn(
+                        result,
+                        reader.GetString(0),
+                        reader.GetString(1),
+                        reader.GetString(2),
+                        string.Equals(reader.GetString(3), "Y", StringComparison.OrdinalIgnoreCase),
+                        FormatOracleLiveType(reader, 4));
+                }
             }
         }
 

@@ -426,7 +426,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         {
             AppendCatalogGuardedDdl(
                 sb,
-                BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
+                BuildColumnTypeDiffersQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, alc.NewCol.SqlType),
                 executeWhenExists: true,
                 $"ALTER TABLE {table} MODIFY ({col} DEFAULT NULL)");
         }

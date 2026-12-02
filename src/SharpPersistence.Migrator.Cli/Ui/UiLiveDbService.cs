@@ -5,7 +5,7 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 
 /// <summary>
 /// Handles live database inspection operations for the migrator UI:
-/// repair scans, single-table live drift diffs, brownfield adaptation reports, and unmapped table inspection.
+/// repair scans, single-table live drift diffs, DB-to-C# adaptation reports, and unmapped table inspection.
 /// </summary>
 internal sealed class UiLiveDbService
 {

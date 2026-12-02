@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Lightbulb, Loader2, RefreshCw, Search, X, XCircle } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
+import { classifyDoctorObjectTarget, type DoctorObjectKind } from "../lib/objectTarget";
 import {
   fetchValidatedJson,
   UiDoctorSchema,
@@ -35,10 +36,10 @@ interface RegistryTabData {
   ungroupedItems: UiDoctorItem[];
 }
 
-type DoctorIssueType = "table" | "column" | "foreign-key" | "index" | "check" | "primary-key" | "other";
-type DoctorMissingSource = "db" | "model";
+type DoctorIssueType = DoctorObjectKind;
+type DoctorIssueLocation = "db" | "model" | "mismatch";
 
-function getDoctorMissingSource(item: UiDoctorItem): DoctorMissingSource | null {
+function getDoctorIssueLocation(item: UiDoctorItem): DoctorIssueLocation | null {
   const actual = item.actual?.trim().toLowerCase() ?? "";
   const expected = item.expected?.trim().toLowerCase() ?? "";
   if (actual === "missing" || actual.includes("missing in db") || actual.includes("not found in db")) {
@@ -47,6 +48,9 @@ function getDoctorMissingSource(item: UiDoctorItem): DoctorMissingSource | null 
   if (expected === "not mapped" || expected === "missing" || expected.includes("not mapped")) {
     return "model";
   }
+  if (actual && expected) {
+    return "mismatch";
+  }
   const msg = item.message.toLowerCase();
   if (msg.includes("missing in db") || msg.includes("missing in database")) return "db";
   if (msg.includes("not mapped in c#") || msg.includes("missing in model")) return "model";
@@ -54,31 +58,7 @@ function getDoctorMissingSource(item: UiDoctorItem): DoctorMissingSource | null 
 }
 
 function getDoctorIssueType(item: UiDoctorItem): DoctorIssueType {
-  if (item.columnName) {
-    const col = item.columnName.toUpperCase();
-    if (col.startsWith("FK:") || col.startsWith("FOREIGN KEY:") || col.startsWith("FOREIGNKEY:")) {
-      return "foreign-key";
-    }
-    if (col.startsWith("INDEX:") || col.startsWith("IX:")) {
-      return "index";
-    }
-    if (col.startsWith("CHECK:") || col.startsWith("CK:")) {
-      return "check";
-    }
-    if (col.startsWith("PK:") || col.startsWith("PRIMARY KEY:") || col.startsWith("PRIMARYKEY:")) {
-      return "primary-key";
-    }
-    if (
-      col.startsWith("UNIQUE:") ||
-      col.startsWith("UQ:") ||
-      col.startsWith("SEQUENCE:") ||
-      col.startsWith("TRIGGER:")
-    ) {
-      return "other";
-    }
-    return "column";
-  }
-  return item.entityName || item.tableName ? "table" : "other";
+  return classifyDoctorObjectTarget(item.columnName, Boolean(item.entityName || item.tableName));
 }
 
 export function DoctorView({ doctor, onDoctorLoaded }: Props) {
@@ -86,7 +66,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [activeRegistryTab, setActiveRegistryTab] = useState<string>("");
   const [selectedIssueType, setSelectedIssueType] = useState<DoctorIssueType | "all">("all");
-  const [missingSourceFilter, setMissingSourceFilter] = useState<DoctorMissingSource | "all">("all");
+  const [missingSourceFilter, setMissingSourceFilter] = useState<DoctorIssueLocation | "all">("all");
   const [search, setSearch] = useState("");
   const manualAbortRef = useRef<AbortController | null>(null);
 
@@ -115,6 +95,9 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
       );
       if (signal.aborted) return;
       setActiveRegistryTab("");
+      setSelectedIssueType("all");
+      setMissingSourceFilter("all");
+      setSearch("");
       onDoctorLoaded(data);
     } catch (err: unknown) {
       if (signal.aborted) return;
@@ -195,14 +178,15 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
       "primary-key": 0,
       other: 0,
     };
-    const missingCounts: Record<DoctorMissingSource, number> = {
+    const missingCounts: Record<DoctorIssueLocation, number> = {
       db: 0,
       model: 0,
+      mismatch: 0,
     };
     if (!activeTab) return { issueTypeCounts: counts, missingSourceCounts: missingCounts };
     const record = (item: UiDoctorItem) => {
       counts[getDoctorIssueType(item)] += 1;
-      const missing = getDoctorMissingSource(item);
+      const missing = getDoctorIssueLocation(item);
       if (missing) missingCounts[missing] += 1;
     };
     for (const item of activeTab.ungroupedItems) {
@@ -229,7 +213,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
 
     const matchesItem = (item: UiDoctorItem) =>
       (selectedIssueType === "all" || getDoctorIssueType(item) === selectedIssueType) &&
-      (missingSourceFilter === "all" || getDoctorMissingSource(item) === missingSourceFilter);
+      (missingSourceFilter === "all" || getDoctorIssueLocation(item) === missingSourceFilter);
 
     const itemMatchesQuery = (item: UiDoctorItem) =>
       !searchQuery ||
@@ -551,6 +535,9 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                           { id: "all", label: "All", count: null },
                           { id: "db", label: "DB", count: missingSourceCounts.db },
                           { id: "model", label: "Model", count: missingSourceCounts.model },
+                          ...(missingSourceCounts.mismatch > 0
+                            ? [{ id: "mismatch" as const, label: "Mismatch", count: missingSourceCounts.mismatch }]
+                            : []),
                         ] as const
                       ).map((pill) => {
                         const active = missingSourceFilter === pill.id;
@@ -596,11 +583,6 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                       >
                         <div className="px-3.5 py-2.5 bg-muted/40 border-b border-border/60 flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2 min-w-0">
-                            {group.hasError ? (
-                              <XCircle className="w-4 h-4 text-rose-500 shrink-0" />
-                            ) : (
-                              <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
-                            )}
                             <span className="font-mono text-xs font-semibold text-foreground">
                               {group.entityKey}
                             </span>
@@ -744,11 +726,11 @@ function DiagnosticDetailRow({ item }: { item: UiDoctorItem }) {
 
   return (
     <div className="flex items-start gap-2 text-xs">
-      {item.severity === "Error" ? (
-        <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
-      ) : (
-        <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
-      )}
+      <span
+        className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+          item.severity === "Error" ? "bg-rose-500" : "bg-amber-500"
+        }`}
+      />
       <div className="min-w-0 flex-1 space-y-1">
         {hasDiff ? (
           <div className="flex flex-wrap items-center gap-1.5 font-sans">

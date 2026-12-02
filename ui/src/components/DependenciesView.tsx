@@ -340,8 +340,8 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
   if (!dependencies) return null;
 
   return (
-    <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto p-3 sm:p-6">
-      <div className="max-w-6xl mx-auto space-y-5">
+    <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto py-3 sm:py-6">
+      <div className="w-[90%] mx-auto space-y-5">
         {/* Summary Bar */}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1.5">
