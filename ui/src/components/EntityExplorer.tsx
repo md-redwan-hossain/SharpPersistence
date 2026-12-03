@@ -194,6 +194,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
   useEffect(() => {
     if (!activeSummary || !activeKey) return;
     if (hasCachedDetail) {
+      setLoadingDetail(false);
       setDetailError(null);
       return;
     }

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Linq.Expressions;
 using System.Reflection;
 using Humanizer;
 using SharpPersistence.Abstractions.Attributes;
@@ -329,18 +331,13 @@ internal static class SchemaScanner
             propertyConventions,
             nullabilityContext);
 
-        if (entityType.GetCustomAttributes(inherit: false).OfType<IEntityAttributeMetadata>().Any(static a => a.ReadOnly))
+        if (IsEntityReadOnly(entityType))
         {
             tableBuilder.ExcludeFromMigrations = true;
         }
 
-        foreach (var prop in entityType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        foreach (var prop in GetScalarProperties(entityType))
         {
-            if (!prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length > 0 || !IsScalarType(prop.PropertyType))
-            {
-                continue;
-            }
-
             var col = tableBuilder.GetOrAddColumn(prop.Name, prop.PropertyType, prop);
 
             if (string.Equals(prop.Name, "Id", StringComparison.OrdinalIgnoreCase))
@@ -437,33 +434,85 @@ internal static class SchemaScanner
         }
     }
 
-    private static object? CreateEntityBuilder(Type entityType, TableDefinition tableBuilder)
-    {
-        var entityBuilderType = typeof(EntityBuilder<>).MakeGenericType(entityType);
-        return Activator.CreateInstance(
-            entityBuilderType,
-            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
-            binder: null,
-            args: [tableBuilder],
-            culture: null);
-    }
+    private static readonly ConcurrentDictionary<Type, bool> ReadOnlyEntityCache = new();
+    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> ScalarPropertyCache = new();
+    private static readonly ConcurrentDictionary<(Type EntityType, Type ConfigType), Action<TableDefinition>> ConfigInvokerCache = new();
+    private static readonly MethodInfo CreateGenericConfigInvokerMethod = typeof(SchemaScanner)
+        .GetMethod(nameof(CreateGenericConfigInvoker), BindingFlags.Static | BindingFlags.NonPublic)!;
+
+    private static bool IsEntityReadOnly(Type entityType) =>
+        ReadOnlyEntityCache.GetOrAdd(
+            entityType,
+            static t => t.GetCustomAttributes(inherit: false).OfType<IEntityAttributeMetadata>().Any(static a => a.ReadOnly));
+
+    internal static PropertyInfo[] GetScalarProperties(Type entityType) =>
+        ScalarPropertyCache.GetOrAdd(
+            entityType,
+            static t =>
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var result = new List<PropertyInfo>();
+                for (var cur = t; cur is not null && cur != typeof(object); cur = cur.BaseType)
+                {
+                    foreach (var prop in cur.GetProperties(BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.Instance))
+                    {
+                        if (!seen.Add(prop.Name) ||
+                            !prop.CanRead ||
+                            !prop.CanWrite ||
+                            prop.GetIndexParameters().Length > 0 ||
+                            !IsScalarType(prop.PropertyType))
+                        {
+                            continue;
+                        }
+
+                        result.Add(prop);
+                    }
+                }
+
+                return [.. result];
+            });
 
     internal static void InvokeEntityConfig(Type entityType, Type configType, TableDefinition tableBuilder)
     {
-        var iface = configType.GetInterfaces().FirstOrDefault(i =>
+        var invoker = ConfigInvokerCache.GetOrAdd(
+            (entityType, configType),
+            static key => BuildConfigInvoker(key.EntityType, key.ConfigType));
+        invoker(tableBuilder);
+    }
+
+    private static Action<TableDefinition> BuildConfigInvoker(Type entityType, Type configType)
+    {
+        var implementsConfig = configType.GetInterfaces().Any(i =>
             i.IsGenericType &&
             i.GetGenericTypeDefinition() == typeof(IEntityConfiguration<>) &&
-            i.GetGenericArguments()[0] == entityType) ?? throw new InvalidOperationException(
-            $"Configuration type '{configType.Name}' does not implement IEntityConfiguration<{entityType.Name}>.");
-
-        var configInstance = Activator.CreateInstance(configType, nonPublic: true);
-        var entityBuilderInstance = CreateEntityBuilder(entityType, tableBuilder);
-
-        var configureMethod = iface.GetMethod(nameof(IEntityConfiguration<>.Configure));
-        if (configInstance is not null && entityBuilderInstance is not null && configureMethod is not null)
+            i.GetGenericArguments()[0] == entityType);
+        if (!implementsConfig)
         {
-            configureMethod.Invoke(configInstance, [entityBuilderInstance]);
+            throw new InvalidOperationException(
+                $"Configuration type '{configType.Name}' does not implement IEntityConfiguration<{entityType.Name}>.");
         }
+
+        return (Action<TableDefinition>)CreateGenericConfigInvokerMethod
+            .MakeGenericMethod(entityType, configType)
+            .Invoke(null, null)!;
+    }
+
+    private static Action<TableDefinition> CreateGenericConfigInvoker<TEntity, TConfig>()
+        where TEntity : class
+    {
+        var ctor = typeof(TConfig).GetConstructor(
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            Type.EmptyTypes);
+        var factory = ctor is { IsPublic: true }
+            ? Expression.Lambda<Func<IEntityConfiguration<TEntity>>>(
+                Expression.Convert(Expression.New(ctor), typeof(IEntityConfiguration<TEntity>))).Compile()
+            : static () => (IEntityConfiguration<TEntity>)Activator.CreateInstance(typeof(TConfig), nonPublic: true)!;
+
+        return tableBuilder =>
+        {
+            var configInstance = factory();
+            configInstance.Configure(new EntityBuilder<TEntity>(tableBuilder));
+        };
     }
 
     internal static bool IsScalarType(Type type)

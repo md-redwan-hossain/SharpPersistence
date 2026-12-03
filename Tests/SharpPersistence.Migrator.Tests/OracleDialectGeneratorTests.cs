@@ -319,11 +319,14 @@ public sealed class OracleDialectGeneratorTests
         var sql = generator.GenerateSql(ops);
 
         // VARCHAR2(50) guarded by ALL_TAB_COLUMNS + CHAR_LENGTH = 50; old default cleared before type MODIFY, new default set after
+        const string codeTypeGuard = "FROM ALL_TAB_COLUMNS WHERE OWNER = 'ACM' AND TABLE_NAME = 'USERS' AND COLUMN_NAME = 'CODE' AND NOT (DATA_TYPE = 'VARCHAR2' AND CHAR_LENGTH = 50);";
+        var firstCodeGuardPos = sql.IndexOf(codeTypeGuard, StringComparison.Ordinal);
         var clearCodeDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" DEFAULT NULL)';", StringComparison.Ordinal);
         var modifyCodeTypePos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" VARCHAR2(50))';", StringComparison.Ordinal);
+        var secondCodeGuardPos = sql.IndexOf(codeTypeGuard, clearCodeDefaultPos, StringComparison.Ordinal);
         var setCodeDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" DEFAULT ''NEW'')';", StringComparison.Ordinal);
-        Assert.Contains("FROM ALL_TAB_COLUMNS WHERE OWNER = 'ACM' AND TABLE_NAME = 'USERS' AND COLUMN_NAME = 'CODE' AND NOT (DATA_TYPE = 'VARCHAR2' AND CHAR_LENGTH = 50);", sql);
-        Assert.True(clearCodeDefaultPos >= 0 && clearCodeDefaultPos < modifyCodeTypePos && modifyCodeTypePos < setCodeDefaultPos);
+        Assert.True(firstCodeGuardPos >= 0 && firstCodeGuardPos < clearCodeDefaultPos);
+        Assert.True(clearCodeDefaultPos < secondCodeGuardPos && secondCodeGuardPos < modifyCodeTypePos && modifyCodeTypePos < setCodeDefaultPos);
 
         // VARCHAR2(50 BYTE) guarded by DATA_LENGTH + CHAR_USED = 'B'
         Assert.Contains("AND NOT (DATA_TYPE = 'VARCHAR2' AND DATA_LENGTH = 50 AND CHAR_USED = 'B');", sql);
@@ -343,5 +346,64 @@ public sealed class OracleDialectGeneratorTests
         // ALTER SEQUENCE guarded by ALL_SEQUENCES
         Assert.Contains("FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = 'ACM' AND SEQUENCE_NAME = 'SEQ_ORDERS';", sql);
         Assert.Contains("EXECUTE IMMEDIATE 'ALTER SEQUENCE \"ACM\".\"SEQ_ORDERS\" INCREMENT BY 10';", sql);
+    }
+
+    [Fact]
+    public void OracleLiveSchemaReader_BuildIndexedInClauses_BatchesChunksAbove900WithoutUpperWrapper()
+    {
+        var tables = Enumerable.Range(1, 1850).Select(i => $"TBL_{i}").ToList();
+
+        var clauses = OracleLiveSchemaReader.BuildIndexedInClauses(tables, "c.TABLE_NAME", chunksPerQuery: 2);
+
+        Assert.Equal(2, clauses.Count);
+        Assert.DoesNotContain(clauses, c => c.Contains("UPPER(", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("c.TABLE_NAME IN (", clauses[0]);
+        Assert.Contains("OR c.TABLE_NAME IN (", clauses[0]);
+        Assert.Contains("'TBL_1'", clauses[0]);
+        Assert.Contains("'TBL_900'", clauses[0]);
+        Assert.Contains("'TBL_901'", clauses[0]);
+        Assert.Contains("'TBL_1800'", clauses[0]);
+        Assert.Contains("'TBL_1801'", clauses[1]);
+        Assert.Contains("'TBL_1850'", clauses[1]);
+    }
+
+    [Fact]
+    public void GenerateSql_FilteredOrIncludedIndex_ThrowsNotSupported_AndNativeBooleanDefaultUsesTrueFalse()
+    {
+        var generator = new OracleDialectGenerator(OracleDbCompatibility.Oracle23);
+
+        var filtered = new CreateIndexOp(null, "USERS", new IndexSchema
+        {
+            Name = "IX_USERS_EMAIL",
+            IsUnique = true,
+            FilterSql = "\"IS_DELETED\" = 0",
+            Keys = [new IndexKeySchema { ColumnName = "EMAIL" }]
+        });
+        Assert.Throws<NotSupportedException>(() => generator.GenerateSql([filtered]));
+
+        var included = new CreateIndexOp(null, "USERS", new IndexSchema
+        {
+            Name = "IX_USERS_CODE",
+            Keys = [new IndexKeySchema { ColumnName = "CODE" }],
+            IncludedColumnNames = ["NAME"]
+        });
+        Assert.Throws<NotSupportedException>(() => generator.GenerateSql([included]));
+
+        var createBool = new CreateTableOp(new TableSchema
+        {
+            EntityName = "Feature",
+            TableName = "FEATURES",
+            Columns = [new ColumnSchema { ColumnName = "IS_ACTIVE", SqlType = "BOOLEAN", IsNullable = false, DefaultValueSql = "1" }]
+        });
+        var sql = generator.GenerateSql([createBool]);
+        Assert.Contains("\"IS_ACTIVE\" BOOLEAN DEFAULT TRUE NOT NULL", sql);
+
+        var dialect = new OracleMigrationDialect(OracleDbCompatibility.Oracle23);
+        Assert.True(dialect.AreSqlTypesCompatible("TIMESTAMP", "TIMESTAMP(6)"));
+        Assert.True(dialect.AreSqlTypesCompatible("SMALLINT", "NUMBER(38)"));
+
+        var stmts = OracleMigrationDialect.SplitStatements("CREATE TABLE T (ID NUMBER);\n/\nCREATE OR REPLACE EDITIONABLE TYPE BODY EMP_T AS\n  MEMBER FUNCTION X RETURN NUMBER IS BEGIN RETURN 1; END;\nEND;\n/").ToList();
+        Assert.Equal(2, stmts.Count);
+        Assert.DoesNotContain("/", stmts);
     }
 }

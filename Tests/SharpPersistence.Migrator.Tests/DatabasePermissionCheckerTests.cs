@@ -340,6 +340,11 @@ public sealed class DatabasePermissionCheckerTests
             c.Severity == DoctorSeverity.Error &&
             c.Message.Contains("ORA-03113", StringComparison.Ordinal) &&
             c.Hint is null);
+
+        await using var sqlSpyCmd = netErrConn.CreateCommand();
+        var predicate = SqlFormatHelper.BuildOracleChunkedInPredicate(sqlSpyCmd, "OWNER", "o", ["billing", "sales"]);
+        Assert.Equal("OWNER IN (:o0, :o1)", predicate);
+        Assert.Equal(["o0", "o1"], sqlSpyCmd.Parameters.Cast<DbParameter>().Select(p => p.ParameterName).ToList());
     }
 
     [Fact]

@@ -33,7 +33,7 @@ interface Props {
 }
 
 const NODE_W = 240;
-const NODE_H = 104;
+const NODE_H = 116;
 const COL_GAP = 150;
 const ROW_GAP = 52;
 const PORT_PAD = 18;
@@ -340,8 +340,8 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
   if (!dependencies) return null;
 
   return (
-    <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto p-3 sm:p-6">
-      <div className="max-w-6xl mx-auto space-y-5">
+    <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto py-3 sm:py-6">
+      <div className="w-[90%] mx-auto space-y-5">
         {/* Summary Bar */}
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1.5">
@@ -571,8 +571,11 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
                             />
                             <foreignObject width={NODE_W} height={NODE_H}>
                               <div className="h-full p-3 flex flex-col justify-between">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-semibold text-foreground truncate" title={node.registryName}>
+                                <div className="flex items-start justify-between gap-2">
+                                  <span
+                                    className="text-xs font-semibold text-foreground leading-snug [overflow-wrap:anywhere]"
+                                    title={node.registryName}
+                                  >
                                     {node.registryName}
                                   </span>
                                   <span className="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-full bg-blue-600 text-white shadow-xs shrink-0">

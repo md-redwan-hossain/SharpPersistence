@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Humanizer;
@@ -7,6 +8,9 @@ namespace SharpPersistence.Migrator.Services;
 
 internal static class NamingFormatter
 {
+    private const int MaxFormatCacheEntries = 32_768;
+    private static readonly ConcurrentDictionary<(string Identifier, SqlIdentifierCase Convention), string> FormatCache = new();
+
     public static string Format(string identifier, SqlIdentifierCase convention)
     {
         if (string.IsNullOrWhiteSpace(identifier))
@@ -14,7 +18,12 @@ internal static class NamingFormatter
             return identifier;
         }
 
-        return convention switch
+        if (FormatCache.TryGetValue((identifier, convention), out var cached))
+        {
+            return cached;
+        }
+
+        var formatted = convention switch
         {
             SqlIdentifierCase.PascalCase => identifier.Pascalize(),
             SqlIdentifierCase.CamelCase => identifier.Camelize(),
@@ -23,6 +32,13 @@ internal static class NamingFormatter
             SqlIdentifierCase.UpperSnakeCase => identifier.Underscore().ToUpperInvariant(),
             _ => identifier.Underscore().ToLowerInvariant()
         };
+
+        if (FormatCache.Count < MaxFormatCacheEntries)
+        {
+            FormatCache.TryAdd((identifier, convention), formatted);
+        }
+
+        return formatted;
     }
 
     public static string FormatPrefix(string prefix, SqlIdentifierCase convention)

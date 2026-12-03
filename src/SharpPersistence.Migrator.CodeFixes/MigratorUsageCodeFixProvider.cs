@@ -33,19 +33,20 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         foreach (var diagnostic in context.Diagnostics)
         {
             var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-            if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is not { } invocation)
+            if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is not { } invocation ||
+                invocation.Expression is not (MemberAccessExpressionSyntax or MemberBindingExpressionSyntax))
             {
                 continue;
             }
 
-            var (title, key, removeStmt) = diagnostic.Id == DiagnosticIds.RequiredColumnInsideOptionalOwnedNavigation
-                ? ("Remove .IsRequired() call", $"{DiagnosticIds.RequiredColumnInsideOptionalOwnedNavigation}_RemoveIsRequired", false)
-                : ("Remove invalid entity type replacement", $"{DiagnosticIds.InvalidEntityReplacement}_RemoveInvalidEntityReplacement", true);
+            var (title, key) = diagnostic.Id == DiagnosticIds.RequiredColumnInsideOptionalOwnedNavigation
+                ? ("Remove .IsRequired() call", $"{DiagnosticIds.RequiredColumnInsideOptionalOwnedNavigation}_RemoveIsRequired")
+                : ("Remove invalid entity type replacement", $"{DiagnosticIds.InvalidEntityReplacement}_RemoveInvalidEntityReplacement");
 
             context.RegisterCodeFix(
                 CodeAction.Create(
                     title: title,
-                    createChangedDocument: ct => RemoveChainedInvocationAsync(context.Document, invocation, removeStmt, ct),
+                    createChangedDocument: ct => RemoveChainedInvocationAsync(context.Document, invocation, ct),
                     equivalenceKey: key),
                 diagnostic);
         }
@@ -54,20 +55,39 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
     private static async Task<Document> RemoveChainedInvocationAsync(
         Document document,
         InvocationExpressionSyntax invocation,
-        bool removeWholeStatementIfRoot,
         CancellationToken cancellationToken)
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
+        if (root is null)
         {
             return document;
         }
 
-        if (removeWholeStatementIfRoot && memberAccess.Expression is not InvocationExpressionSyntax)
+        if (invocation.Expression is MemberBindingExpressionSyntax &&
+            invocation.Parent is ConditionalAccessExpressionSyntax condAccess)
+        {
+            if (condAccess.Parent is ExpressionStatementSyntax condStmt)
+            {
+                var removedRoot = root.RemoveNode(condStmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
+                return document.WithSyntaxRoot(removedRoot);
+            }
+
+            var condReplacement = condAccess.Expression
+                .WithTrailingTrivia(condAccess.GetTrailingTrivia())
+                .WithAdditionalAnnotations(Formatter.Annotation);
+            return document.WithSyntaxRoot(root.ReplaceNode(condAccess, condReplacement));
+        }
+
+        if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
+        {
+            return document;
+        }
+
+        if (memberAccess.Expression is not InvocationExpressionSyntax)
         {
             if (invocation.Parent is ExpressionStatementSyntax stmt)
             {
-                var removedRoot = root.RemoveNode(stmt, SyntaxRemoveOptions.KeepNoTrivia) ?? root;
+                var removedRoot = root.RemoveNode(stmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
                 return document.WithSyntaxRoot(removedRoot);
             }
 
@@ -79,7 +99,7 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         }
 
         var replacement = memberAccess.Expression
-            .WithTriviaFrom(invocation)
+            .WithTrailingTrivia(invocation.GetTrailingTrivia())
             .WithAdditionalAnnotations(Formatter.Annotation);
 
         return document.WithSyntaxRoot(root.ReplaceNode(invocation, replacement));

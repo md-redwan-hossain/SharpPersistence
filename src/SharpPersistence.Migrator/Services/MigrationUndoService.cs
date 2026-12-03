@@ -180,12 +180,6 @@ internal sealed partial class MigrationUndoService
             var patchJson = await File.ReadAllTextAsync(patchPath, ct).ConfigureAwait(false);
             var patch = UndoSnapshotPatchBuilder.DeserializePatch(patchJson);
 
-            if (patch.LinkedRegistries is { Count: > 0 })
-            {
-                throw new InvalidOperationException(
-                    $"Cannot undo '{entry.RegistryName}/{entry.ScriptName}' alone: it is linked to {string.Join(", ", patch.LinkedRegistries)} via a cross-registry table move.");
-            }
-
             if (!string.IsNullOrWhiteSpace(patch.PairedDeferredScriptId) &&
                 Guid.TryParse(patch.PairedDeferredScriptId, out var pairedDeferredId) &&
                 !targetIds.Contains(pairedDeferredId) &&
@@ -341,6 +335,7 @@ internal sealed partial class MigrationUndoService
         DbConnection? conn = null;
         IAsyncDisposable? dbLock = null;
         HashSet<Guid> appliedIds = [];
+        var unwindError = false;
 
         try
         {
@@ -428,16 +423,35 @@ internal sealed partial class MigrationUndoService
                 undoneScripts.Add($"{item.RegistryName}/{item.ScriptName}");
             }
         }
+        catch
+        {
+            unwindError = true;
+            throw;
+        }
         finally
         {
             if (dbLock is not null)
             {
-                await dbLock.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await dbLock.DisposeAsync().ConfigureAwait(false);
+                }
+                catch when (unwindError)
+                {
+                    // Keep original undo exception intact.
+                }
             }
 
             if (conn is not null)
             {
-                await conn.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await conn.DisposeAsync().ConfigureAwait(false);
+                }
+                catch when (unwindError)
+                {
+                    // Keep original undo exception intact.
+                }
             }
         }
 
@@ -514,16 +528,19 @@ internal sealed partial class MigrationUndoService
             if (!patch.SnapshotExistedBefore && File.Exists(entry.FullPath))
             {
                 var upSql = File.ReadAllText(entry.FullPath);
-                foreach (Match m in CreateTableRegex().Matches(upSql))
+                foreach (var sanitized in SqlDdlPatterns.EnumerateSanitizedStatements([upSql]))
                 {
-                    var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
-                    undoneProvidedTables.TryAdd(name, label);
-                }
+                    foreach (Match m in CreateTableRegex().Matches(sanitized))
+                    {
+                        var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
+                        undoneProvidedTables.TryAdd(name, label);
+                    }
 
-                foreach (Match m in CreateTypeRegex().Matches(upSql))
-                {
-                    var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
-                    undoneProvidedObjects.TryAdd(name, label);
+                    foreach (Match m in CreateTypeRegex().Matches(sanitized))
+                    {
+                        var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
+                        undoneProvidedObjects.TryAdd(name, label);
+                    }
                 }
             }
 
@@ -674,14 +691,14 @@ internal sealed partial class MigrationUndoService
             if (string.Equals(parts[0], "public", StringComparison.OrdinalIgnoreCase))
             {
                 var barePublicPattern = $@"(?<![\w""\.])""?{Regex.Escape(parts[1])}""?(?![\w""])";
-                return new Regex($"(?:{qualifiedPattern}|{barePublicPattern})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+                return new Regex($"(?:{qualifiedPattern}|{barePublicPattern})", RegexOptions.IgnoreCase);
             }
 
-            return new Regex(qualifiedPattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            return new Regex(qualifiedPattern, RegexOptions.IgnoreCase);
         }
 
         var barePattern = $@"(?<![\w""])(?:""?[\w]+""?\s*\.\s*)?""?{Regex.Escape(parts[0])}""?(?![\w""])";
-        return new Regex(barePattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        return new Regex(barePattern, RegexOptions.IgnoreCase);
     }
 
     [GeneratedRegex(@"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(]+)""?", RegexOptions.IgnoreCase)]

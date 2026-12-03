@@ -30,7 +30,7 @@ Global `CREATE`/`ALTER` statements for extensions and enums are emitted into `Db
 builder.ToTable("session_cache")
     .IsUnlogged()
     .UseTablespace("fast_ssd")
-    .HasStorageParameter(PostgresStorageParameter.FillFactor, 80)
+    .HasStorageParameter(PostgresStorageParameter.Fillfactor, 80)
     .HasStorageParameter(PostgresStorageParameter.AutovacuumEnabled, true);
 ```
 
@@ -88,7 +88,7 @@ builder.HasExclusionConstraint("excl_bookings_room_slot")
     .WithRange(x => x.StartsAt, x => x.EndsAt, PostgresExclusionOperator.Overlaps, PostgresRangeBounds.InclusiveLowerExclusiveUpper)
     .IncludeProperties(x => x.CustomerId)
     .HasFilter(expr => expr.Column(x => x.IsCancelled).EqualTo(false))
-    .HasStorageParameter(PostgresIndexStorageParameter.FillFactor, 90)
+    .HasStorageParameter(PostgresIndexStorageParameter.Fillfactor, 90)
     .UseTablespace("fast_ssd");
 ```
 

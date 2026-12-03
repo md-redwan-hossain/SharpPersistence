@@ -94,7 +94,9 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                     break;
 
                 case DiagnosticIds.DbContextMissingSchemaWiring:
-                    if (node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is { Identifier.ValueText: KnownNames.Methods.OnModelCreating } omcMethod)
+                    if (node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is { Identifier.ValueText: KnownNames.Methods.OnModelCreating } omcMethod &&
+                        omcMethod.Parent is TypeDeclarationSyntax omcType &&
+                        HasBindEntityRegistryAttribute(omcType))
                     {
                         context.RegisterCodeFix(
                             CodeAction.Create(
@@ -137,7 +139,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             updated = CodeFixSyntaxHelpers.EnsureBaseType(updated, KnownNames.Types.DbContext, insertFirst: true);
         }
 
-        var newRoot = root.ReplaceNode(classDecl, updated);
+        var newRoot = CodeFixSyntaxHelpers.ReplaceWithPartialAncestors(root, classDecl, updated);
         if (!alreadyDerivesFromDbContext)
         {
             newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.EntityFrameworkCore);
@@ -270,49 +272,127 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var param = SyntaxFactory.Parameter(SyntaxFactory.Identifier("schema"))
-            .WithType(SyntaxFactory.ParseTypeName(KnownNames.Types.DatabaseModel));
-
+        var dbModelType = SyntaxFactory.ParseTypeName(KnownNames.Types.DatabaseModel);
         var updated = classDecl;
-        if (updated.ParameterList is not null)
+        if (updated.ParameterList is { } primaryParams)
         {
+            var paramName = ResolveUniqueParamName(primaryParams.Parameters, "schema");
+            var param = CreateDbModelParam(dbModelType, paramName);
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
-            updated = updated.WithParameterList(updated.ParameterList!.AddParameters(param));
+            updated = updated.WithParameterList(InsertDbModelParameter(primaryParams, param));
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel} = schema;")!;
+                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel} = {paramName};")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
-        else if (updated.Members.OfType<ConstructorDeclarationSyntax>().FirstOrDefault(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)) is { } ctor)
+        else if (updated.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList() is { Count: > 0 } ctors)
         {
-            var newCtor = ctor.AddParameterListParameters(param);
-            var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = schema;");
-            if (newCtor.Body is not null)
+            var targetCtors = ctors
+                .Where(c => c.Initializer is null || !c.Initializer.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword))
+                .ToList();
+            if (targetCtors.Count == 0)
             {
-                newCtor = newCtor.WithBody(newCtor.Body.AddStatements(assign));
+                targetCtors = ctors;
             }
-            else if (newCtor.ExpressionBody is { } exprBody)
+
+            updated = updated.ReplaceNodes(targetCtors, (ctor, _) =>
             {
-                newCtor = newCtor
-                    .WithExpressionBody(null)
-                    .WithSemicolonToken(default)
-                    .WithBody(SyntaxFactory.Block(
-                        SyntaxFactory.ExpressionStatement(exprBody.Expression),
-                        assign));
-            }
-            else
-            {
-                newCtor = newCtor.WithBody(SyntaxFactory.Block(assign));
-            }
+                var paramName = ResolveUniqueParamName(ctor.ParameterList.Parameters, "schema");
+                var param = CreateDbModelParam(dbModelType, paramName);
+                var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, param));
+                var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = {paramName};");
+                if (newCtor.Body is not null)
+                {
+                    return newCtor.WithBody(newCtor.Body.AddStatements(assign));
+                }
+
+                if (newCtor.ExpressionBody is { } exprBody)
+                {
+                    return newCtor
+                        .WithExpressionBody(null)
+                        .WithSemicolonToken(default)
+                        .WithBody(SyntaxFactory.Block(
+                            SyntaxFactory.ExpressionStatement(exprBody.Expression),
+                            assign));
+                }
+
+                return newCtor.WithBody(SyntaxFactory.Block(assign));
+            });
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
                 $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
-
-            updated = updated.ReplaceNode(ctor, newCtor);
             updated = updated.WithMembers(updated.Members.Insert(0, field));
+        }
+        else
+        {
+            var param = CreateDbModelParam(dbModelType, "schema");
+            updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
+            var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
+                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
+            var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = schema;");
+            var newCtor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.WithoutTrivia())
+                .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
+                .AddParameterListParameters(param)
+                .WithBody(SyntaxFactory.Block(assign))
+                .WithAdditionalAnnotations(Formatter.Annotation);
+            updated = updated.WithMembers(updated.Members.Insert(0, newCtor).Insert(0, field));
         }
 
         var newRoot = root.ReplaceNode(classDecl, updated.WithAdditionalAnnotations(Formatter.Annotation));
         newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorModels);
         return document.WithSyntaxRoot(newRoot);
+    }
+
+    private static bool HasBindEntityRegistryAttribute(TypeDeclarationSyntax typeDecl) =>
+        typeDecl.AttributeLists
+            .SelectMany(static list => list.Attributes)
+            .Any(static attr =>
+            {
+                var text = attr.Name.ToString();
+                return text.Contains("BindEntityRegistry", StringComparison.Ordinal);
+            });
+
+    private static string ResolveUniqueParamName(SeparatedSyntaxList<ParameterSyntax> existing, string baseName)
+    {
+        var names = new HashSet<string>(existing.Select(static p => p.Identifier.ValueText), StringComparer.Ordinal);
+        if (!names.Contains(baseName))
+        {
+            return baseName;
+        }
+
+        if (!names.Contains("dbModel"))
+        {
+            return "dbModel";
+        }
+
+        for (var i = 1; ; i++)
+        {
+            var candidate = $"dbModel{i}";
+            if (!names.Contains(candidate))
+            {
+                return candidate;
+            }
+        }
+    }
+
+    private static ParameterSyntax CreateDbModelParameter(TypeSyntax dbModelType, string paramName) =>
+        SyntaxFactory.Parameter(SyntaxFactory.Identifier(paramName)).WithType(dbModelType);
+
+    private static ParameterSyntax CreateDbModelParam(TypeSyntax dbModelType, string paramName) =>
+        CreateDbModelParameter(dbModelType, paramName);
+
+    private static ParameterListSyntax InsertDbModelParameter(ParameterListSyntax paramList, ParameterSyntax param)
+    {
+        var insertIndex = paramList.Parameters.Count;
+        for (var i = 0; i < paramList.Parameters.Count; i++)
+        {
+            var p = paramList.Parameters[i];
+            if (p.Default is not null || p.Modifiers.Any(static m => m.IsKind(SyntaxKind.ParamsKeyword)))
+            {
+                insertIndex = i;
+                break;
+            }
+        }
+
+        return paramList.WithParameters(paramList.Parameters.Insert(insertIndex, param));
     }
 }

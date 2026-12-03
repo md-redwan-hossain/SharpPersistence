@@ -599,6 +599,50 @@ public class SqlCheckConstraintBuilderTests
 
         Should.Throw<ArgumentOutOfRangeException>(() =>
             ((string)pg.RawColumn<double>("score").GreaterThan(double.NaN)));
+
+        // Right-hand Divide / Modulo parenthesization preserves non-associative precedence
+        var line = pg.For<InvoiceLine>();
+        line.Column(x => x.UnitPrice)
+            .Math()
+            .MultiplyBy(line.Column(x => x.Tax).Math().DivideBy(x => x.Quantity))
+            .GreaterThan(0m)
+            .ShouldRender("unit_price * (tax / quantity) > 0");
+
+        // Uninitialized numeric node and invalid dialect fail fast
+        Should.Throw<ArgumentException>(() => line.Column(x => x.Quantity).Math().GreaterThan(default(SqlNumericValue)));
+        var badDialectBuilder = new SqlCheckConstraintBuilder<InvoiceLine>
+        {
+            Dialect = (SqlDialect)250,
+            IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
+            DelimitIdentifiers = true
+        };
+        Should.Throw<ArgumentOutOfRangeException>(() => (string)badDialectBuilder.Column(x => x.Quantity).GreaterThan(0));
+    }
+
+    [Fact]
+    public void ExpressionComparisons_And_ReusedCaseBranches_RenderValidSqlInsteadOfQuotedLiterals()
+    {
+        var cc = CreateBuilder(delimitIdentifiers: true);
+        var policy = cc.For<AppPolicy>();
+
+        var expr1 = cc.Case().When(policy.Column(x => x.IsOverrideAllowed).EqualTo(1)).Then(1).EndWithElse(0);
+        var expr2 = cc.Case().When(policy.Column(x => x.IsOverridable).EqualTo(1)).Then(1).EndWithElse(0);
+        var strCase = cc.Case().When(policy.Column(x => x.IsActive).EqualTo(true)).Then("'ACTIVE'").EndWithElse("'INACTIVE'");
+
+        expr1.EqualTo(expr2).ShouldRender(
+            """(CASE WHEN "is_override_allowed" = 1 THEN 1 ELSE 0 END) = (CASE WHEN "is_overridable" = 1 THEN 1 ELSE 0 END)""");
+        expr1.GreaterThan(expr2).ShouldRender(
+            """(CASE WHEN "is_override_allowed" = 1 THEN 1 ELSE 0 END) > (CASE WHEN "is_overridable" = 1 THEN 1 ELSE 0 END)""");
+        policy.Column(x => x.Code).EqualTo(strCase).ShouldRender(
+            """ "code" = (CASE WHEN "is_active" = TRUE THEN '''ACTIVE''' ELSE '''INACTIVE''' END)""".TrimStart());
+
+        // Reusing a partial Case() branch must not leak across sibling branches
+        var shared = cc.Case().When(policy.Column(x => x.IsOverrideAllowed).EqualTo(1)).Then(1);
+        var branchA = shared.When(policy.Column(x => x.IsOverridable).EqualTo(1)).Then(2).EndWithElse(0);
+        var branchB = shared.When(policy.Column(x => x.IsActive).EqualTo(true)).Then(3).EndWithElse(0);
+        ((string)branchA).ShouldContain("THEN 2");
+        ((string)branchB).ShouldContain("THEN 3");
+        ((string)branchB).ShouldNotContain("THEN 2");
     }
 }
 

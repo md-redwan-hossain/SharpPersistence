@@ -29,10 +29,10 @@ db-migrator translate-ef-configs --source-path src/Infrastructure/Configurations
 * `...Metadata.SetAnnotation(...)` and `...HasAnnotation(...)` -> `...SetAnnotation(...)` (on both entities and properties)
 * Flattens `builder.ToTable("orders", t => { t.HasCheckConstraint(...); t.ExcludeFromMigrations(); })`
 * Rewrites `HasOne<TPrincipal>().WithMany()/WithOne().HasForeignKey(...).HasConstraintName(...).OnDelete(DeleteBehavior.X)` -> `HasForeignKey(...).References<TPrincipal>(...).IsOneToOne().HasConstraintName(...).OnDelete(DbReferentialAction.X)`
-* Rewrites `HasMethod("gin")` -> `HasMethod(PostgresIndexMethod.Gin)`
+* Rewrites `HasMethod("gin")` -> `HasMethod(PostgresIndexMethod.Gin)`, `HasOperators(...)` -> `HasOperator(...)`, `cc.Case()` / `HasFilter(...)` interpolated `nameof(...)` expressions -> typed `expr => ...`, and strips redundant `.ToString()` on non-`string` properties
 * Strips no-op `HasFilter(null)`, `HasFilter(default)`, and `HasFilter("")` calls (chained or standalone)
 * Rewrites `HasIdentityOptions(...)` -> `HasIdentityOptions(new IdentityColumnOptions { ... })`
-* Updates `using` directives and flags EF-only calls (`OwnsOne`, `HasData`, `HasTrigger`, etc.) with `// TODO(SharpPersistence.Migrator): ...` comments
+* Updates `using` directives and flags EF-only calls (`OwnsMany`, `HasData`, `HasTrigger`, etc.) with `// TODO(SharpPersistence.Migrator): ...` comments
 
 ## Step 2: Translate Existing EF Core Migrations to SQL
 

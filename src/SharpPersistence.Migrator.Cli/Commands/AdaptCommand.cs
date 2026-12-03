@@ -20,18 +20,28 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
         try
         {
             AdaptationReport report = null!;
-            await AnsiConsole.Status()
-                .Spinner(Spinner.Known.Dots)
-                .StartAsync("Inspecting live database schema for adaptation...", async _ =>
-                {
-                    await using var conn = await loaded.Manager.ConnectionOpener
-                        .OpenAsync(CancellationToken.None)
-                        .ConfigureAwait(false);
-                    var analyzer = new SchemaAdaptationAnalyzer(loaded.Manager.Options);
-                    report = await analyzer
-                        .AnalyzeAsync(conn, settings.RegistryFilter, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }).ConfigureAwait(false);
+            async Task RunAnalyzeAsync()
+            {
+                await using var conn = await loaded.Manager.ConnectionOpener
+                    .OpenAsync(CancellationToken.None)
+                    .ConfigureAwait(false);
+                var analyzer = new SchemaAdaptationAnalyzer(loaded.Manager.Options);
+                report = await analyzer
+                    .AnalyzeAsync(conn, settings.RegistryFilter, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+
+            if (settings.Json || Console.IsOutputRedirected)
+            {
+                await RunAnalyzeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await AnsiConsole.Status()
+                    .Spinner(Spinner.Known.Dots)
+                    .StartAsync("Inspecting live database schema for adaptation...", _ => RunAnalyzeAsync())
+                    .ConfigureAwait(false);
+            }
 
             if (settings.Json)
             {
@@ -50,7 +60,7 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
                 $"[bold]Adapt Report ({Markup.Escape(report.Dialect)})[/]: " +
                 $"{report.Tables.Count} owned table(s) in DB ([green]{alignedCount} aligned[/], [yellow]{needsAlignment} needing alignment[/]) | " +
                 $"{mismatchCount} type/nullability mismatch(es) | {unmappedColCount} unmapped column(s) | " +
-                $"{constraintCount} constraint/index item(s) | {otherTableCount} other table(s) in schema");
+                $"{constraintCount} constraint/index item(s) | {otherTableCount} unmapped table(s)");
 
             var tablesToPrint = settings.OnlyIssues
                 ? report.Tables.Where(t => !t.IsAligned).ToList()
@@ -109,7 +119,7 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
             if (report.OtherTablesBySchema.Count > 0)
             {
                 AnsiConsole.WriteLine();
-                AnsiConsole.MarkupLine("[bold]Other Tables in Schema (unmapped in C#):[/]");
+                AnsiConsole.MarkupLine("[bold]Unmapped Tables:[/]");
                 foreach (var group in report.OtherTablesBySchema)
                 {
                     var schemaLabel = string.IsNullOrWhiteSpace(group.Schema) ? "(default)" : group.Schema;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -57,10 +57,15 @@ export function RepairView({ scan, onScanLoaded }: Props) {
     }
   };
 
+  const scanAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     const controller = new AbortController();
     void loadFiles(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      scanAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -90,21 +95,29 @@ export function RepairView({ scan, onScanLoaded }: Props) {
   }, [selection]);
 
   const runLiveScan = async () => {
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
     setScanning(true);
     setScanError(null);
     try {
-      const data = await fetchValidatedJson(API_ROUTES.repairScan(), UiRepairScanSchema);
+      const data = await fetchValidatedJson(API_ROUTES.repairScan(), UiRepairScanSchema, controller.signal);
+      if (controller.signal.aborted) return;
       onScanLoaded(data);
       if (data.registriesWithMissing.length > 0) {
         setSelection({ kind: "registry", registryName: data.registriesWithMissing[0].registryName });
       } else {
         setSelection({ kind: "all" });
       }
-      await loadFiles();
+      await loadFiles(controller.signal);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setScanError(err instanceof Error ? err.message : String(err));
     } finally {
-      setScanning(false);
+      if (scanAbortRef.current === controller) {
+        setScanning(false);
+      }
     }
   };
 
@@ -123,10 +136,14 @@ export function RepairView({ scan, onScanLoaded }: Props) {
       : "db-migrator repair";
 
   const copyCliCommand = () => {
-    void navigator.clipboard.writeText(cliCommand).then(() => {
-      setCopiedCmd(true);
-      window.setTimeout(() => setCopiedCmd(false), 1800);
-    });
+    if (!navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(cliCommand).then(
+      () => {
+        setCopiedCmd(true);
+        window.setTimeout(() => setCopiedCmd(false), 1800);
+      },
+      () => {},
+    );
   };
 
   const sidebarContent = (
@@ -365,10 +382,6 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                 Checks every surviving object from applied migration scripts against the live database and previews
                 idempotent repair SQL. Read-only — no files or database changes are made.
               </p>
-              <Button size="sm" className="mt-2 gap-1.5" disabled={scanning} onClick={() => void runLiveScan()}>
-                {scanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
-                {scanning ? "Scanning Live DB..." : "Scan Live DB"}
-              </Button>
             </CardContent>
           </Card>
         ) : totalMissing === 0 ? (
@@ -385,10 +398,6 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                   Note: {scan.pendingScriptsCount} pending script(s) have not been applied yet and were skipped.
                 </p>
               )}
-              <Button variant="outline" size="sm" className="mt-2 gap-1.5" disabled={scanning} onClick={() => void runLiveScan()}>
-                <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
-                Re-scan
-              </Button>
             </CardContent>
           </Card>
         ) : (

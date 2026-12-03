@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -31,12 +31,29 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
   const [selectedRegistry, setSelectedRegistry] = useState<string | null>(null);
   const [sqlTab, setSqlTab] = useState<"main" | "deferred">("main");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const manualAbortRef = useRef<AbortController | null>(null);
 
-  const loadDryRun = (signal?: AbortSignal) => {
+  useEffect(() => {
+    return () => {
+      manualAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadDryRun = (externalSignal?: AbortSignal) => {
+    let signal = externalSignal;
+    if (!signal) {
+      manualAbortRef.current?.abort();
+      const controller = new AbortController();
+      manualAbortRef.current = controller;
+      signal = controller.signal;
+    }
+
     setLoading(true);
     setError(null);
     fetchValidatedJson(API_ROUTES.dryRun, UiDryRunSchema, signal)
       .then((data) => {
+        if (signal.aborted) return;
         onLoaded(data);
         setSelectedRegistry((prev) => {
           if (prev && data.registries.some((r) => r.registryName === prev)) return prev;
@@ -44,11 +61,11 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
         });
       })
       .catch((err: unknown) => {
-        if (signal?.aborted) return;
+        if (signal.aborted) return;
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       });
   };
 
@@ -81,6 +98,8 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
 
   useEffect(() => {
     setSqlTab("main");
+    mainRef.current?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
   }, [selectedRegistry]);
 
   if (loading && !dryRun) {
@@ -209,7 +228,7 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
         {sidebarContent}
       </aside>
 
-      <main className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-6">
+      <main ref={mainRef} className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-6">
         <div className="max-w-5xl mx-auto space-y-5">
           {/* Summary Counters */}
           <div className="flex flex-wrap items-center justify-between gap-3">

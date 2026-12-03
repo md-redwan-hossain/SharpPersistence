@@ -125,6 +125,7 @@ internal sealed class DbMigrator : IDbMigrator
 
         await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
         IAsyncDisposable? migrationLock = null;
+        var unwindError = false;
 
         try
         {
@@ -137,14 +138,14 @@ internal sealed class DbMigrator : IDbMigrator
 
             var scripts = _scriptStore.DiscoverScripts();
             var checksumMismatches = new List<string>();
-            var pendingScripts = new List<(Guid ScriptId, string RelativeScriptName, string Sql)>();
+            var pendingScripts = new List<(Guid ScriptId, string RelativeScriptName, string FullPath, string Checksum)>();
 
             foreach (var (scriptId, registryName, scriptName, fullPath) in scripts)
             {
                 var sql = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
+                var currentChecksum = MigrationScriptStore.ComputeSha256(sql);
                 if (appliedMap.TryGetValue(scriptId, out var record))
                 {
-                    var currentChecksum = MigrationScriptStore.ComputeSha256(sql);
                     if (!string.Equals(record.ChecksumSha256, currentChecksum, StringComparison.OrdinalIgnoreCase))
                     {
                         checksumMismatches.Add($"{registryName}/{scriptName}");
@@ -152,7 +153,7 @@ internal sealed class DbMigrator : IDbMigrator
                 }
                 else
                 {
-                    pendingScripts.Add((scriptId, $"{registryName}/{scriptName}", sql));
+                    pendingScripts.Add((scriptId, $"{registryName}/{scriptName}", fullPath, currentChecksum));
                 }
             }
 
@@ -166,7 +167,7 @@ internal sealed class DbMigrator : IDbMigrator
             if (!skipPermissionCheck && (pendingScripts.Count > 0 || !historyExists))
             {
                 var requirements = SqlPermissionRequirementExtractor.Extract(
-                    pendingScripts.Select(static p => p.Sql),
+                    pendingScripts.Select(static p => File.ReadAllText(p.FullPath)),
                     _options,
                     _dialect,
                     historyExists);
@@ -192,9 +193,9 @@ internal sealed class DbMigrator : IDbMigrator
 
             var executed = new List<string>(pendingScripts.Count);
 
-            foreach (var (scriptId, relativeScriptName, sql) in pendingScripts)
+            foreach (var (scriptId, relativeScriptName, fullPath, checksum) in pendingScripts)
             {
-                var checksum = MigrationScriptStore.ComputeSha256(sql);
+                var sql = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
 
                 await ExecuteScriptWithHistoryActionAsync(
                     conn,
@@ -225,12 +226,31 @@ internal sealed class DbMigrator : IDbMigrator
 
             return executed;
         }
+        catch
+        {
+            unwindError = true;
+            throw;
+        }
         finally
         {
-            if (migrationLock is not null)
-            {
-                await migrationLock.DisposeAsync().ConfigureAwait(false);
-            }
+            await SafeDisposeAsync(migrationLock, unwindError).ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask SafeDisposeAsync(IAsyncDisposable? disposable, bool suppressExceptions)
+    {
+        if (disposable is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await disposable.DisposeAsync().ConfigureAwait(false);
+        }
+        catch when (suppressExceptions)
+        {
+            // Keep the original in-flight failure visible instead of masking it with broken-connection cleanup errors.
         }
     }
 
@@ -337,6 +357,7 @@ internal sealed class DbMigrator : IDbMigrator
 
         IAsyncDisposable? activeSessionTimeoutScope = null;
         bool? activeSessionScopeIsConcurrent = null;
+        var unwindError = false;
         try
         {
             var i = 0;
@@ -402,12 +423,14 @@ internal sealed class DbMigrator : IDbMigrator
                 i++;
             }
         }
+        catch
+        {
+            unwindError = true;
+            throw;
+        }
         finally
         {
-            if (activeSessionTimeoutScope is not null)
-            {
-                await activeSessionTimeoutScope.DisposeAsync().ConfigureAwait(false);
-            }
+            await SafeDisposeAsync(activeSessionTimeoutScope, unwindError).ConfigureAwait(false);
         }
     }
 
@@ -537,6 +560,7 @@ internal sealed class DbMigrator : IDbMigrator
 
         await using var conn = await _connectionOpener.OpenAsync(ct).ConfigureAwait(false);
         IAsyncDisposable? migrationLock = null;
+        var unwindError = false;
         try
         {
             if (!dryRun)
@@ -638,14 +662,17 @@ internal sealed class DbMigrator : IDbMigrator
                 efHistory.MigrationIds.Count,
                 alreadySyncedCount);
         }
+        catch
+        {
+            unwindError = true;
+            throw;
+        }
         finally
         {
-            if (migrationLock is not null)
-            {
-                await migrationLock.DisposeAsync().ConfigureAwait(false);
-            }
+            await SafeDisposeAsync(migrationLock, unwindError).ConfigureAwait(false);
         }
     }
+
     public Task<DoctorReport> DiagnoseAsync(
         string? registryFilter = null,
         bool checkDatabase = false,

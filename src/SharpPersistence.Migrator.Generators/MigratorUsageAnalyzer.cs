@@ -203,19 +203,19 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            var navProp = ExtractNavigationProperty(enclosingCall.Arguments[0].Value);
-            if (navProp is not null && IsNullableProperty(navProp))
+            var nullableSeg = FindNullableNavigationProperty(enclosingCall.Arguments[0].Value);
+            if (nullableSeg is not null)
             {
                 syntaxCtx.ReportDiagnostic(Diagnostic.Create(
                     GeneratorConstants.RequiredColumnInsideOptionalOwnedNavigation,
                     invocation.Syntax.GetLocation(),
-                    navProp.Name));
+                    nullableSeg.Name));
                 return;
             }
         }
     }
 
-    private static IPropertySymbol? ExtractNavigationProperty(IOperation navigationArgValue)
+    private static IPropertySymbol? FindNullableNavigationProperty(IOperation navigationArgValue)
     {
         var queue = new Queue<IOperation>();
         queue.Enqueue(navigationArgValue);
@@ -223,7 +223,7 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         while (queue.Count > 0)
         {
             var op = queue.Dequeue();
-            if (op is IPropertyReferenceOperation propRef)
+            if (op is IPropertyReferenceOperation propRef && IsNullableProperty(propRef.Property))
             {
                 return propRef.Property;
             }
@@ -270,9 +270,10 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol? genericEntityAttr)
     {
         if (blockCtx.OwningSymbol is not IMethodSymbol method ||
-            method.Name != KnownNames.Methods.Configure ||
             method.Parameters.Length != 1 ||
-            !SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, registryBuilderInterface))
+            !SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, registryBuilderInterface) ||
+            (method.Name != KnownNames.Methods.Configure &&
+             !method.ExplicitInterfaceImplementations.Any(ei => ei.Name == KnownNames.Methods.Configure)))
         {
             return;
         }

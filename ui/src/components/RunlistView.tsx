@@ -108,7 +108,10 @@ export function RunlistView() {
 
   useEffect(() => {
     setSqlError(null);
-    if (!activeScript || sqlCache[activeScript.id] !== undefined) return;
+    if (!activeScript || sqlCache[activeScript.id] !== undefined) {
+      setLoadingSql(false);
+      return;
+    }
 
     const controller = new AbortController();
     setLoadingSql(true);

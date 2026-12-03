@@ -188,8 +188,10 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 | `DbMigratorConsts.HistoryTableName` | `"__db_migrator_logs"` |
 | `DbMigratorConsts.BaseDirectory` | `"DbMigrator"` |
 | `DbMigratorConsts.ScriptsDirectoryName` | `"Scripts"` |
+| `DbMigratorConsts.RepairsDirectoryName` | `"_repairs"` |
 | `DbMigratorConsts.SnapshotsDirectoryName` | `"Snapshots"` |
 | `DbMigratorConsts.ScriptsDirectory` | `Path.Combine("DbMigrator", "Scripts")` |
+| `DbMigratorConsts.RepairsDirectory` | `Path.Combine("DbMigrator", "Scripts", "_repairs")` |
 | `DbMigratorConsts.SnapshotsDirectory` | `Path.Combine("DbMigrator", "Snapshots")` |
 | `DbMigratorConsts.RunlistFileName` | `"db-migrator-runlist.jsonc"` |
 | `DbMigratorConsts.RunlistOverridesFileName` | `"db-migrator-runlist.overrides.jsonc"` |

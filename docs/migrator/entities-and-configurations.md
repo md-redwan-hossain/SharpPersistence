@@ -124,14 +124,14 @@ builder.HasSchema("sales");
 // Exclude a read-only ref stub or database view from migration SQL generation
 builder.ToTable("products").HasSchema("inventory").ExcludeFromMigrations();
 
-// Attach custom runtime metadata annotations (forwarded by ApplySchemaToEfCore)
+// Attach custom runtime metadata annotations (forwarded by ApplyDatabaseModelForPostgreSql / ApplyDatabaseModelForOracle)
 builder.SetAnnotation("Audit:TrackChanges", true);
 
 // Ignore non-database properties (single or multiple via anonymous type)
 builder.Ignore(x => x.TransientDisplayTotal);
 builder.Ignore(x => new { x.CachedLabel, x.UiSelected });
 
-// Default and named query filters (applied when using ApplySchemaToEfCore)
+// Default and named query filters (applied when using ApplyDatabaseModelForPostgreSql / ApplyDatabaseModelForOracle)
 builder.HasQueryFilter(x => !x.IsDeleted);
 builder.HasQueryFilter("SoftDelete", x => !x.IsDeleted);
 builder.HasQueryFilter("Tenant", x => x.TenantId == currentTenantId);
@@ -151,10 +151,10 @@ builder.HasKey(x => new { x.OrderId, x.LineNumber })
 | `HasSchema(schema)` | Sets schema (chained after `ToTable(...)` or standalone) |
 | `HasPreviousTableName(oldName, oldSchema?)` | Hints table rename during `generate` |
 | `HasComment(comment)` | Emits `COMMENT ON TABLE` |
-| `ExcludeFromMigrations(bool = true)` | Keeps entity for queries/FKs and `ApplySchemaToEfCore`, but skips migration SQL |
-| `SetAnnotation<TValue>(name, value)` / `GetAnnotation<TValue>(name)` / `HasAnnotation(name)` | Attaches or reads custom entity/column metadata (forwarded by `ApplySchemaToEfCore`) |
+| `ExcludeFromMigrations(bool = true)` | Keeps entity for queries/FKs and EF Core bridge (`ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle`), but skips migration SQL |
+| `SetAnnotation<TValue>(name, value)` / `GetAnnotation<TValue>(name)` / `HasAnnotation(name)` | Attaches or reads custom entity/column metadata (forwarded by EF Core bridge) |
 | `Ignore(x => x.Prop)` | Excludes property from schema & SQL |
-| `HasQueryFilter(x => ...)` / `HasQueryFilter(key, x => ...)` | Query filters for `ApplySchemaToEfCore` |
+| `HasQueryFilter(x => ...)` / `HasQueryFilter(key, x => ...)` | Query filters for EF Core bridge (`ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle`) |
 | `HasKey(x => x.Id)` / `HasKey(...).HasName("pk_...")` | Single or composite PK and explicit constraint name |
 | `OwnsOne(x => x.Nav, owned => ...)` | Inline table-split owned value objects (supports nested `OwnsOne`, `Property`, `Ignore`, `HasIndex`) |
 
@@ -204,7 +204,7 @@ builder.Property(x => x.RowVersion)
 
 | Category | Methods |
 | --- | --- |
-| **Naming & Types** | `HasColumnName`, `HasPreviousColumnName`, `HasColumnType`, `HasMaxLength`, `HasPrecision(p)` / `HasPrecision(p, s)`, `IsUnicode(bool)`, `IsRequired(bool)` |
+| **Naming & Types** | `HasColumnName`, `HasPreviousColumnName`, `HasColumnType`, `HasMaxLength`, `HasPrecision(p)` / `HasPrecision(p, s)`, `IsUnicode(bool)`, `IsRequired(bool)`, `ValidateExistingRows(bool)` |
 | **Defaults & Generation** | `HasDefaultValue<TValue>(value)`, `HasDefaultValueSql(sql)`, `HasComputedColumnSql(expr / sql)`, `IsStored(bool stored = true)`, `ValueGeneratedOnAdd(isIdentity: true)`, `UseIdentityByDefaultColumn()`, `UseIdentityAlwaysColumn()`, `HasIdentityOptions(IdentityColumnOptions)`, `ValueGeneratedOnAddOrUpdate()`, `ValueGeneratedNever()` |
 | **Concurrency & Metadata** | `IsConcurrencyToken()`, `IsRowVersion()`, `HasComment(text)`, `SetAnnotation<TValue>(name, value)` |
 | **Type Conversions** | `HasConversion<TProvider>()` / `HasConversion(Type)`, plus `HasConversion(ValueConverter)` in `SharpPersistence.Migrator.EfCore` |

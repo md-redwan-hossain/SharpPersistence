@@ -1123,8 +1123,8 @@ internal static class EfCoreConfigTranslator
             {
                 if (string.Equals(ma.Name.Identifier.ValueText, "HasIndex", StringComparison.Ordinal))
                 {
-                    if (inv.ArgumentList.Arguments.Count == 1 &&
-                        inv.ArgumentList.Arguments[0].Expression is LambdaExpressionSyntax lambda)
+                    if (inv.ArgumentList.Arguments.Count >= 1 &&
+                        EfCoreCheckConstraintTranslator.UnwrapParentheses(inv.ArgumentList.Arguments[0].Expression) is LambdaExpressionSyntax lambda)
                     {
                         var body = lambda.ExpressionBody;
                         if (body is MemberAccessExpressionSyntax singleMa)
@@ -1245,16 +1245,19 @@ internal static class EfCoreConfigTranslator
             var nonLambdaArgs = args.Take(args.Count - 1).ToList();
             if (nonLambdaArgs.Count == 1)
             {
-                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({nonLambdaArgs[0]});{newline}"));
+                output.Add(SyntaxFactory.ParseStatement($"{builderParam}.ToTable({nonLambdaArgs[0]});{newline}")
+                    .WithLeadingTrivia(stmt.GetLeadingTrivia()));
             }
             else if (nonLambdaArgs.Count == 2)
             {
-                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({nonLambdaArgs[0]}).HasSchema({nonLambdaArgs[1]});{newline}"));
+                output.Add(SyntaxFactory.ParseStatement($"{builderParam}.ToTable({nonLambdaArgs[0]}).HasSchema({nonLambdaArgs[1]});{newline}")
+                    .WithLeadingTrivia(stmt.GetLeadingTrivia()));
             }
             else if (nonLambdaArgs.Count > 2)
             {
                 var argsText = string.Join(", ", nonLambdaArgs.Select(a => a.ToString()));
-                output.Add(SyntaxFactory.ParseStatement($"{indent}{builderParam}.ToTable({argsText});{newline}"));
+                output.Add(SyntaxFactory.ParseStatement($"{builderParam}.ToTable({argsText});{newline}")
+                    .WithLeadingTrivia(stmt.GetLeadingTrivia()));
             }
 
             var innerStatements = lambda.Block is not null

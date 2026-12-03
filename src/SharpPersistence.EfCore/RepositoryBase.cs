@@ -115,29 +115,12 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
         return GetOneSubsetAsync(condition, subsetSelector, enableTracking: false, cancellationToken);
     }
 
-    public async Task<ICollection<TResult>> GetAllSortedAndPaginatedSubsetAsync<TResult, TSorter>(int page, int limit,
+    public Task<ICollection<TResult>> GetAllSortedAndPaginatedSubsetAsync<TResult, TSorter>(int page, int limit,
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>
-    {
-        var query = EntityDbSet.AsQueryable();
-
-        query = sorter.desc
-            ? query.OrderByDescending(sorter.orderBy)
-            : query.OrderBy(sorter.orderBy);
-
-        query = query.AsNoTracking();
-
-        var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
-
-        return await query
-            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
-            .Take(safePageLimit.limit)
-            .Select(subsetSelector)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-    }
+        where TSorter : IComparable<TSorter> =>
+        GetAllSortedAndPaginatedSubsetAsync(page, limit, subsetSelector, sorter, enableTracking: false, cancellationToken);
 
     public Task<ICollection<TResult>> GetAllSortedAndPaginatedSubsetAsync<TResult, TSorter>(int page, int limit,
         Expression<Func<TEntity, bool>> condition,
@@ -201,26 +184,10 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             .ConfigureAwait(false);
     }
 
-    public async Task<ICollection<TEntity>> GetAllSortedAndPaginatedAsync<TSorter>(int page, int limit,
+    public Task<ICollection<TEntity>> GetAllSortedAndPaginatedAsync<TSorter>(int page, int limit,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter, CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>
-    {
-        var query = EntityDbSet.AsQueryable();
-
-        query = sorter.desc
-            ? query.OrderByDescending(sorter.orderBy)
-            : query.OrderBy(sorter.orderBy);
-
-        query = query.AsNoTracking();
-
-        var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
-
-        return await query
-            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
-            .Take(safePageLimit.limit)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-    }
+        where TSorter : IComparable<TSorter> =>
+        GetAllSortedAndPaginatedAsync(page, limit, sorter, enableTracking: false, cancellationToken);
 
     public Task<ICollection<TEntity>> GetAllSortedAndPaginatedAsync<TSorter>(int page, int limit,
         Expression<Func<TEntity, bool>> condition, (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
@@ -278,24 +245,11 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             .ConfigureAwait(false);
     }
 
-    public async Task<ICollection<TResult>> GetAllSortedSubsetAsync<TResult, TSorter>(
+    public Task<ICollection<TResult>> GetAllSortedSubsetAsync<TResult, TSorter>(
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter, CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>
-    {
-        var query = EntityDbSet.AsQueryable();
-
-        query = sorter.desc
-            ? query.OrderByDescending(sorter.orderBy)
-            : query.OrderBy(sorter.orderBy);
-
-        query = query.AsNoTracking();
-
-        return await query
-            .Select(subsetSelector)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-    }
+        where TSorter : IComparable<TSorter> =>
+        GetAllSortedSubsetAsync(subsetSelector, sorter, enableTracking: false, cancellationToken);
 
     public Task<ICollection<TResult>> GetAllSortedSubsetAsync<TResult, TSorter>(
         Expression<Func<TEntity, bool>> condition,
@@ -394,21 +348,11 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
         return await query.ToListAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<ICollection<TEntity>> GetAllSortedAsync<TSorter>(
+    public Task<ICollection<TEntity>> GetAllSortedAsync<TSorter>(
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>
-    {
-        var query = EntityDbSet.AsQueryable();
-
-        query = sorter.desc
-            ? query.OrderByDescending(sorter.orderBy)
-            : query.OrderBy(sorter.orderBy);
-
-        query = query.AsNoTracking();
-
-        return await query.ToListAsync(cancellationToken).ConfigureAwait(false);
-    }
+        where TSorter : IComparable<TSorter> =>
+        GetAllSortedAsync(sorter, enableTracking: false, cancellationToken);
 
     public async Task<ICollection<TResult>> GetAllSubsetAsync<TResult>(Expression<Func<TEntity, bool>> condition,
         Expression<Func<TEntity, TResult>> subsetSelector,
@@ -451,18 +395,9 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             .ConfigureAwait(false);
     }
 
-    public async Task<ICollection<TResult>> GetAllSubsetAsync<TResult>(
-        Expression<Func<TEntity, TResult>> subsetSelector, CancellationToken cancellationToken = default)
-    {
-        var query = EntityDbSet.AsQueryable();
-
-        query = query.AsNoTracking();
-
-        return await query
-            .Select(subsetSelector)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-    }
+    public Task<ICollection<TResult>> GetAllSubsetAsync<TResult>(
+        Expression<Func<TEntity, TResult>> subsetSelector, CancellationToken cancellationToken = default) =>
+        GetAllSubsetAsync(subsetSelector, enableTracking: false, cancellationToken);
 
     public async Task<ICollection<TEntity>> GetAllAsync(Expression<Func<TEntity, bool>> condition, bool enableTracking,
         CancellationToken cancellationToken = default)
@@ -500,16 +435,8 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             .ConfigureAwait(false);
     }
 
-    public async Task<ICollection<TEntity>> GetAllAsync(CancellationToken cancellationToken = default)
-    {
-        var query = EntityDbSet.AsQueryable();
-
-        query = query.AsNoTracking();
-
-        return await query
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-    }
+    public Task<ICollection<TEntity>> GetAllAsync(CancellationToken cancellationToken = default) =>
+        GetAllAsync(enableTracking: false, cancellationToken);
 
     public Task<bool> EveryAsync(Expression<Func<TEntity, bool>> filteringCondition,
         Expression<Func<TEntity, bool>> matchingCondition,

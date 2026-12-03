@@ -128,10 +128,12 @@ internal static class DbContextBindingAnalyzer
         var existingMembers = InspectExistingMembers(compilation, dbContextSymbol, dbContextBase);
         var wiring = AnalyzeWiring(compilation, dbContextSymbol, dbContextBase, typeLocation, diagnostics);
 
+        var defaultRegAttr = compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryAttributeMetadataName);
+        var genericRegAttr = compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityRegistryAttributeMetadataName);
         var boundGroups = ImmutableArray.CreateBuilder<BoundRegistryGroupInfo>(boundRegistries.Count);
         foreach (var reg in boundRegistries)
         {
-            var groupFullName = ResolveRegistryGroupFullName(compilation, reg.RegistrySymbol);
+            var groupFullName = ResolveRegistryGroupFullName(defaultRegAttr, genericRegAttr, reg.RegistrySymbol);
             if (groupFullName is null)
             {
                 continue;
@@ -308,12 +310,21 @@ internal static class DbContextBindingAnalyzer
         var dbSetDef = compilation.GetTypeByMetadataName(GeneratorConstants.EfCoreDbSetMetadataName);
         var queryableDef = compilation.GetTypeByMetadataName(GeneratorConstants.SystemQueryableMetadataName);
         var existingEntityProps = new HashSet<string>(StringComparer.Ordinal);
-        var existingMemberNames = new HashSet<string>(StringComparer.Ordinal);
+        var existingMemberNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            dbContextSymbol.Name
+        };
 
         var current = dbContextSymbol;
         var isDerived = false;
-        while (current is not null && !SymbolEqualityComparer.Default.Equals(current, dbContextBase))
+        var reachedDbContextBase = false;
+        while (current is not null)
         {
+            if (SymbolEqualityComparer.Default.Equals(current, dbContextBase))
+            {
+                reachedDbContextBase = true;
+            }
+
             foreach (var member in current.GetMembers())
             {
                 if (member.IsImplicitlyDeclared)
@@ -328,7 +339,9 @@ internal static class DbContextBindingAnalyzer
 
                 existingMemberNames.Add(member.Name);
 
-                if (member is IPropertySymbol prop &&
+                if (!reachedDbContextBase &&
+                    member is IPropertySymbol prop &&
+                    !prop.IsIndexer &&
                     prop.Type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } propType &&
                     ((dbSetDef is not null && SymbolEqualityComparer.Default.Equals(propType.OriginalDefinition, dbSetDef)) ||
                      (queryableDef is not null && SymbolEqualityComparer.Default.Equals(propType.OriginalDefinition, queryableDef))))
@@ -381,15 +394,17 @@ internal static class DbContextBindingAnalyzer
             boundGroupSet.Add(reg.GroupFullName);
         }
 
-        var allDiscoveredEntities = new HashSet<string>(StringComparer.Ordinal);
         var entitiesByGroup = new Dictionary<string, Dictionary<string, LocalDiscoveredEntity>>(boundGroupSet.Count, StringComparer.Ordinal);
         void IndexEntities(EquatableArray<LocalDiscoveredEntity> items)
         {
+            if (boundGroupSet.Count == 0)
+            {
+                return;
+            }
+
             foreach (var item in items)
             {
-                allDiscoveredEntities.Add(item.FullTypeName);
-
-                if (boundGroupSet.Count == 0 || !boundGroupSet.Contains(item.GroupFullName))
+                if (!boundGroupSet.Contains(item.GroupFullName))
                 {
                     continue;
                 }
@@ -496,21 +511,53 @@ internal static class DbContextBindingAnalyzer
         // Also include manually declared DbSet<T> / IQueryable<T> entity properties on the DbContext
         // (e.g. read-only cross-module twins such as IQueryable<AcmUser> => Set<AcmUser>().AsNoTracking())
         // when T is marked with [Entity] / [Entity<TGroup>].
+        var candidateManualTypes = new HashSet<string>(StringComparer.Ordinal);
         foreach (var existingEntityType in existingEntityProps)
         {
-            if (seenEntities.Contains(existingEntityType) || !allDiscoveredEntities.Contains(existingEntityType))
+            if (!seenEntities.Contains(existingEntityType))
             {
-                continue;
+                candidateManualTypes.Add(existingEntityType);
+            }
+        }
+
+        if (candidateManualTypes.Count > 0)
+        {
+            var matchedManualTypes = new HashSet<string>(StringComparer.Ordinal);
+            void MatchManual(EquatableArray<LocalDiscoveredEntity> items)
+            {
+                foreach (var item in items)
+                {
+                    if (candidateManualTypes.Contains(item.FullTypeName))
+                    {
+                        matchedManualTypes.Add(item.FullTypeName);
+                    }
+                }
             }
 
-            if (itemOverrides.TryGetValue(existingEntityType, out var itemOverride) && itemOverride.Exclude)
+            foreach (var asmEntities in crossAssemblyEntities)
             {
-                matchedOverrideKeys.Add(existingEntityType);
-                continue;
+                if (matchedManualTypes.Count == candidateManualTypes.Count) break;
+                MatchManual(asmEntities);
             }
+            if (matchedManualTypes.Count < candidateManualTypes.Count) MatchManual(localDefault);
+            if (matchedManualTypes.Count < candidateManualTypes.Count) MatchManual(localGrouped);
 
-            seenEntities.Add(existingEntityType);
-            boundEntityTypeNames.Add(existingEntityType);
+            foreach (var existingEntityType in existingEntityProps)
+            {
+                if (seenEntities.Contains(existingEntityType) || !matchedManualTypes.Contains(existingEntityType))
+                {
+                    continue;
+                }
+
+                if (itemOverrides.TryGetValue(existingEntityType, out var itemOverride) && itemOverride.Exclude)
+                {
+                    matchedOverrideKeys.Add(existingEntityType);
+                    continue;
+                }
+
+                seenEntities.Add(existingEntityType);
+                boundEntityTypeNames.Add(existingEntityType);
+            }
         }
 
         foreach (var kv in itemOverrides)
@@ -773,6 +820,7 @@ internal static class DbContextBindingAnalyzer
                 }
 
                 if (member is IPropertySymbol prop &&
+                    !prop.IsIndexer &&
                     prop.GetMethod is not null &&
                     compilation.IsSymbolAccessibleWithin(prop.GetMethod, dbContextSymbol) &&
                     SymbolEqualityComparer.Default.Equals(prop.Type, databaseModelSymbol))
@@ -789,7 +837,7 @@ internal static class DbContextBindingAnalyzer
 
     internal static LocalDiscoveredEntity? ExtractLocalDefaultEntity(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.TypeParameters.Length > 0)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.IsGenericType)
         {
             return null;
         }
@@ -808,7 +856,7 @@ internal static class DbContextBindingAnalyzer
 
     internal static EquatableArray<LocalDiscoveredEntity> ExtractLocalGroupedEntities(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.TypeParameters.Length > 0)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.IsGenericType)
         {
             return EquatableArray<LocalDiscoveredEntity>.Empty;
         }
@@ -818,7 +866,9 @@ internal static class DbContextBindingAnalyzer
         foreach (var attr in ctx.Attributes)
         {
             if (attr.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } ac ||
-                ac.TypeArguments[0] is not INamedTypeSymbol groupSym)
+                ac.TypeArguments[0] is not INamedTypeSymbol groupSym ||
+                groupSym.TypeKind == TypeKind.Error ||
+                groupSym.IsUnboundGenericType)
             {
                 continue;
             }
@@ -871,11 +921,11 @@ internal static class DbContextBindingAnalyzer
         return new EquatableArray<EquatableArray<LocalDiscoveredEntity>>(perAssembly.ToImmutable());
     }
 
-    private static string? ResolveRegistryGroupFullName(Compilation compilation, INamedTypeSymbol registrySymbol)
+    private static string? ResolveRegistryGroupFullName(
+        INamedTypeSymbol? defaultRegAttr,
+        INamedTypeSymbol? genericRegAttr,
+        INamedTypeSymbol registrySymbol)
     {
-        var defaultRegAttr = compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryAttributeMetadataName);
-        var genericRegAttr = compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityRegistryAttributeMetadataName);
-
         foreach (var attr in registrySymbol.GetAttributes())
         {
             var ac = attr.AttributeClass;
@@ -888,7 +938,8 @@ internal static class DbContextBindingAnalyzer
                 ac.IsGenericType &&
                 SymbolEqualityComparer.Default.Equals(ac.OriginalDefinition, genericRegAttr) &&
                 ac.TypeArguments.Length == 1 &&
-                ac.TypeArguments[0] is INamedTypeSymbol groupSym)
+                ac.TypeArguments[0] is INamedTypeSymbol groupSym &&
+                groupSym.TypeKind != TypeKind.Error)
             {
                 return groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             }

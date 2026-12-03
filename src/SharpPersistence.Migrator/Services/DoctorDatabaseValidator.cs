@@ -59,12 +59,15 @@ internal sealed class DoctorDatabaseValidator(
 
         try
         {
-            var modelsForVersionCheck = preScannedModels ?? RegistryDependencyResolver.SortAndScanTopologically(options);
-            var filteredVersionModels = string.IsNullOrWhiteSpace(registryFilter)
-                ? modelsForVersionCheck
-                : modelsForVersionCheck.Where(m => string.Equals(m.Registry.GetType().Name, registryFilter, StringComparison.OrdinalIgnoreCase)).ToList();
-            var compatChecks = await dialect.CheckServerFeatureCompatibilityAsync(conn, filteredVersionModels, ct).ConfigureAwait(false);
-            checks.AddRange(compatChecks);
+            if (!hasSchemaErrors)
+            {
+                var modelsForVersionCheck = preScannedModels ?? RegistryDependencyResolver.SortAndScanTopologically(options);
+                var filteredVersionModels = string.IsNullOrWhiteSpace(registryFilter)
+                    ? modelsForVersionCheck
+                    : modelsForVersionCheck.Where(m => string.Equals(m.Registry.GetType().Name, registryFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+                var compatChecks = await dialect.CheckServerFeatureCompatibilityAsync(conn, filteredVersionModels, ct).ConfigureAwait(false);
+                checks.AddRange(compatChecks);
+            }
 
             var (historyExists, _) = await CheckHistoryTableAsync(conn, registryFilter, checks, ct).ConfigureAwait(false);
             var beforePermCount = checks.Count;

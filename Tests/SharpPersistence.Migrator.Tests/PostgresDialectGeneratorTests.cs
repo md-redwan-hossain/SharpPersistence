@@ -1,3 +1,7 @@
+using System.Collections;
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
@@ -871,5 +875,191 @@ public sealed class PostgresDialectGeneratorTests
         Assert.Contains("FROM pg_catalog.pg_attribute a", sql);
         Assert.Contains("WHERE n.nspname = 'public' AND t.relname = 'orders' AND a.attname = 'status'", sql);
         Assert.Contains("ALTER TABLE \"public\".\"orders\" ALTER COLUMN \"status\" SET DEFAULT ('PENDING');", sql);
+    }
+
+    [Fact]
+    public async Task PostgresLiveSchemaReader_ParameterizesTablesArrayForLargeTableSets_AndSkipsWhenEmpty()
+    {
+        var expected = Enumerable.Range(1, 1200)
+            .Select(i => ("AppRegistry", new TableSchema
+            {
+                EntityName = $"Entity{i}",
+                Schema = "public",
+                TableName = $"tbl_{i}"
+            }))
+            .ToList();
+
+        var queries = new List<(string Sql, List<(string Name, object? Value)> Params)>();
+        await using var conn = new RecordingPgConnection(sql =>
+        {
+            if (sql.Contains("con.contype = 'p'", StringComparison.Ordinal))
+                return [["public", "tbl_1", "pk_tbl_1", "id"]];
+            if (sql.Contains("con.contype = 'f'", StringComparison.Ordinal))
+                return [["public", "tbl_1", "fk_tbl_1_user", "user_id", "public", "tbl_2", "id", "c", true]];
+            if (sql.Contains("FROM pg_catalog.pg_index", StringComparison.Ordinal))
+                return [["public", "tbl_1", "ix_tbl_1_code", true, "code", false], ["public", "tbl_1", "ix_tbl_1_lower_email", true, "", true]];
+            if (sql.Contains("con.contype = 'c'", StringComparison.Ordinal))
+                return [["public", "tbl_1", "ck_tbl_1_ok", true]];
+            if (sql.Contains("FROM pg_catalog.pg_attribute a", StringComparison.Ordinal))
+                return [["public", "tbl_1", "id", false, "bigint"]];
+            return [];
+        }, queries);
+
+        var objs = await PostgresLiveSchemaReader.ReadLiveTableObjectsAsync(conn, expected, CancellationToken.None);
+        var cols = await PostgresLiveSchemaReader.ReadLiveColumnsAsync(conn, expected, CancellationToken.None);
+
+        Assert.Equal(5, queries.Count);
+        foreach (var (sql, parameters) in queries)
+        {
+            Assert.Contains("= ANY(@tables)", sql);
+            var param = Assert.Single(parameters, p => p.Name == "@tables");
+            var arr = Assert.IsType<string[]>(param.Value);
+            Assert.Equal(1200, arr.Length);
+        }
+
+        Assert.True(objs.TryGetValue(("public", "tbl_1"), out var t1Objs));
+        Assert.Equal("pk_tbl_1", t1Objs.PrimaryKey?.Name);
+        Assert.True(t1Objs.ForeignKeys.ContainsKey("fk_tbl_1_user"));
+        Assert.True(t1Objs.Indexes.ContainsKey("ix_tbl_1_code"));
+        Assert.False(t1Objs.Indexes["ix_tbl_1_code"].HasExpressionKey);
+        Assert.True(t1Objs.Indexes["ix_tbl_1_lower_email"].HasExpressionKey);
+        Assert.True(t1Objs.CheckConstraints.ContainsKey("ck_tbl_1_ok"));
+        Assert.Equal("bigint", cols[("public", "tbl_1")]["id"].SqlType);
+
+        var pgDialect = new PostgresMigrationDialect();
+        var splitVacuum = pgDialect.SplitScriptStatements("CREATE TABLE \"a\" (\"id\" int);\nVACUUM ANALYZE \"a\";").ToList();
+        Assert.Equal(2, splitVacuum.Count);
+        var splitAtomic = pgDialect.SplitScriptStatements("CREATE FUNCTION f() RETURNS int LANGUAGE SQL BEGIN ATOMIC RETURN 1; END;\nVACUUM;").ToList();
+        Assert.Equal(2, splitAtomic.Count);
+
+        queries.Clear();
+        await PostgresLiveSchemaReader.ReadLiveTableObjectsAsync(conn, [], CancellationToken.None);
+        await PostgresLiveSchemaReader.ReadLiveColumnsAsync(conn, [], CancellationToken.None);
+
+        Assert.Equal(5, queries.Count);
+        foreach (var (sql, parameters) in queries)
+        {
+            Assert.DoesNotContain("@tables", sql);
+            Assert.Empty(parameters);
+        }
+    }
+
+    private sealed class RecordingPgConnection(
+        Func<string, List<object[]>> queryHandler,
+        List<(string Sql, List<(string Name, object? Value)> Params)> recorded) : DbConnection
+    {
+        [AllowNull]
+        public override string ConnectionString { get; set; } = string.Empty;
+        public override string Database => "pg";
+        public override string DataSource => "fake";
+        public override string ServerVersion => "17.0";
+        public override ConnectionState State => ConnectionState.Open;
+        public override void ChangeDatabase(string databaseName) { }
+        public override void Close() { }
+        public override void Open() { }
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new NotSupportedException();
+        protected override DbCommand CreateDbCommand() => new RecordingPgCommand(queryHandler, recorded);
+    }
+
+    private sealed class RecordingPgCommand(
+        Func<string, List<object[]>> queryHandler,
+        List<(string Sql, List<(string Name, object? Value)> Params)> recorded) : DbCommand
+    {
+        private readonly RecordingParamCollection _params = new();
+        [AllowNull]
+        public override string CommandText { get; set; } = string.Empty;
+        public override int CommandTimeout { get; set; }
+        public override CommandType CommandType { get; set; }
+        public override bool DesignTimeVisible { get; set; }
+        public override UpdateRowSource UpdatedRowSource { get; set; }
+        protected override DbConnection? DbConnection { get; set; }
+        protected override DbParameterCollection DbParameterCollection => _params;
+        protected override DbTransaction? DbTransaction { get; set; }
+        public override void Cancel() { }
+        public override int ExecuteNonQuery() => 0;
+        public override object? ExecuteScalar() => null;
+        public override void Prepare() { }
+        protected override DbParameter CreateDbParameter() => new RecordingParam();
+
+        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
+        {
+            recorded.Add((CommandText, _params.Items.Select(p => (p.ParameterName, p.Value)).ToList()));
+            return new RecordingReader(queryHandler(CommandText));
+        }
+    }
+
+    private sealed class RecordingParam : DbParameter
+    {
+        public override DbType DbType { get; set; }
+        public override ParameterDirection Direction { get; set; }
+        public override bool IsNullable { get; set; }
+        [AllowNull]
+        public override string ParameterName { get; set; } = string.Empty;
+        public override int Size { get; set; }
+        [AllowNull]
+        public override string SourceColumn { get; set; } = string.Empty;
+        public override bool SourceColumnNullMapping { get; set; }
+        public override object? Value { get; set; }
+        public override void ResetDbType() { }
+    }
+
+    private sealed class RecordingParamCollection : DbParameterCollection
+    {
+        public List<DbParameter> Items { get; } = [];
+        public override int Count => Items.Count;
+        public override object SyncRoot => Items;
+        public override int Add(object value) { Items.Add((DbParameter)value); return Items.Count - 1; }
+        public override void AddRange(Array values) { foreach (var v in values) Items.Add((DbParameter)v!); }
+        public override void Clear() => Items.Clear();
+        public override bool Contains(object value) => value is DbParameter p && Items.Contains(p);
+        public override bool Contains(string value) => false;
+        public override void CopyTo(Array array, int index) => ((ICollection)Items).CopyTo(array, index);
+        public override IEnumerator GetEnumerator() => Items.GetEnumerator();
+        public override int IndexOf(object value) => value is DbParameter p ? Items.IndexOf(p) : -1;
+        public override int IndexOf(string parameterName) => -1;
+        public override void Insert(int index, object value) => Items.Insert(index, (DbParameter)value);
+        public override void Remove(object value) { if (value is DbParameter p) Items.Remove(p); }
+        public override void RemoveAt(int index) => Items.RemoveAt(index);
+        public override void RemoveAt(string parameterName) { }
+        protected override DbParameter GetParameter(int index) => Items[index];
+        protected override DbParameter GetParameter(string parameterName) => throw new NotSupportedException();
+        protected override void SetParameter(int index, DbParameter value) => Items[index] = value;
+        protected override void SetParameter(string parameterName, DbParameter value) { }
+    }
+
+    private sealed class RecordingReader(List<object[]> rows) : DbDataReader
+    {
+        private int _index = -1;
+        public override int FieldCount => rows.Count > 0 ? rows[0].Length : 0;
+        public override bool HasRows => rows.Count > 0;
+        public override bool IsClosed => false;
+        public override int RecordsAffected => 0;
+        public override int Depth => 0;
+        public override object this[int ordinal] => rows[_index][ordinal];
+        public override object this[string name] => throw new NotSupportedException();
+        public override bool Read() => ++_index < rows.Count;
+        public override string GetString(int ordinal) => (string)rows[_index][ordinal];
+        public override object GetValue(int ordinal) => rows[_index][ordinal];
+        public override bool IsDBNull(int ordinal) => rows[_index][ordinal] is null or DBNull;
+        public override bool GetBoolean(int ordinal) => (bool)rows[_index][ordinal];
+        public override byte GetByte(int ordinal) => Convert.ToByte(rows[_index][ordinal]);
+        public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) => 0;
+        public override char GetChar(int ordinal) => Convert.ToChar(rows[_index][ordinal]);
+        public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) => 0;
+        public override string GetDataTypeName(int ordinal) => string.Empty;
+        public override DateTime GetDateTime(int ordinal) => (DateTime)rows[_index][ordinal];
+        public override decimal GetDecimal(int ordinal) => Convert.ToDecimal(rows[_index][ordinal]);
+        public override double GetDouble(int ordinal) => Convert.ToDouble(rows[_index][ordinal]);
+        public override IEnumerator GetEnumerator() => rows.GetEnumerator();
+        public override Type GetFieldType(int ordinal) => rows[_index][ordinal].GetType();
+        public override float GetFloat(int ordinal) => Convert.ToSingle(rows[_index][ordinal]);
+        public override Guid GetGuid(int ordinal) => (Guid)rows[_index][ordinal];
+        public override short GetInt16(int ordinal) => Convert.ToInt16(rows[_index][ordinal]);
+        public override int GetInt32(int ordinal) => Convert.ToInt32(rows[_index][ordinal]);
+        public override long GetInt64(int ordinal) => Convert.ToInt64(rows[_index][ordinal]);
+        public override string GetName(int ordinal) => string.Empty;
+        public override int GetOrdinal(string name) => -1;
+        public override int GetValues(object[] values) => 0;
+        public override bool NextResult() => false;
     }
 }

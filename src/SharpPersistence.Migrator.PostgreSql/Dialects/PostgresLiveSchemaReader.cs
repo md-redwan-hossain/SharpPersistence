@@ -1,8 +1,8 @@
-﻿using System.Data.Common;
+using System.Data.Common;
 using SharpPersistence.Migrator.Models;
-
-using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Services;
+using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Dialects;
 
@@ -24,15 +24,25 @@ internal static class PostgresLiveSchemaReader
         var tableNames = expectedTables
             .Select(t => t.Table.TableName)
             .Distinct(StringComparer.Ordinal)
-            .ToList();
-        var relTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n  AND c.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            .ToArray();
+        var relTableFilter = tableNames.Length > 0
+            ? "\n  AND c.relname = ANY(@tables)"
             : string.Empty;
-        var idxTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n  AND t.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+        var idxTableFilter = tableNames.Length > 0
+            ? "\n  AND t.relname = ANY(@tables)"
             : string.Empty;
 
-        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>();
+        static void AddTablesParam(DbCommand cmd, string[] tables)
+        {
+            if (tables.Length == 0) return;
+            var p = cmd.CreateParameter();
+            p.ParameterName = "@tables";
+            p.Value = tables;
+            cmd.Parameters.Add(p);
+        }
+
+        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
         static LiveTableObjects GetOrAdd(Dictionary<(string, string), LiveTableObjects> map, string schema, string table)
         {
             var key = (schema, table);
@@ -47,6 +57,7 @@ internal static class PostgresLiveSchemaReader
         // 1. Primary keys
         await using (var cmd = conn.CreateCommand())
         {
+            AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, c.relname, con.conname,
                        (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
@@ -71,6 +82,7 @@ internal static class PostgresLiveSchemaReader
         // 2. Foreign keys
         await using (var cmd = conn.CreateCommand())
         {
+            AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, c.relname, con.conname,
                        (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
@@ -118,12 +130,14 @@ internal static class PostgresLiveSchemaReader
         // 3. Indexes (excluding primary-key and exclusion-constraint backing indexes)
         await using (var cmd = conn.CreateCommand())
         {
+            AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, t.relname, ic.relname, i.indisunique,
                        (SELECT string_agg(COALESCE(a.attname, ''), ',' ORDER BY k.ord)
                         FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
                         LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-                        WHERE k.ord <= i.indnkeyatts)
+                        WHERE k.ord <= i.indnkeyatts),
+                       (i.indexprs IS NOT NULL)
                 FROM pg_catalog.pg_index i
                 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
                 JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
@@ -144,7 +158,7 @@ internal static class PostgresLiveSchemaReader
                 var isUnique = reader.GetBoolean(3);
                 var rawCols = reader.IsDBNull(4) ? string.Empty : reader.GetString(4);
                 var parts = string.IsNullOrEmpty(rawCols) ? [] : rawCols.Split(',');
-                var hasExpr = parts.Any(string.IsNullOrEmpty);
+                var hasExpr = !reader.IsDBNull(5) && reader.GetBoolean(5);
                 var keyCols = parts.Where(p => !string.IsNullOrEmpty(p)).ToArray();
                 objs.Indexes[idxName] = new LiveIndexInfo(idxName, keyCols, isUnique, hasExpr);
             }
@@ -153,6 +167,7 @@ internal static class PostgresLiveSchemaReader
         // 4. Check constraints
         await using (var cmd = conn.CreateCommand())
         {
+            AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, c.relname, con.conname, con.convalidated
                 FROM pg_catalog.pg_constraint con
@@ -175,92 +190,33 @@ internal static class PostgresLiveSchemaReader
         return result;
     }
 
-    public static async Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
+    public static Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
         DbConnection conn,
         string? schemaFilter,
         string? tableFilter,
         CancellationToken ct)
     {
-        var historyTables = new List<(string Schema, string Table, string Column)>();
-        await using (var discoverCmd = conn.CreateCommand())
-        {
-            var schemaPredicate = string.IsNullOrWhiteSpace(schemaFilter)
-                ? "t.table_schema NOT IN ('pg_catalog', 'information_schema')"
-                : "LOWER(t.table_schema) = LOWER(@schemaFilter)";
-            var tablePredicate = string.IsNullOrWhiteSpace(tableFilter)
-                ? "LOWER(t.table_name) IN ('__efmigrationshistory', '__ef_migrations_history')"
-                : "LOWER(t.table_name) = LOWER(@tableFilter)";
+        var schemaPredicate = string.IsNullOrWhiteSpace(schemaFilter)
+            ? "t.table_schema NOT IN ('pg_catalog', 'information_schema')"
+            : "LOWER(t.table_schema) = LOWER(@schemaFilter)";
+        var tablePredicate = string.IsNullOrWhiteSpace(tableFilter)
+            ? "LOWER(t.table_name) IN ('__efmigrationshistory', '__ef_migrations_history')"
+            : "LOWER(t.table_name) = LOWER(@tableFilter)";
 
-            discoverCmd.CommandText = $"""
-                SELECT t.table_schema, t.table_name, c.column_name
-                FROM information_schema.tables t
-                INNER JOIN information_schema.columns c
-                    ON c.table_schema = t.table_schema
-                   AND c.table_name = t.table_name
-                WHERE t.table_type = 'BASE TABLE'
-                  AND {schemaPredicate}
-                  AND {tablePredicate}
-                  AND LOWER(c.column_name) IN ('migrationid', 'migration_id')
-                ORDER BY t.table_schema, t.table_name;
-                """;
+        var discoverSql = $"""
+            SELECT t.table_schema, t.table_name, c.column_name
+            FROM information_schema.tables t
+            INNER JOIN information_schema.columns c
+                ON c.table_schema = t.table_schema
+               AND c.table_name = t.table_name
+            WHERE t.table_type = 'BASE TABLE'
+              AND {schemaPredicate}
+              AND {tablePredicate}
+              AND LOWER(c.column_name) IN ('migrationid', 'migration_id')
+            ORDER BY t.table_schema, t.table_name;
+            """;
 
-            if (!string.IsNullOrWhiteSpace(schemaFilter))
-            {
-                var pSchema = discoverCmd.CreateParameter();
-                pSchema.ParameterName = "@schemaFilter";
-                pSchema.Value = schemaFilter.Trim();
-                discoverCmd.Parameters.Add(pSchema);
-            }
-
-            if (!string.IsNullOrWhiteSpace(tableFilter))
-            {
-                var pTable = discoverCmd.CreateParameter();
-                pTable.ParameterName = "@tableFilter";
-                pTable.Value = tableFilter.Trim();
-                discoverCmd.Parameters.Add(pTable);
-            }
-
-            await using var discoverReader = await discoverCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await discoverReader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                historyTables.Add((
-                    discoverReader.GetString(0),
-                    discoverReader.GetString(1),
-                    discoverReader.GetString(2)));
-            }
-        }
-
-        if (historyTables.Count == 0)
-        {
-            return new EfCoreHistoryReadResult([], []);
-        }
-
-        var discoveredNames = historyTables
-            .Select(t => $"{t.Schema}.{t.Table}")
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
-
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (schema, table, column) in historyTables)
-        {
-            await using var readCmd = conn.CreateCommand();
-            var quotedSchema = $"\"{schema.Replace("\"", "\"\"")}\"";
-            var quotedTable = $"\"{table.Replace("\"", "\"\"")}\"";
-            var quotedCol = $"\"{column.Replace("\"", "\"\"")}\"";
-            readCmd.CommandText = $"SELECT {quotedCol} FROM {quotedSchema}.{quotedTable} ORDER BY {quotedCol};";
-            await using var reader = await readCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                if (!reader.IsDBNull(0))
-                {
-                    ids.Add(reader.GetString(0));
-                }
-            }
-        }
-
-        return new EfCoreHistoryReadResult(
-            discoveredNames,
-            ids.OrderBy(id => id, StringComparer.Ordinal).ToList());
+        return ReadEfCoreMigrationIdsCoreAsync(conn, discoverSql, schemaFilter, tableFilter, "@", ct);
     }
 
     public static async Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
@@ -279,13 +235,21 @@ internal static class PostgresLiveSchemaReader
         var tableNames = expectedTables
             .Select(t => t.Table.TableName)
             .Distinct(StringComparer.Ordinal)
-            .ToList();
-        var relTableFilter = tableNames.Count is > 0 and <= 1000
-            ? $"\n              AND c.relname IN ({string.Join(", ", tableNames.Select(t => $"'{EscapeLiteral(t)}'"))})"
+            .ToArray();
+        var relTableFilter = tableNames.Length > 0
+            ? "\n              AND c.relname = ANY(@tables)"
             : string.Empty;
 
-        var result = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>();
+        var result = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
         await using var cmd = conn.CreateCommand();
+        if (tableNames.Length > 0)
+        {
+            var p = cmd.CreateParameter();
+            p.ParameterName = "@tables";
+            p.Value = tableNames;
+            cmd.Parameters.Add(p);
+        }
         cmd.CommandText = $"""
             SELECT n.nspname, c.relname, a.attname, NOT a.attnotnull, pg_catalog.format_type(a.atttypid, a.atttypmod)
             FROM pg_catalog.pg_attribute a
@@ -350,11 +314,5 @@ internal static class PostgresLiveSchemaReader
 
     private static string NormalizeSchemaName(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
-
-    private static string Quote(string identifier) =>
-        $"\"{identifier.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
-
-    private static string EscapeLiteral(string value) =>
-        value.Replace("'", "''", StringComparison.Ordinal);
 }
 

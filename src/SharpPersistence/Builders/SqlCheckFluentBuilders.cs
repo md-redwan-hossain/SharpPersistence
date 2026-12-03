@@ -1,6 +1,5 @@
 using System.Linq.Expressions;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using SharpPersistence.Builders;
 using SharpPersistence.Models.Internals;
 
@@ -133,28 +132,22 @@ public sealed class SqlColumnBuilder<TEntity, TProp>
     public SqlPredicate LessThanOrEqual<TOther>(SqlColumnBuilder<TEntity, TOther> other)
         => Compare(SqlOperators.LessThanOrEqual, RequireOther(other).Node);
 
-    [OverloadResolutionPriority(-1)]
-    public SqlPredicate EqualTo(SqlBuiltExpression other)
+    public SqlPredicate EqualTo<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
         => Compare(SqlOperators.Equal, RequireBuilt(other).Node);
 
-    [OverloadResolutionPriority(-1)]
-    public SqlPredicate NotEqualTo(SqlBuiltExpression other)
+    public SqlPredicate NotEqualTo<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
         => Compare(SqlOperators.NotEqual, RequireBuilt(other).Node);
 
-    [OverloadResolutionPriority(-1)]
-    public SqlPredicate GreaterThan(SqlBuiltExpression other)
+    public SqlPredicate GreaterThan<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
         => Compare(SqlOperators.GreaterThan, RequireBuilt(other).Node);
 
-    [OverloadResolutionPriority(-1)]
-    public SqlPredicate GreaterThanOrEqual(SqlBuiltExpression other)
+    public SqlPredicate GreaterThanOrEqual<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
         => Compare(SqlOperators.GreaterThanOrEqual, RequireBuilt(other).Node);
 
-    [OverloadResolutionPriority(-1)]
-    public SqlPredicate LessThan(SqlBuiltExpression other)
+    public SqlPredicate LessThan<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
         => Compare(SqlOperators.LessThan, RequireBuilt(other).Node);
 
-    [OverloadResolutionPriority(-1)]
-    public SqlPredicate LessThanOrEqual(SqlBuiltExpression other)
+    public SqlPredicate LessThanOrEqual<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
         => Compare(SqlOperators.LessThanOrEqual, RequireBuilt(other).Node);
 
     public SqlPredicate EqualToRawColumn(string columnName)
@@ -344,14 +337,14 @@ public class SqlNumericComparison<TEntity>
         Context = context;
     }
 
-    public SqlPredicate EqualTo(SqlNumericValue value) => Cmp(SqlOperators.Equal, value.Expression);
+    public SqlPredicate EqualTo(SqlNumericValue value) => Cmp(SqlOperators.Equal, RequireNumericNode(value));
     public SqlPredicate EqualTo(SqlNumericComparison<TEntity> expression) => Cmp(SqlOperators.Equal, expression.Node);
 
     public SqlPredicate EqualTo<TProp>(Expression<Func<TEntity, TProp>> col)
         where TProp : INumber<TProp>
         => Cmp(SqlOperators.Equal, ColExpression(col));
 
-    public SqlPredicate NotEqualTo(SqlNumericValue value) => Cmp(SqlOperators.NotEqual, value.Expression);
+    public SqlPredicate NotEqualTo(SqlNumericValue value) => Cmp(SqlOperators.NotEqual, RequireNumericNode(value));
 
     public SqlPredicate NotEqualTo(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.NotEqual, expression.Node);
@@ -360,7 +353,7 @@ public class SqlNumericComparison<TEntity>
         where TProp : INumber<TProp>
         => Cmp(SqlOperators.NotEqual, ColExpression(col));
 
-    public SqlPredicate GreaterThan(SqlNumericValue value) => Cmp(SqlOperators.GreaterThan, value.Expression);
+    public SqlPredicate GreaterThan(SqlNumericValue value) => Cmp(SqlOperators.GreaterThan, RequireNumericNode(value));
 
     public SqlPredicate GreaterThan(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.GreaterThan, expression.Node);
@@ -370,7 +363,7 @@ public class SqlNumericComparison<TEntity>
         => Cmp(SqlOperators.GreaterThan, ColExpression(col));
 
     public SqlPredicate GreaterThanOrEqual(SqlNumericValue value) =>
-        Cmp(SqlOperators.GreaterThanOrEqual, value.Expression);
+        Cmp(SqlOperators.GreaterThanOrEqual, RequireNumericNode(value));
 
     public SqlPredicate GreaterThanOrEqual(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.GreaterThanOrEqual, expression.Node);
@@ -379,7 +372,7 @@ public class SqlNumericComparison<TEntity>
         where TProp : INumber<TProp>
         => Cmp(SqlOperators.GreaterThanOrEqual, ColExpression(col));
 
-    public SqlPredicate LessThan(SqlNumericValue value) => Cmp(SqlOperators.LessThan, value.Expression);
+    public SqlPredicate LessThan(SqlNumericValue value) => Cmp(SqlOperators.LessThan, RequireNumericNode(value));
 
     public SqlPredicate LessThan(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.LessThan, expression.Node);
@@ -388,7 +381,7 @@ public class SqlNumericComparison<TEntity>
         where TProp : INumber<TProp>
         => Cmp(SqlOperators.LessThan, ColExpression(col));
 
-    public SqlPredicate LessThanOrEqual(SqlNumericValue value) => Cmp(SqlOperators.LessThanOrEqual, value.Expression);
+    public SqlPredicate LessThanOrEqual(SqlNumericValue value) => Cmp(SqlOperators.LessThanOrEqual, RequireNumericNode(value));
 
     public SqlPredicate LessThanOrEqual(SqlNumericComparison<TEntity> expression) =>
         Cmp(SqlOperators.LessThanOrEqual, expression.Node);
@@ -398,10 +391,10 @@ public class SqlNumericComparison<TEntity>
         => Cmp(SqlOperators.LessThanOrEqual, ColExpression(col));
 
     public SqlPredicate Between(SqlNumericValue lower, SqlNumericValue upper)
-        => new(new SqlBetweenExpression(Node, lower.Expression, upper.Expression, Negated: false), Context);
+        => new(new SqlBetweenExpression(Node, RequireNumericNode(lower, nameof(lower)), RequireNumericNode(upper, nameof(upper)), Negated: false), Context);
 
     public SqlPredicate NotBetween(SqlNumericValue lower, SqlNumericValue upper)
-        => new(new SqlBetweenExpression(Node, lower.Expression, upper.Expression, Negated: true), Context);
+        => new(new SqlBetweenExpression(Node, RequireNumericNode(lower, nameof(lower)), RequireNumericNode(upper, nameof(upper)), Negated: true), Context);
 
     public SqlPredicate In(params SqlNumericValue[] values)
         => BuildIn(values, negated: false);
@@ -418,8 +411,11 @@ public class SqlNumericComparison<TEntity>
         }
 
         return new SqlPredicate(
-            new SqlInExpression(Node, values.Select(v => (SqlExpression)v.Expression).ToList(), negated), Context);
+            new SqlInExpression(Node, values.Select(v => (SqlExpression)RequireNumericNode(v, nameof(values))).ToList(), negated), Context);
     }
+
+    private protected static SqlLiteralExpression RequireNumericNode(SqlNumericValue value, string paramName = "value") =>
+        value.Expression ?? throw new ArgumentException("Numeric value cannot be uninitialized.", paramName);
 
     private SqlPredicate Cmp(string op, SqlExpression right)
         => new(new SqlBinaryExpression(Node, op, right), Context);
@@ -444,7 +440,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
     public SqlNumericExpression<TEntity> Abs()
         => new(new SqlAbsExpression(Node), Context);
 
-    public SqlNumericExpression<TEntity> Plus(SqlNumericValue value) => Op(SqlOperators.Add, value.Expression);
+    public SqlNumericExpression<TEntity> Plus(SqlNumericValue value) => Op(SqlOperators.Add, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> Plus(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Add, expression.Node);
@@ -453,7 +449,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
         where TProp : INumber<TProp>
         => Op(SqlOperators.Add, ColExpression(col));
 
-    public SqlNumericExpression<TEntity> Minus(SqlNumericValue value) => Op(SqlOperators.Subtract, value.Expression);
+    public SqlNumericExpression<TEntity> Minus(SqlNumericValue value) => Op(SqlOperators.Subtract, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> Minus(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Subtract, expression.Node);
@@ -463,7 +459,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
         => Op(SqlOperators.Subtract, ColExpression(col));
 
     public SqlNumericExpression<TEntity> MultiplyBy(SqlNumericValue value) =>
-        Op(SqlOperators.Multiply, value.Expression);
+        Op(SqlOperators.Multiply, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> MultiplyBy(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Multiply, expression.Node);
@@ -472,7 +468,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
         where TProp : INumber<TProp>
         => Op(SqlOperators.Multiply, ColExpression(col));
 
-    public SqlNumericExpression<TEntity> DivideBy(SqlNumericValue value) => Op(SqlOperators.Divide, value.Expression);
+    public SqlNumericExpression<TEntity> DivideBy(SqlNumericValue value) => Op(SqlOperators.Divide, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> DivideBy(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Divide, expression.Node);
@@ -481,7 +477,7 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
         where TProp : INumber<TProp>
         => Op(SqlOperators.Divide, ColExpression(col));
 
-    public SqlNumericExpression<TEntity> Modulo(SqlNumericValue value) => Op(SqlOperators.Modulo, value.Expression);
+    public SqlNumericExpression<TEntity> Modulo(SqlNumericValue value) => Op(SqlOperators.Modulo, RequireNumericNode(value));
 
     public SqlNumericExpression<TEntity> Modulo(SqlNumericComparison<TEntity> expression) =>
         Op(SqlOperators.Modulo, expression.Node);
@@ -513,46 +509,118 @@ public class SqlBuiltExpression
 
     public override string ToString() => SqlCheckRenderer.Render(Node, Context);
 
-    public SqlPredicate EqualTo(object? value) => Compare(SqlOperators.Equal, new SqlLiteralExpression(value));
+    public SqlPredicate EqualTo(object? value)
+        => value is SqlBuiltExpression built
+            ? Compare(SqlOperators.Equal, built.Node)
+            : Compare(SqlOperators.Equal, new SqlLiteralExpression(value));
 
-    public SqlPredicate NotEqualTo(object? value) => Compare(SqlOperators.NotEqual, new SqlLiteralExpression(value));
+    public SqlPredicate NotEqualTo(object? value)
+        => value is SqlBuiltExpression built
+            ? Compare(SqlOperators.NotEqual, built.Node)
+            : Compare(SqlOperators.NotEqual, new SqlLiteralExpression(value));
 
     public SqlPredicate GreaterThan(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Compare(SqlOperators.GreaterThan, new SqlLiteralExpression(value));
+        return value is SqlBuiltExpression built
+            ? Compare(SqlOperators.GreaterThan, built.Node)
+            : Compare(SqlOperators.GreaterThan, new SqlLiteralExpression(value));
     }
 
     public SqlPredicate GreaterThanOrEqual(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Compare(SqlOperators.GreaterThanOrEqual, new SqlLiteralExpression(value));
+        return value is SqlBuiltExpression built
+            ? Compare(SqlOperators.GreaterThanOrEqual, built.Node)
+            : Compare(SqlOperators.GreaterThanOrEqual, new SqlLiteralExpression(value));
     }
 
     public SqlPredicate LessThan(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Compare(SqlOperators.LessThan, new SqlLiteralExpression(value));
+        return value is SqlBuiltExpression built
+            ? Compare(SqlOperators.LessThan, built.Node)
+            : Compare(SqlOperators.LessThan, new SqlLiteralExpression(value));
     }
 
     public SqlPredicate LessThanOrEqual(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Compare(SqlOperators.LessThanOrEqual, new SqlLiteralExpression(value));
+        return value is SqlBuiltExpression built
+            ? Compare(SqlOperators.LessThanOrEqual, built.Node)
+            : Compare(SqlOperators.LessThanOrEqual, new SqlLiteralExpression(value));
     }
 
-    [OverloadResolutionPriority(-1)]
-    public SqlPredicate EqualTo(SqlBuiltExpression other)
+    public SqlPredicate EqualTo<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
     {
         ArgumentNullException.ThrowIfNull(other);
         return Compare(SqlOperators.Equal, other.Node);
     }
 
-    [OverloadResolutionPriority(-1)]
-    public SqlPredicate NotEqualTo(SqlBuiltExpression other)
+    public SqlPredicate NotEqualTo<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
     {
         ArgumentNullException.ThrowIfNull(other);
         return Compare(SqlOperators.NotEqual, other.Node);
+    }
+
+    public SqlPredicate GreaterThan<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.GreaterThan, other.Node);
+    }
+
+    public SqlPredicate GreaterThanOrEqual<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.GreaterThanOrEqual, other.Node);
+    }
+
+    public SqlPredicate LessThan<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.LessThan, other.Node);
+    }
+
+    public SqlPredicate LessThanOrEqual<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.LessThanOrEqual, other.Node);
+    }
+
+    public SqlPredicate EqualTo<TEntity, TProp>(SqlColumnBuilder<TEntity, TProp> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.Equal, other.Node);
+    }
+
+    public SqlPredicate NotEqualTo<TEntity, TProp>(SqlColumnBuilder<TEntity, TProp> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.NotEqual, other.Node);
+    }
+
+    public SqlPredicate GreaterThan<TEntity, TProp>(SqlColumnBuilder<TEntity, TProp> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.GreaterThan, other.Node);
+    }
+
+    public SqlPredicate GreaterThanOrEqual<TEntity, TProp>(SqlColumnBuilder<TEntity, TProp> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.GreaterThanOrEqual, other.Node);
+    }
+
+    public SqlPredicate LessThan<TEntity, TProp>(SqlColumnBuilder<TEntity, TProp> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.LessThan, other.Node);
+    }
+
+    public SqlPredicate LessThanOrEqual<TEntity, TProp>(SqlColumnBuilder<TEntity, TProp> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.LessThanOrEqual, other.Node);
     }
 
     public SqlPredicate IsNull() => new(new SqlNullCheckExpression(Node, Negated: false), Context);
@@ -622,34 +690,47 @@ internal sealed class SqlCheckCaseBuilder :
     IBuildableSqlCase<SqlPredicate, SqlExpression, SqlBuiltExpression>
 {
     private readonly SqlRenderContext _context;
-    private readonly List<(SqlExpression Condition, SqlExpression Then)> _branches = [];
-    private SqlExpression? _pendingCondition;
+    private readonly (SqlExpression Condition, SqlExpression Then)[] _branches;
+    private readonly SqlExpression? _pendingCondition;
 
-    internal SqlCheckCaseBuilder(SqlRenderContext context) => _context = context;
+    internal SqlCheckCaseBuilder(SqlRenderContext context)
+        : this(context, [], null)
+    {
+    }
+
+    private SqlCheckCaseBuilder(
+        SqlRenderContext context,
+        (SqlExpression Condition, SqlExpression Then)[] branches,
+        SqlExpression? pendingCondition)
+    {
+        _context = context;
+        _branches = branches;
+        _pendingCondition = pendingCondition;
+    }
 
     public ISqlCaseThen<SqlPredicate, SqlExpression, SqlBuiltExpression> When(SqlPredicate condition)
     {
         ArgumentNullException.ThrowIfNull(condition);
-        _pendingCondition = condition.Node;
-        return this;
+        return new SqlCheckCaseBuilder(_context, _branches, condition.Node);
     }
 
     public IBuildableSqlCase<SqlPredicate, SqlExpression, SqlBuiltExpression> Then(SqlExpression then)
     {
         ArgumentNullException.ThrowIfNull(then);
-        _branches.Add((_pendingCondition!, then));
-        _pendingCondition = null;
-        return this;
+        var next = new (SqlExpression Condition, SqlExpression Then)[_branches.Length + 1];
+        Array.Copy(_branches, next, _branches.Length);
+        next[^1] = (_pendingCondition!, then);
+        return new SqlCheckCaseBuilder(_context, next, null);
     }
 
     public SqlBuiltExpression EndWithElse(SqlExpression elseValue)
     {
         ArgumentNullException.ThrowIfNull(elseValue);
-        return new SqlBuiltExpression(new SqlCaseExpression(_branches.ToArray(), elseValue), _context);
+        return new SqlBuiltExpression(new SqlCaseExpression(_branches, elseValue), _context);
     }
 
     public SqlBuiltExpression End()
-        => new(new SqlCaseExpression(_branches.ToArray(), Else: null), _context);
+        => new(new SqlCaseExpression(_branches, Else: null), _context);
 }
 
 /// <summary>

@@ -102,7 +102,10 @@ internal static class PostgresPermissionChecker
 
         if (tableQuerySchemas.Count > 0)
         {
-            var tablePrivs = await ReadTablePrivilegesAsync(conn, tableQuerySchemas, ct).ConfigureAwait(false);
+            var targetTableNames = ownedTargets.Select(static x => x.Table)
+                .Concat(refTargets.Select(static x => x.Table))
+                .ToHashSet(StringComparer.Ordinal);
+            var tablePrivs = await ReadTablePrivilegesAsync(conn, tableQuerySchemas, targetTableNames, ct).ConfigureAwait(false);
 
             foreach (var (schema, table) in ownedTargets.OrderBy(static x => x.Schema).ThenBy(static x => x.Table))
             {
@@ -180,7 +183,7 @@ internal static class PostgresPermissionChecker
         if (schemas.Count == 0) return result;
 
         await using var cmd = conn.CreateCommand();
-        var placeholders = AddInParameters(cmd, "s", schemas);
+        var placeholders = SqlFormatHelper.AddInParameters(cmd, "s", schemas);
         cmd.CommandText = $"""
             SELECT n.nspname,
                    has_schema_privilege(current_user, n.oid, 'USAGE'),
@@ -200,18 +203,22 @@ internal static class PostgresPermissionChecker
     private static async Task<Dictionary<(string Schema, string Table), (bool IsOwner, bool HasReferences)>> ReadTablePrivilegesAsync(
         DbConnection conn,
         HashSet<string> schemas,
+        HashSet<string> targetTableNames,
         CancellationToken ct)
     {
         var result = new Dictionary<(string, string), (bool, bool)>();
         await using var cmd = conn.CreateCommand();
-        var placeholders = AddInParameters(cmd, "ts", schemas);
+        var placeholders = SqlFormatHelper.AddInParameters(cmd, "ts", schemas);
+        var tableFilter = targetTableNames.Count is > 0 and <= 1000
+            ? $" AND c.relname IN ({SqlFormatHelper.AddInParameters(cmd, "tn", targetTableNames)})"
+            : string.Empty;
         cmd.CommandText = $"""
             SELECT n.nspname, c.relname,
                    pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER'),
                    has_table_privilege(current_user, c.oid, 'REFERENCES')
             FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p') AND n.nspname IN ({placeholders})
+            WHERE c.relkind IN ('r', 'p') AND n.nspname IN ({placeholders}){tableFilter}
             """;
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -234,7 +241,7 @@ internal static class PostgresPermissionChecker
         var trusted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         await using var cmd = conn.CreateCommand();
-        var placeholders = AddInParameters(cmd, "ext", extensions);
+        var placeholders = SqlFormatHelper.AddInParameters(cmd, "ext", extensions);
         cmd.CommandText = $"""
             SELECT e.extname, TRUE AS is_installed, FALSE AS is_trusted
             FROM pg_catalog.pg_extension e
@@ -274,7 +281,7 @@ internal static class PostgresPermissionChecker
     {
         var found = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         await using var cmd = conn.CreateCommand();
-        var placeholders = AddInParameters(cmd, "sp", tablespaces);
+        var placeholders = SqlFormatHelper.AddInParameters(cmd, "sp", tablespaces);
         cmd.CommandText = $"""
             SELECT spcname, has_tablespace_privilege(current_user, oid, 'CREATE')
             FROM pg_catalog.pg_tablespace

@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using SharpPersistence.Migrator.Generators;
 
@@ -59,7 +60,8 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         var rawDefaultEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 EntityIndexGeneratorConstants.DefaultEntityAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => ExtractDefaultEntityEntry(ctx))
             .Where(static x => x.HasValue)
             .Select(static (x, _) => x!.Value);
@@ -68,7 +70,8 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         var rawGroupedEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 EntityIndexGeneratorConstants.GenericEntityAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => ExtractGroupedEntityEntries(ctx))
             .Where(static arr => arr.Length > 0)
             .SelectMany(static (arr, _) => arr);
@@ -149,9 +152,10 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
     private static IndexEntry? ExtractDefaultEntityEntry(GeneratorAttributeSyntaxContext ctx)
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
-            ctx.TargetNode is not ClassDeclarationSyntax classDecl ||
+            ctx.TargetNode is not TypeDeclarationSyntax typeDecl ||
+            symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.TypeParameters.Length > 0)
+            symbol.IsGenericType)
         {
             return null;
         }
@@ -166,16 +170,17 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             IsPubliclyAccessible = isPublic,
             NonPublicTypeFullName = isPublic ? null : entityFullName,
             NonPublicMarkerName = isPublic ? null : groupFullName,
-            Location = isPublic ? null : SourceLocationInfo.From(classDecl.Identifier.GetLocation())
+            Location = isPublic ? null : SourceLocationInfo.From(typeDecl.Identifier.GetLocation())
         };
     }
 
     private static EquatableArray<IndexEntry> ExtractGroupedEntityEntries(GeneratorAttributeSyntaxContext ctx)
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
-            ctx.TargetNode is not ClassDeclarationSyntax classDecl ||
+            ctx.TargetNode is not TypeDeclarationSyntax typeDecl ||
+            symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.TypeParameters.Length > 0)
+            symbol.IsGenericType)
         {
             return EquatableArray<IndexEntry>.Empty;
         }
@@ -188,7 +193,9 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         foreach (var attr in ctx.Attributes)
         {
             if (attr.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } attrClass ||
-                attrClass.TypeArguments[0] is not INamedTypeSymbol groupSymbol)
+                attrClass.TypeArguments[0] is not INamedTypeSymbol groupSymbol ||
+                groupSymbol.TypeKind == TypeKind.Error ||
+                groupSymbol.IsUnboundGenericType)
             {
                 continue;
             }
@@ -202,7 +209,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             if (!entityIsPublic)
             {
                 nonPublicType = entityFullName;
-                diagLoc = entityLoc ??= SourceLocationInfo.From(classDecl.Identifier.GetLocation());
+                diagLoc = entityLoc ??= SourceLocationInfo.From(typeDecl.Identifier.GetLocation());
             }
             else if (!groupIsPublic)
             {
@@ -210,7 +217,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
                 diagLoc = SourceLocationInfo.From(
                               groupSymbol.Locations.FirstOrDefault(static loc => loc.IsInSource) ??
                               attr.ApplicationSyntaxReference?.GetSyntax().GetLocation())
-                          ?? (entityLoc ??= SourceLocationInfo.From(classDecl.Identifier.GetLocation()));
+                          ?? (entityLoc ??= SourceLocationInfo.From(typeDecl.Identifier.GetLocation()));
             }
 
             builder.Add(new IndexEntry
@@ -254,7 +261,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         }
 
         var sanitizedAssembly = EntityIndexGeneratorConstants.SanitizeAssemblyName(meta.AssemblyName);
-        var sb = new StringBuilder();
+        var sb = new StringBuilder(Math.Max(256, (defaultEntries.Length + groupedEntries.Length) * 72));
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("#nullable enable");
         sb.AppendLine();

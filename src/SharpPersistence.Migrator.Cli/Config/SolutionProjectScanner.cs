@@ -294,12 +294,32 @@ internal static partial class SolutionProjectScanner
                 return (true, false);
             }
 
+            var hasMigratorRef = doc.Descendants()
+                .Where(static e =>
+                    e.Name.LocalName.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
+                    e.Name.LocalName.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase))
+                .Select(static e => e.Attribute("Include")?.Value ?? string.Empty)
+                .Any(static r => r.Contains("SharpPersistence", StringComparison.OrdinalIgnoreCase));
+            var outputType = doc.Descendants()
+                .FirstOrDefault(static e => e.Name.LocalName.Equals("OutputType", StringComparison.OrdinalIgnoreCase))
+                ?.Value;
+            var sdk = doc.Root?.Attribute("Sdk")?.Value?.Trim() ?? string.Empty;
+            var isExe = string.Equals(outputType?.Trim(), "Exe", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(outputType?.Trim(), "WinExe", StringComparison.OrdinalIgnoreCase) ||
+                        sdk.StartsWith("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase) ||
+                        sdk.StartsWith("Microsoft.NET.Sdk.Worker", StringComparison.OrdinalIgnoreCase);
+
             var rootProp = doc.Descendants()
                 .FirstOrDefault(static e => e.Name.LocalName.Equals("EntityRegistryRoot", StringComparison.OrdinalIgnoreCase))
                 ?.Value;
             if (string.Equals(rootProp?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
             {
                 isMigratorRoot = true;
+            }
+
+            if (!isMigratorRoot && !hasMigratorRef && !isExe)
+            {
+                return (false, false);
             }
         }
         catch
@@ -388,8 +408,58 @@ internal static partial class SolutionProjectScanner
             return string.Empty;
         }
 
-        var commentIdx = trimmed.IndexOf("//", StringComparison.Ordinal);
-        return commentIdx >= 0 ? trimmed[..commentIdx].TrimEnd() : trimmed;
+        var inString = false;
+        var inVerbatim = false;
+        for (var i = 0; i < trimmed.Length - 1; i++)
+        {
+            var c = trimmed[i];
+            if (!inString)
+            {
+                if (c == '@' && trimmed[i + 1] == '"')
+                {
+                    inString = true;
+                    inVerbatim = true;
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inString = true;
+                    inVerbatim = false;
+                }
+                else if (c == '/' && trimmed[i + 1] == '/')
+                {
+                    return trimmed[..i].TrimEnd();
+                }
+            }
+            else if (inVerbatim)
+            {
+                if (c == '"')
+                {
+                    if (trimmed[i + 1] == '"')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inString = false;
+                        inVerbatim = false;
+                    }
+                }
+            }
+            else
+            {
+                if (c == '\\')
+                {
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inString = false;
+                }
+            }
+        }
+
+        return trimmed;
     }
 
     [GeneratedRegex(@"Project\(""\{[^}]+\}""\)\s*=\s*""[^""]+"",\s*""([^""]+\.csproj)""", RegexOptions.IgnoreCase)]

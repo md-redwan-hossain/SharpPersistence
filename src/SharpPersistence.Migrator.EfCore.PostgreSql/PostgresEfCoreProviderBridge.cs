@@ -47,5 +47,39 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
         {
             indexBuilder.AreNullsDistinct(index.AreNullsDistinct.Value);
         }
+
+        if (!string.IsNullOrWhiteSpace(index.Method))
+        {
+            indexBuilder.HasMethod(index.Method);
+        }
+
+        if (index.Keys.Any(static k => !string.IsNullOrWhiteSpace(k.OperatorClass)))
+        {
+            var ops = index.Keys.Select(static k => k.OperatorClass ?? string.Empty).ToArray();
+            indexBuilder.HasOperators(ops);
+        }
+
+        if (index.StorageParameters is { Count: > 0 })
+        {
+            foreach (var (paramName, rawVal) in index.StorageParameters)
+            {
+                if (bool.TryParse(rawVal, out var boolVal))
+                {
+                    indexBuilder.HasStorageParameter(paramName, boolVal);
+                }
+                else if (int.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intVal))
+                {
+                    indexBuilder.HasStorageParameter(paramName, intVal);
+                }
+                else if (double.TryParse(rawVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleVal))
+                {
+                    indexBuilder.HasStorageParameter(paramName, doubleVal);
+                }
+                else
+                {
+                    indexBuilder.HasStorageParameter(paramName, rawVal);
+                }
+            }
+        }
     }
 }

@@ -110,6 +110,51 @@ public sealed class MigratorUsageAnalyzerTests
     }
 
     [Fact]
+    public async Task Spm014_FlagsIsRequiredInsideMultiSegmentChainWithNullableOuterNavigation()
+    {
+        const string source = """
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Builders;
+
+            namespace MultiSegDemo;
+
+            public sealed class GeoPoint
+            {
+                public decimal Latitude { get; set; }
+            }
+
+            public sealed class Address
+            {
+                public GeoPoint Coordinates { get; set; } = new();
+            }
+
+            public sealed class Order
+            {
+                public long Id { get; set; }
+                public Address? ShippingAddress { get; set; }
+            }
+
+            public sealed class OrderConfig : IEntityConfiguration<Order>
+            {
+                public void Configure(EntityBuilder<Order> builder)
+                {
+                    // Multi-segment navigation where outer ShippingAddress? is nullable and leaf Coordinates is non-nullable
+                    builder.OwnsOne(x => x.ShippingAddress!.Coordinates, g =>
+                    {
+                        g.Property(x => x.Latitude).IsRequired();
+                    });
+                }
+            }
+            """;
+
+        var diags = await RunAnalyzerAsync(source);
+        var spm014 = diags.Where(d => d.Id == "SPM014").ToList();
+
+        Assert.Single(spm014);
+        Assert.Contains("ShippingAddress", spm014[0].GetMessage());
+    }
+
+    [Fact]
     public async Task Spm015_FlagsSelfReplacedAndReadOnlyTargetInReplaceEntityTypes()
     {
         const string source = """

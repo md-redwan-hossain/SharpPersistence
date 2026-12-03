@@ -56,9 +56,16 @@ def main() -> None:
         return
 
     projects = [
-        "SharpPersistence",
         "SharpPersistence.Abstractions",
+        "SharpPersistence",
         "SharpPersistence.EfCore",
+        "SharpPersistence.Migrator",
+        "SharpPersistence.Migrator.PostgreSql",
+        "SharpPersistence.Migrator.Oracle",
+        "SharpPersistence.Migrator.EfCore",
+        "SharpPersistence.Migrator.EfCore.PostgreSql",
+        "SharpPersistence.Migrator.EfCore.Oracle",
+        "SharpPersistence.Migrator.Cli",
     ]
     bumped_projects: list[str] = []
     version_pattern = re.compile(r"(<Version>\d+\.\d+\.)(\d+)(</Version>)")
@@ -70,11 +77,12 @@ def main() -> None:
 
         content = csproj_path.read_text(encoding="utf-8")
 
-        consumes = False
-        for pkg in updated_pkgs:
-            if project_consumes_package(content, pkg):
-                consumes = True
-                break
+        consumes = any(project_consumes_package(content, pkg) for pkg in updated_pkgs)
+        if not consumes:
+            consumes = any(
+                f"\\{bumped}\\" in content or f"/{bumped}/" in content
+                for bumped in bumped_projects
+            )
         if not consumes:
             continue
 

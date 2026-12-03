@@ -20,17 +20,21 @@ internal static class SourceFileEnumerator
         string searchPattern = "*.cs",
         string? excludedDirPrefix = null)
     {
+        var normalizedExcluded = string.IsNullOrWhiteSpace(excludedDirPrefix)
+            ? null
+            : Path.GetFullPath(excludedDirPrefix).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+              + Path.DirectorySeparatorChar;
+
         var stack = new Stack<string>();
         stack.Push(Path.GetFullPath(rootDir));
 
         while (stack.Count > 0)
         {
             var current = stack.Pop();
-            if (!string.IsNullOrEmpty(excludedDirPrefix) &&
-                current.StartsWith(excludedDirPrefix.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            if (normalizedExcluded is not null)
             {
                 var normCurrent = current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                if (normCurrent.StartsWith(excludedDirPrefix, StringComparison.OrdinalIgnoreCase))
+                if (normCurrent.StartsWith(normalizedExcluded, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }

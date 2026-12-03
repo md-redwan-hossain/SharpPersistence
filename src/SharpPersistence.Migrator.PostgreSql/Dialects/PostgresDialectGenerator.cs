@@ -788,6 +788,22 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{nnEsc}' AND NOT c.convalidated");
             inner.AppendLine("    ) THEN");
             inner.AppendLine($"        ALTER TABLE {table} VALIDATE CONSTRAINT {Quote(nnName)};");
+            inner.AppendLine("    ELSE");
+            inner.AppendLine("        DECLARE");
+            inner.AppendLine("            v_nn_name text;");
+            inner.AppendLine("        BEGIN");
+            inner.AppendLine("            FOR v_nn_name IN");
+            inner.AppendLine("                SELECT c.conname");
+            inner.AppendLine("                FROM pg_catalog.pg_constraint c");
+            inner.AppendLine("                JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
+            inner.AppendLine("                JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine("                JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)");
+            inner.AppendLine($"                WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine("                  AND NOT a.attisdropped AND c.contype = 'n' AND NOT c.convalidated");
+            inner.AppendLine("            LOOP");
+            inner.AppendLine($"                EXECUTE format('ALTER TABLE %I.%I VALIDATE CONSTRAINT %I', '{ns}', '{rel}', v_nn_name);");
+            inner.AppendLine("            END LOOP;");
+            inner.AppendLine("        END;");
             inner.AppendLine("    END IF;");
         }
 

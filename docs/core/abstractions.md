@@ -75,4 +75,4 @@ You can also disable it via MSBuild: `<DisableEntityDiscovery>true</DisableEntit
 
 ## SQL Parser & Value Objects
 
-`SharpPersistence.Abstractions` also includes `IParsedSqlStorage` (see [SQL Parser & ParsedSqlStorage](/core/sql-parser)), SQL value objects (`ParsedSql`, `SqlFile`, `SqlLine`, `SqlBlockInfo`), and query pagination helpers (`PagedData<T>`, `EntityKey`, `KeyData`).
+`SharpPersistence.Abstractions` also includes `IParsedSqlStorage` (see [SQL Parser & ParsedSqlStorage](/core/sql-parser)) and SQL value objects (`ParsedSql`, `SqlFile`, `SqlLine`, `SqlBlockInfo`).

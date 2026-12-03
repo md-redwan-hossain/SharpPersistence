@@ -272,4 +272,82 @@ public sealed class MigratorCodeFixTests
         result.ShouldContain("public sealed class OrderConfig");
         result.ShouldNotContain("public OrderConfig()");
     }
+
+    [Fact]
+    public async Task Spm001_And_Spm008_NestedTypes_PreserveInnerEditsAndMakeAncestorsPartial()
+    {
+        const string regSource = """
+            public class OuterModule
+            {
+                [EntityRegistry]
+                public class InnerRegistry { }
+            }
+            """;
+
+        var regResult = await ApplyCodeFixAsync(new EntityRegistryCodeFixProvider(), regSource, "SPM001", "InnerRegistry");
+        regResult.ShouldContain("public partial class OuterModule");
+        regResult.ShouldContain("public sealed partial class InnerRegistry : IEntityRegistry");
+
+        const string ctxSource = """
+            public class OuterModule
+            {
+                [BindEntityRegistry<InnerRegistry>]
+                public class InnerDbContext { }
+            }
+            """;
+
+        var ctxResult = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), ctxSource, "SPM008", "InnerDbContext");
+        ctxResult.ShouldContain("public partial class OuterModule");
+        ctxResult.ShouldContain("public sealed partial class InnerDbContext : DbContext");
+    }
+
+    [Fact]
+    public async Task Spm013_VerbatimKeywordClassAndParamsCtor_ProducesValidCSharpSyntax()
+    {
+        const string source = """
+            public sealed partial class @event : DbContext
+            {
+                public @event(DbContextOptions<@event> options, params int[] flags) : base(options) { }
+            }
+            """;
+
+        var fixedDoc = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), source, "SPM013", "@event");
+        fixedDoc.ShouldContain("DatabaseModel schema, params int[] flags");
+        fixedDoc.ShouldNotContain("params int[] flags, DatabaseModel schema");
+
+        const string defaultCtorSource = """
+            public sealed partial class @event : DbContext
+            {
+            }
+            """;
+        var fixedDefaultDoc = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), defaultCtorSource, "SPM013", "@event");
+        fixedDefaultDoc.ShouldContain("public @event(DatabaseModel schema)");
+    }
+
+    [Fact]
+    public async Task Spm002_WrongEntityConfigBaseType_And_Spm014_ConditionalAccess_AreFixed()
+    {
+        const string wrongConfig = """
+            [EntityConfiguration<Order>]
+            public sealed class OrderConfig : IEntityConfiguration<WrongOrder>
+            {
+                public void Configure(EntityBuilder<Order> builder) { }
+            }
+            """;
+
+        var configResult = await ApplyCodeFixAsync(new EntityRegistryCodeFixProvider(), wrongConfig, "SPM002", "OrderConfig");
+        configResult.ShouldContain("IEntityConfiguration<Order>");
+
+        const string conditionalCall = """
+            class C
+            {
+                void M(dynamic? col)
+                {
+                    col?.IsRequired();
+                }
+            }
+            """;
+        var usageResult = await ApplyCodeFixAsync(new MigratorUsageCodeFixProvider(), conditionalCall, "SPM014", "IsRequired");
+        usageResult.ShouldNotContain("IsRequired");
+    }
 }

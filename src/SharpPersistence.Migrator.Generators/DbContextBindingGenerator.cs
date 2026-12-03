@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using SharpPersistence.Migrator.Constants;
 
@@ -15,10 +16,16 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
                 provider.GlobalOptions.TryGetValue(GeneratorConstants.DisablePropertyName, out var value) &&
                 string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
 
+        var hasDisableDiscoveryAttr = context.CompilationProvider
+            .Select(static (compilation, _) => GeneratorConstants.HasAssemblyAttribute(
+                compilation,
+                GeneratorConstants.DisableEntityDiscoveryAttributeMetadataName));
+
         var boundDbContexts = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.BindEntityRegistryAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, ct) => DbContextBindingAnalyzer.AnalyzeBoundDbContext(ctx, ct))
             .Where(static x => x is not null)
             .Select(static (x, _) => x!);
@@ -29,13 +36,10 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
 
         var crossAssemblyState = context.CompilationProvider
             .Combine(hasAnyBoundDbContext)
-            .Combine(isDisabled)
+            .Combine(isDisabled.Combine(hasDisableDiscoveryAttr))
             .Select(static (tuple, ct) =>
             {
-                var ((compilation, hasBound), disabled) = tuple;
-                var hasDisableAttr = GeneratorConstants.HasAssemblyAttribute(
-                    compilation,
-                    GeneratorConstants.DisableEntityDiscoveryAttributeMetadataName);
+                var ((compilation, hasBound), (disabled, hasDisableAttr)) = tuple;
                 if (disabled || hasDisableAttr || !hasBound)
                 {
                     return (IsDisabled: disabled || hasDisableAttr, Entities: EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty);
@@ -49,7 +53,8 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
         var localDefaultEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.DefaultEntityAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => DbContextBindingAnalyzer.ExtractLocalDefaultEntity(ctx))
             .Where(static x => x.HasValue)
             .Select(static (x, _) => x!.Value)
@@ -59,7 +64,8 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
         var localGroupedEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.GenericEntityAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => DbContextBindingAnalyzer.ExtractLocalGroupedEntities(ctx))
             .Where(static arr => arr.Length > 0)
             .SelectMany(static (arr, _) => arr)
@@ -82,11 +88,12 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
         var orphanItemDiagnostics = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.EntityRegistryItemAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => DbContextBindingAnalyzer.AnalyzeOrphanItemClass(ctx))
             .Where(static arr => arr.Length > 0)
-            .Combine(isDisabled)
-            .Where(static pair => !pair.Right)
+            .Combine(isDisabled.Combine(hasDisableDiscoveryAttr))
+            .Where(static pair => !pair.Right.Left && !pair.Right.Right)
             .Select(static (pair, _) => pair.Left);
 
         var emitModels = finalizedModels

@@ -224,4 +224,55 @@ public sealed class SchemaAdaptationAnalyzerTests
         Assert.Equal("APP_USER", otherGroup.Schema);
         Assert.Equal(["LEGACY_AUDIT"], otherGroup.TableNames);
     }
+
+    [Fact]
+    public void AnalyzeCore_And_DriftVerifier_HandleCaseOnlyDuplicateLiveTableKeysWithoutThrowing()
+    {
+        var options = new DbMigratorOptions
+        {
+            Dialect = SqlDialect.Oracle,
+            IdentifierCase = SqlIdentifierCase.UpperSnakeCase
+        };
+
+        var users = new TableSchema
+        {
+            EntityName = "App.User",
+            Schema = "ACM",
+            TableName = "USERS",
+            Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false }]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>
+        {
+            [("ACM", "USERS")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ID"] = new LiveColumnInfo(false, "NUMBER(19)")
+            },
+            [("acm", "users")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ID"] = new LiveColumnInfo(false, "NUMBER(19)")
+            }
+        };
+
+        var liveObjs = new Dictionary<(string Schema, string Table), LiveTableObjects>
+        {
+            [("ACM", "USERS")] = new(),
+            [("acm", "users")] = new()
+        };
+
+        var analyzer = new SchemaAdaptationAnalyzer(options);
+        var report = analyzer.AnalyzeCore(
+            [("AcmRegistry", users)],
+            [("AcmRegistry", users)],
+            liveCols,
+            liveObjs,
+            [("ACM", "USERS")]);
+
+        Assert.Single(report.Tables);
+        Assert.True(report.Tables[0].IsAligned);
+
+        var verifier = new SchemaDriftVerifier(options);
+        var drift = verifier.VerifyCore([("AcmRegistry", users)], liveCols, liveObjs);
+        Assert.Empty(drift);
+    }
 }

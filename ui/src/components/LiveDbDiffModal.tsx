@@ -1,17 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Database,
-  Info,
   Loader2,
   RefreshCw,
   X,
   XCircle,
 } from "lucide-react";
 import type { UiLiveDiffItem, UiTableLiveDiff } from "../schemas/apiSchemas";
+import { stripObjectTargetPrefix } from "../lib/objectTarget";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
@@ -71,24 +70,21 @@ function DiffRowsTable({ items }: { items: UiLiveDiffItem[] }) {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {items.map((item, idx) => (
-            <TableRow key={`${item.category}-${item.target ?? "table"}-${item.kind}-${idx}`}>
-              <TableCell className="whitespace-nowrap">
-                <div className="flex items-center gap-1.5">
-                  {item.severity === "Error" && <XCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />}
-                  {item.severity === "Warning" && <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
-                  {item.severity === "Info" && <Info className="w-3.5 h-3.5 text-muted-foreground shrink-0" />}
+          {items.map((item, idx) => {
+            const targetLabel = stripObjectTargetPrefix(item.target);
+            return (
+              <TableRow key={`${item.category}-${item.target ?? "table"}-${item.kind}-${idx}`}>
+                <TableCell className="whitespace-nowrap">
                   <span className="text-xs text-muted-foreground font-mono">
                     {formatCategoryLabel(item.category)}
                   </span>
-                </div>
-              </TableCell>
-              <TableCell className="font-mono text-xs">
-                {item.target ? (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-border/80 bg-muted/60 text-[11px] font-mono text-foreground">
-                    {item.target}
-                  </span>
-                ) : (
+                </TableCell>
+                <TableCell className="font-mono text-xs">
+                  {targetLabel ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full border border-border/80 bg-muted/60 text-[11px] font-mono text-foreground">
+                      {targetLabel}
+                    </span>
+                  ) : (
                   <span className="text-muted-foreground">—</span>
                 )}
               </TableCell>
@@ -104,7 +100,8 @@ function DiffRowsTable({ items }: { items: UiLiveDiffItem[] }) {
                 {item.actual ?? <span className="text-muted-foreground">—</span>}
               </TableCell>
             </TableRow>
-          ))}
+            );
+          })}
         </TableBody>
       </Table>
     </div>

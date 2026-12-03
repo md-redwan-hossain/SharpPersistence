@@ -154,6 +154,9 @@ db-migrator runlist show --recent 20
 ### Repair & Check for Stale Overrides (`runlist sync`)
 
 ```powershell
+# Preview sync changes without modifying files
+db-migrator runlist sync --dry-run
+
 # Prefix unprefixed .sql files, update db-migrator-runlist.jsonc, and warn about stale override IDs
 db-migrator runlist sync
 

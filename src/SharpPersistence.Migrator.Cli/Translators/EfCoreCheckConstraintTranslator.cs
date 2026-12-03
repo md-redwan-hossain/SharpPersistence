@@ -172,7 +172,7 @@ internal static class EfCoreCheckConstraintTranslator
                 return false;
             }
 
-            translated = $"{ExprParam}.Not({inner})";
+            translated = $"({inner}).Not()";
             return true;
         }
 
@@ -399,7 +399,7 @@ internal static class EfCoreCheckConstraintTranslator
                 {
                     for (var prev = 0; prev < i; prev++)
                     {
-                        andArgs.Add($"{ExprParam}.Not({translatedBranches[prev].Condition})");
+                        andArgs.Add($"({translatedBranches[prev].Condition}).Not()");
                     }
                 }
 
@@ -420,10 +420,10 @@ internal static class EfCoreCheckConstraintTranslator
 
         var allClauses = BuildImplicationClauses(translatedBranches, mutuallyExclusive, branchIndent, ctx.Newline);
         var elseGuard = translatedBranches.Count == 1
-            ? $"{ExprParam}.Not({translatedBranches[0].Condition})"
+            ? $"({translatedBranches[0].Condition}).Not()"
             : FormatCombinator(
                 MethodAnd,
-                translatedBranches.Select(b => $"{ExprParam}.Not({b.Condition})").ToList(),
+                translatedBranches.Select(b => $"({b.Condition}).Not()").ToList(),
                 innerIndent,
                 ctx.Newline);
         allClauses.Add($"{ExprParam}.If({elseGuard}){ctx.Newline}{innerIndent}.Then({elseCode})");
@@ -453,7 +453,7 @@ internal static class EfCoreCheckConstraintTranslator
                 var guardArgs = new List<string>(i + 1);
                 for (var prev = 0; prev < i; prev++)
                 {
-                    guardArgs.Add($"{ExprParam}.Not({branches[prev].Condition})");
+                    guardArgs.Add($"({branches[prev].Condition}).Not()");
                 }
 
                 guardArgs.Add(c);
@@ -722,7 +722,7 @@ internal static class EfCoreCheckConstraintTranslator
         };
     }
 
-    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expr)
+    internal static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expr)
     {
         while (expr is ParenthesizedExpressionSyntax paren)
         {

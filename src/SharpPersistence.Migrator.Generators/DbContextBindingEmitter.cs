@@ -72,13 +72,13 @@ internal static class DbContextBindingEmitter
 
             sb.AppendLine($"{memberIndent}private readonly global::{GeneratorConstants.DatabaseModelMetadataName}? {KnownNames.Fields.DbModel};");
             sb.AppendLine();
-            sb.AppendLine($"{memberIndent}public {safeClassName}(DbContextOptions<{safeClassName}> options)");
+            sb.AppendLine($"{memberIndent}public {safeClassName}(global::Microsoft.EntityFrameworkCore.DbContextOptions<{safeClassName}> options)");
             sb.AppendLine($"{memberIndent}    : base(options)");
             sb.AppendLine($"{memberIndent}{{");
             sb.AppendLine($"{memberIndent}}}");
             sb.AppendLine();
             sb.AppendLine($"{memberIndent}public {safeClassName}(");
-            sb.AppendLine($"{memberIndent}    DbContextOptions<{safeClassName}> options,");
+            sb.AppendLine($"{memberIndent}    global::Microsoft.EntityFrameworkCore.DbContextOptions<{safeClassName}> options,");
             sb.AppendLine($"{memberIndent}    global::{GeneratorConstants.DatabaseModelMetadataName}? dbModel)");
             sb.AppendLine($"{memberIndent}    : this(options)");
             sb.AppendLine($"{memberIndent}{{");
@@ -119,9 +119,12 @@ internal static class DbContextBindingEmitter
                 sb.AppendLine();
             }
 
-            var schemaRef = model.GenerateConstructor
+            var rawSchemaName = model.GenerateConstructor
                 ? KnownNames.Fields.DbModel
                 : GeneratorConstants.EscapeIdentifier(model.ExistingSchemaMemberName!);
+            var schemaRef = string.Equals(model.ExistingSchemaMemberName, "modelBuilder", StringComparison.Ordinal)
+                ? $"this.{rawSchemaName}"
+                : rawSchemaName;
 
             var applyMethodName = model.ProviderKind == EfCoreProviderKind.Oracle
                 ? KnownNames.Methods.ApplyDatabaseModelForOracle
