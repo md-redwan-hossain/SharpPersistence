@@ -513,7 +513,7 @@ internal sealed class SchemaAdaptationAnalyzer
     private static string GetShortEntityName(string entityName) =>
         SchemaDriftVerifier.GetShortEntityName(entityName);
 
-    private static IReadOnlyDictionary<(string Schema, string Table), T> ToCaseInsensitiveLookup<T>(
+    internal static IReadOnlyDictionary<(string Schema, string Table), T> ToCaseInsensitiveLookup<T>(
         IReadOnlyDictionary<(string Schema, string Table), T> dict)
     {
         if (dict.Count == 0 ||

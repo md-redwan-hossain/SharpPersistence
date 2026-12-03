@@ -319,11 +319,14 @@ public sealed class OracleDialectGeneratorTests
         var sql = generator.GenerateSql(ops);
 
         // VARCHAR2(50) guarded by ALL_TAB_COLUMNS + CHAR_LENGTH = 50; old default cleared before type MODIFY, new default set after
+        const string codeTypeGuard = "FROM ALL_TAB_COLUMNS WHERE OWNER = 'ACM' AND TABLE_NAME = 'USERS' AND COLUMN_NAME = 'CODE' AND NOT (DATA_TYPE = 'VARCHAR2' AND CHAR_LENGTH = 50);";
+        var firstCodeGuardPos = sql.IndexOf(codeTypeGuard, StringComparison.Ordinal);
         var clearCodeDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" DEFAULT NULL)';", StringComparison.Ordinal);
         var modifyCodeTypePos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" VARCHAR2(50))';", StringComparison.Ordinal);
+        var secondCodeGuardPos = sql.IndexOf(codeTypeGuard, clearCodeDefaultPos, StringComparison.Ordinal);
         var setCodeDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" DEFAULT ''NEW'')';", StringComparison.Ordinal);
-        Assert.Contains("FROM ALL_TAB_COLUMNS WHERE OWNER = 'ACM' AND TABLE_NAME = 'USERS' AND COLUMN_NAME = 'CODE' AND NOT (DATA_TYPE = 'VARCHAR2' AND CHAR_LENGTH = 50);", sql);
-        Assert.True(clearCodeDefaultPos >= 0 && clearCodeDefaultPos < modifyCodeTypePos && modifyCodeTypePos < setCodeDefaultPos);
+        Assert.True(firstCodeGuardPos >= 0 && firstCodeGuardPos < clearCodeDefaultPos);
+        Assert.True(clearCodeDefaultPos < secondCodeGuardPos && secondCodeGuardPos < modifyCodeTypePos && modifyCodeTypePos < setCodeDefaultPos);
 
         // VARCHAR2(50 BYTE) guarded by DATA_LENGTH + CHAR_USED = 'B'
         Assert.Contains("AND NOT (DATA_TYPE = 'VARCHAR2' AND DATA_LENGTH = 50 AND CHAR_USED = 'B');", sql);

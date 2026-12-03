@@ -44,7 +44,8 @@ function getConstraintFilterKey(kind: string): IssueTypeFilter {
 interface Props {
   registries: string[];
   report: UiAdaptReport | null;
-  onReportLoaded: (data: UiAdaptReport) => void;
+  scannedRegistry: string | null;
+  onReportLoaded: (data: UiAdaptReport, registry: string | null) => void;
 }
 
 function formatTableExport(t: UiAdaptTable, markdown: boolean): string {
@@ -336,13 +337,14 @@ function OtherTableInspector({
   );
 }
 
-export function AdaptView({ registries: availableRegistries, report, onReportLoaded }: Props) {
+export function AdaptView({ registries: availableRegistries, report, scannedRegistry, onReportLoaded }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedRegistry, setSelectedRegistry] = useState<string>(() =>
-    availableRegistries.length > 0 ? [...availableRegistries].sort()[0] : ""
+    scannedRegistry ??
+    report?.tables[0]?.registryName ??
+    (availableRegistries.length > 0 ? [...availableRegistries].sort()[0] : "")
   );
-  const [scannedRegistry, setScannedRegistry] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<FilterMode>("needs-alignment");
   const [selectedIssueType, setSelectedIssueType] = useState<IssueTypeFilter | "all">("all");
   const [search, setSearch] = useState("");
@@ -394,8 +396,7 @@ export function AdaptView({ registries: availableRegistries, report, onReportLoa
         controller.signal
       );
       if (controller.signal.aborted) return;
-      setScannedRegistry(targetRegistry);
-      onReportLoaded(data);
+      onReportLoaded(data, data.connected ? targetRegistry : null);
       if (!data.connected && data.error) {
         setError(data.error);
       }

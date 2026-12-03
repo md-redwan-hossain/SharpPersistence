@@ -29,8 +29,10 @@ internal sealed class SchemaDriftVerifier
         CancellationToken ct)
     {
         var single = new List<(string RegistryName, TableSchema Table)>(1) { (registryName, table) };
-        var liveTables = ToCaseInsensitiveLookup(await _dialect.ReadLiveColumnsAsync(conn, single, ct).ConfigureAwait(false));
-        var liveObjectsByTable = ToCaseInsensitiveLookup(await _dialect.ReadLiveTableObjectsAsync(conn, single, ct).ConfigureAwait(false));
+        var liveTables = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(
+            await _dialect.ReadLiveColumnsAsync(conn, single, ct).ConfigureAwait(false));
+        var liveObjectsByTable = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(
+            await _dialect.ReadLiveTableObjectsAsync(conn, single, ct).ConfigureAwait(false));
         var drift = new List<SchemaDriftItem>();
 
         var tableExists = VerifyTable(registryName, table, liveTables, liveObjectsByTable, drift);
@@ -73,8 +75,8 @@ internal sealed class SchemaDriftVerifier
         IReadOnlyDictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>> liveTables,
         IReadOnlyDictionary<(string Schema, string TableName), LiveTableObjects> liveObjectsByTable)
     {
-        var liveColsLookup = ToCaseInsensitiveLookup(liveTables);
-        var liveObjectsLookup = ToCaseInsensitiveLookup(liveObjectsByTable);
+        var liveColsLookup = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(liveTables);
+        var liveObjectsLookup = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(liveObjectsByTable);
         var drift = new List<SchemaDriftItem>();
         foreach (var (registryName, table) in expectedTables)
         {
@@ -119,27 +121,6 @@ internal sealed class SchemaDriftVerifier
         }
 
         return true;
-    }
-
-    private static IReadOnlyDictionary<(string Schema, string TableName), T> ToCaseInsensitiveLookup<T>(
-        IReadOnlyDictionary<(string Schema, string TableName), T> dict)
-    {
-        if (dict.Count == 0 ||
-            (dict is Dictionary<(string Schema, string TableName), T> concrete &&
-             ReferenceEquals(concrete.Comparer, SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)))
-        {
-            return dict;
-        }
-
-        var copy = new Dictionary<(string Schema, string TableName), T>(
-            dict.Count,
-            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
-        foreach (var (key, value) in dict)
-        {
-            copy.TryAdd(key, value);
-        }
-
-        return copy;
     }
 
     private static bool HasExpectedTableObjects(TableSchema table) =>

@@ -57,6 +57,7 @@ export function App() {
   const [dryRun, setDryRun] = useState<UiDryRun | null>(null);
   const [repairScan, setRepairScan] = useState<UiRepairScan | null>(null);
   const [adaptReport, setAdaptReport] = useState<UiAdaptReport | null>(null);
+  const [adaptScannedRegistry, setAdaptScannedRegistry] = useState<string | null>(null);
   const [doctor, setDoctor] = useState<UiDoctor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("entities");
@@ -441,7 +442,11 @@ export function App() {
           repairScan={repairScan}
           onRepairScanLoaded={setRepairScan}
           adaptReport={adaptReport}
-          onAdaptReportLoaded={setAdaptReport}
+          adaptScannedRegistry={adaptScannedRegistry}
+          onAdaptReportLoaded={(report, registry) => {
+            setAdaptReport(report);
+            setAdaptScannedRegistry(registry);
+          }}
         />
       )}
 

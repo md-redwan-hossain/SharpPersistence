@@ -17,7 +17,8 @@ interface Props {
   repairScan: UiRepairScan | null;
   onRepairScanLoaded: (data: UiRepairScan) => void;
   adaptReport: UiAdaptReport | null;
-  onAdaptReportLoaded: (data: UiAdaptReport) => void;
+  adaptScannedRegistry: string | null;
+  onAdaptReportLoaded: (data: UiAdaptReport, registry: string | null) => void;
 }
 
 export function MigrationsView({
@@ -28,6 +29,7 @@ export function MigrationsView({
   repairScan,
   onRepairScanLoaded,
   adaptReport,
+  adaptScannedRegistry,
   onAdaptReportLoaded,
 }: Props) {
   const [subTab, setSubTab] = useState<SubTab>("runlist");
@@ -133,7 +135,12 @@ export function MigrationsView({
       ) : subTab === "repair" ? (
         <RepairView scan={repairScan} onScanLoaded={onRepairScanLoaded} />
       ) : (
-        <AdaptView registries={registries} report={adaptReport} onReportLoaded={onAdaptReportLoaded} />
+        <AdaptView
+          registries={registries}
+          report={adaptReport}
+          scannedRegistry={adaptScannedRegistry}
+          onReportLoaded={onAdaptReportLoaded}
+        />
       )}
     </div>
   );
