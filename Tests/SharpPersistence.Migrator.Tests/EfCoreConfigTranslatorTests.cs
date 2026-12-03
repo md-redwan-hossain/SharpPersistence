@@ -1077,4 +1077,42 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.Contains(".IsUnique();", result.TranslatedSource);
         Assert.Contains("builder.HasIndex(x => new { x.Code, x.Name });", result.TranslatedSource);
     }
+
+    [Fact]
+    public void WorkspaceEntityPropertyIndex_DiscoversRecordClassAndRecordStructEntities()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sp-prop-idx-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempDir, "Records.cs"),
+                """
+                namespace Demo.Domain;
+
+                public sealed record class InvoiceRecord(long Id, string? ReferenceCode)
+                {
+                    public decimal TotalAmount { get; init; }
+                }
+
+                public readonly record struct MoneyKey(string CurrencyCode, int Scale);
+                """);
+
+            var index = WorkspaceEntityPropertyIndex.Build(
+                tempDir,
+                Path.Combine(tempDir, "out"),
+                ["InvoiceRecord", "MoneyKey"]);
+
+            Assert.NotNull(index);
+            Assert.Equal("long", index[("InvoiceRecord", "Id")]);
+            Assert.Equal("string", index[("InvoiceRecord", "ReferenceCode")]);
+            Assert.Equal("decimal", index[("InvoiceRecord", "TotalAmount")]);
+            Assert.Equal("string", index[("MoneyKey", "CurrencyCode")]);
+            Assert.Equal("int", index[("MoneyKey", "Scale")]);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

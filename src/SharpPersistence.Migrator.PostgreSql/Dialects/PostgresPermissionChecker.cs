@@ -209,9 +209,15 @@ internal static class PostgresPermissionChecker
         var result = new Dictionary<(string, string), (bool, bool)>();
         await using var cmd = conn.CreateCommand();
         var placeholders = SqlFormatHelper.AddInParameters(cmd, "ts", schemas);
-        var tableFilter = targetTableNames.Count is > 0 and <= 1000
-            ? $" AND c.relname IN ({SqlFormatHelper.AddInParameters(cmd, "tn", targetTableNames)})"
-            : string.Empty;
+        var tableFilter = string.Empty;
+        if (targetTableNames.Count > 0)
+        {
+            var tablesParam = cmd.CreateParameter();
+            tablesParam.ParameterName = "@tables";
+            tablesParam.Value = targetTableNames.ToArray();
+            cmd.Parameters.Add(tablesParam);
+            tableFilter = " AND c.relname = ANY(@tables)";
+        }
         cmd.CommandText = $"""
             SELECT n.nspname, c.relname,
                    pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER'),
@@ -310,23 +316,6 @@ internal static class PostgresPermissionChecker
                     Hint: $"""GRANT CREATE ON TABLESPACE "{ts}" TO "{currentUser}";"""));
             }
         }
-    }
-
-    private static string AddInParameters(DbCommand cmd, string prefix, IEnumerable<string> values)
-    {
-        var names = new List<string>();
-        var idx = 0;
-        foreach (var v in values)
-        {
-            var p = cmd.CreateParameter();
-            p.ParameterName = $"@{prefix}{idx}";
-            p.Value = v;
-            cmd.Parameters.Add(p);
-            names.Add(p.ParameterName);
-            idx++;
-        }
-
-        return string.Join(", ", names);
     }
 
     private static string NormalizePgSchema(string? schema) =>
