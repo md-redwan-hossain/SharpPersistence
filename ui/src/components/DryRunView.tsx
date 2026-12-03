@@ -32,12 +32,28 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
   const [sqlTab, setSqlTab] = useState<"main" | "deferred">("main");
   const [mobileOpen, setMobileOpen] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
+  const manualAbortRef = useRef<AbortController | null>(null);
 
-  const loadDryRun = (signal?: AbortSignal) => {
+  useEffect(() => {
+    return () => {
+      manualAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadDryRun = (externalSignal?: AbortSignal) => {
+    let signal = externalSignal;
+    if (!signal) {
+      manualAbortRef.current?.abort();
+      const controller = new AbortController();
+      manualAbortRef.current = controller;
+      signal = controller.signal;
+    }
+
     setLoading(true);
     setError(null);
     fetchValidatedJson(API_ROUTES.dryRun, UiDryRunSchema, signal)
       .then((data) => {
+        if (signal.aborted) return;
         onLoaded(data);
         setSelectedRegistry((prev) => {
           if (prev && data.registries.some((r) => r.registryName === prev)) return prev;
@@ -45,11 +61,11 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
         });
       })
       .catch((err: unknown) => {
-        if (signal?.aborted) return;
+        if (signal.aborted) return;
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       });
   };
 

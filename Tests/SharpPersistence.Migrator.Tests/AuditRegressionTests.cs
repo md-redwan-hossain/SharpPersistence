@@ -477,5 +477,35 @@ public sealed class AuditRegressionTests
         }
     }
 
+    [Fact]
+    public void SqlTransactionScanner_SqlDdlPatterns_And_OracleInParams_HandleAtomicDollarAndColonPrefixes()
+    {
+        Assert.False(DbMigrator.ContainsNonOuterTransactionalControl("""
+            CREATE FUNCTION demo_fn() RETURNS integer
+            LANGUAGE SQL
+            BEGIN ATOMIC
+                RETURN 1;
+            END;
+            """));
+
+        var stmts = SqlDdlPatterns.EnumerateSanitizedStatements([
+            """
+            DO $$
+            BEGIN
+                EXECUTE 'SELECT 1; SELECT 2';
+            END
+            $$;
+            CREATE TABLE "sales"."orders" ("id" bigint PRIMARY KEY);
+            """
+        ]).ToList();
+        Assert.Contains(stmts, s => s.Contains("CREATE TABLE", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(stmts, s => s.Contains("SELECT 2", StringComparison.OrdinalIgnoreCase));
+
+        var pgDdls = SharpPersistence.Migrator.Cli.Ui.UiDdlCatalogChecker.ParseScriptDdls(
+            "CREATE TABLE sales.Orders (Id bigint);",
+            SqlDialect.PostgreSql);
+        Assert.Contains(pgDdls, d => d.ObjectType == "Table" && d.Schema == "sales" && d.ObjectName == "orders");
+    }
+
     private enum TestRole { Admin, User }
 }

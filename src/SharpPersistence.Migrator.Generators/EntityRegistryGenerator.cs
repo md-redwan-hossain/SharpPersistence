@@ -134,7 +134,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var configurations = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.EntityConfigurationAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => AnalyzeConfiguration(ctx))
             .Where(static x => x.HasValue)
             .Select(static (x, _) => x!.Value)
@@ -144,7 +145,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var localDefaultEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.DefaultEntityAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => ExtractDefaultLocalEntity(ctx))
             .Where(static x => x.HasValue)
             .Select(static (x, _) => x!.Value)
@@ -154,7 +156,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var localGroupedEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.GenericEntityAttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
+                static (node, _) => node is ClassDeclarationSyntax ||
+                                     (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => ExtractGroupedLocalEntities(ctx))
             .Where(static arr => arr.Length > 0)
             .SelectMany(static (arr, _) => arr)
@@ -561,7 +564,10 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static EntityGroupEntry? ExtractDefaultLocalEntity(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.IsGenericType)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
+            symbol.TypeKind == TypeKind.Error ||
+            symbol.IsAbstract ||
+            symbol.IsGenericType)
         {
             return null;
         }
@@ -575,7 +581,10 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static EquatableArray<EntityGroupEntry> ExtractGroupedLocalEntities(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.IsGenericType)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
+            symbol.TypeKind == TypeKind.Error ||
+            symbol.IsAbstract ||
+            symbol.IsGenericType)
         {
             return EquatableArray<EntityGroupEntry>.Empty;
         }
@@ -585,7 +594,9 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         foreach (var attr in ctx.Attributes)
         {
             if (attr.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } ac &&
-                ac.TypeArguments[0] is INamedTypeSymbol groupSym)
+                ac.TypeArguments[0] is INamedTypeSymbol groupSym &&
+                groupSym.TypeKind != TypeKind.Error &&
+                !groupSym.IsUnboundGenericType)
             {
                 builder.Add(new EntityGroupEntry
                 {
@@ -600,7 +611,9 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static RegistryCandidate? AnalyzeRegistry(GeneratorAttributeSyntaxContext ctx, bool isGeneric)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || ctx.TargetNode is not TypeDeclarationSyntax typeDecl)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
+            symbol.TypeKind == TypeKind.Error ||
+            ctx.TargetNode is not TypeDeclarationSyntax typeDecl)
         {
             return null;
         }
@@ -610,7 +623,9 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         {
             var attrData = ctx.Attributes.FirstOrDefault();
             if (attrData?.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } ac ||
-                ac.TypeArguments[0] is not INamedTypeSymbol groupSymbol)
+                ac.TypeArguments[0] is not INamedTypeSymbol groupSymbol ||
+                groupSymbol.TypeKind == TypeKind.Error ||
+                groupSymbol.IsUnboundGenericType)
             {
                 return null;
             }
@@ -676,14 +691,17 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static ConfigCandidate? AnalyzeConfiguration(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || ctx.TargetNode is not ClassDeclarationSyntax classDecl)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
+            symbol.TypeKind == TypeKind.Error ||
+            ctx.TargetNode is not TypeDeclarationSyntax typeDecl)
         {
             return null;
         }
 
         var attrData = ctx.Attributes.FirstOrDefault();
         if (attrData?.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } attrClass ||
-            attrClass.TypeArguments[0] is not INamedTypeSymbol entitySymbol)
+            attrClass.TypeArguments[0] is not INamedTypeSymbol entitySymbol ||
+            entitySymbol.TypeKind == TypeKind.Error)
         {
             return null;
         }
@@ -706,7 +724,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             ConfigFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             EntityFullName = entitySymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             IsValid = isValid,
-            Location = SourceLocationInfo.From(classDecl.Identifier.GetLocation())
+            Location = SourceLocationInfo.From(typeDecl.Identifier.GetLocation())
         };
     }
 

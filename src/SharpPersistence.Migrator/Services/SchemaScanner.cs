@@ -445,12 +445,32 @@ internal static class SchemaScanner
             entityType,
             static t => t.GetCustomAttributes(inherit: false).OfType<IEntityAttributeMetadata>().Any(static a => a.ReadOnly));
 
-    private static PropertyInfo[] GetScalarProperties(Type entityType) =>
+    internal static PropertyInfo[] GetScalarProperties(Type entityType) =>
         ScalarPropertyCache.GetOrAdd(
             entityType,
-            static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(static prop => prop.CanRead && prop.CanWrite && prop.GetIndexParameters().Length == 0 && IsScalarType(prop.PropertyType))
-                .ToArray());
+            static t =>
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var result = new List<PropertyInfo>();
+                for (var cur = t; cur is not null && cur != typeof(object); cur = cur.BaseType)
+                {
+                    foreach (var prop in cur.GetProperties(BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.Instance))
+                    {
+                        if (!seen.Add(prop.Name) ||
+                            !prop.CanRead ||
+                            !prop.CanWrite ||
+                            prop.GetIndexParameters().Length > 0 ||
+                            !IsScalarType(prop.PropertyType))
+                        {
+                            continue;
+                        }
+
+                        result.Add(prop);
+                    }
+                }
+
+                return [.. result];
+            });
 
     internal static void InvokeEntityConfig(Type entityType, Type configType, TableDefinition tableBuilder)
     {

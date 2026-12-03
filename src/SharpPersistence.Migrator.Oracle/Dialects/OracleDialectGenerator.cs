@@ -532,6 +532,16 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
             throw new NotSupportedException($"NULLS NOT DISTINCT on index '{ci.Index.Name}' is PostgreSQL-specific and not supported on Oracle.");
         }
 
+        if (!string.IsNullOrWhiteSpace(ci.Index.FilterSql))
+        {
+            throw new NotSupportedException($"Filtered partial index '{ci.Index.Name}' (HasFilter) is not directly supported in Oracle CREATE INDEX DDL.");
+        }
+
+        if (ci.Index.IncludedColumnNames is { Count: > 0 })
+        {
+            throw new NotSupportedException($"Included non-key columns on index '{ci.Index.Name}' (IncludeProperties) are not supported on Oracle.");
+        }
+
         var unique = ci.Index.IsUnique ? "UNIQUE " : string.Empty;
         var cols = string.Join(", ", ci.Index.Keys.Select(key =>
         {
@@ -816,11 +826,18 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
     private static string NormalizeOracleDefault(string defaultSql, string sqlType)
     {
-        if (string.Equals(sqlType.Trim(), "NUMBER(1)", StringComparison.OrdinalIgnoreCase))
+        var trimmedType = sqlType.Trim();
+        var trimmedDefault = defaultSql.Trim();
+        if (string.Equals(trimmedType, "NUMBER(1)", StringComparison.OrdinalIgnoreCase))
         {
-            var trimmed = defaultSql.Trim();
-            if (trimmed.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) return "1";
-            if (trimmed.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) return "0";
+            if (trimmedDefault.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) return "1";
+            if (trimmedDefault.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) return "0";
+        }
+        else if (string.Equals(trimmedType, "BOOLEAN", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(trimmedType, "BOOL", StringComparison.OrdinalIgnoreCase))
+        {
+            if (trimmedDefault == "1") return "TRUE";
+            if (trimmedDefault == "0") return "FALSE";
         }
 
         return defaultSql;

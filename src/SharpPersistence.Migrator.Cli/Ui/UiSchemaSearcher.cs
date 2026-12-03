@@ -16,7 +16,11 @@ internal static class UiSchemaSearcher
             return new UiSearchResponseDto(q, []);
         }
 
-        var hits = new List<UiSearchHitDto>(Math.Min(clampedLimit, 40));
+        var cols = new List<UiSearchHitDto>(clampedLimit);
+        var indexes = new List<UiSearchHitDto>(clampedLimit);
+        var fks = new List<UiSearchHitDto>(clampedLimit);
+        var checks = new List<UiSearchHitDto>(clampedLimit);
+        var exclusions = new List<UiSearchHitDto>(clampedLimit);
 
         foreach (var (registryName, model) in scannedRegistries)
         {
@@ -24,104 +28,96 @@ internal static class UiSchemaSearcher
             {
                 var shortEntity = UiDataService.GetShortName(t.EntityName);
 
-                foreach (var c in t.Columns)
+                if (cols.Count < clampedLimit)
                 {
-                    if (hits.Count >= clampedLimit)
+                    foreach (var c in t.Columns)
                     {
-                        return new UiSearchResponseDto(q, hits);
-                    }
-
-                    if (c.ColumnName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        c.PropertyName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        c.SqlType.Contains(q, StringComparison.OrdinalIgnoreCase))
-                    {
-                        hits.Add(new UiSearchHitDto(
-                            Kind: "Column",
-                            Name: c.ColumnName,
-                            Detail: $"{c.PropertyName} ({c.SqlType})",
-                            RegistryName: registryName,
-                            EntityName: t.EntityName,
-                            ShortEntityName: shortEntity,
-                            QualifiedName: t.QualifiedName));
+                        if (cols.Count >= clampedLimit) break;
+                        if (c.ColumnName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                            c.PropertyName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                            c.SqlType.Contains(q, StringComparison.OrdinalIgnoreCase))
+                        {
+                            cols.Add(new UiSearchHitDto(
+                                Kind: "Column",
+                                Name: c.ColumnName,
+                                Detail: $"{c.PropertyName} ({c.SqlType})",
+                                RegistryName: registryName,
+                                EntityName: t.EntityName,
+                                ShortEntityName: shortEntity,
+                                QualifiedName: t.QualifiedName));
+                        }
                     }
                 }
 
-                foreach (var ix in t.Indexes)
+                if (indexes.Count < clampedLimit)
                 {
-                    if (hits.Count >= clampedLimit)
+                    foreach (var ix in t.Indexes)
                     {
-                        return new UiSearchResponseDto(q, hits);
-                    }
-
-                    if (ix.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        ix.Keys.Any(k => k.DisplayText.Contains(q, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        hits.Add(new UiSearchHitDto(
-                            Kind: "Index",
-                            Name: ix.Name,
-                            Detail: $"{(ix.IsUnique ? "UNIQUE " : string.Empty)}({string.Join(", ", ix.Keys.Select(static k => k.DisplayText))})",
-                            RegistryName: registryName,
-                            EntityName: t.EntityName,
-                            ShortEntityName: shortEntity,
-                            QualifiedName: t.QualifiedName));
+                        if (indexes.Count >= clampedLimit) break;
+                        if (ix.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                            ix.Keys.Any(k => k.DisplayText.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            indexes.Add(new UiSearchHitDto(
+                                Kind: "Index",
+                                Name: ix.Name,
+                                Detail: $"{(ix.IsUnique ? "UNIQUE " : string.Empty)}({string.Join(", ", ix.Keys.Select(static k => k.DisplayText))})",
+                                RegistryName: registryName,
+                                EntityName: t.EntityName,
+                                ShortEntityName: shortEntity,
+                                QualifiedName: t.QualifiedName));
+                        }
                     }
                 }
 
-                foreach (var fk in t.ForeignKeys)
+                if (fks.Count < clampedLimit)
                 {
-                    if (hits.Count >= clampedLimit)
+                    foreach (var fk in t.ForeignKeys)
                     {
-                        return new UiSearchResponseDto(q, hits);
-                    }
-
-                    if (fk.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        fk.PrincipalTable.Contains(q, StringComparison.OrdinalIgnoreCase))
-                    {
-                        hits.Add(new UiSearchHitDto(
-                            Kind: "ForeignKey",
-                            Name: fk.Name,
-                            Detail: $"({string.Join(", ", fk.DependentColumns)}) -> {fk.PrincipalTable}({string.Join(", ", fk.PrincipalColumns)})",
-                            RegistryName: registryName,
-                            EntityName: t.EntityName,
-                            ShortEntityName: shortEntity,
-                            QualifiedName: t.QualifiedName));
+                        if (fks.Count >= clampedLimit) break;
+                        if (fk.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                            fk.PrincipalTable.Contains(q, StringComparison.OrdinalIgnoreCase))
+                        {
+                            fks.Add(new UiSearchHitDto(
+                                Kind: "ForeignKey",
+                                Name: fk.Name,
+                                Detail: $"({string.Join(", ", fk.DependentColumns)}) -> {fk.PrincipalTable}({string.Join(", ", fk.PrincipalColumns)})",
+                                RegistryName: registryName,
+                                EntityName: t.EntityName,
+                                ShortEntityName: shortEntity,
+                                QualifiedName: t.QualifiedName));
+                        }
                     }
                 }
 
-                foreach (var ck in t.CheckConstraints)
+                if (checks.Count < clampedLimit)
                 {
-                    if (hits.Count >= clampedLimit)
+                    foreach (var ck in t.CheckConstraints)
                     {
-                        return new UiSearchResponseDto(q, hits);
-                    }
-
-                    if (ck.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        ck.Sql.Contains(q, StringComparison.OrdinalIgnoreCase))
-                    {
-                        hits.Add(new UiSearchHitDto(
-                            Kind: "CheckConstraint",
-                            Name: ck.Name,
-                            Detail: ck.Sql,
-                            RegistryName: registryName,
-                            EntityName: t.EntityName,
-                            ShortEntityName: shortEntity,
-                            QualifiedName: t.QualifiedName));
+                        if (checks.Count >= clampedLimit) break;
+                        if (ck.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                            ck.Sql.Contains(q, StringComparison.OrdinalIgnoreCase))
+                        {
+                            checks.Add(new UiSearchHitDto(
+                                Kind: "CheckConstraint",
+                                Name: ck.Name,
+                                Detail: ck.Sql,
+                                RegistryName: registryName,
+                                EntityName: t.EntityName,
+                                ShortEntityName: shortEntity,
+                                QualifiedName: t.QualifiedName));
+                        }
                     }
                 }
 
-                if (t.ExclusionConstraints is { Count: > 0 })
+                if (exclusions.Count < clampedLimit && t.ExclusionConstraints is { Count: > 0 })
                 {
                     foreach (var ex in t.ExclusionConstraints)
                     {
-                        if (hits.Count >= clampedLimit)
-                        {
-                            return new UiSearchResponseDto(q, hits);
-                        }
-
+                        if (exclusions.Count >= clampedLimit) break;
                         if (ex.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                             ex.Method.Contains(q, StringComparison.OrdinalIgnoreCase))
                         {
-                            hits.Add(new UiSearchHitDto(
+                            exclusions.Add(new UiSearchHitDto(
                                 Kind: "ExclusionConstraint",
                                 Name: ex.Name,
                                 Detail: $"EXCLUDE USING {ex.Method}",
@@ -132,6 +128,37 @@ internal static class UiSchemaSearcher
                         }
                     }
                 }
+
+                if (cols.Count >= clampedLimit &&
+                    indexes.Count >= clampedLimit &&
+                    fks.Count >= clampedLimit &&
+                    checks.Count >= clampedLimit &&
+                    exclusions.Count >= clampedLimit)
+                {
+                    break;
+                }
+            }
+        }
+
+        // Round-robin pick across categories so abundant column matches never starve indexes/FKs/constraints.
+        var hits = new List<UiSearchHitDto>(clampedLimit);
+        List<UiSearchHitDto>[] buckets = [cols, indexes, fks, checks, exclusions];
+        var indices = new int[buckets.Length];
+        while (hits.Count < clampedLimit)
+        {
+            var addedAny = false;
+            for (var b = 0; b < buckets.Length && hits.Count < clampedLimit; b++)
+            {
+                if (indices[b] < buckets[b].Count)
+                {
+                    hits.Add(buckets[b][indices[b]++]);
+                    addedAny = true;
+                }
+            }
+
+            if (!addedAny)
+            {
+                break;
             }
         }
 

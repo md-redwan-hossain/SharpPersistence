@@ -897,7 +897,7 @@ public sealed class PostgresDialectGeneratorTests
             if (sql.Contains("con.contype = 'f'", StringComparison.Ordinal))
                 return [["public", "tbl_1", "fk_tbl_1_user", "user_id", "public", "tbl_2", "id", "c", true]];
             if (sql.Contains("FROM pg_catalog.pg_index", StringComparison.Ordinal))
-                return [["public", "tbl_1", "ix_tbl_1_code", true, "code"]];
+                return [["public", "tbl_1", "ix_tbl_1_code", true, "code", false], ["public", "tbl_1", "ix_tbl_1_lower_email", true, "", true]];
             if (sql.Contains("con.contype = 'c'", StringComparison.Ordinal))
                 return [["public", "tbl_1", "ck_tbl_1_ok", true]];
             if (sql.Contains("FROM pg_catalog.pg_attribute a", StringComparison.Ordinal))
@@ -921,8 +921,16 @@ public sealed class PostgresDialectGeneratorTests
         Assert.Equal("pk_tbl_1", t1Objs.PrimaryKey?.Name);
         Assert.True(t1Objs.ForeignKeys.ContainsKey("fk_tbl_1_user"));
         Assert.True(t1Objs.Indexes.ContainsKey("ix_tbl_1_code"));
+        Assert.False(t1Objs.Indexes["ix_tbl_1_code"].HasExpressionKey);
+        Assert.True(t1Objs.Indexes["ix_tbl_1_lower_email"].HasExpressionKey);
         Assert.True(t1Objs.CheckConstraints.ContainsKey("ck_tbl_1_ok"));
         Assert.Equal("bigint", cols[("public", "tbl_1")]["id"].SqlType);
+
+        var pgDialect = new PostgresMigrationDialect();
+        var splitVacuum = pgDialect.SplitScriptStatements("CREATE TABLE \"a\" (\"id\" int);\nVACUUM ANALYZE \"a\";").ToList();
+        Assert.Equal(2, splitVacuum.Count);
+        var splitAtomic = pgDialect.SplitScriptStatements("CREATE FUNCTION f() RETURNS int LANGUAGE SQL BEGIN ATOMIC RETURN 1; END;\nVACUUM;").ToList();
+        Assert.Equal(2, splitAtomic.Count);
 
         queries.Clear();
         await PostgresLiveSchemaReader.ReadLiveTableObjectsAsync(conn, [], CancellationToken.None);

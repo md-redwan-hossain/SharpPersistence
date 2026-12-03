@@ -213,7 +213,8 @@ internal sealed class MigrationScriptGenerator(
                         previousJson,
                         mainPostSnapshotJson,
                         options.Dialect,
-                        options.Oracle.Compatibility);
+                        options.Oracle.Compatibility,
+                        result.Operations);
                     await File.WriteAllTextAsync(GetUndoSqlPath(mainPath), undoSql, ct).ConfigureAwait(false);
 
                     var patch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
@@ -224,7 +225,8 @@ internal sealed class MigrationScriptGenerator(
                         mainSql,
                         renamedFromName,
                         dialect,
-                        pairedDeferredScriptId: deferredId);
+                        pairedDeferredScriptId: deferredId,
+                        forwardOperations: result.Operations);
                     Directory.CreateDirectory(undoPatchesDir);
                     await File.WriteAllTextAsync(
                         Path.Combine(undoPatchesDir, $"{mainId:N}.undo.json"),

@@ -46,14 +46,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public IEnumerable<string> SplitScriptStatements(string sql)
     {
-        if (!DbMigrator.ContainsConcurrentlyToken(SqlDdlPatterns.StripCommentsAndLiterals(sql)))
+        if (!DbMigrator.ContainsNonOuterTransactionalControl(sql))
         {
             yield return sql;
             yield break;
         }
 
-        // PostgreSQL rejects CONCURRENTLY inside multi-statement implicit transaction batches;
-        // split into individual top-level statements respecting comments, strings, and dollar-quoted blocks.
+        // PostgreSQL rejects CONCURRENTLY/VACUUM inside multi-statement implicit transaction batches and requires
+        // splitting multi-transaction blocks (e.g., AddEnumValueOp); respect comments, quotes, and BEGIN ATOMIC blocks.
         foreach (var stmt in SplitTopLevelStatements(sql))
         {
             yield return stmt;
@@ -67,6 +67,9 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         var inDoubleQuote = false;
         var inLineComment = false;
         var blockCommentDepth = 0;
+        var atomicDepth = 0;
+        var caseDepth = 0;
+        string? prevWord = null;
         string? dollarTag = null;
 
         for (var i = 0; i < sql.Length; i++)
@@ -142,17 +145,57 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                 continue;
             }
 
-            if (c == '\'') { inSingleQuote = true; continue; }
-            if (c == '"') { inDoubleQuote = true; continue; }
+            if (c == '\'') { inSingleQuote = true; prevWord = null; continue; }
+            if (c == '"') { inDoubleQuote = true; prevWord = null; continue; }
 
             if (c == '$' && TryReadDollarTag(sql, i, out var tag))
             {
                 dollarTag = tag;
                 i += tag.Length - 1;
+                prevWord = null;
                 continue;
             }
 
-            if (c == ';')
+            if (char.IsLetter(c) || c == '_')
+            {
+                var wordStart = i;
+                while (i + 1 < sql.Length && (char.IsLetterOrDigit(sql[i + 1]) || sql[i + 1] == '_'))
+                {
+                    i++;
+                }
+
+                var word = sql.AsSpan(wordStart, i - wordStart + 1);
+                if (word.Equals("ATOMIC", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(prevWord, "BEGIN", StringComparison.OrdinalIgnoreCase))
+                {
+                    atomicDepth++;
+                }
+                else if (atomicDepth > 0 && word.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+                {
+                    caseDepth++;
+                }
+                else if (word.Equals("END", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (caseDepth > 0)
+                    {
+                        caseDepth--;
+                    }
+                    else if (atomicDepth > 0)
+                    {
+                        atomicDepth--;
+                    }
+                }
+
+                prevWord = word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase) ? "BEGIN" : null;
+                continue;
+            }
+
+            if (!char.IsWhiteSpace(c))
+            {
+                prevWord = null;
+            }
+
+            if (c == ';' && atomicDepth == 0)
             {
                 var stmt = sql[start..(i + 1)].Trim();
                 if (!string.IsNullOrWhiteSpace(stmt))

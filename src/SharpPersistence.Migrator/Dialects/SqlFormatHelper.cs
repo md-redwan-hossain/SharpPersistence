@@ -26,11 +26,12 @@ internal static class SqlFormatHelper
         var idx = startIndex;
         foreach (var v in values)
         {
+            var bareName = $"{prefix}{idx}";
             var p = cmd.CreateParameter();
-            p.ParameterName = $"{markerPrefix}{prefix}{idx}";
+            p.ParameterName = markerPrefix == ":" ? bareName : $"{markerPrefix}{bareName}";
             p.Value = uppercaseValues ? v.ToUpperInvariant() : v;
             cmd.Parameters.Add(p);
-            names.Add(markerPrefix == ":" ? $":{p.ParameterName}" : p.ParameterName);
+            names.Add(markerPrefix == ":" ? $":{bareName}" : p.ParameterName);
             idx++;
         }
 
@@ -58,7 +59,7 @@ internal static class SqlFormatHelper
                 cmd,
                 prefix,
                 chunk,
-                markerPrefix: string.Empty,
+                markerPrefix: ":",
                 startIndex: offset,
                 uppercaseValues: uppercaseValues);
             parts.Add($"{columnExpression} IN ({placeholders})");

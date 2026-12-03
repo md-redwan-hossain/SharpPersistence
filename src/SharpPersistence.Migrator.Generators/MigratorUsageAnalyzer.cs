@@ -270,9 +270,10 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol? genericEntityAttr)
     {
         if (blockCtx.OwningSymbol is not IMethodSymbol method ||
-            method.Name != KnownNames.Methods.Configure ||
             method.Parameters.Length != 1 ||
-            !SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, registryBuilderInterface))
+            !SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, registryBuilderInterface) ||
+            (method.Name != KnownNames.Methods.Configure &&
+             !method.ExplicitInterfaceImplementations.Any(ei => ei.Name == KnownNames.Methods.Configure)))
         {
             return;
         }

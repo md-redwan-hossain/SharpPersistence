@@ -75,13 +75,8 @@ internal static class EntityProvenanceAnalyzer
             tb.ExcludeFromMigrations = true;
         }
 
-        foreach (var prop in entityType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        foreach (var prop in SchemaScanner.GetScalarProperties(entityType))
         {
-            if (!prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length > 0 || !SchemaScanner.IsScalarType(prop.PropertyType))
-            {
-                continue;
-            }
-
             tb.GetOrAddColumn(prop.Name, prop.PropertyType, prop);
             if (string.Equals(prop.Name, "Id", StringComparison.OrdinalIgnoreCase))
             {
@@ -109,7 +104,7 @@ internal static class EntityProvenanceAnalyzer
             SchemaScanner.InvokeEntityConfig(entityType, configType, tb);
             tracker.RecordDiff(label);
 
-            // Apply property conventions to any newly added owned columns
+            // Apply property conventions to any newly added owned columns, then preserve optional navigation nullability.
             var newOwnedCols = tb.ColumnsByProp.Values
                 .Where(c => !preConfigProps.Contains(c.PropertyName) && !string.IsNullOrEmpty(c.OwnedNavigationPath))
                 .ToList();
@@ -117,6 +112,21 @@ internal static class EntityProvenanceAnalyzer
             {
                 ApplyPropertyRulesToSubset(newOwnedCols, options.PropertyConventions, "Global", tracker, matchedPropRules);
                 ApplyPropertyRulesToSubset(newOwnedCols, evaluated.PropertyConventions, "Registry", tracker, matchedPropRules);
+
+                var optionalNavPaths = tb.OwnedNavigations
+                    .Where(static n => n.IsOptional)
+                    .Select(static n => n.PropertyPathPrefix)
+                    .ToHashSet(StringComparer.Ordinal);
+                if (optionalNavPaths.Count > 0)
+                {
+                    foreach (var ownedCol in newOwnedCols)
+                    {
+                        if (ownedCol.OwnedNavigationPath is not null && optionalNavPaths.Contains(ownedCol.OwnedNavigationPath))
+                        {
+                            ownedCol.IsNullable = true;
+                        }
+                    }
+                }
             }
         }
 

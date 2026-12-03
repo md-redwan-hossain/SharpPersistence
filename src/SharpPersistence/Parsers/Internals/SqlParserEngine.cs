@@ -257,7 +257,11 @@ internal sealed class SqlParserEngine
 
             if (inBracketQuote)
             {
-                if (c == ']')
+                if (c == '\'')
+                {
+                    inSingleQuote = true;
+                }
+                else if (c == ']')
                 {
                     if (i + 1 < line.Length && line[i + 1] == ']')
                     {

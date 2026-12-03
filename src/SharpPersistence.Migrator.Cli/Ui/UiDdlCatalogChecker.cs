@@ -662,7 +662,12 @@ internal static partial class UiDdlCatalogChecker
             return t[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
         }
 
-        return dialect == SqlDialect.Oracle ? t.ToUpperInvariant() : t;
+        return dialect switch
+        {
+            SqlDialect.Oracle => t.ToUpperInvariant(),
+            SqlDialect.PostgreSql => t.ToLowerInvariant(),
+            _ => t
+        };
     }
 
     internal static UiDdlCheckResultDto BuildCheckResult(UiDdlStatementDto s, bool exists)

@@ -33,7 +33,8 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         foreach (var diagnostic in context.Diagnostics)
         {
             var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
-            if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is not { Expression: MemberAccessExpressionSyntax } invocation)
+            if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is not { } invocation ||
+                invocation.Expression is not (MemberAccessExpressionSyntax or MemberBindingExpressionSyntax))
             {
                 continue;
             }
@@ -57,7 +58,27 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         CancellationToken cancellationToken)
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null || invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
+        if (root is null)
+        {
+            return document;
+        }
+
+        if (invocation.Expression is MemberBindingExpressionSyntax &&
+            invocation.Parent is ConditionalAccessExpressionSyntax condAccess)
+        {
+            if (condAccess.Parent is ExpressionStatementSyntax condStmt)
+            {
+                var removedRoot = root.RemoveNode(condStmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
+                return document.WithSyntaxRoot(removedRoot);
+            }
+
+            var condReplacement = condAccess.Expression
+                .WithTrailingTrivia(condAccess.GetTrailingTrivia())
+                .WithAdditionalAnnotations(Formatter.Annotation);
+            return document.WithSyntaxRoot(root.ReplaceNode(condAccess, condReplacement));
+        }
+
+        if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
         {
             return document;
         }
@@ -66,7 +87,7 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         {
             if (invocation.Parent is ExpressionStatementSyntax stmt)
             {
-                var removedRoot = root.RemoveNode(stmt, SyntaxRemoveOptions.KeepNoTrivia) ?? root;
+                var removedRoot = root.RemoveNode(stmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
                 return document.WithSyntaxRoot(removedRoot);
             }
 
@@ -78,7 +99,7 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         }
 
         var replacement = memberAccess.Expression
-            .WithTriviaFrom(invocation)
+            .WithTrailingTrivia(invocation.GetTrailingTrivia())
             .WithAdditionalAnnotations(Formatter.Annotation);
 
         return document.WithSyntaxRoot(root.ReplaceNode(invocation, replacement));

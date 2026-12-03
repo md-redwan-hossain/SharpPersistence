@@ -33,36 +33,6 @@ internal static class PathGuard
         return fullPath;
     }
 
-    public static string EnsureReadableFileOrDirectory(string? path, string optionName)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            throw new ArgumentException($"{optionName} cannot be empty.", nameof(path));
-        }
-
-        var fullPath = Path.GetFullPath(path);
-        if (File.Exists(fullPath))
-        {
-            try
-            {
-                using var _ = File.Open(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                throw new UnauthorizedAccessException($"{optionName} file is not readable: '{fullPath}'.", ex);
-            }
-
-            return fullPath;
-        }
-
-        if (Directory.Exists(fullPath))
-        {
-            return EnsureReadableDirectory(fullPath, optionName);
-        }
-
-        throw new FileNotFoundException($"{optionName} path not found: '{fullPath}'.", fullPath);
-    }
-
     public static string EnsureWritableDirectory(string? path, string optionName, bool dryRun = false)
     {
         if (string.IsNullOrWhiteSpace(path))

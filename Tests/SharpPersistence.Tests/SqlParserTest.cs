@@ -179,4 +179,25 @@ public class SqlParserTest
         var ex = Should.Throw<InvalidOperationException>(() => new SqlParser().ParseFromString(braceOverlap));
         ex.Message.ShouldContain("{outer}");
     }
+
+    [Fact]
+    public void ParseFromString_HandlesBracketsContainingQuotedStringsAndMultilineArrays()
+    {
+        const string sql = """
+            -- #start# PostgresJsonSubscript
+            SELECT payload['a]b'] FROM events;
+            -- #end# PostgresJsonSubscript
+
+            -- #start# MultilineArray
+            SELECT ARRAY[
+                'first]item',
+                'second]item'
+            ];
+            -- #end# MultilineArray
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql);
+        parsed["PostgresJsonSubscript"].ShouldContain("payload['a]b']");
+        parsed["MultilineArray"].ShouldContain("'second]item'");
+    }
 }

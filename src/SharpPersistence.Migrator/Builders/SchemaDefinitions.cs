@@ -220,13 +220,8 @@ internal sealed class TableDefinition
             isOptional);
         targetList.Add(navDef);
 
-        foreach (var prop in ownedClrType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        foreach (var prop in SchemaScanner.GetScalarProperties(ownedClrType))
         {
-            if (!prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length > 0 || !SchemaScanner.IsScalarType(prop.PropertyType))
-            {
-                continue;
-            }
-
             var propNullability = NullabilityContext.Create(prop);
             var propIsNullable = isOptional
                                  || propNullability.ReadState == NullabilityState.Nullable

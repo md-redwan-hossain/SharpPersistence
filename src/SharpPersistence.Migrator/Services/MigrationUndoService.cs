@@ -335,6 +335,7 @@ internal sealed partial class MigrationUndoService
         DbConnection? conn = null;
         IAsyncDisposable? dbLock = null;
         HashSet<Guid> appliedIds = [];
+        var unwindError = false;
 
         try
         {
@@ -422,16 +423,35 @@ internal sealed partial class MigrationUndoService
                 undoneScripts.Add($"{item.RegistryName}/{item.ScriptName}");
             }
         }
+        catch
+        {
+            unwindError = true;
+            throw;
+        }
         finally
         {
             if (dbLock is not null)
             {
-                await dbLock.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await dbLock.DisposeAsync().ConfigureAwait(false);
+                }
+                catch when (unwindError)
+                {
+                    // Keep original undo exception intact.
+                }
             }
 
             if (conn is not null)
             {
-                await conn.DisposeAsync().ConfigureAwait(false);
+                try
+                {
+                    await conn.DisposeAsync().ConfigureAwait(false);
+                }
+                catch when (unwindError)
+                {
+                    // Keep original undo exception intact.
+                }
             }
         }
 
@@ -508,16 +528,19 @@ internal sealed partial class MigrationUndoService
             if (!patch.SnapshotExistedBefore && File.Exists(entry.FullPath))
             {
                 var upSql = File.ReadAllText(entry.FullPath);
-                foreach (Match m in CreateTableRegex().Matches(upSql))
+                foreach (var sanitized in SqlDdlPatterns.EnumerateSanitizedStatements([upSql]))
                 {
-                    var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
-                    undoneProvidedTables.TryAdd(name, label);
-                }
+                    foreach (Match m in CreateTableRegex().Matches(sanitized))
+                    {
+                        var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
+                        undoneProvidedTables.TryAdd(name, label);
+                    }
 
-                foreach (Match m in CreateTypeRegex().Matches(upSql))
-                {
-                    var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
-                    undoneProvidedObjects.TryAdd(name, label);
+                    foreach (Match m in CreateTypeRegex().Matches(sanitized))
+                    {
+                        var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
+                        undoneProvidedObjects.TryAdd(name, label);
+                    }
                 }
             }
 

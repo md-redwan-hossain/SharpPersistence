@@ -32,7 +32,7 @@ db-migrator translate-ef-configs --source-path src/Infrastructure/Configurations
 * Rewrites `HasMethod("gin")` -> `HasMethod(PostgresIndexMethod.Gin)`, `HasOperators(...)` -> `HasOperator(...)`, `cc.Case()` / `HasFilter(...)` interpolated `nameof(...)` expressions -> typed `expr => ...`, and strips redundant `.ToString()` on non-`string` properties
 * Strips no-op `HasFilter(null)`, `HasFilter(default)`, and `HasFilter("")` calls (chained or standalone)
 * Rewrites `HasIdentityOptions(...)` -> `HasIdentityOptions(new IdentityColumnOptions { ... })`
-* Updates `using` directives and flags EF-only calls (`OwnsOne`, `HasData`, `HasTrigger`, etc.) with `// TODO(SharpPersistence.Migrator): ...` comments
+* Updates `using` directives and flags EF-only calls (`OwnsMany`, `HasData`, `HasTrigger`, etc.) with `// TODO(SharpPersistence.Migrator): ...` comments
 
 ## Step 2: Translate Existing EF Core Migrations to SQL
 

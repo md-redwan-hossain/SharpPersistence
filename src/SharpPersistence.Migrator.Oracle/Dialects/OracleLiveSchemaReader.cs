@@ -10,21 +10,113 @@ namespace SharpPersistence.Migrator.Dialects;
 internal static class OracleLiveSchemaReader
 {
     internal const int OracleInChunkSize = 900;
+    internal const int OracleInChunksPerQuery = 10;
 
-    internal static IReadOnlyList<string> BuildUpperInClauses(IReadOnlyList<string> values, string columnExpr)
+    internal static IReadOnlyList<string> BuildIndexedInClauses(
+        IReadOnlyList<string> values,
+        string columnExpr,
+        int chunksPerQuery = OracleInChunksPerQuery)
     {
         if (values.Count == 0)
         {
             return [string.Empty];
         }
 
-        var clauses = new List<string>((values.Count + OracleInChunkSize - 1) / OracleInChunkSize);
-        foreach (var chunk in values.Chunk(OracleInChunkSize))
+        // Preserve exact and upper-cased identifiers without wrapping the dictionary column in UPPER(...),
+        // keeping Oracle B-tree catalog indexes usable across 30k+ tables.
+        var expanded = new HashSet<string>(values.Count * 2, StringComparer.Ordinal);
+        foreach (var v in values)
         {
-            clauses.Add($"\n  AND UPPER({columnExpr}) IN ({string.Join(", ", chunk.Select(t => $"'{EscapeLiteral(t.ToUpperInvariant())}'"))})");
+            if (string.IsNullOrWhiteSpace(v))
+            {
+                continue;
+            }
+
+            expanded.Add(v);
+            expanded.Add(v.ToUpperInvariant());
         }
 
-        return clauses;
+        if (expanded.Count == 0)
+        {
+            return [string.Empty];
+        }
+
+        var singleClauses = new List<string>((expanded.Count + OracleInChunkSize - 1) / OracleInChunkSize);
+        foreach (var chunk in expanded.Chunk(OracleInChunkSize))
+        {
+            singleClauses.Add($"{columnExpr} IN ({string.Join(", ", chunk.Select(t => $"'{EscapeLiteral(t)}'"))})");
+        }
+
+        var batched = new List<string>((singleClauses.Count + chunksPerQuery - 1) / chunksPerQuery);
+        foreach (var batch in singleClauses.Chunk(chunksPerQuery))
+        {
+            batched.Add(batch.Length == 1
+                ? $"\n  AND {batch[0]}"
+                : $"\n  AND ({string.Join(" OR ", batch)})");
+        }
+
+        return batched;
+    }
+
+    private static string BuildSingleBatchInPredicate(IEnumerable<string> values, string columnExpr)
+    {
+        var expanded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var v in values)
+        {
+            if (string.IsNullOrWhiteSpace(v))
+            {
+                continue;
+            }
+
+            expanded.Add(v);
+            expanded.Add(v.ToUpperInvariant());
+        }
+
+        var clauses = new List<string>();
+        foreach (var chunk in expanded.Chunk(OracleInChunkSize))
+        {
+            clauses.Add($"{columnExpr} IN ({string.Join(", ", chunk.Select(o => $"'{EscapeLiteral(o)}'"))})");
+        }
+
+        return clauses.Count switch
+        {
+            0 => "1 = 0",
+            1 => clauses[0],
+            _ => $"({string.Join(" OR ", clauses)})"
+        };
+    }
+
+    internal static bool TryUnwrapOracleSimpleColumn(string expression, out string columnName)
+    {
+        columnName = string.Empty;
+        var trimmed = expression.Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
+        {
+            var inner = trimmed[1..^1];
+            if (inner.IndexOf('"') >= 0 && !inner.Contains("\"\"", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            columnName = inner.Replace("\"\"", "\"", StringComparison.Ordinal);
+            return !string.IsNullOrWhiteSpace(columnName);
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (!char.IsLetterOrDigit(ch) && ch is not ('_' or '$'))
+            {
+                return false;
+            }
+        }
+
+        columnName = trimmed.ToUpperInvariant();
+        return true;
     }
 
     public static async Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
@@ -60,10 +152,10 @@ internal static class OracleLiveSchemaReader
             .Select(t => t.Table.TableName)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var constraintTableFilters = BuildUpperInClauses(tableNames, "c.TABLE_NAME");
-        var indexTableFilters = BuildUpperInClauses(tableNames, "i.TABLE_NAME");
+        var constraintTableFilters = BuildIndexedInClauses(tableNames, "c.TABLE_NAME");
+        var indexTableFilters = BuildIndexedInClauses(tableNames, "i.TABLE_NAME");
 
-        var ownerFilter = $"UPPER(c.OWNER) IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o.ToUpperInvariant())}'"))})";
+        var ownerFilter = BuildSingleBatchInPredicate(owners, "c.OWNER");
         string NormalizeOwner(string owner) =>
             hasUnqualified && string.Equals(owner, currentUser, StringComparison.OrdinalIgnoreCase) &&
             !explicitSchemas.Contains(owner, StringComparer.OrdinalIgnoreCase)
@@ -156,15 +248,20 @@ internal static class OracleLiveSchemaReader
         }
 
         // 3. Indexes (excluding primary-key and LOB indexes)
-        var idxOwnerFilter = $"UPPER(i.TABLE_OWNER) IN ({string.Join(", ", owners.Select(o => $"'{EscapeLiteral(o.ToUpperInvariant())}'"))})";
+        var idxOwnerFilter = BuildSingleBatchInPredicate(owners, "i.TABLE_OWNER");
         var idxMap = new Dictionary<(string Schema, string Table, string Name), (bool IsUnique, bool HasExpressionKey, List<string> Cols)>();
         foreach (var indexTableFilter in indexTableFilters)
         {
             await using var cmd = conn.CreateCommand();
+            OracleCommandHelper.EnableLongFetch(cmd, 1024);
             cmd.CommandText = $"""
-                SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME
+                SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION
                 FROM ALL_INDEXES i
                 JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
+                LEFT JOIN ALL_IND_EXPRESSIONS ie
+                  ON ie.INDEX_OWNER = ic.INDEX_OWNER
+                 AND ie.INDEX_NAME = ic.INDEX_NAME
+                 AND ie.COLUMN_POSITION = ic.COLUMN_POSITION
                 WHERE i.INDEX_TYPE <> 'LOB'
                   AND {idxOwnerFilter}{indexTableFilter}
                   AND NOT EXISTS (
@@ -180,15 +277,39 @@ internal static class OracleLiveSchemaReader
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
                 var key = (NormalizeOwner(reader.GetString(0)), reader.GetString(1), reader.GetString(2));
+                var colName = reader.GetString(5);
+                var isDescendingSysCol =
+                    reader.FieldCount > 7 &&
+                    !reader.IsDBNull(6) &&
+                    string.Equals(reader.GetString(6), "DESC", StringComparison.OrdinalIgnoreCase) &&
+                    colName.StartsWith("SYS_NC", StringComparison.OrdinalIgnoreCase);
+
+                var resolvedDescSimpleCol = false;
+                if (isDescendingSysCol && !reader.IsDBNull(7) &&
+                    TryUnwrapOracleSimpleColumn(reader.GetString(7), out var unwrapped))
+                {
+                    colName = unwrapped;
+                    resolvedDescSimpleCol = true;
+                }
+
+                var isFunctionBased = !reader.IsDBNull(4) &&
+                                      reader.GetString(4).Contains("FUNCTION-BASED", StringComparison.OrdinalIgnoreCase);
+                var keyIsExpression = isFunctionBased && !resolvedDescSimpleCol &&
+                                      (colName.StartsWith("SYS_NC", StringComparison.OrdinalIgnoreCase) ||
+                                       (reader.FieldCount > 7 && !reader.IsDBNull(7)));
+
                 if (!idxMap.TryGetValue(key, out var entry))
                 {
                     var isUnique = string.Equals(reader.GetString(3), "UNIQUE", StringComparison.OrdinalIgnoreCase);
-                    var hasExpressionKey = !reader.IsDBNull(4) &&
-                                           reader.GetString(4).Contains("FUNCTION-BASED", StringComparison.OrdinalIgnoreCase);
-                    entry = (isUnique, hasExpressionKey, []);
-                    idxMap[key] = entry;
+                    entry = (isUnique, keyIsExpression, []);
                 }
-                entry.Cols.Add(reader.GetString(5));
+                else if (keyIsExpression && !entry.HasExpressionKey)
+                {
+                    entry.HasExpressionKey = true;
+                }
+
+                entry.Cols.Add(colName);
+                idxMap[key] = entry;
             }
         }
         foreach (var ((schema, table, name), entry) in idxMap)
@@ -285,7 +406,7 @@ internal static class OracleLiveSchemaReader
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            foreach (var tableFilter in BuildUpperInClauses(unqualifiedTables, "TABLE_NAME"))
+            foreach (var tableFilter in BuildIndexedInClauses(unqualifiedTables, "TABLE_NAME"))
             {
                 await using var cmd = conn.CreateCommand();
                 cmd.CommandText = string.IsNullOrEmpty(tableFilter)
@@ -313,16 +434,12 @@ internal static class OracleLiveSchemaReader
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
-            foreach (var tableFilter in BuildUpperInClauses(ownerTables, "TABLE_NAME"))
+            var ownerIn = BuildSingleBatchInPredicate([owner], "OWNER");
+            foreach (var tableFilter in BuildIndexedInClauses(ownerTables, "TABLE_NAME"))
             {
                 await using var cmd = conn.CreateCommand();
-                OracleCommandHelper.EnableBindByName(cmd);
                 cmd.CommandText =
-                    $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE UPPER(OWNER) = UPPER(:owner){tableFilter}";
-                var p = cmd.CreateParameter();
-                p.ParameterName = "owner";
-                p.Value = owner;
-                cmd.Parameters.Add(p);
+                    $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE {ownerIn}{tableFilter}";
 
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -420,9 +537,9 @@ internal static class OracleLiveSchemaReader
 
         if (explicitSchemas.Count > 0)
         {
-            var inClause = string.Join(", ", explicitSchemas.Select(s => $"'{EscapeLiteral(s.ToUpperInvariant())}'"));
+            var ownerPredicate = BuildSingleBatchInPredicate(explicitSchemas, "OWNER");
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE UPPER(OWNER) IN ({inClause}) ORDER BY OWNER, TABLE_NAME";
+            cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE {ownerPredicate} ORDER BY OWNER, TABLE_NAME";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {

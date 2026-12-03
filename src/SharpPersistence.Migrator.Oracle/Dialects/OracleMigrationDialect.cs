@@ -58,7 +58,10 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
 
         return normalized switch
         {
-            "INT" or "INTEGER" => "NUMBER(38)",
+            "INT" or "INTEGER" or "SMALLINT" => "NUMBER(38)",
+            "TIMESTAMP" => "TIMESTAMP(6)",
+            "TIMESTAMP WITH TIME ZONE" => "TIMESTAMP(6) WITH TIME ZONE",
+            "TIMESTAMP WITH LOCAL TIME ZONE" => "TIMESTAMP(6) WITH LOCAL TIME ZONE",
             _ => normalized
         };
     }
@@ -123,6 +126,11 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             }
             else
             {
+                if (!inSingleQuote && !inBlockComment && trimmed == "/" && current.Length == 0)
+                {
+                    continue;
+                }
+
                 foreach (var completed in ConsumeNonPlSqlLine(rawLine, current, ref inSingleQuote, ref inBlockComment))
                 {
                     yield return completed;
@@ -297,10 +305,20 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             rest = afterReplace;
         }
 
+        if (TryConsumeKeyword(rest, "EDITIONABLE", out var afterEd))
+        {
+            rest = afterEd;
+        }
+        else if (TryConsumeKeyword(rest, "NONEDITIONABLE", out var afterNonEd))
+        {
+            rest = afterNonEd;
+        }
+
         return StartsWithKeyword(rest, "PROCEDURE") ||
                StartsWithKeyword(rest, "FUNCTION") ||
                StartsWithKeyword(rest, "TRIGGER") ||
-               StartsWithKeyword(rest, "PACKAGE");
+               StartsWithKeyword(rest, "PACKAGE") ||
+               StartsWithKeyword(rest, "TYPE");
     }
 
     private static bool StartsWithKeyword(string text, string keyword) =>
@@ -928,6 +946,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
 internal static class OracleCommandHelper
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo?> BindByNameCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo?> InitialLongFetchCache = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo?> ClearPoolCache = new();
 
     public static void EnableBindByName(DbCommand cmd)
@@ -939,6 +958,17 @@ internal static class OracleCommandHelper
         });
 
         prop?.SetValue(cmd, true);
+    }
+
+    public static void EnableLongFetch(DbCommand cmd, int bytes = 1024)
+    {
+        var prop = InitialLongFetchCache.GetOrAdd(cmd.GetType(), static type =>
+        {
+            var p = type.GetProperty("InitialLONGFetchSize", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            return p is not null && p.CanWrite && p.PropertyType == typeof(int) ? p : null;
+        });
+
+        prop?.SetValue(cmd, bytes);
     }
 
     public static void TryClearPool(DbConnection conn)

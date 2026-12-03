@@ -149,7 +149,7 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
         else if (ctors.Count > 0 || updated.ParameterList is { Parameters.Count: > 0 })
         {
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
-            var ctor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.ValueText)
+            var ctor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.WithoutTrivia())
                 .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
                 .WithBody(SyntaxFactory.Block())
                 .WithAdditionalAnnotations(Formatter.Annotation);

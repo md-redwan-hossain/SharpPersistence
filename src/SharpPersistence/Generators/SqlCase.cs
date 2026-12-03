@@ -44,14 +44,22 @@ public interface IBuildableSqlCase
 #pragma warning disable CS0618
 internal sealed class SqlCaseBuilder : IInitializedSqlCase, IBuildableSqlCase
 {
-    private readonly List<(string condition, string then)> _branches = [];
+    private readonly (string condition, string then)[] _branches;
+
+    internal SqlCaseBuilder() : this([])
+    {
+    }
+
+    private SqlCaseBuilder((string condition, string then)[] branches) => _branches = branches;
 
     public IBuildableSqlCase When(string condition, string then)
     {
         ArgumentNullException.ThrowIfNull(condition);
         ArgumentNullException.ThrowIfNull(then);
-        _branches.Add((condition, then));
-        return this;
+        var next = new (string condition, string then)[_branches.Length + 1];
+        Array.Copy(_branches, next, _branches.Length);
+        next[^1] = (condition, then);
+        return new SqlCaseBuilder(next);
     }
 
     public string End() => BuildSql(elseExpression: null);

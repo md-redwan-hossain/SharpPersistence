@@ -561,7 +561,7 @@ internal static class EfCoreFilterExpressionTranslator
             result = null;
             if (Match(TokenKind.KeywordNot))
             {
-                if (!TryParsePrimary(out var inner) || inner is null)
+                if (!TryParseUnary(out var inner) || inner is null)
                 {
                     return false;
                 }

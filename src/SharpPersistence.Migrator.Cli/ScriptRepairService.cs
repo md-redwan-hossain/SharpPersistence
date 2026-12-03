@@ -88,7 +88,23 @@ internal static partial class ScriptRepairService
             if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(stmt.Action, "RENAME", StringComparison.OrdinalIgnoreCase))
             {
-                surviving.Remove(key);
+                if (!surviving.Remove(key) &&
+                    string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                    string.IsNullOrWhiteSpace(stmt.Schema))
+                {
+                    var normObj = NormalizeName(stmt.ObjectName, dialect);
+                    var matchingKeys = surviving
+                        .Where(kv =>
+                            string.Equals(kv.Value.Statement.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(NormalizeName(kv.Value.Statement.ObjectName, dialect), normObj, StringComparison.Ordinal))
+                        .Select(kv => kv.Key)
+                        .ToList();
+                    if (matchingKeys.Count == 1)
+                    {
+                        surviving.Remove(matchingKeys[0]);
+                    }
+                }
 
                 if (string.Equals(stmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
                 {
@@ -423,26 +439,31 @@ internal static partial class ScriptRepairService
 
     private static bool IsAlreadyIdempotent(string sql, SqlDialect dialect)
     {
-        var noComments = SqlDdlPatterns.StripComments(sql).TrimStart();
+        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql).TrimStart();
         if (dialect == SqlDialect.PostgreSql)
         {
-            if (noComments.StartsWith("DO ", StringComparison.OrdinalIgnoreCase) ||
-                noComments.StartsWith("DO$", StringComparison.OrdinalIgnoreCase) ||
-                noComments.StartsWith("DO\r", StringComparison.OrdinalIgnoreCase) ||
-                noComments.StartsWith("DO\n", StringComparison.OrdinalIgnoreCase))
+            if (sanitized.StartsWith("DO ", StringComparison.OrdinalIgnoreCase) ||
+                sanitized.StartsWith("DO$", StringComparison.OrdinalIgnoreCase) ||
+                sanitized.StartsWith("DO\r", StringComparison.OrdinalIgnoreCase) ||
+                sanitized.StartsWith("DO\n", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
 
-            return noComments.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase);
+            return sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase);
         }
 
-        if (noComments.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase) ||
-            noComments.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase))
+        if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
         {
-            return noComments.Contains("EXCEPTION", StringComparison.OrdinalIgnoreCase) ||
-                   noComments.Contains("COUNT(*)", StringComparison.OrdinalIgnoreCase) ||
-                   noComments.Contains("IF ", StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
+
+        if (sanitized.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase) ||
+            sanitized.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase))
+        {
+            return sanitized.Contains("EXCEPTION", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("COUNT(*)", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("IF ", StringComparison.OrdinalIgnoreCase);
         }
 
         return false;
@@ -541,7 +562,13 @@ internal static partial class ScriptRepairService
 
     private static string WrapOracleIdempotent(UiDdlStatementDto stmt, string rawSql)
     {
-        var inner = rawSql.TrimEnd().TrimEnd(';').TrimEnd();
+        var trimmed = rawSql.TrimEnd();
+        var sanitizedHead = SqlDdlPatterns.StripComments(trimmed).TrimStart();
+        var isPlSql = sanitizedHead.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) ||
+                      sanitizedHead.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase);
+        var inner = isPlSql
+            ? trimmed.TrimEnd('/').TrimEnd()
+            : trimmed.TrimEnd(';').TrimEnd();
         var escapedInner = EscapeSqlLiteral(inner);
         var schema = EscapeSqlLiteral((stmt.Schema ?? string.Empty).Trim());
         var table = EscapeSqlLiteral((stmt.TableName ?? string.Empty).Trim());

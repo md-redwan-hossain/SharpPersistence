@@ -10,8 +10,17 @@ internal static class EnglishPluralizer
         private readonly Regex _regex = new(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private readonly string _replacement = replacement;
 
-        public string? Apply(string word) =>
-            _regex.IsMatch(word) ? _regex.Replace(word, _replacement) : null;
+        public string? Apply(string word)
+        {
+            var match = _regex.Match(word);
+            if (!match.Success)
+            {
+                return null;
+            }
+
+            var replaced = match.Result(_replacement);
+            return match.Index > 0 ? word.Substring(0, match.Index) + replaced : replaced;
+        }
     }
 
     private static readonly HashSet<string> Uncountables = new(StringComparer.OrdinalIgnoreCase)
@@ -75,7 +84,7 @@ internal static class EnglishPluralizer
         new("(hive)$", "$1s"),
         new("([^aeiouy]|qu)y$", "$1ies"),
         new("(x|ch|ss|sh)$", "$1es"),
-        new("(matr|vert|ind|d)ix|ex$", "$1ices"),
+        new("(matr|vert|ind|d)(?:ix|ex)$", "$1ices"),
         new("([m|l])ouse$", "$1ice"),
         new("^(ox)$", "$1en"),
         new("(quiz)$", "$1zes"),

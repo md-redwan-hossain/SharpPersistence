@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -57,10 +57,15 @@ export function RepairView({ scan, onScanLoaded }: Props) {
     }
   };
 
+  const scanAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     const controller = new AbortController();
     void loadFiles(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      scanAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -90,21 +95,29 @@ export function RepairView({ scan, onScanLoaded }: Props) {
   }, [selection]);
 
   const runLiveScan = async () => {
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+
     setScanning(true);
     setScanError(null);
     try {
-      const data = await fetchValidatedJson(API_ROUTES.repairScan(), UiRepairScanSchema);
+      const data = await fetchValidatedJson(API_ROUTES.repairScan(), UiRepairScanSchema, controller.signal);
+      if (controller.signal.aborted) return;
       onScanLoaded(data);
       if (data.registriesWithMissing.length > 0) {
         setSelection({ kind: "registry", registryName: data.registriesWithMissing[0].registryName });
       } else {
         setSelection({ kind: "all" });
       }
-      await loadFiles();
+      await loadFiles(controller.signal);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setScanError(err instanceof Error ? err.message : String(err));
     } finally {
-      setScanning(false);
+      if (scanAbortRef.current === controller) {
+        setScanning(false);
+      }
     }
   };
 

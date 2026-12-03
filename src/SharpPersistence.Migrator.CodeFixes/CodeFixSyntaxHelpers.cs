@@ -94,14 +94,25 @@ internal static class CodeFixSyntaxHelpers
         bool insertFirst = false)
     {
         var baseList = classDecl.BaseList;
+        var hasGenericArgs = baseTypeName.Contains('<');
         var simpleTarget = StripGenericArgs(baseTypeName);
 
         if (baseList is not null)
         {
             foreach (var bt in baseList.Types)
             {
-                var existing = StripGenericArgs(bt.Type.ToString());
-                if (existing == simpleTarget || existing.EndsWith("." + simpleTarget, StringComparison.Ordinal))
+                var fullExisting = bt.Type.ToString().Replace(" ", string.Empty);
+                var existing = StripGenericArgs(fullExisting);
+                if (hasGenericArgs)
+                {
+                    var normalizedTarget = baseTypeName.Replace(" ", string.Empty);
+                    if (string.Equals(fullExisting, normalizedTarget, StringComparison.Ordinal) ||
+                        fullExisting.EndsWith("." + normalizedTarget, StringComparison.Ordinal))
+                    {
+                        return classDecl;
+                    }
+                }
+                else if (existing == simpleTarget || existing.EndsWith("." + simpleTarget, StringComparison.Ordinal))
                 {
                     return classDecl;
                 }
@@ -154,7 +165,9 @@ internal static class CodeFixSyntaxHelpers
             return root;
         }
 
-        if (compilationUnit.Usings.Any(u => string.Equals(u.Name?.ToString(), namespaceName, StringComparison.Ordinal)))
+        if (compilationUnit.DescendantNodes()
+            .OfType<UsingDirectiveSyntax>()
+            .Any(u => string.Equals(u.Name?.ToString(), namespaceName, StringComparison.Ordinal)))
         {
             return root;
         }

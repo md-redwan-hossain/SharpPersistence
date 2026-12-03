@@ -349,19 +349,61 @@ public sealed class OracleDialectGeneratorTests
     }
 
     [Fact]
-    public void OracleLiveSchemaReader_BuildUpperInClauses_ChunksTablesAbove900WithoutDroppingFilter()
+    public void OracleLiveSchemaReader_BuildIndexedInClauses_BatchesChunksAbove900WithoutUpperWrapper()
     {
         var tables = Enumerable.Range(1, 1850).Select(i => $"TBL_{i}").ToList();
 
-        var clauses = OracleLiveSchemaReader.BuildUpperInClauses(tables, "c.TABLE_NAME");
+        var clauses = OracleLiveSchemaReader.BuildIndexedInClauses(tables, "c.TABLE_NAME", chunksPerQuery: 2);
 
-        Assert.Equal(3, clauses.Count);
-        Assert.All(clauses, c => Assert.Contains("AND UPPER(c.TABLE_NAME) IN (", c));
+        Assert.Equal(2, clauses.Count);
+        Assert.DoesNotContain(clauses, c => c.Contains("UPPER(", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("c.TABLE_NAME IN (", clauses[0]);
+        Assert.Contains("OR c.TABLE_NAME IN (", clauses[0]);
         Assert.Contains("'TBL_1'", clauses[0]);
         Assert.Contains("'TBL_900'", clauses[0]);
-        Assert.Contains("'TBL_901'", clauses[1]);
-        Assert.Contains("'TBL_1800'", clauses[1]);
-        Assert.Contains("'TBL_1801'", clauses[2]);
-        Assert.Contains("'TBL_1850'", clauses[2]);
+        Assert.Contains("'TBL_901'", clauses[0]);
+        Assert.Contains("'TBL_1800'", clauses[0]);
+        Assert.Contains("'TBL_1801'", clauses[1]);
+        Assert.Contains("'TBL_1850'", clauses[1]);
+    }
+
+    [Fact]
+    public void GenerateSql_FilteredOrIncludedIndex_ThrowsNotSupported_AndNativeBooleanDefaultUsesTrueFalse()
+    {
+        var generator = new OracleDialectGenerator(OracleDbCompatibility.Oracle23);
+
+        var filtered = new CreateIndexOp(null, "USERS", new IndexSchema
+        {
+            Name = "IX_USERS_EMAIL",
+            IsUnique = true,
+            FilterSql = "\"IS_DELETED\" = 0",
+            Keys = [new IndexKeySchema { ColumnName = "EMAIL" }]
+        });
+        Assert.Throws<NotSupportedException>(() => generator.GenerateSql([filtered]));
+
+        var included = new CreateIndexOp(null, "USERS", new IndexSchema
+        {
+            Name = "IX_USERS_CODE",
+            Keys = [new IndexKeySchema { ColumnName = "CODE" }],
+            IncludedColumnNames = ["NAME"]
+        });
+        Assert.Throws<NotSupportedException>(() => generator.GenerateSql([included]));
+
+        var createBool = new CreateTableOp(new TableSchema
+        {
+            EntityName = "Feature",
+            TableName = "FEATURES",
+            Columns = [new ColumnSchema { ColumnName = "IS_ACTIVE", SqlType = "BOOLEAN", IsNullable = false, DefaultValueSql = "1" }]
+        });
+        var sql = generator.GenerateSql([createBool]);
+        Assert.Contains("\"IS_ACTIVE\" BOOLEAN DEFAULT TRUE NOT NULL", sql);
+
+        var dialect = new OracleMigrationDialect(OracleDbCompatibility.Oracle23);
+        Assert.True(dialect.AreSqlTypesCompatible("TIMESTAMP", "TIMESTAMP(6)"));
+        Assert.True(dialect.AreSqlTypesCompatible("SMALLINT", "NUMBER(38)"));
+
+        var stmts = OracleMigrationDialect.SplitStatements("CREATE TABLE T (ID NUMBER);\n/\nCREATE OR REPLACE EDITIONABLE TYPE BODY EMP_T AS\n  MEMBER FUNCTION X RETURN NUMBER IS BEGIN RETURN 1; END;\nEND;\n/").ToList();
+        Assert.Equal(2, stmts.Count);
+        Assert.DoesNotContain("/", stmts);
     }
 }

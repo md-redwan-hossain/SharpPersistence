@@ -121,25 +121,52 @@ internal static class OracleDdlCatalogReader
             }
         }
 
-        async Task QueryOwnerAndKeyChunksAsync(
-            IEnumerable<UiDdlStatementDto> group,
-            Func<string, string, string> sqlFactory,
+        async Task QueryTuple2ChunksAsync(
+            IEnumerable<(string K1, string K2)> pairs,
+            Func<string, string> sqlFactory,
             Action<DbDataReader> onRow)
         {
-            var owners = group.Select(s => s.Schema!).Distinct(StringComparer.Ordinal).ToList();
-            var names = group.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToList();
-            foreach (var ownerChunk in owners.Chunk(OracleInChunkSize))
+            const int Tuple2ChunkSize = OracleInChunkSize / 2;
+            foreach (var chunk in pairs.Distinct().Chunk(Tuple2ChunkSize))
             {
-                foreach (var nameChunk in names.Chunk(OracleInChunkSize))
+                await using var cmd = conn.CreateCommand();
+                OracleCommandHelper.EnableBindByName(cmd);
+                var tuples = new List<string>(chunk.Length);
+                for (var i = 0; i < chunk.Length; i++)
                 {
-                    await using var cmd = conn.CreateCommand();
-                    OracleCommandHelper.EnableBindByName(cmd);
-                    var oIn = AddInParams(cmd, "o", ownerChunk);
-                    var nIn = AddInParams(cmd, "n", nameChunk);
-                    cmd.CommandText = sqlFactory(oIn, nIn);
-                    await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    while (await r.ReadAsync(ct).ConfigureAwait(false)) onRow(r);
+                    UiDdlCatalogChecker.AddParam(cmd, $"k1_{i}", chunk[i].K1);
+                    UiDdlCatalogChecker.AddParam(cmd, $"k2_{i}", chunk[i].K2);
+                    tuples.Add($"(:k1_{i}, :k2_{i})");
                 }
+
+                cmd.CommandText = sqlFactory(string.Join(", ", tuples));
+                await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await r.ReadAsync(ct).ConfigureAwait(false)) onRow(r);
+            }
+        }
+
+        async Task QueryTuple3ChunksAsync(
+            IEnumerable<(string K1, string K2, string K3)> triples,
+            Func<string, string> sqlFactory,
+            Action<DbDataReader> onRow)
+        {
+            const int Tuple3ChunkSize = OracleInChunkSize / 3;
+            foreach (var chunk in triples.Distinct().Chunk(Tuple3ChunkSize))
+            {
+                await using var cmd = conn.CreateCommand();
+                OracleCommandHelper.EnableBindByName(cmd);
+                var tuples = new List<string>(chunk.Length);
+                for (var i = 0; i < chunk.Length; i++)
+                {
+                    UiDdlCatalogChecker.AddParam(cmd, $"k1_{i}", chunk[i].K1);
+                    UiDdlCatalogChecker.AddParam(cmd, $"k2_{i}", chunk[i].K2);
+                    UiDdlCatalogChecker.AddParam(cmd, $"k3_{i}", chunk[i].K3);
+                    tuples.Add($"(:k1_{i}, :k2_{i}, :k3_{i})");
+                }
+
+                cmd.CommandText = sqlFactory(string.Join(", ", tuples));
+                await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await r.ReadAsync(ct).ConfigureAwait(false)) onRow(r);
             }
         }
 
@@ -149,10 +176,11 @@ internal static class OracleDdlCatalogReader
             inClause => $"SELECT USERNAME FROM ALL_USERS WHERE USERNAME IN ({inClause})",
             r => existingSchemas.Add(r.GetString(0))).ConfigureAwait(false);
 
-        var tablesWithSchema = statements.Where(s => s.ObjectType == "Table" && !string.IsNullOrWhiteSpace(s.Schema)).ToList();
-        await QueryOwnerAndKeyChunksAsync(
-            tablesWithSchema,
-            (o, n) => $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER IN ({o}) AND TABLE_NAME IN ({n})",
+        await QueryTuple2ChunksAsync(
+            statements
+                .Where(s => s.ObjectType == "Table" && !string.IsNullOrWhiteSpace(s.Schema))
+                .Select(s => (s.Schema!, s.ObjectName)),
+            inClause => $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE (OWNER, TABLE_NAME) IN ({inClause})",
             r => existingAllTables.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
 
         await QuerySingleKeyChunksAsync(
@@ -160,49 +188,25 @@ internal static class OracleDdlCatalogReader
             inClause => $"SELECT TABLE_NAME FROM USER_TABLES WHERE TABLE_NAME IN ({inClause})",
             r => existingUserTables.Add(r.GetString(0))).ConfigureAwait(false);
 
-        var colsWithSchema = statements.Where(s => s.ObjectType == "Column" && !string.IsNullOrWhiteSpace(s.Schema)).ToList();
-        if (colsWithSchema.Count > 0)
-        {
-            foreach (var ownerChunk in colsWithSchema.Select(s => s.Schema!).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-            {
-                foreach (var tableChunk in colsWithSchema.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-                {
-                    foreach (var colChunk in colsWithSchema.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-                    {
-                        await using var cmd = conn.CreateCommand();
-                        OracleCommandHelper.EnableBindByName(cmd);
-                        var oIn = AddInParams(cmd, "o", ownerChunk);
-                        var tIn = AddInParams(cmd, "t", tableChunk);
-                        var cIn = AddInParams(cmd, "c", colChunk);
-                        cmd.CommandText = $"SELECT OWNER, TABLE_NAME, COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE OWNER IN ({oIn}) AND TABLE_NAME IN ({tIn}) AND COLUMN_NAME IN ({cIn})";
-                        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                        while (await r.ReadAsync(ct).ConfigureAwait(false)) existingAllColumns.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
-                    }
-                }
-            }
-        }
+        await QueryTuple3ChunksAsync(
+            statements
+                .Where(s => s.ObjectType == "Column" && !string.IsNullOrWhiteSpace(s.Schema))
+                .Select(s => (s.Schema!, s.TableName ?? string.Empty, s.ObjectName)),
+            inClause => $"SELECT OWNER, TABLE_NAME, COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE (OWNER, TABLE_NAME, COLUMN_NAME) IN ({inClause})",
+            r => existingAllColumns.Add((r.GetString(0), r.GetString(1), r.GetString(2)))).ConfigureAwait(false);
 
-        var colsNoSchema = statements.Where(s => s.ObjectType == "Column" && string.IsNullOrWhiteSpace(s.Schema)).ToList();
-        if (colsNoSchema.Count > 0)
-        {
-            foreach (var tableChunk in colsNoSchema.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-            {
-                foreach (var colChunk in colsNoSchema.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-                {
-                    await using var cmd = conn.CreateCommand();
-                    OracleCommandHelper.EnableBindByName(cmd);
-                    var tIn = AddInParams(cmd, "t", tableChunk);
-                    var cIn = AddInParams(cmd, "c", colChunk);
-                    cmd.CommandText = $"SELECT TABLE_NAME, COLUMN_NAME FROM USER_TAB_COLUMNS WHERE TABLE_NAME IN ({tIn}) AND COLUMN_NAME IN ({cIn})";
-                    await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    while (await r.ReadAsync(ct).ConfigureAwait(false)) existingUserColumns.Add((r.GetString(0), r.GetString(1)));
-                }
-            }
-        }
+        await QueryTuple2ChunksAsync(
+            statements
+                .Where(s => s.ObjectType == "Column" && string.IsNullOrWhiteSpace(s.Schema))
+                .Select(s => (s.TableName ?? string.Empty, s.ObjectName)),
+            inClause => $"SELECT TABLE_NAME, COLUMN_NAME FROM USER_TAB_COLUMNS WHERE (TABLE_NAME, COLUMN_NAME) IN ({inClause})",
+            r => existingUserColumns.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
 
-        await QueryOwnerAndKeyChunksAsync(
-            statements.Where(s => s.ObjectType == "Index" && !string.IsNullOrWhiteSpace(s.Schema)),
-            (o, n) => $"SELECT OWNER, INDEX_NAME FROM ALL_INDEXES WHERE OWNER IN ({o}) AND INDEX_NAME IN ({n})",
+        await QueryTuple2ChunksAsync(
+            statements
+                .Where(s => s.ObjectType == "Index" && !string.IsNullOrWhiteSpace(s.Schema))
+                .Select(s => (s.Schema!, s.ObjectName)),
+            inClause => $"SELECT OWNER, INDEX_NAME FROM ALL_INDEXES WHERE (OWNER, INDEX_NAME) IN ({inClause})",
             r => existingAllIndexes.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
 
         await QuerySingleKeyChunksAsync(
@@ -210,49 +214,25 @@ internal static class OracleDdlCatalogReader
             inClause => $"SELECT INDEX_NAME FROM USER_INDEXES WHERE INDEX_NAME IN ({inClause})",
             r => existingUserIndexes.Add(r.GetString(0))).ConfigureAwait(false);
 
-        var consWithSchema = statements.Where(s => s.ObjectType == "Constraint" && !string.IsNullOrWhiteSpace(s.Schema)).ToList();
-        if (consWithSchema.Count > 0)
-        {
-            foreach (var ownerChunk in consWithSchema.Select(s => s.Schema!).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-            {
-                foreach (var tableChunk in consWithSchema.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-                {
-                    foreach (var nameChunk in consWithSchema.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-                    {
-                        await using var cmd = conn.CreateCommand();
-                        OracleCommandHelper.EnableBindByName(cmd);
-                        var oIn = AddInParams(cmd, "o", ownerChunk);
-                        var tIn = AddInParams(cmd, "t", tableChunk);
-                        var nIn = AddInParams(cmd, "n", nameChunk);
-                        cmd.CommandText = $"SELECT OWNER, TABLE_NAME, CONSTRAINT_NAME FROM ALL_CONSTRAINTS WHERE OWNER IN ({oIn}) AND TABLE_NAME IN ({tIn}) AND CONSTRAINT_NAME IN ({nIn})";
-                        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                        while (await r.ReadAsync(ct).ConfigureAwait(false)) existingAllConstraints.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
-                    }
-                }
-            }
-        }
+        await QueryTuple3ChunksAsync(
+            statements
+                .Where(s => s.ObjectType == "Constraint" && !string.IsNullOrWhiteSpace(s.Schema))
+                .Select(s => (s.Schema!, s.TableName ?? string.Empty, s.ObjectName)),
+            inClause => $"SELECT OWNER, TABLE_NAME, CONSTRAINT_NAME FROM ALL_CONSTRAINTS WHERE (OWNER, TABLE_NAME, CONSTRAINT_NAME) IN ({inClause})",
+            r => existingAllConstraints.Add((r.GetString(0), r.GetString(1), r.GetString(2)))).ConfigureAwait(false);
 
-        var consNoSchema = statements.Where(s => s.ObjectType == "Constraint" && string.IsNullOrWhiteSpace(s.Schema)).ToList();
-        if (consNoSchema.Count > 0)
-        {
-            foreach (var tableChunk in consNoSchema.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-            {
-                foreach (var nameChunk in consNoSchema.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
-                {
-                    await using var cmd = conn.CreateCommand();
-                    OracleCommandHelper.EnableBindByName(cmd);
-                    var tIn = AddInParams(cmd, "t", tableChunk);
-                    var nIn = AddInParams(cmd, "n", nameChunk);
-                    cmd.CommandText = $"SELECT TABLE_NAME, CONSTRAINT_NAME FROM USER_CONSTRAINTS WHERE TABLE_NAME IN ({tIn}) AND CONSTRAINT_NAME IN ({nIn})";
-                    await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    while (await r.ReadAsync(ct).ConfigureAwait(false)) existingUserConstraints.Add((r.GetString(0), r.GetString(1)));
-                }
-            }
-        }
+        await QueryTuple2ChunksAsync(
+            statements
+                .Where(s => s.ObjectType == "Constraint" && string.IsNullOrWhiteSpace(s.Schema))
+                .Select(s => (s.TableName ?? string.Empty, s.ObjectName)),
+            inClause => $"SELECT TABLE_NAME, CONSTRAINT_NAME FROM USER_CONSTRAINTS WHERE (TABLE_NAME, CONSTRAINT_NAME) IN ({inClause})",
+            r => existingUserConstraints.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
 
-        await QueryOwnerAndKeyChunksAsync(
-            statements.Where(s => s.ObjectType == "Sequence" && !string.IsNullOrWhiteSpace(s.Schema)),
-            (o, n) => $"SELECT SEQUENCE_OWNER, SEQUENCE_NAME FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER IN ({o}) AND SEQUENCE_NAME IN ({n})",
+        await QueryTuple2ChunksAsync(
+            statements
+                .Where(s => s.ObjectType == "Sequence" && !string.IsNullOrWhiteSpace(s.Schema))
+                .Select(s => (s.Schema!, s.ObjectName)),
+            inClause => $"SELECT SEQUENCE_OWNER, SEQUENCE_NAME FROM ALL_SEQUENCES WHERE (SEQUENCE_OWNER, SEQUENCE_NAME) IN ({inClause})",
             r => existingAllSequences.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
 
         await QuerySingleKeyChunksAsync(
@@ -260,9 +240,11 @@ internal static class OracleDdlCatalogReader
             inClause => $"SELECT SEQUENCE_NAME FROM USER_SEQUENCES WHERE SEQUENCE_NAME IN ({inClause})",
             r => existingUserSequences.Add(r.GetString(0))).ConfigureAwait(false);
 
-        await QueryOwnerAndKeyChunksAsync(
-            statements.Where(s => s.ObjectType == "Type" && !string.IsNullOrWhiteSpace(s.Schema)),
-            (o, n) => $"SELECT OWNER, TYPE_NAME FROM ALL_TYPES WHERE OWNER IN ({o}) AND TYPE_NAME IN ({n})",
+        await QueryTuple2ChunksAsync(
+            statements
+                .Where(s => s.ObjectType == "Type" && !string.IsNullOrWhiteSpace(s.Schema))
+                .Select(s => (s.Schema!, s.ObjectName)),
+            inClause => $"SELECT OWNER, TYPE_NAME FROM ALL_TYPES WHERE (OWNER, TYPE_NAME) IN ({inClause})",
             r => existingAllTypes.Add((r.GetString(0), r.GetString(1)))).ConfigureAwait(false);
 
         await QuerySingleKeyChunksAsync(

@@ -318,7 +318,7 @@ internal static class DbContextBindingAnalyzer
         var current = dbContextSymbol;
         var isDerived = false;
         var reachedDbContextBase = false;
-        while (current is not null && current.SpecialType != SpecialType.System_Object)
+        while (current is not null)
         {
             if (SymbolEqualityComparer.Default.Equals(current, dbContextBase))
             {
@@ -866,7 +866,9 @@ internal static class DbContextBindingAnalyzer
         foreach (var attr in ctx.Attributes)
         {
             if (attr.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } ac ||
-                ac.TypeArguments[0] is not INamedTypeSymbol groupSym)
+                ac.TypeArguments[0] is not INamedTypeSymbol groupSym ||
+                groupSym.TypeKind == TypeKind.Error ||
+                groupSym.IsUnboundGenericType)
             {
                 continue;
             }
@@ -936,7 +938,8 @@ internal static class DbContextBindingAnalyzer
                 ac.IsGenericType &&
                 SymbolEqualityComparer.Default.Equals(ac.OriginalDefinition, genericRegAttr) &&
                 ac.TypeArguments.Length == 1 &&
-                ac.TypeArguments[0] is INamedTypeSymbol groupSym)
+                ac.TypeArguments[0] is INamedTypeSymbol groupSym &&
+                groupSym.TypeKind != TypeKind.Error)
             {
                 return groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             }

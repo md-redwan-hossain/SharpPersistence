@@ -62,6 +62,9 @@ internal static class SqlTransactionScanner
     {
         var span = sanitizedSql.AsSpan();
         var i = 0;
+        var atomicDepth = 0;
+        var caseDepth = 0;
+
         while (i < span.Length)
         {
             while (i < span.Length && (char.IsWhiteSpace(span[i]) || span[i] == ';'))
@@ -81,13 +84,77 @@ internal static class SqlTransactionScanner
             }
 
             var stmt = span[stmtStart..i].Trim();
-            if (IsTransactionControlOrNonTransactionalStatement(stmt))
+            var startsWithAtomicEnd = false;
+            if (atomicDepth > 0)
+            {
+                var p = 0;
+                var first = ReadSqlKeywordToken(stmt, ref p);
+                if (first.Equals("END", StringComparison.OrdinalIgnoreCase))
+                {
+                    startsWithAtomicEnd = true;
+                }
+            }
+
+            UpdateAtomicBlockDepth(stmt, ref atomicDepth, ref caseDepth);
+
+            if (!startsWithAtomicEnd && atomicDepth == 0 && IsTransactionControlOrNonTransactionalStatement(stmt))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static void UpdateAtomicBlockDepth(ReadOnlySpan<char> stmt, ref int atomicDepth, ref int caseDepth)
+    {
+        var pos = 0;
+        var prevWasBegin = false;
+        while (pos < stmt.Length)
+        {
+            while (pos < stmt.Length && !char.IsLetter(stmt[pos]) && stmt[pos] != '_')
+            {
+                if (!char.IsWhiteSpace(stmt[pos]))
+                {
+                    prevWasBegin = false;
+                }
+
+                pos++;
+            }
+
+            if (pos >= stmt.Length)
+            {
+                break;
+            }
+
+            var word = ReadSqlKeywordToken(stmt, ref pos);
+            if (word.IsEmpty)
+            {
+                break;
+            }
+
+            if (word.Equals("ATOMIC", StringComparison.OrdinalIgnoreCase) && prevWasBegin)
+            {
+                atomicDepth++;
+            }
+            else if (atomicDepth > 0 && word.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+            {
+                caseDepth++;
+            }
+            else if (word.Equals("END", StringComparison.OrdinalIgnoreCase))
+            {
+                if (caseDepth > 0)
+                {
+                    caseDepth--;
+                }
+                else if (atomicDepth > 0)
+                {
+                    atomicDepth--;
+                }
+            }
+
+            prevWasBegin = word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     public static bool ContainsConcurrentlyToken(string sanitizedSql)

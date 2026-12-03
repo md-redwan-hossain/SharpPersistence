@@ -77,7 +77,7 @@ public sealed class BookingConfiguration : IEntityConfiguration<Booking>
             .HasSchema("sales")
             .IsUnlogged()
             .UseTablespace("fast_ssd")
-            .HasStorageParameter(PostgresStorageParameter.FillFactor, 85);
+            .HasStorageParameter(PostgresStorageParameter.Fillfactor, 85);
 
         builder.HasKey(x => x.Id).HasName("pk_bookings");
         builder.Property(x => x.Code).HasMaxLength(32).IsRequired();
@@ -127,7 +127,7 @@ public sealed partial class SalesRegistry : IEntityRegistry
 - Always use `HasForeignKey(...).References<TPrincipal>(...)` and `IsOneToOne()` (do not use `HasOne` or `IsUnique()` on FKs).
 - Use `OwnsOne(x => x.Nav, a => ...)` for inline table-split owned value objects (supports `Property`, `Ignore`, `HasIndex`, and nested `OwnsOne`; nullable navigations automatically make all owned columns nullable and reject `.IsRequired()`).
 - Use `HasDatabaseName(...)` on `IndexBuilder`, `IsDescending(...)` for per-column sort order, and `HasName(...)` on `KeyBuilder`.
-- Common entity/column/sequence/options APIs: `ExcludeFromMigrations()` (read-only/external tables), `HasPreviousTableName(...)` & `HasPreviousColumnName(...)` (explicit rename hints), `HasColumnName(...)`, `HasColumnType(...)`, `HasComment(...)`, `HasDefaultValueSql(...)`, `IsUnicode(...)`, `ValueGeneratedOnAdd()` / `ValueGeneratedOnAddOrUpdate()` / `ValueGeneratedNever()`, `IsRowVersion()`, `IsConcurrencyToken()`, `HasQueryFilter(...)`, `SetAnnotation(key, value)`, `WithExpression(...)` (expression-based indexes), sequence bounds (`HasMin(...)`, `HasMax(...)`, `IsCyclic(...)`), and `DbMigratorOptionsBuilder.UseCommandTimeout(...)`.
+- Common entity/column/sequence/options APIs: `ExcludeFromMigrations()` (read-only/external tables), `HasPreviousTableName(...)` & `HasPreviousColumnName(...)` (explicit rename hints), `HasColumnName(...)`, `HasColumnType(...)`, `HasComment(...)`, `HasDefaultValueSql(...)`, `IsUnicode(...)`, `ValueGeneratedOnAdd()` / `ValueGeneratedOnAddOrUpdate()` / `ValueGeneratedNever()`, `IsRowVersion()`, `IsConcurrencyToken()`, `HasQueryFilter(...)`, `SetAnnotation(key, value)`, `WithExpression(...)` (exclusion constraint expression elements), sequence bounds (`HasMin(...)`, `HasMax(...)`, `IsCyclic(...)`), and `DbMigratorOptionsBuilder.UseCommandTimeout(...)`.
 - Use `HasFunctionalIndex("ix_name", expr => ...)` (single expression) or `HasFunctionalIndex("ix_name", ix => { ix.Column(...); ix.Expression(...).Descending().HasOperator(...); })` (mixed columns + expressions) for PostgreSQL expression indexes and Oracle function-based indexes (skipped by EF Core bridge; verified by name + uniqueness in `doctor --check-db`).
 - **Zero-downtime & PostgreSQL fluent extensions (`SharpPersistence.Migrator.PostgreSql`):**
   - `.IsCreatedConcurrently()` on `IndexBuilder` emits PostgreSQL `CREATE INDEX CONCURRENTLY` after `COMMIT;` (ignored in snapshots); `.UseConcurrentIndexDropStrategy()` on `EntityBuilder<TEntity>` (entity-level, `[JsonIgnore]`) and `.IsDroppedConcurrently()` on `IndexBuilder` (index-level, persisted in snapshot when `true`) emit `DROP INDEX CONCURRENTLY IF EXISTS` before `BEGIN;`.

@@ -272,15 +272,15 @@ internal static partial class SqlDdlPatterns
             {
                 foreach (Match m in execMatches)
                 {
-                    var inner = StripComments(m.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal));
-                    var sanitizedInner = StripStringLiterals(inner);
+                    var inner = m.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
+                    var sanitizedInner = StripCommentsAndLiterals(inner);
                     if (!string.IsNullOrWhiteSpace(sanitizedInner))
                     {
                         yield return sanitizedInner;
                     }
                 }
 
-                var outerWithoutLiterals = StripStringLiterals(noComments);
+                var outerWithoutLiterals = StripCommentsAndLiterals(raw);
                 if (!string.IsNullOrWhiteSpace(outerWithoutLiterals))
                 {
                     yield return outerWithoutLiterals;
@@ -288,7 +288,7 @@ internal static partial class SqlDdlPatterns
             }
             else
             {
-                var sanitized = StripStringLiterals(noComments);
+                var sanitized = StripCommentsAndLiterals(raw);
                 foreach (var part in sanitized.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     yield return part;

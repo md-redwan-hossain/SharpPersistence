@@ -57,6 +57,13 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
 
             var allowedHost1 = $"127.0.0.1:{settings.Port}";
             var allowedHost2 = $"localhost:{settings.Port}";
+            var allowViteDev = string.Equals(Environment.GetEnvironmentVariable("SHARPPERSISTENCE_UI_DEV"), "1", StringComparison.Ordinal) ||
+                               string.Equals(Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT"), "Development", StringComparison.OrdinalIgnoreCase);
+            var allowedOrigin1 = $"http://127.0.0.1:{settings.Port}";
+            var allowedOrigin2 = $"http://localhost:{settings.Port}";
+            const string viteDev1 = "http://127.0.0.1:5173";
+            const string viteDev2 = "http://localhost:5173";
+
             app.Use(async (ctx, next) =>
             {
                 var host = ctx.Request.Headers.Host.ToString();
@@ -65,6 +72,37 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 {
                     ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return;
+                }
+
+                if (ctx.Request.Path.StartsWithSegments("/api", StringComparison.Ordinal))
+                {
+                    if (ctx.Request.Headers.TryGetValue("Origin", out var originValues))
+                    {
+                        var origin = originValues.ToString();
+                        var validOrigin =
+                            string.Equals(origin, allowedOrigin1, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(origin, allowedOrigin2, StringComparison.OrdinalIgnoreCase) ||
+                            (allowViteDev &&
+                             (string.Equals(origin, viteDev1, StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(origin, viteDev2, StringComparison.OrdinalIgnoreCase)));
+                        if (!validOrigin)
+                        {
+                            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                            return;
+                        }
+                    }
+
+                    if (ctx.Request.Headers.TryGetValue("Sec-Fetch-Site", out var fetchSiteValues))
+                    {
+                        var fetchSite = fetchSiteValues.ToString();
+                        if (!string.Equals(fetchSite, "same-origin", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(fetchSite, "none", StringComparison.OrdinalIgnoreCase) &&
+                            !(allowViteDev && string.Equals(fetchSite, "same-site", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                            return;
+                        }
+                    }
                 }
 
                 await next(ctx).ConfigureAwait(false);
@@ -147,22 +185,6 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
 
             app.MapPost("/api/ddl/check-live", async (HttpRequest httpRequest, CancellationToken ct) =>
             {
-                if (httpRequest.Headers.TryGetValue("Origin", out var originValues))
-                {
-                    var origin = originValues.ToString();
-                    var allowed1 = $"http://127.0.0.1:{settings.Port}";
-                    var allowed2 = $"http://localhost:{settings.Port}";
-                    const string viteDev1 = "http://127.0.0.1:5173";
-                    const string viteDev2 = "http://localhost:5173";
-                    if (!string.Equals(origin, allowed1, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(origin, allowed2, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(origin, viteDev1, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(origin, viteDev2, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return Results.StatusCode(StatusCodes.Status403Forbidden);
-                    }
-                }
-
                 var req = await httpRequest.ReadFromJsonAsync<UiDdlCheckRequestDto>(UiDataService.JsonOptions, ct);
                 if (req is null)
                     return Results.BadRequest(new { error = "Invalid DDL check request." });

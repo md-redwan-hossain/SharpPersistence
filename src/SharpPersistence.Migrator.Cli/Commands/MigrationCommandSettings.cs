@@ -207,7 +207,7 @@ internal sealed class PendingModelChangesSettings : SharedSettings
 internal sealed class RepairSettings : SharedSettings
 {
     [CommandOption("-n|--name <NAME>")]
-    [Description("Optional label included in the repair filename ({yyyyMMddHHmmss}_{name}_{hash}.sql).")]
+    [Description("Optional label included in the repair filename ({yyyyMMddHHmmss}_{name}_{hash8}.sql).")]
     public string? Name { get; init; }
 
     [CommandOption("-r|--registry <REGISTRY>")]

@@ -136,7 +136,8 @@ internal static class PostgresLiveSchemaReader
                        (SELECT string_agg(COALESCE(a.attname, ''), ',' ORDER BY k.ord)
                         FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
                         LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
-                        WHERE k.ord <= i.indnkeyatts)
+                        WHERE k.ord <= i.indnkeyatts),
+                       (i.indexprs IS NOT NULL)
                 FROM pg_catalog.pg_index i
                 JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
                 JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
@@ -157,7 +158,7 @@ internal static class PostgresLiveSchemaReader
                 var isUnique = reader.GetBoolean(3);
                 var rawCols = reader.IsDBNull(4) ? string.Empty : reader.GetString(4);
                 var parts = string.IsNullOrEmpty(rawCols) ? [] : rawCols.Split(',');
-                var hasExpr = parts.Any(string.IsNullOrEmpty);
+                var hasExpr = !reader.IsDBNull(5) && reader.GetBoolean(5);
                 var keyCols = parts.Where(p => !string.IsNullOrEmpty(p)).ToArray();
                 objs.Indexes[idxName] = new LiveIndexInfo(idxName, keyCols, isUnique, hasExpr);
             }

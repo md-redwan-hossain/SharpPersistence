@@ -23,10 +23,14 @@ def main() -> None:
     commit_sha = gh("git rev-parse HEAD").strip()
 
     ci_passed = False
+    dispatched = False
     for _ in range(60):
         run = find_ci_run_for_commit(branch, commit_sha)
 
         if run is None:
+            if not dispatched:
+                gh_run(f'gh workflow run dotnet.yaml --ref "{branch}"')
+                dispatched = True
             print(f"waiting for CI on {commit_sha[:7]}")
             time.sleep(10)
             continue

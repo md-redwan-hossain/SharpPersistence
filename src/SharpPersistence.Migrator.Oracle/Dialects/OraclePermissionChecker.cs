@@ -299,7 +299,7 @@ internal static class OraclePermissionChecker
         await using (var cmd = conn.CreateCommand())
         {
             OracleCommandHelper.EnableBindByName(cmd);
-            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "UPPER(OWNER)", "o", targetSchemas);
+            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "o", targetSchemas);
             cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE {inPredicate}";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -312,7 +312,7 @@ internal static class OraclePermissionChecker
         await using (var cmd = conn.CreateCommand())
         {
             OracleCommandHelper.EnableBindByName(cmd);
-            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "UPPER(OWNER)", "g", targetSchemas);
+            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "g", targetSchemas);
             cmd.CommandText = $"""
                 SELECT OWNER, TABLE_NAME
                 FROM USER_TAB_PRIVS_RECD
@@ -378,7 +378,7 @@ internal static class OraclePermissionChecker
 
         await using var cmd = conn.CreateCommand();
         OracleCommandHelper.EnableBindByName(cmd);
-        var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "UPPER(USERNAME)", "u", schemas);
+        var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "USERNAME", "u", schemas);
         cmd.CommandText = $"SELECT USERNAME FROM ALL_USERS WHERE {inPredicate}";
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))

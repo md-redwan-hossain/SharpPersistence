@@ -294,12 +294,32 @@ internal static partial class SolutionProjectScanner
                 return (true, false);
             }
 
+            var hasMigratorRef = doc.Descendants()
+                .Where(static e =>
+                    e.Name.LocalName.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
+                    e.Name.LocalName.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase))
+                .Select(static e => e.Attribute("Include")?.Value ?? string.Empty)
+                .Any(static r => r.Contains("SharpPersistence", StringComparison.OrdinalIgnoreCase));
+            var outputType = doc.Descendants()
+                .FirstOrDefault(static e => e.Name.LocalName.Equals("OutputType", StringComparison.OrdinalIgnoreCase))
+                ?.Value;
+            var sdk = doc.Root?.Attribute("Sdk")?.Value?.Trim() ?? string.Empty;
+            var isExe = string.Equals(outputType?.Trim(), "Exe", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(outputType?.Trim(), "WinExe", StringComparison.OrdinalIgnoreCase) ||
+                        sdk.StartsWith("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase) ||
+                        sdk.StartsWith("Microsoft.NET.Sdk.Worker", StringComparison.OrdinalIgnoreCase);
+
             var rootProp = doc.Descendants()
                 .FirstOrDefault(static e => e.Name.LocalName.Equals("EntityRegistryRoot", StringComparison.OrdinalIgnoreCase))
                 ?.Value;
             if (string.Equals(rootProp?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
             {
                 isMigratorRoot = true;
+            }
+
+            if (!isMigratorRoot && !hasMigratorRef && !isExe)
+            {
+                return (false, false);
             }
         }
         catch

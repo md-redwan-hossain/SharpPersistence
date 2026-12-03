@@ -18,7 +18,8 @@ internal static class UndoSnapshotPatchBuilder
         string generatedUpSql,
         string? renamedFromSnapshot,
         IMigrationDialect dialect,
-        Guid? pairedDeferredScriptId = null)
+        Guid? pairedDeferredScriptId = null,
+        IReadOnlyList<SchemaOperation>? forwardOperations = null)
     {
         var patch = new UndoSnapshotPatch
         {
@@ -38,27 +39,34 @@ internal static class UndoSnapshotPatchBuilder
 
         var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new DatabaseModel();
         var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new DatabaseModel();
+        var keyComparer = dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var modifiedTableKeys = CollectModifiedTableKeys(forwardOperations, dialect, keyComparer);
 
         (patch.RemoveTables, patch.RestoreTables) = PopulateDelta(
             prev.Tables, next.Tables,
             t => Key(dialect, t.Schema, t.TableName),
             static t => $"{t.Schema}.{t.TableName}",
-            includeAdds: true, includeDrops: true);
+            includeAdds: true, includeDrops: true,
+            keyComparer,
+            modifiedTableKeys);
         (patch.RemoveSequences, patch.RestoreSequences) = PopulateDelta(
             prev.Sequences, next.Sequences,
             s => Key(dialect, s.Schema, s.Name),
             static s => $"{s.Schema}.{s.Name}",
-            includeAdds: true, includeDrops: true);
+            includeAdds: true, includeDrops: true,
+            keyComparer);
         (patch.RemoveEnums, patch.RestoreEnums) = PopulateDelta(
             prev.Enums, next.Enums,
             e => Key(dialect, e.Schema, e.Name),
             static e => $"{e.Schema}.{e.Name}",
-            includeAdds: true, includeDrops: true);
+            includeAdds: true, includeDrops: true,
+            keyComparer);
         (patch.RemoveExtensions, patch.RestoreExtensions) = PopulateDelta(
             prev.Extensions, next.Extensions,
             ext => Key(dialect, ext.Schema, ext.Name),
             static ext => $"{ext.Schema}.{ext.Name}",
-            includeAdds: true, includeDrops: true);
+            includeAdds: true, includeDrops: true,
+            keyComparer);
 
         return patch;
     }
@@ -85,19 +93,22 @@ internal static class UndoSnapshotPatchBuilder
 
         var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new DatabaseModel();
         var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson) ?? new DatabaseModel();
+        var keyComparer = dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
         (patch.RemoveEnums, patch.RestoreEnums) = PopulateDelta(
             prev.Enums, next.Enums,
             e => Key(dialect, e.Schema, e.Name),
             static e => $"{e.Schema}.{e.Name}",
             includeAdds: !isDeferredDropScript,
-            includeDrops: isDeferredDropScript);
+            includeDrops: isDeferredDropScript,
+            keyComparer);
         (patch.RemoveExtensions, patch.RestoreExtensions) = PopulateDelta(
             prev.Extensions, next.Extensions,
             ext => Key(dialect, ext.Schema, ext.Name),
             static ext => $"{ext.Schema}.{ext.Name}",
             includeAdds: !isDeferredDropScript,
-            includeDrops: isDeferredDropScript);
+            includeDrops: isDeferredDropScript,
+            keyComparer);
 
         return patch;
     }
@@ -129,10 +140,13 @@ internal static class UndoSnapshotPatchBuilder
         string? previousSnapshotJson,
         string updatedSnapshotJson,
         SqlDialect dialect,
-        OracleDbCompatibility oracleCompat)
+        OracleDbCompatibility oracleCompat,
+        IReadOnlyList<SchemaOperation>? forwardOperations = null)
     {
         var previousModel = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
             ?? new DatabaseModel { Dialect = dialect };
+
+        ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
 
         var reverseDiff = StandaloneSchemaDiffer.GenerateDiff(
             previousModel,
@@ -142,6 +156,60 @@ internal static class UndoSnapshotPatchBuilder
             oracleCompat);
 
         return CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript);
+    }
+
+    private static void ApplyReverseRenameHints(
+        DatabaseModel previousModel,
+        IReadOnlyList<SchemaOperation>? forwardOperations,
+        SqlDialect dialect)
+    {
+        if (forwardOperations is null || forwardOperations.Count == 0 || previousModel.Tables.Count == 0)
+        {
+            return;
+        }
+
+        var cmp = dialect == SqlDialect.PostgreSql ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var tablesByKey = new Dictionary<(string Schema, string Table), TableSchema>();
+        foreach (var t in previousModel.Tables)
+        {
+            var ns = dialect == SqlDialect.PostgreSql && string.IsNullOrWhiteSpace(t.Schema)
+                ? "public"
+                : (t.Schema?.Trim() ?? string.Empty);
+            tablesByKey.TryAdd((dialect == SqlDialect.PostgreSql ? ns : ns.ToUpperInvariant(), dialect == SqlDialect.PostgreSql ? t.TableName : t.TableName.ToUpperInvariant()), t);
+        }
+
+        static (string Schema, string Table) NormKey(SqlDialect d, string? schema, string table)
+        {
+            var ns = d == SqlDialect.PostgreSql && string.IsNullOrWhiteSpace(schema)
+                ? "public"
+                : (schema?.Trim() ?? string.Empty);
+            return d == SqlDialect.PostgreSql ? (ns, table) : (ns.ToUpperInvariant(), table.ToUpperInvariant());
+        }
+
+        foreach (var op in forwardOperations)
+        {
+            if (op is RenameTableOp rt &&
+                tablesByKey.TryGetValue(NormKey(dialect, rt.OldSchema, rt.OldTableName), out var renamedTable))
+            {
+                renamedTable.PreviousTableName = rt.NewTableName;
+                renamedTable.PreviousSchema = rt.NewSchema;
+            }
+            else if (op is RenameColumnOp rc)
+            {
+                var targetTable = tablesByKey.GetValueOrDefault(NormKey(dialect, rc.Schema, rc.TableName))
+                    ?? previousModel.Tables.FirstOrDefault(t =>
+                        string.Equals(t.PreviousTableName, rc.TableName, cmp) &&
+                        string.Equals(t.Schema ?? string.Empty, rc.Schema ?? string.Empty, cmp));
+                if (targetTable is not null)
+                {
+                    var oldCol = targetTable.Columns.FirstOrDefault(c => string.Equals(c.ColumnName, rc.OldName, cmp));
+                    if (oldCol is not null)
+                    {
+                        oldCol.PreviousColumnName = rc.NewName;
+                    }
+                }
+            }
+        }
     }
 
     public static string BuildGlobalUndoSql(
@@ -328,6 +396,9 @@ internal static class UndoSnapshotPatchBuilder
             {
                 return;
             }
+
+            throw new InvalidOperationException(
+                $"Cannot restore snapshot for undo patch '{patch.ScriptId}' because expected snapshot file '{snapshotPath}' is missing.");
         }
 
         var currentJson = File.Exists(snapshotPath) ? File.ReadAllText(snapshotPath) : null;
@@ -479,16 +550,115 @@ internal static class UndoSnapshotPatchBuilder
         }
     }
 
+    private static HashSet<string>? CollectModifiedTableKeys(
+        IReadOnlyList<SchemaOperation>? forwardOperations,
+        IMigrationDialect dialect,
+        StringComparer keyComparer)
+    {
+        if (forwardOperations is null)
+        {
+            return null;
+        }
+
+        var keys = new HashSet<string>(keyComparer);
+        foreach (var op in forwardOperations)
+        {
+            switch (op)
+            {
+                case CreateTableOp ct:
+                    keys.Add(Key(dialect, ct.Table.Schema, ct.Table.TableName));
+                    break;
+                case DropTableOp dt:
+                    keys.Add(Key(dialect, dt.Schema, dt.TableName));
+                    break;
+                case RenameTableOp rt:
+                    keys.Add(Key(dialect, rt.OldSchema, rt.OldTableName));
+                    keys.Add(Key(dialect, rt.NewSchema, rt.NewTableName));
+                    break;
+                case AddColumnOp ac:
+                    keys.Add(Key(dialect, ac.Schema, ac.TableName));
+                    break;
+                case DropColumnOp dc:
+                    keys.Add(Key(dialect, dc.Schema, dc.TableName));
+                    break;
+                case RenameColumnOp rc:
+                    keys.Add(Key(dialect, rc.Schema, rc.TableName));
+                    break;
+                case AlterColumnOp alc:
+                    keys.Add(Key(dialect, alc.Schema, alc.TableName));
+                    break;
+                case DropPrimaryKeyOp dp:
+                    keys.Add(Key(dialect, dp.Schema, dp.TableName));
+                    break;
+                case AddPrimaryKeyOp ap:
+                    keys.Add(Key(dialect, ap.Schema, ap.TableName));
+                    break;
+                case DropCheckConstraintOp dcc:
+                    keys.Add(Key(dialect, dcc.Schema, dcc.TableName));
+                    break;
+                case AddCheckConstraintOp acc:
+                    keys.Add(Key(dialect, acc.Schema, acc.TableName));
+                    break;
+                case DropExclusionConstraintOp dec:
+                    keys.Add(Key(dialect, dec.Schema, dec.TableName));
+                    break;
+                case AddExclusionConstraintOp aec:
+                    keys.Add(Key(dialect, aec.Schema, aec.TableName));
+                    break;
+                case DropForeignKeyOp dfk:
+                    keys.Add(Key(dialect, dfk.Schema, dfk.TableName));
+                    break;
+                case AddForeignKeyOp afk:
+                    keys.Add(Key(dialect, afk.Schema, afk.TableName));
+                    break;
+                case ValidateConstraintOp vc:
+                    keys.Add(Key(dialect, vc.Schema, vc.TableName));
+                    break;
+                case RenameConstraintOp rnc:
+                    keys.Add(Key(dialect, rnc.Schema, rnc.TableName));
+                    break;
+                case DropIndexOp di:
+                    keys.Add(Key(dialect, di.Schema, di.TableName));
+                    break;
+                case RenameIndexOp rni:
+                    keys.Add(Key(dialect, rni.Schema, rni.TableName));
+                    break;
+                case CreateIndexOp ci:
+                    keys.Add(Key(dialect, ci.Schema, ci.TableName));
+                    break;
+                case SetTableCommentOp stc:
+                    keys.Add(Key(dialect, stc.Schema, stc.TableName));
+                    break;
+                case SetColumnCommentOp scc:
+                    keys.Add(Key(dialect, scc.Schema, scc.TableName));
+                    break;
+                case SetTableLoggedOp stl:
+                    keys.Add(Key(dialect, stl.Schema, stl.TableName));
+                    break;
+                case SetTableTablespaceOp stt:
+                    keys.Add(Key(dialect, stt.Schema, stt.TableName));
+                    break;
+                case AlterTableStorageParametersOp ats:
+                    keys.Add(Key(dialect, ats.Schema, ats.TableName));
+                    break;
+            }
+        }
+
+        return keys;
+    }
+
     private static (List<string>? Remove, List<T>? Restore) PopulateDelta<T>(
         IReadOnlyList<T>? prevItems,
         IReadOnlyList<T>? nextItems,
         Func<T, string> getKey,
         Func<T, string> getSortKey,
         bool includeAdds,
-        bool includeDrops)
+        bool includeDrops,
+        StringComparer keyComparer,
+        HashSet<string>? modifiedKeys = null)
     {
-        var prevByKey = (prevItems ?? []).ToDictionary(getKey, StringComparer.OrdinalIgnoreCase);
-        var nextByKey = (nextItems ?? []).ToDictionary(getKey, StringComparer.OrdinalIgnoreCase);
+        var prevByKey = (prevItems ?? []).ToDictionary(getKey, keyComparer);
+        var nextByKey = (nextItems ?? []).ToDictionary(getKey, keyComparer);
 
         var remove = new List<string>();
         var restore = new List<T>();
@@ -501,7 +671,7 @@ internal static class UndoSnapshotPatchBuilder
                 {
                     remove.Add(kv.Key);
                 }
-                else if (!JsonEquals(oldItem, kv.Value))
+                else if ((modifiedKeys is null || modifiedKeys.Contains(kv.Key)) && !JsonEquals(oldItem, kv.Value))
                 {
                     restore.Add(oldItem);
                 }
