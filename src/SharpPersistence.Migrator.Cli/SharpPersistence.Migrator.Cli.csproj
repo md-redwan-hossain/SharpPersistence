@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -10,11 +10,12 @@
         <PackAsTool>true</PackAsTool>
         <ToolCommandName>db-migrator</ToolCommandName>
         <PackageId>SharpPersistence.Migrator.Cli</PackageId>
-        <Version>1.1.3</Version>
+        <Version>1.1.4</Version>
         <Title>SharpPersistence.Migrator.Cli</Title>
         <PackageTags>dotnet-tool cli sql database migration postgresql oracle</PackageTags>
         <NoWarn>CS1591</NoWarn>
         <Description>CLI tool (db-migrator) for SharpPersistence.Migrator schema diffing, idempotent SQL migration generation, drift verification, and execution.</Description>
+            <SharpPersistenceAllowMultipleDialects>true</SharpPersistenceAllowMultipleDialects>
     </PropertyGroup>
 
     <ItemGroup>

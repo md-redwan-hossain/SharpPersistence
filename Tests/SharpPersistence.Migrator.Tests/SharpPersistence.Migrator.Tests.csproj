@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
@@ -6,6 +6,7 @@
         <Nullable>enable</Nullable>
         <IsPackable>false</IsPackable>
         <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+            <SharpPersistenceAllowMultipleDialects>true</SharpPersistenceAllowMultipleDialects>
     </PropertyGroup>
 
     <ItemGroup>

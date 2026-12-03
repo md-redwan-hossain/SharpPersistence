@@ -159,6 +159,7 @@ internal static class SchemaFinalizer
                 ColumnName = isPgXmin ? "xmin" : cb.ColumnName,
                 PreviousColumnName = cb.PreviousColumnName,
                 ClrTypeName = FormatCleanClrTypeName(cb.ClrType),
+                IsEnum = (Nullable.GetUnderlyingType(cb.ClrType) ?? cb.ClrType).IsEnum,
                 SqlType = tb.ResolveColumnSqlType(cb, enumLookup),
                 TypeConversionUsingResolver = cb.TypeConversionUsingResolver,
                 IsNullable = !isPgXmin && cb.IsNullable,

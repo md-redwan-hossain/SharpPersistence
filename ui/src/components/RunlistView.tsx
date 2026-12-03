@@ -9,6 +9,7 @@ import {
 } from "../schemas/apiSchemas";
 import { Badge } from "./ui/badge";
 import { Card, CardContent } from "./ui/card";
+import { Combobox } from "./ui/combobox";
 import { Input } from "./ui/input";
 import { SqlCodeBlock } from "./ui/sql-code-block";
 import { RunlistDdlPanel } from "./RunlistDdlPanel";
@@ -176,22 +177,22 @@ export function RunlistView() {
             </span>
           </div>
           {registryCounts.length > 1 && (
-            <div className="relative">
-              <Filter className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5 pointer-events-none" />
-              <select
-                aria-label="Filter by registry"
-                value={registryFilter}
-                onChange={(e) => setRegistryFilter(e.target.value)}
-                className="w-full h-8 pl-8 pr-2.5 rounded-md border border-input bg-background text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-              >
-                <option value="__all__">All registries ({runlist?.scripts.length ?? 0})</option>
-                {registryCounts.map(([name, count]) => (
-                  <option key={name} value={name}>
-                    {name} ({count})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <Combobox
+              value={registryFilter}
+              onValueChange={setRegistryFilter}
+              options={[
+                { value: "__all__", label: `All registries (${runlist?.scripts.length ?? 0})` },
+                ...registryCounts.map(([name, count]) => ({
+                  value: name,
+                  label: `${name} (${count})`,
+                })),
+              ]}
+              icon={<Filter className="w-3.5 h-3.5" />}
+              searchPlaceholder="Search registries..."
+              emptyText="No matching registry."
+              ariaLabel="Filter by registry"
+              className="w-full"
+            />
           )}
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5" />

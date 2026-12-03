@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Enums;
 
 namespace SharpPersistence.Migrator.Services;
@@ -181,7 +182,13 @@ internal static class AdaptationSnippetGenerator
         bool liveIsNullable,
         bool includeType,
         bool includeNullability,
-        string? explicitColumnName = null)
+        string? explicitColumnName = null,
+        SqlDialect? dialect = null,
+        string? csharpClrTypeName = null,
+        Type? currentProviderClrType = null,
+        bool isEnum = false,
+        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19,
+        bool? csharpIsUnicode = null)
     {
         var calls = new List<string>();
         if (!string.IsNullOrWhiteSpace(explicitColumnName))
@@ -189,25 +196,58 @@ internal static class AdaptationSnippetGenerator
             calls.Add($".HasColumnName(\"{EscapeCSharp(explicitColumnName)}\")");
         }
 
+        string? conv = null;
         if (includeType && !string.IsNullOrWhiteSpace(liveSqlType))
         {
             var upper = liveSqlType.Trim().ToUpperInvariant();
+            var isOracle = dialect == SqlDialect.Oracle;
+            conv = dialect.HasValue && !string.IsNullOrWhiteSpace(csharpClrTypeName)
+                ? TryResolvePredefinedConversionProviderType(dialect.Value, csharpClrTypeName, liveSqlType, currentProviderClrType, isEnum)
+                : null;
+            if (conv is not null)
+            {
+                calls.Add($".HasConversion<{conv}>()");
+            }
+
             if (TryParseBaseAndArgs(upper, out var baseType, out var arg1, out var arg2))
             {
                 if (baseType is "VARCHAR" or "VARCHAR2" or "NVARCHAR" or "NVARCHAR2" or "CHARACTER VARYING")
                 {
                     calls.Add($".HasMaxLength({arg1})");
+                    if (isOracle)
+                    {
+                        if (baseType is "VARCHAR2" or "VARCHAR")
+                        {
+                            calls.Add(".IsUnicode(false)");
+                        }
+                        else if (csharpIsUnicode == false)
+                        {
+                            calls.Add(".IsUnicode()");
+                        }
+                    }
                 }
                 else if (baseType is "NUMBER" or "NUMERIC" or "DECIMAL" && arg2 is > 0)
                 {
                     calls.Add($".HasPrecision({arg1}, {arg2.Value})");
                 }
-                else
+                else if (conv is null || dialect is not { } d1 || !IsConversionDefaultCompatible(d1, conv, liveSqlType, oracleCompatibility))
                 {
                     calls.Add($".HasColumnType(\"{EscapeCSharp(liveSqlType.Trim())}\")");
+                    if (isOracle && baseType is "CHAR" or "CHARACTER")
+                    {
+                        calls.Add(".IsUnicode(false)");
+                    }
                 }
             }
-            else
+            else if (isOracle && upper == "CLOB")
+            {
+                calls.Add(".IsUnicode(false)");
+            }
+            else if (isOracle && upper == "NCLOB" && csharpIsUnicode == false)
+            {
+                calls.Add(".IsUnicode()");
+            }
+            else if (conv is null || dialect is not { } d2 || !IsConversionDefaultCompatible(d2, conv, liveSqlType, oracleCompatibility))
             {
                 calls.Add($".HasColumnType(\"{EscapeCSharp(liveSqlType.Trim())}\")");
             }
@@ -223,14 +263,254 @@ internal static class AdaptationSnippetGenerator
             return null;
         }
 
-        return $"builder.Property(x => x.{propertyName}){string.Concat(calls)};";
+        var primary = FormatPropertyChain(propertyName, calls, linePrefix: string.Empty);
+        if (conv is not null && !string.IsNullOrWhiteSpace(csharpClrTypeName))
+        {
+            var efCtor = TryResolveEfCoreConverterCtor(NormalizeClrTypeName(csharpClrTypeName), conv, isEnum);
+            if (efCtor is not null)
+            {
+                var altCalls = calls.Select(c => c == $".HasConversion<{conv}>()" ? $".HasConversion({efCtor})" : c).ToList();
+                var altChain = FormatPropertyChain(propertyName, altCalls, linePrefix: "// ");
+                return $"{primary}{Environment.NewLine}{Environment.NewLine}// EF Core alternative:{Environment.NewLine}{altChain}";
+            }
+        }
+
+        return primary;
+    }
+
+    private static string FormatPropertyChain(string propertyName, IReadOnlyList<string> calls, string linePrefix)
+    {
+        if (calls.Count == 1)
+        {
+            return $"{linePrefix}builder.Property(x => x.{propertyName}){calls[0]};";
+        }
+
+        var sb = new StringBuilder();
+        sb.Append(linePrefix).Append("builder.Property(x => x.").Append(propertyName).Append(')');
+        for (var i = 0; i < calls.Count; i++)
+        {
+            sb.Append(Environment.NewLine)
+              .Append(linePrefix)
+              .Append("    ")
+              .Append(calls[i]);
+        }
+
+        sb.Append(';');
+        return sb.ToString();
+    }
+
+    internal static string? TryResolvePredefinedConversionProviderType(
+        SqlDialect dialect,
+        string csharpClrTypeName,
+        string liveSqlType,
+        Type? currentProviderClrType = null,
+        bool isEnum = false)
+    {
+        var source = NormalizeClrTypeName(csharpClrTypeName);
+        if (string.IsNullOrWhiteSpace(source) || source == "object") return null;
+
+        var target = MapLiveSqlTypeToConversionProviderClr(dialect, source, liveSqlType);
+        if (string.IsNullOrWhiteSpace(target) || target == "object" ||
+            string.Equals(source, target, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (currentProviderClrType is not null)
+        {
+            var currentUnderlying = Nullable.GetUnderlyingType(currentProviderClrType) ?? currentProviderClrType;
+            if (string.Equals(NormalizeClrTypeName(currentUnderlying.Name), target, StringComparison.Ordinal))
+            {
+                return null;
+            }
+        }
+
+        return IsEfCorePredefinedConversion(source, target, isEnum) ? target : null;
+    }
+
+    private static string MapLiveSqlTypeToConversionProviderClr(SqlDialect dialect, string sourceClr, string liveSqlType)
+    {
+        var upper = (liveSqlType ?? string.Empty).Trim().ToUpperInvariant();
+        if (TryParseBaseAndArgs(upper, out var baseType, out var arg1, out var arg2))
+        {
+            if (sourceClr == "string" && baseType is "CHAR" or "NCHAR" or "CHARACTER" && arg1 == 1)
+                return "char";
+            if (baseType is "NUMBER" && arg2 is null or 0)
+                return arg1 switch { 1 => "bool", <= 3 => "byte", <= 5 => "short", <= 10 => "int", <= 19 => "long", _ => "decimal" };
+        }
+
+        return MapLiveSqlTypeToClr(dialect, liveSqlType ?? string.Empty);
+    }
+
+    private static bool IsEfCorePredefinedConversion(string source, string target, bool isEnum)
+    {
+        if (target == "string")
+            return source is "DateOnly" or "TimeOnly" or "DateTime" or "DateTimeOffset" or "TimeSpan"
+                or "Guid" or "bool" or "char" or "byte[]" or "Uri" or "IPAddress" or "PhysicalAddress"
+                || IsNumericClrType(source) || isEnum;
+
+        if (source == "string")
+            return target is "bool" or "char" or "DateOnly" or "TimeOnly" or "DateTime"
+                or "DateTimeOffset" or "TimeSpan" or "Guid" or "byte[]" || IsNumericClrType(target);
+
+        if (target == "long" && source is "DateTime" or "DateTimeOffset" or "TimeOnly" or "TimeSpan")
+            return true;
+
+        if (target == "byte[]")
+            return source is "Guid" or "DateTimeOffset" or "IPAddress" or "PhysicalAddress" || IsNumericClrType(source);
+
+        return IsNumericClrType(target) && (source == "bool" || IsNumericClrType(source) || isEnum);
+    }
+
+    private static bool IsNumericClrType(string clrType) => clrType is
+        "byte" or "sbyte" or "short" or "ushort" or "int" or "uint"
+        or "long" or "ulong" or "float" or "double" or "decimal";
+
+    private static string NormalizeClrTypeName(string clrTypeName)
+    {
+        var trimmed = clrTypeName.Trim().TrimEnd('?');
+        var lastDot = trimmed.LastIndexOf('.');
+        if (lastDot >= 0 && lastDot < trimmed.Length - 1) trimmed = trimmed[(lastDot + 1)..];
+        return trimmed switch
+        {
+            "String" => "string", "Boolean" => "bool", "Char" => "char",
+            "Byte" => "byte", "SByte" => "sbyte", "Int16" => "short", "UInt16" => "ushort",
+            "Int32" => "int", "UInt32" => "uint", "Int64" => "long", "UInt64" => "ulong",
+            "Single" => "float", "Double" => "double", "Decimal" => "decimal",
+            "Byte[]" => "byte[]", "Object" => "object",
+            _ => trimmed
+        };
+    }
+
+    private static bool IsConversionDefaultCompatible(
+        SqlDialect dialect,
+        string providerClrName,
+        string liveSqlType,
+        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19)
+    {
+        var providerType = providerClrName switch
+        {
+            "string" => typeof(string), "bool" => typeof(bool), "char" => typeof(char),
+            "byte" => typeof(byte), "sbyte" => typeof(sbyte), "short" => typeof(short), "ushort" => typeof(ushort),
+            "int" => typeof(int), "uint" => typeof(uint), "long" => typeof(long), "ulong" => typeof(ulong),
+            "float" => typeof(float), "double" => typeof(double), "decimal" => typeof(decimal),
+            "byte[]" => typeof(byte[]), "DateOnly" => typeof(DateOnly), "TimeOnly" => typeof(TimeOnly),
+            "DateTime" => typeof(DateTime), "DateTimeOffset" => typeof(DateTimeOffset),
+            "TimeSpan" => typeof(TimeSpan), "Guid" => typeof(Guid),
+            _ => null
+        };
+        if (providerType is null) return false;
+        var defaultSql = dialect == SqlDialect.Oracle && providerType == typeof(bool) && oracleCompatibility >= OracleDbCompatibility.Oracle23
+            ? "BOOLEAN"
+            : SqlTypeResolver.Resolve(dialect, providerType, null, null, null, null, null);
+        return MigrationDialectRegistry.Get(dialect, oracleCompatibility).AreSqlTypesCompatible(defaultSql, liveSqlType);
+    }
+
+    private static string? TryResolveEfCoreConverterCtor(string source, string target, bool isEnum)
+    {
+        if (target == "string")
+        {
+            return source switch
+            {
+                "DateOnly" => "new DateOnlyToStringConverter()",
+                "TimeOnly" => "new TimeOnlyToStringConverter()",
+                "DateTime" => "new DateTimeToStringConverter()",
+                "DateTimeOffset" => "new DateTimeOffsetToStringConverter()",
+                "TimeSpan" => "new TimeSpanToStringConverter()",
+                "Guid" => "new GuidToStringConverter()",
+                "bool" => "new BoolToStringConverter(\"False\", \"True\")",
+                "char" => "new CharToStringConverter()",
+                "byte[]" => "new BytesToStringConverter()",
+                "Uri" => "new UriToStringConverter()",
+                "IPAddress" => "new IPAddressToStringConverter()",
+                "PhysicalAddress" => "new PhysicalAddressToStringConverter()",
+                _ when IsNumericClrType(source) => $"new NumberToStringConverter<{source}>()",
+                _ when isEnum => $"new EnumToStringConverter<{source}>()",
+                _ => null
+            };
+        }
+
+        if (source == "string")
+        {
+            return target switch
+            {
+                "bool" => "new StringToBoolConverter()",
+                "char" => "new StringToCharConverter()",
+                "DateOnly" => "new StringToDateOnlyConverter()",
+                "TimeOnly" => "new StringToTimeOnlyConverter()",
+                "DateTime" => "new StringToDateTimeConverter()",
+                "DateTimeOffset" => "new StringToDateTimeOffsetConverter()",
+                "TimeSpan" => "new StringToTimeSpanConverter()",
+                "Guid" => "new StringToGuidConverter()",
+                "byte[]" => "new StringToBytesConverter()",
+                _ when IsNumericClrType(target) => $"new StringToNumberConverter<{target}>()",
+                _ => null
+            };
+        }
+
+        if (target == "long")
+        {
+            return source switch
+            {
+                "DateTime" => "new DateTimeToTicksConverter()",
+                "DateTimeOffset" => "new DateTimeOffsetToBinaryConverter()",
+                "TimeOnly" => "new TimeOnlyToTicksConverter()",
+                "TimeSpan" => "new TimeSpanToTicksConverter()",
+                _ when IsNumericClrType(source) => $"new CastingConverter<{source}, long>()",
+                _ when isEnum => $"new EnumToNumberConverter<{source}, long>()",
+                _ => null
+            };
+        }
+
+        if (target == "byte[]")
+        {
+            return source switch
+            {
+                "Guid" => "new GuidToBytesConverter()",
+                "DateTimeOffset" => "new DateTimeOffsetToBytesConverter()",
+                "IPAddress" => "new IPAddressToBytesConverter()",
+                "PhysicalAddress" => "new PhysicalAddressToBytesConverter()",
+                _ when IsNumericClrType(source) => $"new NumberToBytesConverter<{source}>()",
+                _ => null
+            };
+        }
+
+        if (IsNumericClrType(target))
+        {
+            if (source == "bool") return $"new BoolToZeroOneConverter<{target}>()";
+            if (IsNumericClrType(source)) return $"new CastingConverter<{source}, {target}>()";
+            if (isEnum) return $"new EnumToNumberConverter<{source}, {target}>()";
+        }
+
+        return null;
+    }
+
+    internal static bool? InferOracleIsUnicode(string? sqlType)
+    {
+        if (string.IsNullOrWhiteSpace(sqlType))
+        {
+            return null;
+        }
+
+        var upper = sqlType.Trim().ToUpperInvariant();
+        var baseType = TryParseBaseAndArgs(upper, out var parsedBase, out _, out _)
+            ? parsedBase
+            : upper;
+
+        return baseType switch
+        {
+            "VARCHAR2" or "VARCHAR" or "CHAR" or "CHARACTER" or "CLOB" => false,
+            "NVARCHAR2" or "NVARCHAR" or "NCHAR" or "NCLOB" => true,
+            _ => null
+        };
     }
 
     public static string? BuildUnmappedColumnConfigSnippet(
         string propertyName,
         string liveColumnName,
         string expectedDefaultColumnName,
-        string liveSqlType)
+        string liveSqlType,
+        SqlDialect? dialect = null)
     {
         var needsColumnName = !string.Equals(liveColumnName, expectedDefaultColumnName, StringComparison.Ordinal);
         var upper = (liveSqlType ?? string.Empty).Trim().ToUpperInvariant();
@@ -267,7 +547,8 @@ internal static class AdaptationSnippetGenerator
             liveIsNullable: false,
             includeType: needsTypeConfig,
             includeNullability: false,
-            explicitColumnName: needsColumnName ? liveColumnName : null);
+            explicitColumnName: needsColumnName ? liveColumnName : null,
+            dialect: dialect);
     }
 
     public static string BuildIndexConfigSnippet(

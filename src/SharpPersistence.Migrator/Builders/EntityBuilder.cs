@@ -1,4 +1,6 @@
 using System.Linq.Expressions;
+using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Builders;
@@ -11,6 +13,13 @@ public sealed class EntityBuilder<TEntity> where TEntity : class
     {
         Definition = tableBuilder;
     }
+
+    public SqlIdentifierCase NamingConvention => Definition.IdentifierCase;
+
+    public bool SatisfiesType<T>() => typeof(T).IsAssignableFrom(Definition.EntityType);
+
+    public bool SatisfiesType(Type type) =>
+        TableNameContext.SatisfiesTypeCore(Definition.EntityType, type);
 
     public EntityBuilder<TEntity> ToTable(string tableName, string? schema = null)
     {
@@ -204,6 +213,7 @@ public sealed class EntityBuilder
     public Type ClrType => Definition.EntityType;
     public string TableName => Definition.TableName;
     public string? Schema => Definition.Schema;
+    public bool IsExcludedFromMigrations => Definition.ExcludeFromMigrations;
 
     public EntityBuilder Entity<TEntity>(Action<EntityBuilder<TEntity>> configure)
         where TEntity : class
@@ -240,6 +250,13 @@ public sealed class EntityBuilder
         FindProperty(propertyName)
         ?? throw new InvalidOperationException(
             $"Property '{propertyName}' is not mapped on entity '{Definition.EntityType.Name}'.");
+
+    public SqlIdentifierCase NamingConvention => Definition.IdentifierCase;
+
+    public bool SatisfiesType<T>() => typeof(T).IsAssignableFrom(Definition.EntityType);
+
+    public bool SatisfiesType(Type type) =>
+        TableNameContext.SatisfiesTypeCore(Definition.EntityType, type);
 
     public EntityBuilder ToTable(string tableName, string? schema = null)
     {

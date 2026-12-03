@@ -145,4 +145,58 @@ public static class PostgreSqlIndexBuilderExtensions
         builder.Definition.AreNullsDistinct = nullsDistinct ? null : false;
         return (TBuilder)builder;
     }
+
+    public static TBuilder HasFilter<TBuilder>(
+        this IndexBuilderBase<TBuilder> builder,
+        string? filterSql)
+        where TBuilder : IndexBuilderBase<TBuilder>
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Definition.FilterSql = string.IsNullOrWhiteSpace(filterSql) ? null : filterSql.Trim();
+        builder.Definition.FilterRenderer = null;
+        return (TBuilder)builder;
+    }
+
+    public static IndexBuilder<TEntity, TKey> HasFilter<TEntity, TKey>(
+        this IndexBuilder<TEntity, TKey> builder,
+        Func<ISqlPredicateBuilder<TEntity>, SqlPredicate> predicate)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ApplyFilterPredicate(builder.Definition, predicate);
+        return builder;
+    }
+
+    public static FunctionalIndexBuilder<TEntity> HasFilter<TEntity>(
+        this FunctionalIndexBuilder<TEntity> builder,
+        Func<ISqlPredicateBuilder<TEntity>, SqlPredicate> predicate)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ApplyFilterPredicate(builder.Definition, predicate);
+        return builder;
+    }
+
+    private static void ApplyFilterPredicate<TEntity>(
+        IndexDefinition definition,
+        Func<ISqlPredicateBuilder<TEntity>, SqlPredicate> predicate)
+        where TEntity : class
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        definition.FilterSql = null;
+        definition.FilterRenderer = (dialect, identifierCase, delimitIdentifiers, nestedSeparator, resolveColumnName) =>
+        {
+            ISqlPredicateBuilder<TEntity> exprBuilder = SqlExpressionBuilderFactory.Create<TEntity>(
+                dialect,
+                identifierCase,
+                delimitIdentifiers,
+                nestedSeparator,
+                resolveColumnName);
+
+            var result = predicate(exprBuilder)
+                ?? throw new InvalidOperationException(
+                    $"Index filter on entity '{typeof(TEntity).Name}' returned null.");
+            return result.ToString();
+        };
+    }
 }

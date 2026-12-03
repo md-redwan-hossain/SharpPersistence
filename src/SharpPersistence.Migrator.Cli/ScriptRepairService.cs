@@ -47,12 +47,140 @@ internal sealed record ScriptRepairScanResult(
 
 internal static partial class ScriptRepairService
 {
+    private sealed class SurvivingDdlIndex
+    {
+        private readonly Dictionary<string, SurvivingDdlEntry> _byKey = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<string>> _bySchema = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Schema, string Table), HashSet<string>> _byTableChildren = new();
+        private readonly Dictionary<string, HashSet<string>> _indexKeysByName = new(StringComparer.Ordinal);
+
+        public IReadOnlyCollection<SurvivingDdlEntry> Values => _byKey.Values;
+
+        public void Set(string key, SurvivingDdlEntry entry, SqlDialect dialect)
+        {
+            if (!_byKey.ContainsKey(key))
+            {
+                var stmt = entry.Statement;
+                var normSchema = NormalizeSchema(stmt.Schema, dialect);
+                AddToBucket(_bySchema, normSchema, key);
+
+                if (IsTableChild(stmt.ObjectType))
+                {
+                    var normTable = NormalizeName(stmt.TableName, dialect);
+                    AddToBucket(_byTableChildren, (normSchema, normTable), key);
+                }
+
+                if (string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase))
+                {
+                    var normObj = NormalizeName(stmt.ObjectName, dialect);
+                    AddToBucket(_indexKeysByName, normObj, key);
+                }
+            }
+
+            _byKey[key] = entry;
+        }
+
+        public bool Remove(string key, SqlDialect dialect)
+        {
+            if (!_byKey.Remove(key, out var removed))
+            {
+                return false;
+            }
+
+            var stmt = removed.Statement;
+            var normSchema = NormalizeSchema(stmt.Schema, dialect);
+            RemoveFromBucket(_bySchema, normSchema, key);
+
+            if (IsTableChild(stmt.ObjectType))
+            {
+                var normTable = NormalizeName(stmt.TableName, dialect);
+                RemoveFromBucket(_byTableChildren, (normSchema, normTable), key);
+            }
+
+            if (string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase))
+            {
+                var normObj = NormalizeName(stmt.ObjectName, dialect);
+                RemoveFromBucket(_indexKeysByName, normObj, key);
+            }
+
+            return true;
+        }
+
+        public void RemoveUnqualifiedIndex(string objectName, SqlDialect dialect)
+        {
+            var normObj = NormalizeName(objectName, dialect);
+            if (_indexKeysByName.TryGetValue(normObj, out var matches) && matches.Count == 1)
+            {
+                foreach (var singleKey in matches)
+                {
+                    Remove(singleKey, dialect);
+                    break;
+                }
+            }
+        }
+
+        public void RemoveTableChildren(string? schema, string tableName, SqlDialect dialect)
+        {
+            var normSchema = NormalizeSchema(schema, dialect);
+            var normTable = NormalizeName(tableName, dialect);
+            if (_byTableChildren.TryGetValue((normSchema, normTable), out var childKeys))
+            {
+                foreach (var k in childKeys.ToArray())
+                {
+                    Remove(k, dialect);
+                }
+            }
+        }
+
+        public void RemoveSchemaObjects(string schemaName, SqlDialect dialect)
+        {
+            var normSchema = NormalizeName(schemaName, dialect);
+            if (_bySchema.TryGetValue(normSchema, out var schemaKeys))
+            {
+                foreach (var k in schemaKeys.ToArray())
+                {
+                    Remove(k, dialect);
+                }
+            }
+        }
+
+        private static bool IsTableChild(string objectType) =>
+            string.Equals(objectType, "Column", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(objectType, "Constraint", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(objectType, "Index", StringComparison.OrdinalIgnoreCase);
+
+        private static void AddToBucket<TKey>(Dictionary<TKey, HashSet<string>> dict, TKey bucketKey, string value)
+            where TKey : notnull
+        {
+            if (!dict.TryGetValue(bucketKey, out var set))
+            {
+                set = new HashSet<string>(StringComparer.Ordinal);
+                dict[bucketKey] = set;
+            }
+
+            set.Add(value);
+        }
+
+        private static void RemoveFromBucket<TKey>(Dictionary<TKey, HashSet<string>> dict, TKey bucketKey, string value)
+            where TKey : notnull
+        {
+            if (dict.TryGetValue(bucketKey, out var set))
+            {
+                set.Remove(value);
+                if (set.Count == 0)
+                {
+                    dict.Remove(bucketKey);
+                }
+            }
+        }
+    }
+
     public static IReadOnlyList<SurvivingDdlEntry> ComputeSurvivingStatements(
         IReadOnlyList<AppliedScriptInput> appliedScripts,
         SqlDialect dialect,
         string? registryFilter = null)
     {
-        var surviving = new Dictionary<string, SurvivingDdlEntry>(StringComparer.Ordinal);
+        var surviving = new SurvivingDdlIndex();
         var order = 0;
 
         foreach (var script in appliedScripts)
@@ -72,7 +200,7 @@ internal static partial class ScriptRepairService
     }
 
     private static void ApplyScriptToSurvivingMap(
-        Dictionary<string, SurvivingDdlEntry> surviving,
+        SurvivingDdlIndex surviving,
         Guid scriptId,
         string registryName,
         string scriptName,
@@ -88,70 +216,41 @@ internal static partial class ScriptRepairService
             if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(stmt.Action, "RENAME", StringComparison.OrdinalIgnoreCase))
             {
-                if (!surviving.Remove(key) &&
+                if (!surviving.Remove(key, dialect) &&
                     string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
                     string.IsNullOrWhiteSpace(stmt.Schema))
                 {
-                    var normObj = NormalizeName(stmt.ObjectName, dialect);
-                    var matchingKeys = surviving
-                        .Where(kv =>
-                            string.Equals(kv.Value.Statement.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(NormalizeName(kv.Value.Statement.ObjectName, dialect), normObj, StringComparison.Ordinal))
-                        .Select(kv => kv.Key)
-                        .ToList();
-                    if (matchingKeys.Count == 1)
-                    {
-                        surviving.Remove(matchingKeys[0]);
-                    }
+                    surviving.RemoveUnqualifiedIndex(stmt.ObjectName, dialect);
                 }
 
                 if (string.Equals(stmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
                 {
-                    var normSchema = NormalizeSchema(stmt.Schema, dialect);
-                    var normTable = NormalizeName(stmt.ObjectName, dialect);
-                    var toRemove = surviving
-                        .Where(kv =>
-                            (string.Equals(kv.Value.Statement.ObjectType, "Column", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(kv.Value.Statement.ObjectType, "Constraint", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(kv.Value.Statement.ObjectType, "Index", StringComparison.OrdinalIgnoreCase)) &&
-                            string.Equals(NormalizeSchema(kv.Value.Statement.Schema, dialect), normSchema, StringComparison.Ordinal) &&
-                            string.Equals(NormalizeName(kv.Value.Statement.TableName, dialect), normTable, StringComparison.Ordinal))
-                        .Select(kv => kv.Key)
-                        .ToList();
-                    foreach (var k in toRemove)
-                    {
-                        surviving.Remove(k);
-                    }
+                    surviving.RemoveTableChildren(stmt.Schema, stmt.ObjectName, dialect);
                 }
                 else if (string.Equals(stmt.ObjectType, "Schema", StringComparison.OrdinalIgnoreCase))
                 {
-                    var normSchema = NormalizeName(stmt.ObjectName, dialect);
-                    var toRemove = surviving
-                        .Where(kv => string.Equals(NormalizeSchema(kv.Value.Statement.Schema, dialect), normSchema, StringComparison.Ordinal))
-                        .Select(kv => kv.Key)
-                        .ToList();
-                    foreach (var k in toRemove)
-                    {
-                        surviving.Remove(k);
-                    }
+                    surviving.RemoveSchemaObjects(stmt.ObjectName, dialect);
                 }
 
                 continue;
             }
 
-            surviving[key] = new SurvivingDdlEntry(
-                scriptId,
-                registryName,
-                scriptName,
-                appliedAt,
-                stmt,
-                order++);
+            surviving.Set(
+                key,
+                new SurvivingDdlEntry(
+                    scriptId,
+                    registryName,
+                    scriptName,
+                    appliedAt,
+                    stmt,
+                    order++),
+                dialect);
         }
     }
 
     private static List<SurvivingDdlEntry> FinalizeSurvivingList(
-        Dictionary<string, SurvivingDdlEntry> surviving,
+        SurvivingDdlIndex surviving,
         string? registryFilter)
     {
         IEnumerable<SurvivingDdlEntry> query = surviving.Values;
@@ -211,7 +310,7 @@ internal static partial class ScriptRepairService
             var appliedRecords = await historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
             var appliedById = appliedRecords.ToDictionary(r => r.ScriptId, r => r);
 
-            var survivingMap = new Dictionary<string, SurvivingDdlEntry>(StringComparer.Ordinal);
+            var survivingMap = new SurvivingDdlIndex();
             var order = 0;
             var appliedCount = 0;
             var pendingCount = 0;

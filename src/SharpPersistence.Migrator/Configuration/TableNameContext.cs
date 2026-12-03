@@ -1,5 +1,4 @@
 using SharpPersistence.Enums;
-using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Configuration;
 
@@ -9,36 +8,38 @@ public sealed class TableNameContext
         Type entityType,
         string currentTableName,
         string? schemaName,
-        SqlIdentifierCase identifierCase)
+        SqlIdentifierCase namingConvention)
     {
         EntityType = entityType;
         CurrentTableName = currentTableName;
         SchemaName = schemaName;
-        IdentifierCase = identifierCase;
+        NamingConvention = namingConvention;
     }
 
     public Type EntityType { get; }
     public string CurrentTableName { get; }
     public string? SchemaName { get; }
-    public SqlIdentifierCase IdentifierCase { get; }
+    public SqlIdentifierCase NamingConvention { get; }
 
     public bool SatisfiesType<T>() => typeof(T).IsAssignableFrom(EntityType);
 
-    public bool SatisfiesType(Type type)
+    public bool SatisfiesType(Type type) => SatisfiesTypeCore(EntityType, type);
+
+    internal static bool SatisfiesTypeCore(Type entityType, Type type)
     {
         ArgumentNullException.ThrowIfNull(type);
 
         if (!type.IsGenericTypeDefinition)
         {
-            return type.IsAssignableFrom(EntityType);
+            return type.IsAssignableFrom(entityType);
         }
 
         if (type.IsInterface)
         {
-            return EntityType.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == type);
+            return entityType.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == type);
         }
 
-        for (var current = EntityType; current is not null; current = current.BaseType)
+        for (var current = entityType; current is not null; current = current.BaseType)
         {
             if (current.IsGenericType && current.GetGenericTypeDefinition() == type)
             {
@@ -48,7 +49,4 @@ public sealed class TableNameContext
 
         return false;
     }
-
-    public string TransformCase(string identifier) =>
-        NamingFormatter.Format(identifier, IdentifierCase);
 }

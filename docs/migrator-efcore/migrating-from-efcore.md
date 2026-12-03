@@ -29,6 +29,8 @@ db-migrator translate-ef-configs --source-path src/Infrastructure/Configurations
 * `...Metadata.SetAnnotation(...)` and `...HasAnnotation(...)` -> `...SetAnnotation(...)` (on both entities and properties)
 * Flattens `builder.ToTable("orders", t => { t.HasCheckConstraint(...); t.ExcludeFromMigrations(); })`
 * Rewrites `HasOne<TPrincipal>().WithMany()/WithOne().HasForeignKey(...).HasConstraintName(...).OnDelete(DeleteBehavior.X)` -> `HasForeignKey(...).References<TPrincipal>(...).IsOneToOne().HasConstraintName(...).OnDelete(DbReferentialAction.X)`
+* Automatically emits explicit `builder.HasIndex(...)` calls for uncovered many-to-one (`N:1`) foreign keys (skipping FKs already covered as the leading columns of `HasKey(...)` or an unfiltered `HasIndex(...)`, and skipping `WithOne()` 1:1 FKs which auto-create a unique index) — because unlike EF Core, `SharpPersistence.Migrator` requires explicit `.HasIndex(...)` declarations for `N:1` foreign keys
+* Separates top-level `;`-terminated statements inside `Configure(...)` with a clean blank line for readability
 * Rewrites `HasMethod("gin")` -> `HasMethod(PostgresIndexMethod.Gin)`, `HasOperators(...)` -> `HasOperator(...)`, `cc.Case()` / `HasFilter(...)` interpolated `nameof(...)` expressions -> typed `expr => ...`, and strips redundant `.ToString()` on non-`string` properties
 * Strips no-op `HasFilter(null)`, `HasFilter(default)`, and `HasFilter("")` calls (chained or standalone)
 * Rewrites `HasIdentityOptions(...)` -> `HasIdentityOptions(new IdentityColumnOptions { ... })`

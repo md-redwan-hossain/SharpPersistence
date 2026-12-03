@@ -79,7 +79,7 @@ public sealed class SchemaAdaptationAnalyzerTests
         Assert.Equal("Code", mismatch.PropertyName);
         Assert.True(mismatch.IsTypeMismatch);
         Assert.True(mismatch.IsNullabilityMismatch);
-        Assert.Equal("builder.Property(x => x.Code).HasMaxLength(50).IsRequired();", mismatch.ConfigSnippet);
+        Assert.Equal("builder.Property(x => x.Code)\n    .HasMaxLength(50)\n    .IsRequired();", mismatch.ConfigSnippet.Replace("\r\n", "\n"));
 
         // Unmapped DB columns -> all include 'required' keyword
         Assert.Equal(3, usersReport.UnmappedColumns.Count);
@@ -274,5 +274,123 @@ public sealed class SchemaAdaptationAnalyzerTests
         var verifier = new SchemaDriftVerifier(options);
         var drift = verifier.VerifyCore([("AcmRegistry", users)], liveCols, liveObjs);
         Assert.Empty(drift);
+    }
+
+    [Theory]
+    [InlineData(SqlDialect.Oracle, "DateOnly", "NVARCHAR2(10)",
+        "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(10);",
+        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new DateOnlyToStringConverter())\n//     .HasMaxLength(10);")]
+    [InlineData(SqlDialect.Oracle, "DateOnly?", "NVARCHAR2(10)",
+        "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(10);",
+        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new DateOnlyToStringConverter())\n//     .HasMaxLength(10);")]
+    [InlineData(SqlDialect.PostgreSql, "TimeOnly", "varchar(16)",
+        "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(16);",
+        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new TimeOnlyToStringConverter())\n//     .HasMaxLength(16);")]
+    [InlineData(SqlDialect.PostgreSql, "Guid", "varchar(36)",
+        "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(36);",
+        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new GuidToStringConverter())\n//     .HasMaxLength(36);")]
+    [InlineData(SqlDialect.PostgreSql, "OrderStatus", "varchar(32)",
+        "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(32);",
+        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new EnumToStringConverter<OrderStatus>())\n//     .HasMaxLength(32);")]
+    [InlineData(SqlDialect.PostgreSql, "TimeSpan", "bigint",
+        "builder.Property(x => x.Col).HasConversion<long>();",
+        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new TimeSpanToTicksConverter());")]
+    [InlineData(SqlDialect.Oracle, "DateTime", "NUMBER(19)",
+        "builder.Property(x => x.Col).HasConversion<long>();",
+        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new DateTimeToTicksConverter());")]
+    [InlineData(SqlDialect.PostgreSql, "Guid", "bytea",
+        "builder.Property(x => x.Col).HasConversion<byte[]>();",
+        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new GuidToBytesConverter());")]
+    [InlineData(SqlDialect.PostgreSql, "string", "boolean",
+        "builder.Property(x => x.Col).HasConversion<bool>();",
+        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new StringToBoolConverter());")]
+    [InlineData(SqlDialect.PostgreSql, "string", "uuid",
+        "builder.Property(x => x.Col).HasConversion<Guid>();",
+        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new StringToGuidConverter());")]
+    [InlineData(SqlDialect.PostgreSql, "string", "integer",
+        "builder.Property(x => x.Col).HasConversion<int>();",
+        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new StringToNumberConverter<int>());")]
+    public void BuildColumnConfigSnippet_EmitsEfCorePredefinedConversions(
+        SqlDialect dialect,
+        string clrTypeName,
+        string liveSqlType,
+        string expectedPrimary,
+        string expectedAlternative)
+    {
+        var actual = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "Col", liveSqlType, liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: dialect, csharpClrTypeName: clrTypeName, isEnum: clrTypeName == "OrderStatus");
+
+        Assert.Equal($"{expectedPrimary}\n\n{expectedAlternative}", actual?.Replace("\r\n", "\n"));
+    }
+
+    [Fact]
+    public void BuildColumnConfigSnippet_SkipsDuplicateHasConversion_WhenProviderClrTypeAlreadyMatches()
+    {
+        var actual = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "PendingFrom", "NVARCHAR2(20)", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "DateOnly", currentProviderClrType: typeof(string));
+
+        Assert.Equal("builder.Property(x => x.PendingFrom).HasMaxLength(20);", actual);
+    }
+
+    [Fact]
+    public void BuildColumnConfigSnippet_DoesNotEmitHasConversion_ForNonEnumCustomStruct_AndRespectsOracle23Bool()
+    {
+        var customStruct = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "OrderId", "NUMBER(19)", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "OrderId", isEnum: false);
+        Assert.DoesNotContain("HasConversion", customStruct);
+
+        var realEnum = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "Status", "VARCHAR2(20)", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "OrderStatus", isEnum: true);
+        Assert.Contains(".HasConversion<string>()", realEnum);
+
+        var oracle23Bool = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "IsActive", "NUMBER(1)", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "string", oracleCompatibility: OracleDbCompatibility.Oracle23);
+        Assert.Contains(".HasColumnType(\"NUMBER(1)\")", oracle23Bool);
+    }
+
+    [Fact]
+    public void BuildColumnConfigSnippet_EmitsOracleUnicodeModifiers_ForMismatchedAndUnmappedColumns()
+    {
+        var varchar2 = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "Code", "VARCHAR2(100)", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "string");
+        Assert.Equal("builder.Property(x => x.Code)\n    .HasMaxLength(100)\n    .IsUnicode(false);", varchar2?.Replace("\r\n", "\n"));
+
+        var clob = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "Notes", "CLOB", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "string");
+        Assert.Equal("builder.Property(x => x.Notes).IsUnicode(false);", clob);
+
+        var fixedChar = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "Flag", "CHAR(2)", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "string");
+        Assert.Equal("builder.Property(x => x.Flag)\n    .HasColumnType(\"CHAR(2)\")\n    .IsUnicode(false);", fixedChar?.Replace("\r\n", "\n"));
+
+        var nvarcharFromNonUnicode = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "Title", "NVARCHAR2(50)", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "string", csharpIsUnicode: false);
+        Assert.Equal("builder.Property(x => x.Title)\n    .HasMaxLength(50)\n    .IsUnicode();", nvarcharFromNonUnicode?.Replace("\r\n", "\n"));
+
+        var nclobFromNonUnicode = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
+            "Summary", "NCLOB", liveIsNullable: false, includeType: true, includeNullability: false,
+            dialect: SqlDialect.Oracle, csharpClrTypeName: "string", csharpIsUnicode: false);
+        Assert.Equal("builder.Property(x => x.Summary).IsUnicode();", nclobFromNonUnicode);
+
+        var unmappedOracleVarchar = AdaptationSnippetGenerator.BuildUnmappedColumnConfigSnippet(
+            "LegacyCode", "LEGACY_CODE", "LEGACY_CODE", "VARCHAR2(40)", SqlDialect.Oracle);
+        Assert.Equal("builder.Property(x => x.LegacyCode)\n    .HasMaxLength(40)\n    .IsUnicode(false);", unmappedOracleVarchar?.Replace("\r\n", "\n"));
+
+        var unmappedOracleClob = AdaptationSnippetGenerator.BuildUnmappedColumnConfigSnippet(
+            "LegacyNotes", "LEGACY_NOTES", "LEGACY_NOTES", "CLOB", SqlDialect.Oracle);
+        Assert.Equal("builder.Property(x => x.LegacyNotes).IsUnicode(false);", unmappedOracleClob);
+
+        var unmappedPgVarchar = AdaptationSnippetGenerator.BuildUnmappedColumnConfigSnippet(
+            "Code", "code", "code", "varchar(40)", SqlDialect.PostgreSql);
+        Assert.Equal("builder.Property(x => x.Code).HasMaxLength(40);", unmappedPgVarchar);
     }
 }

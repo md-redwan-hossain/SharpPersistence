@@ -406,4 +406,24 @@ public sealed class OracleDialectGeneratorTests
         Assert.Equal(2, stmts.Count);
         Assert.DoesNotContain("/", stmts);
     }
+
+    [Fact]
+    public void GenerateSql_FilteredIndex_ThrowsNotSupportedWithFunctionalIndexHint()
+    {
+        var generator = new OracleDialectGenerator();
+        var op = new CreateIndexOp(
+            null,
+            "USERS",
+            new IndexSchema
+            {
+                Name = "IX_USERS_EMAIL",
+                IsUnique = true,
+                FilterSql = "\"IS_DELETED\" = 0",
+                Keys = [new IndexKeySchema { ColumnName = "EMAIL" }]
+            });
+
+        var ex = Assert.Throws<NotSupportedException>(() => generator.GenerateSql([op]));
+        Assert.Contains("HasFunctionalIndex", ex.Message);
+        Assert.Contains("Case().When", ex.Message);
+    }
 }

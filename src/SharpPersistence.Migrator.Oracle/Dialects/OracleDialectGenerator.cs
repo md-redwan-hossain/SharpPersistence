@@ -534,7 +534,9 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
         if (!string.IsNullOrWhiteSpace(ci.Index.FilterSql))
         {
-            throw new NotSupportedException($"Filtered partial index '{ci.Index.Name}' (HasFilter) is not directly supported in Oracle CREATE INDEX DDL.");
+            throw new NotSupportedException(
+                $"Filtered partial index '{ci.Index.Name}' (HasFilter) is not supported in Oracle CREATE INDEX DDL. " +
+                "Use HasFunctionalIndex(...) with Case().When(...).Then(...).ElseNull() instead.");
         }
 
         if (ci.Index.IncludedColumnNames is { Count: > 0 })

@@ -1,4 +1,4 @@
-# Quick Start: Database Migrator
+﻿# Quick Start: Database Migrator
 
 This guide walks you through installing `SharpPersistence.Migrator`, mapping entities, generating your first SQL migration script, and exploring every feature in the toolkit with working examples.
 
@@ -289,7 +289,7 @@ Apply property defaults across your entire solution (`ConfigureProperties<T>`), 
 
 ```csharp
 opt.MapTableNames(ctx =>
-        ctx.SatisfiesType<ILookupEntity>() ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}" : ctx.CurrentTableName)
+        ctx.SatisfiesType<ILookupEntity>() ? $"{ctx.NamingConvention.Transform("lk_")}{ctx.CurrentTableName}" : ctx.CurrentTableName)
     .ConfigureProperties<string>(c => c.HasMaxLength(255))
     .ConfigureProperties<DateTime>(c => c.HasDefaultValueSql("NOW()"))
     .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
@@ -371,7 +371,7 @@ builder.HasSequence<long>("order_number_seq", schema: "sales")
 
 ### Runlist & Manual Overrides
 
-Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom ordering—such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
+Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom orderingâ€”such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
 
 ```jsonc
 // DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc
@@ -387,7 +387,7 @@ Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jso
 
 ### Dev-Time Undo Migrations
 
-Every `generate` automatically creates a side-by-side idempotent `*.undo.sql` (excluded from publish output) and an alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` snapshot patch. Undo is **disabled by default**—enable it explicitly with a predicate via `AllowMigrationUndoIf(...)`:
+Every `generate` automatically creates a side-by-side idempotent `*.undo.sql` (excluded from publish output) and an alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` snapshot patch. Undo is **disabled by default**â€”enable it explicitly with a predicate via `AllowMigrationUndoIf(...)`:
 
 ```csharp
 services.AddDbMigrator(opt =>

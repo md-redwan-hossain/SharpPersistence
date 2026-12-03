@@ -1115,4 +1115,115 @@ public sealed class EfCoreConfigTranslatorTests
             Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void TranslateSource_EmitsExplicitIndexForUncoveredManyToOneFk_AndSeparatesStatementsWithBlankLines()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            public class Order
+            {
+                public long TenantId { get; set; }
+                public long Id { get; set; }
+                public long CustomerId { get; set; }
+                public long? ReviewerId { get; set; }
+                public long ProfileId { get; set; }
+                public Customer Customer { get; set; } = null!;
+                public Tenant Tenant { get; set; } = null!;
+                public User? Reviewer { get; set; }
+                public OrderProfile Profile { get; set; } = null!;
+            }
+
+            public class OrderConfig : IEntityTypeConfiguration<Order>
+            {
+                public void Configure(EntityTypeBuilder<Order> builder)
+                {
+                    builder.HasKey(x => new { x.TenantId, x.Id });
+                    builder.HasIndex(x => x.ReviewerId).HasFilter("reviewer_id IS NOT NULL");
+                    builder.HasOne(x => x.Customer)
+                        .WithMany()
+                        .HasForeignKey(x => x.CustomerId)
+                        .OnDelete(DeleteBehavior.Restrict);
+                    builder.HasOne(x => x.Tenant)
+                        .WithMany()
+                        .HasForeignKey(x => x.TenantId);
+                    builder.HasOne(x => x.Reviewer)
+                        .WithMany()
+                        .HasForeignKey(x => x.ReviewerId);
+                    builder.HasOne(x => x.Profile)
+                        .WithOne()
+                        .HasForeignKey<Order>(x => x.ProfileId);
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(source, "OrderConfig.cs");
+
+        Assert.NotNull(result);
+        var normalized = result.TranslatedSource.Replace("\r\n", "\n");
+
+        // Uncovered N:1 FK gets explicit HasIndex separated by a blank line
+        Assert.Contains(
+            ".OnDelete(DbReferentialAction.Restrict);\n\n        builder.HasIndex(x => x.CustomerId);",
+            normalized);
+
+        // Filtered HasIndex does NOT suppress the full N:1 FK index
+        Assert.Contains("builder.HasIndex(x => x.ReviewerId);", normalized);
+
+        // N:1 FK covered by leading PK column does NOT get a duplicate index
+        Assert.DoesNotContain("builder.HasIndex(x => x.TenantId);", normalized);
+
+        // 1:1 FK (WithOne) does NOT emit an extra HasIndex (SchemaFinalizer auto-creates uq_...)
+        Assert.DoesNotContain("builder.HasIndex(x => x.ProfileId);", normalized);
+
+        // Adjacent semicolon statements get a single blank line without doubling
+        Assert.Contains("builder.HasKey(x => new { x.TenantId, x.Id });\n\n        builder.HasIndex(x => x.ReviewerId)", normalized);
+        Assert.DoesNotContain("\n\n\n", normalized);
+    }
+
+    [Fact]
+    public void TranslateSource_HasFilterAddsPostgresUsing_AndStrippedNullFilterDoesNot()
+    {
+        const string withRealFilter = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace App.Configs;
+
+            public class UserConfig : IEntityTypeConfiguration<User>
+            {
+                public void Configure(EntityTypeBuilder<User> builder)
+                {
+                    builder.HasIndex(x => x.Email).IsUnique().HasFilter("is_deleted = false");
+                }
+            }
+            """;
+
+        const string withNullFilter = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace App.Configs;
+
+            public class RoleConfig : IEntityTypeConfiguration<Role>
+            {
+                public void Configure(EntityTypeBuilder<Role> builder)
+                {
+                    builder.HasIndex(x => x.Code).IsUnique().HasFilter(null);
+                }
+            }
+            """;
+
+        var realResult = EfCoreConfigTranslator.TranslateSource(withRealFilter, "UserConfig.cs", addEntityConfigurationAttribute: true);
+        Assert.NotNull(realResult);
+        Assert.Contains("using SharpPersistence.Migrator.PostgreSql;", realResult.TranslatedSource);
+        Assert.Contains(".HasFilter(\"is_deleted = false\")", realResult.TranslatedSource);
+
+        var nullResult = EfCoreConfigTranslator.TranslateSource(withNullFilter, "RoleConfig.cs", addEntityConfigurationAttribute: true);
+        Assert.NotNull(nullResult);
+        Assert.DoesNotContain("using SharpPersistence.Migrator.PostgreSql;", nullResult.TranslatedSource);
+        Assert.DoesNotContain(".HasFilter(", nullResult.TranslatedSource);
+    }
 }
