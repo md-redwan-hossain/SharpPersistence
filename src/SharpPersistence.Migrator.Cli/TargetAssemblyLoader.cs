@@ -368,7 +368,7 @@ internal static class TargetAssemblyLoader
          name.Equals(HostingAbstractionsAssemblyName, StringComparison.OrdinalIgnoreCase) ||
          name.Equals(DiagnosticSourceAssemblyName, StringComparison.OrdinalIgnoreCase));
 
-    private sealed class TargetLoadContext : AssemblyLoadContext
+    internal sealed class TargetLoadContext : AssemblyLoadContext
     {
         private readonly AssemblyDependencyResolver _resolver;
         private readonly string _targetDirectory;
@@ -381,9 +381,17 @@ internal static class TargetAssemblyLoader
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
-            if (IsSharedHostContractAssembly(assemblyName.Name))
+            if (assemblyName.Name is { Length: > 0 } simpleName &&
+                IsSharedHostContractAssembly(simpleName))
             {
-                return null;
+                try
+                {
+                    return Default.LoadFromAssemblyName(new AssemblyName(simpleName));
+                }
+                catch (FileNotFoundException)
+                {
+                    return null;
+                }
             }
 
             var path = _resolver.ResolveAssemblyToPath(assemblyName);

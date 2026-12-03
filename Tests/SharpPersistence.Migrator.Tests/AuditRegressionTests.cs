@@ -507,5 +507,24 @@ public sealed class AuditRegressionTests
         Assert.Contains(pgDdls, d => d.ObjectType == "Table" && d.Schema == "sales" && d.ObjectName == "orders");
     }
 
+    [Fact]
+    public void TargetLoadContext_ResolvesSharedContractAssembly_WhenRequestedVersionIsHigherThanHost()
+    {
+        var alc = new SharpPersistence.Migrator.Cli.TargetAssemblyLoader.TargetLoadContext(
+            typeof(SharpPersistence.Migrator.Cli.TargetAssemblyLoader).Assembly.Location);
+
+        var requested = new System.Reflection.AssemblyName("SharpPersistence.Migrator.Oracle")
+        {
+            Version = new Version(99, 0, 0, 0)
+        };
+
+        var loaded = alc.LoadFromAssemblyName(requested);
+
+        Assert.Equal("SharpPersistence.Migrator.Oracle", loaded.GetName().Name);
+        Assert.Same(
+            System.Runtime.Loader.AssemblyLoadContext.Default,
+            System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(loaded));
+    }
+
     private enum TestRole { Admin, User }
 }
