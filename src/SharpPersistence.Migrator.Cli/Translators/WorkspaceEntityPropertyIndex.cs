@@ -14,7 +14,7 @@ namespace SharpPersistence.Migrator.Cli.Translators;
 /// </summary>
 internal static partial class WorkspaceEntityPropertyIndex
 {
-    [GeneratedRegex(@"\b(?:class|record|struct)\s+([A-Za-z_]\w*)\b", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:record\s+(?:class|struct)|class|record|struct)\s+([A-Za-z_]\w*)\b", RegexOptions.CultureInvariant)]
     private static partial Regex TypeDeclNameRegex();
 
     public static IReadOnlyDictionary<(string EntityName, string PropertyName), string>? Build(

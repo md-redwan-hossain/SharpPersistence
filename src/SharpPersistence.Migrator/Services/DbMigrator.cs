@@ -138,7 +138,7 @@ internal sealed class DbMigrator : IDbMigrator
 
             var scripts = _scriptStore.DiscoverScripts();
             var checksumMismatches = new List<string>();
-            var pendingScripts = new List<(Guid ScriptId, string RelativeScriptName, string FullPath, string Checksum)>();
+            var pendingScripts = new List<(Guid ScriptId, string RelativeScriptName, string Sql, string Checksum)>();
 
             foreach (var (scriptId, registryName, scriptName, fullPath) in scripts)
             {
@@ -153,7 +153,7 @@ internal sealed class DbMigrator : IDbMigrator
                 }
                 else
                 {
-                    pendingScripts.Add((scriptId, $"{registryName}/{scriptName}", fullPath, currentChecksum));
+                    pendingScripts.Add((scriptId, $"{registryName}/{scriptName}", sql, currentChecksum));
                 }
             }
 
@@ -167,7 +167,7 @@ internal sealed class DbMigrator : IDbMigrator
             if (!skipPermissionCheck && (pendingScripts.Count > 0 || !historyExists))
             {
                 var requirements = SqlPermissionRequirementExtractor.Extract(
-                    pendingScripts.Select(static p => File.ReadAllText(p.FullPath)),
+                    pendingScripts.Select(static p => p.Sql),
                     _options,
                     _dialect,
                     historyExists);
@@ -193,10 +193,8 @@ internal sealed class DbMigrator : IDbMigrator
 
             var executed = new List<string>(pendingScripts.Count);
 
-            foreach (var (scriptId, relativeScriptName, fullPath, checksum) in pendingScripts)
+            foreach (var (scriptId, relativeScriptName, sql, checksum) in pendingScripts)
             {
-                var sql = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
-
                 await ExecuteScriptWithHistoryActionAsync(
                     conn,
                     sql,

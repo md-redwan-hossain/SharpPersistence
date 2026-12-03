@@ -459,11 +459,16 @@ internal sealed class UiDataService
     internal static string GetShortName(string fullEntityName) =>
         SchemaDriftVerifier.GetShortEntityName(fullEntityName);
 
+    private sealed record TableColumnLookup(
+        Dictionary<string, string> PropertyByColumn,
+        Dictionary<string, string> ColumnByProperty);
+
     private sealed record DoctorNamingLookup(
         Dictionary<string, TableSchema> TableByQualified,
         Dictionary<string, TableSchema> TableByName,
         Dictionary<(string Registry, string Entity), TableSchema> TableByRegEntity,
-        Dictionary<string, TableSchema> TableByEntity);
+        Dictionary<string, TableSchema> TableByEntity,
+        Dictionary<TableSchema, TableColumnLookup> ColumnsByTable);
 
     private DoctorNamingLookup BuildDoctorNamingLookup()
     {
@@ -471,6 +476,7 @@ internal sealed class UiDataService
         var tableByName = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
         var tableByRegEntity = new Dictionary<(string Registry, string Entity), TableSchema>(TupleKeyComparer.Instance);
         var tableByEntity = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
+        var columnsByTable = new Dictionary<TableSchema, TableColumnLookup>(ReferenceEqualityComparer.Instance);
 
         foreach (var (regName, model) in _scannedRegistries)
         {
@@ -483,10 +489,26 @@ internal sealed class UiDataService
                 tableByRegEntity.TryAdd((regName, t.EntityName), t);
                 tableByEntity.TryAdd(shortName, t);
                 tableByEntity.TryAdd(t.EntityName, t);
+
+                if (!columnsByTable.ContainsKey(t))
+                {
+                    var propByCol = new Dictionary<string, string>(t.Columns.Count, StringComparer.OrdinalIgnoreCase);
+                    var colByProp = new Dictionary<string, string>(t.Columns.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var col in t.Columns)
+                    {
+                        if (!string.IsNullOrWhiteSpace(col.ColumnName) && !string.IsNullOrWhiteSpace(col.PropertyName))
+                        {
+                            propByCol.TryAdd(col.ColumnName, col.PropertyName);
+                            colByProp.TryAdd(col.PropertyName, col.ColumnName);
+                        }
+                    }
+
+                    columnsByTable[t] = new TableColumnLookup(propByCol, colByProp);
+                }
             }
         }
 
-        return new DoctorNamingLookup(tableByQualified, tableByName, tableByRegEntity, tableByEntity);
+        return new DoctorNamingLookup(tableByQualified, tableByName, tableByRegEntity, tableByEntity, columnsByTable);
     }
 
     private List<UiDoctorItemDto> MapDoctorItems(IReadOnlyList<DoctorCheckItem> items, string? defaultRegistryName = null)
@@ -535,19 +557,21 @@ internal sealed class UiDataService
             var columnName = i.ColumnName;
             var propertyName = i.PropertyName;
 
-            if (matchedTable is not null)
+            if (matchedTable is not null && lookup.ColumnsByTable.TryGetValue(matchedTable, out var colLookup))
             {
                 if (string.IsNullOrWhiteSpace(propertyName) && !string.IsNullOrWhiteSpace(columnName))
                 {
-                    var col = matchedTable.Columns.FirstOrDefault(c =>
-                        string.Equals(c.ColumnName, columnName, StringComparison.OrdinalIgnoreCase));
-                    propertyName = col?.PropertyName;
+                    if (colLookup.PropertyByColumn.TryGetValue(columnName, out var foundProp))
+                    {
+                        propertyName = foundProp;
+                    }
                 }
                 else if (string.IsNullOrWhiteSpace(columnName) && !string.IsNullOrWhiteSpace(propertyName))
                 {
-                    var col = matchedTable.Columns.FirstOrDefault(c =>
-                        string.Equals(c.PropertyName, propertyName, StringComparison.OrdinalIgnoreCase));
-                    columnName = col?.ColumnName;
+                    if (colLookup.ColumnByProperty.TryGetValue(propertyName, out var foundCol))
+                    {
+                        columnName = foundCol;
+                    }
                 }
             }
 
