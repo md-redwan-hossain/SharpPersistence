@@ -817,11 +817,16 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
             sb.AppendLine($"    IF {condition} THEN");
             sb.AppendLine("        v_sql := EMPTY_CLOB();");
             const int chunkSize = 4000;
-            for (var offset = 0; offset < statement.Length; offset += chunkSize)
+            for (var offset = 0; offset < statement.Length;)
             {
                 var len = Math.Min(chunkSize, statement.Length - offset);
+                if (len > 1 && offset + len < statement.Length && char.IsHighSurrogate(statement[offset + len - 1]))
+                {
+                    len--;
+                }
                 var chunk = EscapeLiteral(statement.Substring(offset, len));
                 sb.AppendLine($"        v_sql := v_sql || TO_CLOB('{chunk}');");
+                offset += len;
             }
             sb.AppendLine("        EXECUTE IMMEDIATE v_sql;");
             sb.AppendLine("    END IF;");

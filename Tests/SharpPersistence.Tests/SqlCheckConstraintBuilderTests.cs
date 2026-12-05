@@ -644,6 +644,23 @@ public class SqlCheckConstraintBuilderTests
         ((string)branchB).ShouldContain("THEN 3");
         ((string)branchB).ShouldNotContain("THEN 2");
     }
+
+    private sealed class HalfEntity { public Half Score { get; set; } }
+
+    [Fact]
+    public void SqlCheckRenderer_RejectsUnsafeUnquotedColumns_NullBytes_AndNonFiniteHalf()
+    {
+        var unquoted = CreateBuilder(delimitIdentifiers: false);
+        var uPolicy = unquoted.For<AppPolicy>();
+
+        Should.Throw<ArgumentException>(() => (string)unquoted.RawColumn<int>("amount >= 0) OR (1=1 --").GreaterThan(0));
+        Should.Throw<ArgumentException>(() => (string)uPolicy.Column(x => x.Code).EqualTo("bad\0str"));
+
+        var quoted = CreateBuilder(delimitIdentifiers: true);
+        var half = quoted.For<HalfEntity>();
+        ((string)half.Column(x => x.Score).GreaterThan((Half)1.5)).ShouldBe("\"score\" > 1.5");
+        Should.Throw<ArgumentOutOfRangeException>(() => (string)half.Column(x => x.Score).GreaterThan(Half.NaN));
+    }
 }
 
 internal static class SqlBuiltExpressionTestExtensions
