@@ -47,6 +47,7 @@ internal sealed class DbMigrator : IDbMigrator
     public async Task EnsureHistoryTableAsync(CancellationToken cancellationToken = default)
     {
         await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var migrationLock = await _dialect.AcquireLockAsync(conn, _options, cancellationToken).ConfigureAwait(false);
         await _historyStore.EnsureHistoryTableAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 
@@ -142,10 +143,9 @@ internal sealed class DbMigrator : IDbMigrator
 
             foreach (var (scriptId, registryName, scriptName, fullPath) in scripts)
             {
-                var sql = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
-                var currentChecksum = MigrationScriptStore.ComputeSha256(sql);
                 if (appliedMap.TryGetValue(scriptId, out var record))
                 {
+                    var currentChecksum = await MigrationScriptStore.ComputeFileSha256Async(fullPath, cancellationToken).ConfigureAwait(false);
                     if (!string.Equals(record.ChecksumSha256, currentChecksum, StringComparison.OrdinalIgnoreCase))
                     {
                         checksumMismatches.Add($"{registryName}/{scriptName}");
@@ -153,6 +153,8 @@ internal sealed class DbMigrator : IDbMigrator
                 }
                 else
                 {
+                    var sql = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
+                    var currentChecksum = MigrationScriptStore.ComputeSha256(sql);
                     pendingScripts.Add((scriptId, $"{registryName}/{scriptName}", sql, currentChecksum));
                 }
             }
@@ -393,6 +395,9 @@ internal sealed class DbMigrator : IDbMigrator
                         i = commitIdx + 1;
                         continue;
                     }
+
+                    throw new InvalidOperationException(
+                        "Migration script contains a BEGIN transaction statement without a matching COMMIT statement.");
                 }
 
                 var stmt = statements[i];
@@ -411,8 +416,14 @@ internal sealed class DbMigrator : IDbMigrator
                     activeSessionScopeIsConcurrent = isConcurrent;
                 }
 
+                var retryAttempt = 0;
                 await ExecuteWithLockRetryAsync(async ct =>
                 {
+                    if (retryAttempt++ > 0 && isConcurrent && _options.Dialect == SharpPersistence.Enums.SqlDialect.PostgreSql)
+                    {
+                        await TryDropInvalidPostgresConcurrentIndexAsync(conn, stmt, ct).ConfigureAwait(false);
+                    }
+
                     await using var execCmd = conn.CreateCommand();
                     execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrent);
                     execCmd.CommandText = stmt;
@@ -429,6 +440,81 @@ internal sealed class DbMigrator : IDbMigrator
         finally
         {
             await SafeDisposeAsync(activeSessionTimeoutScope, unwindError).ConfigureAwait(false);
+        }
+    }
+
+    private async Task TryDropInvalidPostgresConcurrentIndexAsync(
+        DbConnection conn,
+        string stmt,
+        CancellationToken ct)
+    {
+        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt);
+        var match = System.Text.RegularExpressions.Regex.Match(
+            sanitized,
+            @"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""[^""]+""|[A-Za-z_][A-Za-z0-9_$]*)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success)
+        {
+            return;
+        }
+
+        var indexName = match.Groups[1].Success
+            ? match.Groups[1].Value
+            : match.Groups[2].Value.ToLowerInvariant();
+        var schema = match.Groups[3].Success
+            ? match.Groups[3].Value
+            : match.Groups[4].Success ? match.Groups[4].Value.ToLowerInvariant() : null;
+
+        await using var checkCmd = conn.CreateCommand();
+        checkCmd.CommandTimeout = _options.CommandTimeoutSeconds;
+        checkCmd.CommandText = schema is null
+            ? """
+              SELECT n.nspname, c.relname
+              FROM pg_catalog.pg_index i
+              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = current_schema() AND c.relname = @idx AND NOT i.indisvalid
+              LIMIT 1;
+              """
+            : """
+              SELECT n.nspname, c.relname
+              FROM pg_catalog.pg_index i
+              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = @sch AND c.relname = @idx AND NOT i.indisvalid
+              LIMIT 1;
+              """;
+        var pIdx = checkCmd.CreateParameter();
+        pIdx.ParameterName = "@idx";
+        pIdx.Value = indexName;
+        checkCmd.Parameters.Add(pIdx);
+        if (schema is not null)
+        {
+            var pSch = checkCmd.CreateParameter();
+            pSch.ParameterName = "@sch";
+            pSch.Value = schema;
+            checkCmd.Parameters.Add(pSch);
+        }
+
+        string? invalidSchema = null;
+        string? invalidIndex = null;
+        await using (var reader = await checkCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            if (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                invalidSchema = reader.GetString(0);
+                invalidIndex = reader.GetString(1);
+            }
+        }
+
+        if (invalidSchema is not null && invalidIndex is not null)
+        {
+            var qSchema = invalidSchema.Replace("\"", "\"\"", StringComparison.Ordinal);
+            var qIndex = invalidIndex.Replace("\"", "\"\"", StringComparison.Ordinal);
+            await using var dropCmd = conn.CreateCommand();
+            dropCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: true);
+            dropCmd.CommandText = $"DROP INDEX CONCURRENTLY IF EXISTS \"{qSchema}\".\"{qIndex}\";";
+            await dropCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
     }
 
@@ -476,11 +562,17 @@ internal sealed class DbMigrator : IDbMigrator
 
     private int ResolveCommandTimeoutSeconds(bool isConcurrentStatement)
     {
+        if (_options.CommandTimeoutSeconds == 0)
+        {
+            return 0;
+        }
+
         if (!isConcurrentStatement && _options.Execution.StatementTimeout is { } stmtTimeout)
         {
-            // Keep a small client-side buffer above server-side statement_timeout so PostgreSQL
-            // surfaces 55P03 / 57014 cleanly instead of racing with a client socket timeout.
-            return Math.Max(1, (int)Math.Ceiling(stmtTimeout.TotalSeconds)) + 5;
+            // Keep client socket timeout above both CommandTimeoutSeconds and server-side statement_timeout
+            // so single slow statements surface 55P03/57014 and large multi-statement batches don't get cut off early.
+            var minBuffer = Math.Max(1, (int)Math.Ceiling(stmtTimeout.TotalSeconds)) + 5;
+            return Math.Max(_options.CommandTimeoutSeconds, minBuffer);
         }
 
         return _options.CommandTimeoutSeconds;

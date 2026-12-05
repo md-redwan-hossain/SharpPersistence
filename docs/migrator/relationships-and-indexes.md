@@ -47,6 +47,21 @@ builder.HasForeignKey(x => x.PrimaryAddressId)
 
 ## Indexes
 
+::: tip Explicit Index Creation (Unlike EF Core)
+Unlike EF Core, `SharpPersistence.Migrator` **does not** automatically create non-unique indexes on many-to-one (`N:1`) foreign keys. Only one-to-one (`.IsOneToOne()`) foreign keys automatically emit a unique index (`uq_*`). Declare `.HasIndex(...)` explicitly on any `N:1` foreign key you want indexed (especially on Oracle, where unindexed foreign keys can cause table locks on parent deletes/updates):
+
+```csharp
+builder.HasForeignKey(x => x.CustomerId)
+    .References<Customer>(c => c.Id)
+    .OnDelete(DbReferentialAction.Restrict);
+
+// Required if you want an index on CustomerId (not created automatically)
+builder.HasIndex(x => x.CustomerId);
+```
+
+*(When migrating from EF Core with `db-migrator translate-ef-configs`, the translator automatically emits explicit `builder.HasIndex(...)` statements for uncovered `N:1` foreign keys so your translated configs match EF Core's existing database indexes.)*
+:::
+
 ```csharp
 // Simple index with explicit name
 builder.HasIndex(x => x.CustomerId)
@@ -71,8 +86,8 @@ builder.HasIndex(x => new { x.TenantId, x.CreatedAt })
 | --- | --- |
 | `HasDatabaseName(name)` | Explicit index name (auto-truncated to dialect max identifier length) |
 | `IsUnique(bool = true)` | Creates `UNIQUE INDEX` |
-| `HasFilter(sql)` | Raw partial index `WHERE` predicate |
-| `HasFilter(expr => ...)` | Type-safe partial index `WHERE` predicate using `ISqlPredicateBuilder<TEntity>` |
+| `HasFilter(sql)` | PostgreSQL-only (`SharpPersistence.Migrator.PostgreSql`): raw partial index `WHERE` predicate |
+| `HasFilter(expr => ...)` | PostgreSQL-only (`SharpPersistence.Migrator.PostgreSql`): type-safe partial index `WHERE` predicate using `ISqlPredicateBuilder<TEntity>` (on Oracle, use `HasFunctionalIndex` with `Case().When(...).Then(...).ElseNull()` instead) |
 | `IncludeProperties(x => ...)` | Covering index `INCLUDE (...)` columns |
 | `IsDescending(params bool[])` | Per-column `ASC` / `DESC` sort order |
 | `HasMethod(...)` | PostgreSQL index method (`BTree`, `Gin`, `Gist`, `Hash`, etc.) |

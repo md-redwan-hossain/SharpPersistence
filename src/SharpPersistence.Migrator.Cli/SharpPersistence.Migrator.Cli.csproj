@@ -10,11 +10,12 @@
         <PackAsTool>true</PackAsTool>
         <ToolCommandName>db-migrator</ToolCommandName>
         <PackageId>SharpPersistence.Migrator.Cli</PackageId>
-        <Version>1.1.3</Version>
+        <Version>1.1.4</Version>
         <Title>SharpPersistence.Migrator.Cli</Title>
         <PackageTags>dotnet-tool cli sql database migration postgresql oracle</PackageTags>
         <NoWarn>CS1591</NoWarn>
         <Description>CLI tool (db-migrator) for SharpPersistence.Migrator schema diffing, idempotent SQL migration generation, drift verification, and execution.</Description>
+            <SharpPersistenceAllowMultipleDialects>true</SharpPersistenceAllowMultipleDialects>
     </PropertyGroup>
 
     <ItemGroup>
@@ -33,6 +34,10 @@
     <ItemGroup>
         <EmbeddedResource Include="Ui\index.html" LogicalName="SharpPersistence.Migrator.Cli.Ui.index.html" Condition="Exists('Ui\index.html')" />
     </ItemGroup>
+
+    <Target Name="EnsureUiBundleExistsBeforePack" BeforeTargets="GenerateNuspec">
+        <Error Condition="!Exists('Ui\index.html')" Text="Browser UI asset 'Ui\index.html' is missing. Run 'npm --prefix ui run build' before packing SharpPersistence.Migrator.Cli." />
+    </Target>
 
     <ItemGroup>
         <ProjectReference Include="..\SharpPersistence.Migrator\SharpPersistence.Migrator.csproj" />

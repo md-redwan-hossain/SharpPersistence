@@ -8,9 +8,6 @@ internal static partial class SqlDdlPatterns
     internal const string Ident = """(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_$]*))""";
     internal const string Qualified = $"""(?:{Ident}\s*\.\s*)?{Ident}""";
 
-    [GeneratedRegex("""'(?:''|[^'])*'""", RegexOptions.Compiled)]
-    internal static partial Regex SingleQuotedLiteral();
-
     [GeneratedRegex("""EXECUTE\s+IMMEDIATE\s+'((?:''|[^'])*)'""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex ExecuteImmediate();
 
@@ -38,7 +35,7 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""\bDROP\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex DropSequence();
 
-    [GeneratedRegex($"""\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:{Qualified}\s+)?ON\s+{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex($"""\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:{Qualified}\s+)?ON\s+(?:ONLY\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex CreateIndex();
 
     [GeneratedRegex($"""\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
@@ -49,9 +46,6 @@ internal static partial class SqlDdlPatterns
 
     [GeneratedRegex($"""\bCREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?{Ident}(?:\s+(?:WITH\s+)?SCHEMA\s+{Ident})?""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex CreateExtension();
-
-    [GeneratedRegex($"""\bDROP\s+EXTENSION\s+(?:IF\s+EXISTS\s+)?{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
-    internal static partial Regex DropExtension();
 
     [GeneratedRegex($"""(?:\bCONSTRAINT\s+{Ident}\s+)?FOREIGN\s+KEY\s*\([^)]+\)\s*REFERENCES\s+{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex ForeignKeyReference();
@@ -74,6 +68,7 @@ internal static partial class SqlDdlPatterns
 
         var sb = new StringBuilder(sql.Length);
         var inSingleQuote = false;
+        var inEscapeString = false;
         var inDoubleQuote = false;
         string? dollarTag = null;
 
@@ -118,6 +113,17 @@ internal static partial class SqlDdlPatterns
                     sb.Append(c);
                 }
 
+                if (inEscapeString && c == '\\' && i + 1 < sql.Length)
+                {
+                    if (!stripLiterals)
+                    {
+                        sb.Append(sql[i + 1]);
+                    }
+
+                    i++;
+                    continue;
+                }
+
                 if (c == '\'')
                 {
                     if (i + 1 < sql.Length && sql[i + 1] == '\'')
@@ -137,6 +143,7 @@ internal static partial class SqlDdlPatterns
                         }
 
                         inSingleQuote = false;
+                        inEscapeString = false;
                     }
                 }
                 else if (stripLiterals && c is '\r' or '\n')
@@ -178,9 +185,27 @@ internal static partial class SqlDdlPatterns
                 continue;
             }
 
+            if (c is 'E' or 'e' &&
+                i + 1 < sql.Length &&
+                sql[i + 1] == '\'' &&
+                (i == 0 || (!char.IsLetterOrDigit(sql[i - 1]) && sql[i - 1] != '_')))
+            {
+                inSingleQuote = true;
+                inEscapeString = true;
+                if (!stripLiterals)
+                {
+                    sb.Append(c);
+                }
+
+                sb.Append('\'');
+                i++;
+                continue;
+            }
+
             if (c == '\'')
             {
                 inSingleQuote = true;
+                inEscapeString = false;
                 sb.Append(c);
                 continue;
             }
@@ -210,9 +235,24 @@ internal static partial class SqlDdlPatterns
 
             if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
             {
+                var depth = 1;
                 i += 2;
-                while (i + 1 < sql.Length && !(sql[i] == '*' && sql[i + 1] == '/'))
+                while (i < sql.Length && depth > 0)
                 {
+                    if (sql[i] == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
+                    {
+                        depth++;
+                        i += 2;
+                        continue;
+                    }
+
+                    if (sql[i] == '*' && i + 1 < sql.Length && sql[i + 1] == '/')
+                    {
+                        depth--;
+                        i += 2;
+                        continue;
+                    }
+
                     if (sql[i] is '\r' or '\n')
                     {
                         sb.Append(sql[i]);
@@ -221,11 +261,7 @@ internal static partial class SqlDdlPatterns
                     i++;
                 }
 
-                if (i + 1 < sql.Length)
-                {
-                    i++;
-                }
-
+                i--;
                 sb.Append(' ');
                 continue;
             }
@@ -238,24 +274,33 @@ internal static partial class SqlDdlPatterns
 
     internal static bool TryReadDollarTag(string sql, int startIndex, out string tag)
     {
-        var tagEnd = startIndex + 1;
-        while (tagEnd < sql.Length && (char.IsLetterOrDigit(sql[tagEnd]) || sql[tagEnd] == '_'))
+        if (startIndex + 1 < sql.Length && sql[startIndex] == '$')
         {
-            tagEnd++;
-        }
+            if (sql[startIndex + 1] == '$')
+            {
+                tag = "$$";
+                return true;
+            }
 
-        if (tagEnd < sql.Length && sql[tagEnd] == '$')
-        {
-            tag = sql[startIndex..(tagEnd + 1)];
-            return true;
+            if (char.IsLetter(sql[startIndex + 1]) || sql[startIndex + 1] == '_')
+            {
+                var tagEnd = startIndex + 2;
+                while (tagEnd < sql.Length && (char.IsLetterOrDigit(sql[tagEnd]) || sql[tagEnd] == '_'))
+                {
+                    tagEnd++;
+                }
+
+                if (tagEnd < sql.Length && sql[tagEnd] == '$')
+                {
+                    tag = sql[startIndex..(tagEnd + 1)];
+                    return true;
+                }
+            }
         }
 
         tag = string.Empty;
         return false;
     }
-
-    internal static string StripStringLiterals(string sql) =>
-        SingleQuotedLiteral().Replace(sql, "''");
 
     internal static IEnumerable<string> EnumerateSanitizedStatements(IEnumerable<string> statements)
     {

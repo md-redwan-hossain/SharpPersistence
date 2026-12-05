@@ -153,7 +153,8 @@ internal static class UndoSnapshotPatchBuilder
             updatedSnapshotJson,
             dialect,
             interactiveRenamePrompt: false,
-            oracleCompat);
+            oracleCompat,
+            serializeUpdatedSnapshot: false);
 
         return CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript);
     }
@@ -199,7 +200,7 @@ internal static class UndoSnapshotPatchBuilder
                 var targetTable = tablesByKey.GetValueOrDefault(NormKey(dialect, rc.Schema, rc.TableName))
                     ?? previousModel.Tables.FirstOrDefault(t =>
                         string.Equals(t.PreviousTableName, rc.TableName, cmp) &&
-                        string.Equals(t.Schema ?? string.Empty, rc.Schema ?? string.Empty, cmp));
+                        string.Equals(t.PreviousSchema ?? t.Schema ?? string.Empty, rc.Schema ?? string.Empty, cmp));
                 if (targetTable is not null)
                 {
                     var oldCol = targetTable.Columns.FirstOrDefault(c => string.Equals(c.ColumnName, rc.OldName, cmp));
@@ -491,25 +492,43 @@ internal static class UndoSnapshotPatchBuilder
             return;
         }
 
+        var indexByKey = new Dictionary<string, int>(target.Count, StringComparer.OrdinalIgnoreCase);
+        var duplicatesToRemove = default(HashSet<int>);
+        for (var i = 0; i < target.Count; i++)
+        {
+            var key = getKey(target[i]);
+            if (!indexByKey.TryAdd(key, i))
+            {
+                (duplicatesToRemove ??= []).Add(i);
+            }
+        }
+
         foreach (var restored in restoredItems)
         {
             var k = getKey(restored);
-            var existingIdx = target.FindIndex(item => string.Equals(getKey(item), k, StringComparison.OrdinalIgnoreCase));
-            if (existingIdx >= 0)
+            if (indexByKey.TryGetValue(k, out var existingIdx))
             {
                 target[existingIdx] = restored;
-                for (var i = target.Count - 1; i > existingIdx; i--)
-                {
-                    if (string.Equals(getKey(target[i]), k, StringComparison.OrdinalIgnoreCase))
-                    {
-                        target.RemoveAt(i);
-                    }
-                }
             }
             else
             {
+                indexByKey[k] = target.Count;
                 target.Add(restored);
             }
+        }
+
+        if (duplicatesToRemove is not null)
+        {
+            var writeIdx = 0;
+            for (var i = 0; i < target.Count; i++)
+            {
+                if (!duplicatesToRemove.Contains(i))
+                {
+                    target[writeIdx++] = target[i];
+                }
+            }
+
+            target.RemoveRange(writeIdx, target.Count - writeIdx);
         }
     }
 
@@ -640,6 +659,12 @@ internal static class UndoSnapshotPatchBuilder
                     break;
                 case AlterTableStorageParametersOp ats:
                     keys.Add(Key(dialect, ats.Schema, ats.TableName));
+                    break;
+                case SetIndexTablespaceOp sit when !string.IsNullOrWhiteSpace(sit.TableName):
+                    keys.Add(Key(dialect, sit.Schema, sit.TableName!));
+                    break;
+                case AlterIndexStorageParametersOp aisp when !string.IsNullOrWhiteSpace(aisp.TableName):
+                    keys.Add(Key(dialect, aisp.Schema, aisp.TableName!));
                     break;
             }
         }

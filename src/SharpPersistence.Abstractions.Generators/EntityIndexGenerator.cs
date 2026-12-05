@@ -85,7 +85,12 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
                 EntityFullName = e.EntityFullName
             })
             .Collect()
-            .Select(static (arr, _) => new EquatableArray<EmitEntry>(arr));
+            .Select(static (arr, _) => new EquatableArray<EmitEntry>(
+                arr.Sort(Comparer<EmitEntry>.Create(static (a, b) =>
+                {
+                    var cmp = string.CompareOrdinal(a.GroupFullName, b.GroupFullName);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.EntityFullName, b.EntityFullName);
+                }))));
 
         var groupedEmitEntries = rawGroupedEntities
             .Where(static e => e.IsPubliclyAccessible)
@@ -95,7 +100,12 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
                 EntityFullName = e.EntityFullName
             })
             .Collect()
-            .Select(static (arr, _) => new EquatableArray<EmitEntry>(arr));
+            .Select(static (arr, _) => new EquatableArray<EmitEntry>(
+                arr.Sort(Comparer<EmitEntry>.Create(static (a, b) =>
+                {
+                    var cmp = string.CompareOrdinal(a.GroupFullName, b.GroupFullName);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.EntityFullName, b.EntityFullName);
+                }))));
 
         var emitPipeline = assemblyMeta
             .Combine(defaultEmitEntries)
@@ -268,15 +278,20 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         sb.AppendLine($"namespace {EntityIndexGeneratorConstants.GeneratedNamespace};");
         sb.AppendLine();
 
+        const int ChunkSize = 512;
         foreach (var kv in entitiesByGroup.OrderBy(e => e.Key, StringComparer.Ordinal))
         {
             var orderedEntities = kv.Value.OrderBy(e => e, StringComparer.Ordinal).ToList();
-            sb.AppendLine($"[global::{EntityIndexGeneratorConstants.EntityIndexAttributeMetadataName}(");
-            sb.AppendLine($"    typeof({kv.Key}),");
-            for (var i = 0; i < orderedEntities.Count; i++)
+            for (var start = 0; start < orderedEntities.Count; start += ChunkSize)
             {
-                var suffix = i < orderedEntities.Count - 1 ? "," : ")]";
-                sb.AppendLine($"    typeof({orderedEntities[i]}){suffix}");
+                var end = Math.Min(start + ChunkSize, orderedEntities.Count);
+                sb.AppendLine($"[global::{EntityIndexGeneratorConstants.EntityIndexAttributeMetadataName}(");
+                sb.AppendLine($"    typeof({kv.Key}),");
+                for (var i = start; i < end; i++)
+                {
+                    var suffix = i < end - 1 ? "," : ")]";
+                    sb.AppendLine($"    typeof({orderedEntities[i]}){suffix}");
+                }
             }
         }
 

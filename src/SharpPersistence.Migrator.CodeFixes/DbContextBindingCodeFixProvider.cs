@@ -280,25 +280,60 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             var param = CreateDbModelParam(dbModelType, paramName);
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             updated = updated.WithParameterList(InsertDbModelParameter(primaryParams, param));
+
+            var delegatingCtors = updated.Members.OfType<ConstructorDeclarationSyntax>()
+                .Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+                            c.Initializer is { ThisOrBaseKeyword: var kw } &&
+                            kw.IsKind(SyntaxKind.ThisKeyword))
+                .ToList();
+            if (delegatingCtors.Count > 0)
+            {
+                var insertArgIdx = GetDbModelInsertIndex(primaryParams);
+                updated = updated.ReplaceNodes(delegatingCtors, (ctor, _) =>
+                {
+                    var ctorParamName = ResolveUniqueParamName(ctor.ParameterList.Parameters, "schema");
+                    var ctorParam = CreateDbModelParam(dbModelType, ctorParamName);
+                    var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, ctorParam));
+                    if (newCtor.Initializer is { ArgumentList: { } argList } init)
+                    {
+                        var argInsert = Math.Min(insertArgIdx, argList.Arguments.Count);
+                        var newArg = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(ctorParamName));
+                        newCtor = newCtor.WithInitializer(
+                            init.WithArgumentList(argList.WithArguments(argList.Arguments.Insert(argInsert, newArg))));
+                    }
+
+                    return newCtor;
+                });
+            }
+
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
                 $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel} = {paramName};")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
         else if (updated.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList() is { Count: > 0 } ctors)
         {
-            var targetCtors = ctors
-                .Where(c => c.Initializer is null || !c.Initializer.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword))
-                .ToList();
-            if (targetCtors.Count == 0)
-            {
-                targetCtors = ctors;
-            }
+            var delegatingSet = new HashSet<ConstructorDeclarationSyntax>(
+                ctors.Where(c => c.Initializer is { ThisOrBaseKeyword: var kw } && kw.IsKind(SyntaxKind.ThisKeyword)));
 
-            updated = updated.ReplaceNodes(targetCtors, (ctor, _) =>
+            updated = updated.ReplaceNodes(ctors, (ctor, _) =>
             {
                 var paramName = ResolveUniqueParamName(ctor.ParameterList.Parameters, "schema");
                 var param = CreateDbModelParam(dbModelType, paramName);
                 var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, param));
+
+                if (delegatingSet.Contains(ctor))
+                {
+                    if (newCtor.Initializer is { ArgumentList: { } argList } init)
+                    {
+                        var argInsert = Math.Min(GetDbModelInsertIndex(ctor.ParameterList), argList.Arguments.Count);
+                        var newArg = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(paramName));
+                        newCtor = newCtor.WithInitializer(
+                            init.WithArgumentList(argList.WithArguments(argList.Arguments.Insert(argInsert, newArg))));
+                    }
+
+                    return newCtor;
+                }
+
                 var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = {paramName};");
                 if (newCtor.Body is not null)
                 {
@@ -382,6 +417,12 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
 
     private static ParameterListSyntax InsertDbModelParameter(ParameterListSyntax paramList, ParameterSyntax param)
     {
+        var insertIndex = GetDbModelInsertIndex(paramList);
+        return paramList.WithParameters(paramList.Parameters.Insert(insertIndex, param));
+    }
+
+    private static int GetDbModelInsertIndex(ParameterListSyntax paramList)
+    {
         var insertIndex = paramList.Parameters.Count;
         for (var i = 0; i < paramList.Parameters.Count; i++)
         {
@@ -393,6 +434,6 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             }
         }
 
-        return paramList.WithParameters(paramList.Parameters.Insert(insertIndex, param));
+        return insertIndex;
     }
 }

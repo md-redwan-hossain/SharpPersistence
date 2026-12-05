@@ -1,0 +1,8 @@
+﻿<Project>
+  <PropertyGroup>
+    <_SharpPersistencePostgresInstalled>true</_SharpPersistencePostgresInstalled>
+  </PropertyGroup>
+  <Target Name="_SharpPersistenceCheckConflictingMigratorDialects" BeforeTargets="CoreCompile">
+    <Error Condition="'$(_SharpPersistencePostgresInstalled)' == 'true' and '$(_SharpPersistenceOracleInstalled)' == 'true' and '$(SharpPersistenceAllowMultipleDialects)' != 'true'" Code="SPM099" Text="SharpPersistence.Migrator.PostgreSql and SharpPersistence.Migrator.Oracle cannot be installed in the same project. Keep one dialect package per project (or set &lt;SharpPersistenceAllowMultipleDialects&gt;true&lt;/SharpPersistenceAllowMultipleDialects&gt; if this project intentionally targets both)." />
+  </Target>
+</Project>

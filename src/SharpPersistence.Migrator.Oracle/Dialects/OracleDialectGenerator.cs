@@ -3,6 +3,7 @@ using SharpPersistence.Migrator.Services;
 using System.Globalization;
 using System.Text;
 using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
@@ -320,7 +321,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         var lines = new List<string>();
         foreach (var col in table.Columns.Where(c => !c.IsSystemColumn))
         {
-            lines.Add($"    {FormatColumnDefinition(col)}");
+            lines.Add($"    {FormatColumnDefinition(col, table.TableName)}");
         }
 
         if (table.PrimaryKey is not null && table.PrimaryKey.ColumnNames.Count > 0)
@@ -353,7 +354,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
     private void AppendAddColumn(StringBuilder sb, AddColumnOp ac)
     {
-        var colDef = FormatColumnDefinition(ac.Column);
+        var colDef = FormatColumnDefinition(ac.Column, ac.TableName);
         AppendCatalogGuardedDdl(
             sb,
             BuildColumnExistsQuery(ac.Schema, ac.TableName, ac.Column.ColumnName),
@@ -381,7 +382,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                 sb,
                 BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
                 executeWhenExists: false,
-                $"ALTER TABLE {table} ADD ({FormatColumnDefinition(alc.NewCol)})");
+                $"ALTER TABLE {table} ADD ({FormatColumnDefinition(alc.NewCol, alc.TableName)})");
 
             return;
         }
@@ -415,33 +416,35 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                 sb,
                 BuildIdentityColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
                 executeWhenExists: true,
-                $"ALTER TABLE {table} MODIFY ({col} {FormatOracleIdentityClause(alc.NewCol, includeStartWith: startValueChanged)})");
+                $"ALTER TABLE {table} MODIFY ({col} {FormatOracleIdentityClause(alc.NewCol, includeStartWith: startValueChanged, oldOptions: alc.OldCol.IdentityOptions)})");
         }
 
         var typeChanged = !string.Equals(alc.OldCol.SqlType, alc.NewCol.SqlType, StringComparison.OrdinalIgnoreCase);
         var defaultChanged = !string.Equals(alc.OldCol.DefaultValueSql, alc.NewCol.DefaultValueSql, StringComparison.Ordinal);
         var hasNewDefault = !string.IsNullOrWhiteSpace(alc.NewCol.DefaultValueSql);
 
-        if (typeChanged && hadOldDefault && !alc.NewCol.IsIdentity && !addIdentity)
-        {
-            AppendCatalogGuardedDdl(
-                sb,
-                BuildColumnTypeDiffersQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, alc.NewCol.SqlType),
-                executeWhenExists: true,
-                $"ALTER TABLE {table} MODIFY ({col} DEFAULT NULL)");
-        }
-
         if (typeChanged)
         {
+            var modifySpec = alc.NewCol.SqlType;
+            if (!alc.NewCol.IsIdentity && !addIdentity)
+            {
+                if (hasNewDefault && (defaultChanged || hadOldDefault))
+                {
+                    modifySpec = $"{alc.NewCol.SqlType} DEFAULT {NormalizeOracleDefault(alc.NewCol.DefaultValueSql!, alc.NewCol.SqlType)}";
+                }
+                else if (!hasNewDefault && hadOldDefault)
+                {
+                    modifySpec = $"{alc.NewCol.SqlType} DEFAULT NULL";
+                }
+            }
+
             AppendCatalogGuardedDdl(
                 sb,
                 BuildColumnTypeDiffersQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, alc.NewCol.SqlType),
                 executeWhenExists: true,
-                $"ALTER TABLE {table} MODIFY ({col} {alc.NewCol.SqlType})");
+                $"ALTER TABLE {table} MODIFY ({col} {modifySpec})");
         }
-
-        if (!alc.NewCol.IsIdentity && !addIdentity &&
-            (hasNewDefault ? (defaultChanged || (typeChanged && hadOldDefault)) : (defaultChanged && !typeChanged)))
+        else if (!alc.NewCol.IsIdentity && !addIdentity && defaultChanged)
         {
             var defaultClause = hasNewDefault
                 ? $"DEFAULT {NormalizeOracleDefault(alc.NewCol.DefaultValueSql!, alc.NewCol.SqlType)}"
@@ -456,24 +459,59 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
         if (alc.OldCol.IsNullable != alc.NewCol.IsNullable)
         {
-            var expectedCurrentNullable = alc.NewCol.IsNullable ? "N" : "Y";
-            string nullStmt;
-            if (!alc.NewCol.IsNullable && alc.NewCol.IsNotValid)
+            if (alc.NewCol.IsNullable && alc.OldCol.IsNotValid)
             {
                 var nnName = NamingFormatter.FormatNotNullConstraintName(alc.TableName, alc.NewCol.ColumnName, SqlDialect.Oracle);
-                nullStmt = $"ALTER TABLE {table} MODIFY ({col} CONSTRAINT {Quote(nnName)} NOT NULL ENABLE NOVALIDATE)";
+                var isSchemaQualified = !string.IsNullOrWhiteSpace(alc.Schema);
+                var viewPrefix = isSchemaQualified ? "ALL" : "USER";
+                var ownerJoin = isSchemaQualified ? "cc.OWNER = c.OWNER AND " : string.Empty;
+                var ownerWhere = isSchemaQualified ? $"c.OWNER = '{EscapeLiteral(alc.Schema!)}'\n                      AND " : string.Empty;
+                sb.AppendLine("DECLARE");
+                sb.AppendLine("    v_cnt NUMBER := 0;");
+                sb.AppendLine("BEGIN");
+                sb.AppendLine($"    {BuildColumnNullabilityQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, "N")}");
+                sb.AppendLine("    IF v_cnt > 0 THEN");
+                sb.AppendLine($"        EXECUTE IMMEDIATE 'ALTER TABLE {EscapeLiteral(table)} MODIFY ({EscapeLiteral(col)} NULL)';");
+                sb.AppendLine("    END IF;");
+                sb.AppendLine($$"""
+                        FOR r IN (
+                            SELECT c.CONSTRAINT_NAME, c.SEARCH_CONDITION
+                            FROM {{viewPrefix}}_CONSTRAINTS c
+                            JOIN {{viewPrefix}}_CONS_COLUMNS cc ON {{ownerJoin}}cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
+                            WHERE {{ownerWhere}}c.TABLE_NAME = '{{EscapeLiteral(alc.TableName)}}'
+                              AND cc.COLUMN_NAME = '{{EscapeLiteral(alc.NewCol.ColumnName)}}'
+                              AND c.CONSTRAINT_TYPE = 'C'
+                              AND (c.CONSTRAINT_NAME = '{{EscapeLiteral(nnName)}}' OR c.CONSTRAINT_NAME LIKE 'NN\_%' ESCAPE '\')
+                        ) LOOP
+                            IF r.CONSTRAINT_NAME = '{{EscapeLiteral(nnName)}}' OR UPPER(TRIM(r.SEARCH_CONDITION)) LIKE '%IS NOT NULL' THEN
+                                EXECUTE IMMEDIATE 'ALTER TABLE {{EscapeLiteral(table)}} DROP CONSTRAINT "' || REPLACE(r.CONSTRAINT_NAME, '"', '""') || '"';
+                            END IF;
+                        END LOOP;
+                """);
+                sb.AppendLine("END;");
+                sb.AppendLine("/");
+            }
+            else if (!alc.NewCol.IsNullable && alc.NewCol.IsNotValid)
+            {
+                var nnName = NamingFormatter.FormatNotNullConstraintName(alc.TableName, alc.NewCol.ColumnName, SqlDialect.Oracle);
+                AppendCatalogGuardedDdl(
+                    sb,
+                    BuildConstraintExistsQuery(alc.Schema, alc.TableName, nnName),
+                    executeWhenExists: false,
+                    $"ALTER TABLE {table} MODIFY ({col} CONSTRAINT {Quote(nnName)} NOT NULL ENABLE NOVALIDATE)");
             }
             else
             {
+                var expectedCurrentNullable = alc.NewCol.IsNullable ? "N" : "Y";
                 var nullClause = alc.NewCol.IsNullable ? "NULL" : "NOT NULL";
-                nullStmt = $"ALTER TABLE {table} MODIFY ({col} {nullClause})";
-            }
+                var nullStmt = $"ALTER TABLE {table} MODIFY ({col} {nullClause})";
 
-            AppendCatalogGuardedDdl(
-                sb,
-                BuildColumnNullabilityQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, expectedCurrentNullable),
-                executeWhenExists: true,
-                nullStmt);
+                AppendCatalogGuardedDdl(
+                    sb,
+                    BuildColumnNullabilityQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, expectedCurrentNullable),
+                    executeWhenExists: true,
+                    nullStmt);
+            }
         }
         else if (!alc.OldCol.IsNullable && !alc.NewCol.IsNullable && alc.OldCol.IsNotValid && !alc.NewCol.IsNotValid)
         {
@@ -534,7 +572,9 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
         if (!string.IsNullOrWhiteSpace(ci.Index.FilterSql))
         {
-            throw new NotSupportedException($"Filtered partial index '{ci.Index.Name}' (HasFilter) is not directly supported in Oracle CREATE INDEX DDL.");
+            throw new NotSupportedException(
+                $"Filtered partial index '{ci.Index.Name}' (HasFilter) is not supported in Oracle CREATE INDEX DDL. " +
+                "Use HasFunctionalIndex(...) with Case().When(...).Then(...).ElseNull() instead.");
         }
 
         if (ci.Index.IncludedColumnNames is { Count: > 0 })
@@ -710,8 +750,16 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         }
 
         var firstTokens = parts[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (firstTokens.Length == 0 ||
-            !int.TryParse(firstTokens[0], NumberStyles.None, CultureInfo.InvariantCulture, out arg1))
+        if (firstTokens.Length == 0)
+        {
+            return false;
+        }
+
+        if (firstTokens[0] == "*")
+        {
+            arg1 = -1;
+        }
+        else if (!int.TryParse(firstTokens[0], NumberStyles.None, CultureInfo.InvariantCulture, out arg1))
         {
             return false;
         }
@@ -722,7 +770,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         }
 
         if (parts.Length >= 2 &&
-            int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsed2))
+            int.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var parsed2))
         {
             arg2 = parsed2;
         }
@@ -760,16 +808,38 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         var condition = executeWhenExists ? "v_cnt > 0" : "v_cnt = 0";
         sb.AppendLine("DECLARE");
         sb.AppendLine("    v_cnt NUMBER := 0;");
+        var escaped = EscapeLiteral(statement);
+        if (escaped.Length > 30_000)
+        {
+            sb.AppendLine("    v_sql CLOB;");
+            sb.AppendLine("BEGIN");
+            sb.AppendLine($"    {catalogCountQuery}");
+            sb.AppendLine($"    IF {condition} THEN");
+            sb.AppendLine("        v_sql := EMPTY_CLOB();");
+            const int chunkSize = 4000;
+            for (var offset = 0; offset < statement.Length; offset += chunkSize)
+            {
+                var len = Math.Min(chunkSize, statement.Length - offset);
+                var chunk = EscapeLiteral(statement.Substring(offset, len));
+                sb.AppendLine($"        v_sql := v_sql || TO_CLOB('{chunk}');");
+            }
+            sb.AppendLine("        EXECUTE IMMEDIATE v_sql;");
+            sb.AppendLine("    END IF;");
+            sb.AppendLine("END;");
+            sb.AppendLine("/");
+            return;
+        }
+
         sb.AppendLine("BEGIN");
         sb.AppendLine($"    {catalogCountQuery}");
         sb.AppendLine($"    IF {condition} THEN");
-        sb.AppendLine($"        EXECUTE IMMEDIATE '{EscapeLiteral(statement)}';");
+        sb.AppendLine($"        EXECUTE IMMEDIATE '{escaped}';");
         sb.AppendLine("    END IF;");
         sb.AppendLine("END;");
         sb.AppendLine("/");
     }
 
-    private static string FormatColumnDefinition(ColumnSchema col)
+    private static string FormatColumnDefinition(ColumnSchema col, string? tableName = null)
     {
         if (!string.IsNullOrWhiteSpace(col.ComputedColumnSql))
         {
@@ -794,34 +864,64 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
             parts.Add($"DEFAULT {NormalizeOracleDefault(col.DefaultValueSql, col.SqlType)}");
         }
 
-        parts.Add(col.IsNullable ? "NULL" : "NOT NULL");
+        if (!col.IsNullable && col.IsNotValid && !string.IsNullOrWhiteSpace(tableName))
+        {
+            var nnName = NamingFormatter.FormatNotNullConstraintName(tableName, col.ColumnName, SqlDialect.Oracle);
+            parts.Add($"CONSTRAINT {Quote(nnName)} NOT NULL ENABLE NOVALIDATE");
+        }
+        else
+        {
+            parts.Add(col.IsNullable ? "NULL" : "NOT NULL");
+        }
         return string.Join(" ", parts);
     }
 
-    private static string FormatOracleIdentityClause(ColumnSchema col, bool includeStartWith = true)
+    private static string FormatOracleIdentityClause(
+        ColumnSchema col,
+        bool includeStartWith = true,
+        IdentityColumnOptions? oldOptions = null)
     {
         var baseClause = col.IdentityStrategy == IdentityGenerationStrategy.Always
             ? "GENERATED ALWAYS AS IDENTITY"
             : "GENERATED BY DEFAULT ON NULL AS IDENTITY";
 
-        if (col.IdentityOptions is null)
-        {
-            return baseClause;
-        }
-
+        var opts = col.IdentityOptions;
         var parts = new List<string>(6);
-        if (includeStartWith)
+
+        if (opts is not null)
         {
-            parts.Add($"START WITH {col.IdentityOptions.StartValue}");
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (includeStartWith)
+            {
+                parts.Add($"START WITH {opts.StartValue.ToString(inv)}");
+            }
+            parts.Add($"INCREMENT BY {opts.IncrementBy.ToString(inv)}");
+
+            if (opts.MinValue.HasValue) parts.Add($"MINVALUE {opts.MinValue.Value.ToString(inv)}");
+            else if (oldOptions?.MinValue.HasValue == true) parts.Add("NOMINVALUE");
+
+            if (opts.MaxValue.HasValue) parts.Add($"MAXVALUE {opts.MaxValue.Value.ToString(inv)}");
+            else if (oldOptions?.MaxValue.HasValue == true) parts.Add("NOMAXVALUE");
+
+            if (opts.NumbersToCache.HasValue) parts.Add(opts.NumbersToCache.Value == 1 ? "NOCACHE" : $"CACHE {opts.NumbersToCache.Value.ToString(inv)}");
+            else if (oldOptions?.NumbersToCache.HasValue == true) parts.Add("NOCACHE");
+
+            if (opts.Cyclic.HasValue) parts.Add(opts.Cyclic.Value ? "CYCLE" : "NOCYCLE");
+            else if (oldOptions?.Cyclic == true) parts.Add("NOCYCLE");
         }
-        parts.Add($"INCREMENT BY {col.IdentityOptions.IncrementBy}");
+        else if (oldOptions is not null)
+        {
+            if (includeStartWith) parts.Add("START WITH 1");
+            if (oldOptions.IncrementBy != 1) parts.Add("INCREMENT BY 1");
+            if (oldOptions.MinValue.HasValue) parts.Add("NOMINVALUE");
+            if (oldOptions.MaxValue.HasValue) parts.Add("NOMAXVALUE");
+            if (oldOptions.NumbersToCache.HasValue) parts.Add("NOCACHE");
+            if (oldOptions.Cyclic == true) parts.Add("NOCYCLE");
+        }
 
-        if (col.IdentityOptions.MinValue.HasValue) parts.Add($"MINVALUE {col.IdentityOptions.MinValue.Value}");
-        if (col.IdentityOptions.MaxValue.HasValue) parts.Add($"MAXVALUE {col.IdentityOptions.MaxValue.Value}");
-        if (col.IdentityOptions.NumbersToCache.HasValue) parts.Add($"CACHE {col.IdentityOptions.NumbersToCache.Value}");
-        if (col.IdentityOptions.Cyclic.HasValue) parts.Add(col.IdentityOptions.Cyclic.Value ? "CYCLE" : "NOCYCLE");
-
-        return $"{baseClause} ({string.Join(' ', parts)})";
+        return parts.Count == 0
+            ? baseClause
+            : $"{baseClause} ({string.Join(' ', parts)})";
     }
 
     private static string NormalizeOracleDefault(string defaultSql, string sqlType)

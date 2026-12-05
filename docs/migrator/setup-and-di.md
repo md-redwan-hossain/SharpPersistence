@@ -1,4 +1,4 @@
-# Setup, DI & Runtime Execution
+﻿# Setup, DI & Runtime Execution
 
 ## Philosophy: Dedicated Migrator Console App
 
@@ -57,20 +57,20 @@ builder.Services.AddDbMigrator(opt =>
 
 | Method | Default | Purpose |
 | --- | --- | --- |
-| `UsePostgreSql(factory)` | — | Sets dialect to `PostgreSql` and identifier case to `LowerSnakeCase` (`Func<DbConnection>` or `Func<IServiceProvider, DbConnection>`) |
-| `UseOracle(factory)` | — | Sets dialect to `Oracle` and identifier case to `UpperSnakeCase` (`Func<DbConnection>` or `Func<IServiceProvider, DbConnection>`) |
+| `UsePostgreSql(factory)` | â€” | Sets dialect to `PostgreSql` and identifier case to `LowerSnakeCase` (`Func<DbConnection>` or `Func<IServiceProvider, DbConnection>`) |
+| `UseOracle(factory)` | â€” | Sets dialect to `Oracle` and identifier case to `UpperSnakeCase` (`Func<DbConnection>` or `Func<IServiceProvider, DbConnection>`) |
 | `UseNamingConvention(case)` | Dialect default | `LowerSnakeCase`, `UpperSnakeCase`, `PascalCase`, `CamelCase`, `LowerCase`, or `UpperCase` |
-| `PluralizeTableNames(bool)` | `false` | Pluralizes convention-derived table names (`Order` → `orders`, `OrderCategory` → `order_categories`) |
+| `PluralizeTableNames(bool)` | `false` | Pluralizes convention-derived table names (`Order` â†’ `orders`, `OrderCategory` â†’ `order_categories`) |
 | `UseHistorySchema(schema)` | `public` (PG) / current user (Oracle) | Customizes the schema for the fixed `__db_migrator_logs` tracking table |
-| `MapTableNames(fn)` | — | Composable table name mapper (`ctx => ...` with `EntityType`, `CurrentTableName`, `SchemaName`, `IdentifierCase`, `SatisfiesType`, `TransformCase`) |
+| `MapTableNames(fn)` | â€” | Composable table name mapper (`ctx => ...` with `EntityType`, `CurrentTableName`, `SchemaName`, `NamingConvention`, `SatisfiesType`, `Transform`) |
 | `UseCommandTimeout(seconds)` | `300` | Per-statement DDL execution timeout in seconds (`0` for unlimited) |
-| `ConfigureMigrationExecution(cfg)` | — | Lock wait timeout (`WithLockWaitTimeout` -> PG `lock_timeout` / Oracle `DDL_LOCK_TIMEOUT`), per-statement timeout (`WithStatementTimeout`, bypassed for `CONCURRENTLY` index ops), and lock-timeout retries (`WithMaxLockRetries`, `WithInitialRetryDelay` on PG `55P03` / Oracle `ORA-00054`) |
-| `ConfigureProperties<T>(action)` | — | Global CLR-type conventions (e.g. all `string` max length `255`, or `Enum`) |
-| `ConfigureEntities(phase, action)` | — | Global entity/interface conventions (e.g. shared audit FKs, keys, schemas) |
-| `ReplaceEntityTypes(cfg)` | — | Replaces cross-module `Ref*` types with their owning entity (`r.Replace<RefUser, User>()`) |
+| `ConfigureMigrationExecution(cfg)` | â€” | Lock wait timeout (`WithLockWaitTimeout` -> PG `lock_timeout` / Oracle `DDL_LOCK_TIMEOUT`), per-statement timeout (`WithStatementTimeout`, bypassed for `CONCURRENTLY` index ops), and lock-timeout retries (`WithMaxLockRetries`, `WithInitialRetryDelay` on PG `55P03` / Oracle `ORA-00054`) |
+| `ConfigureProperties<T>(action)` | â€” | Global CLR-type conventions (e.g. all `string` max length `255`, or `Enum`) |
+| `ConfigureEntities(phase, action)` | â€” | Global entity/interface conventions (e.g. shared audit FKs, keys, schemas) |
+| `ReplaceEntityTypes(cfg)` | â€” | Replaces cross-module `Ref*` types with their owning entity (`r.Replace<RefUser, User>()`) |
 | `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, `HasComputedColumnSql`, and `HasFunctionalIndex` |
 | `AllowMigrationUndoIf(predicate)` | Disallowed (fail-closed) | Enables dev-time `db-migrator undo` and `IDbMigrator.UndoAsync` only when the predicate returns `true` (`Func<bool>` or `Func<IServiceProvider, bool>`) |
-| `AddRegistry<T>()` | — | Manually register an `IEntityRegistry` (prefer `AddGeneratedEntityRegistries()`) |
+| `AddRegistry<T>()` | â€” | Manually register an `IEntityRegistry` (prefer `AddGeneratedEntityRegistries()`) |
 
 ## Migration Execution Timeouts & Lock Retries
 
@@ -126,11 +126,11 @@ opt.ConfigureProperties<string>(c => c.HasMaxLength(200))
 
 ## Global Entity Conventions & Entity Replacements
 
-Apply shared foreign keys, primary keys, lookup indexes, or table-naming rules across interfaces and base classes without reflection—and replace `Ref*` types in your startup project so modules stay isolated:
+Apply shared foreign keys, primary keys, lookup indexes, or table-naming rules across interfaces and base classes without reflectionâ€”and replace `Ref*` types in your startup project so modules stay isolated:
 
 ```csharp
 opt.MapTableNames(ctx =>
-    ctx.SatisfiesType<ILookupEntity>() ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}" : ctx.CurrentTableName);
+    ctx.SatisfiesType<ILookupEntity>() ? $"{ctx.NamingConvention.Transform("lk_")}{ctx.CurrentTableName}" : ctx.CurrentTableName);
 
 opt.ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
     m.Entity<ICreateTracking>(e =>
@@ -287,4 +287,4 @@ public sealed partial class BillingDbContext : DbContext
 - Entities decorated with `[Entity(ReadOnly = true)]` or `[Entity<TGroup>(ReadOnly = true)]` automatically get `ExcludeFromMigrations = true` in `SchemaScanner` and generate `IQueryable<T> => Set<T>().AsNoTracking();` on bound `DbContext` classes.
 - The source generator automatically detects whether `SharpPersistence.Migrator.EfCore.PostgreSql` or `SharpPersistence.Migrator.EfCore.Oracle` is referenced and emits `modelBuilder.ApplyDatabaseModelForPostgreSql(...)` or `modelBuilder.ApplyDatabaseModelForOracle(...)`. If neither (or both) are referenced, it reports compile-time error `SPM017`.
 - If you declare your own constructor or `OnModelCreating`, the generator automatically skips emitting its own (and emits `SPM013` if `DatabaseModel` / `ApplyDatabaseModelForPostgreSql` or `ApplyDatabaseModelForOracle` does not appear wired).
-- Compile-time rules `SPM008`–`SPM013` and `SPM017` validate `sealed partial DbContext`, mutually exclusive `Exclude = true` with `ReadOnly`/`Pluralize`, duplicates, unmatched `[EntityRegistryItem<T>]`, property name collisions, provider bridge package presence, and schema wiring.
+- Compile-time rules `SPM008`â€“`SPM013` and `SPM017` validate `sealed partial DbContext`, mutually exclusive `Exclude = true` with `ReadOnly`/`Pluralize`, duplicates, unmatched `[EntityRegistryItem<T>]`, property name collisions, provider bridge package presence, and schema wiring.

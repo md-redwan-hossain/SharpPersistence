@@ -156,13 +156,19 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
 
             if (updated.ParameterList is { Parameters.Count: > 0 } primaryParams)
             {
-                var defaultArgs = SyntaxFactory.SeparatedList(
-                    primaryParams.Parameters.Select(_ =>
-                        SyntaxFactory.Argument(SyntaxFactory.ParseExpression("default!"))));
-                ctor = ctor.WithInitializer(
-                    SyntaxFactory.ConstructorInitializer(
-                        SyntaxKind.ThisConstructorInitializer,
-                        SyntaxFactory.ArgumentList(defaultArgs)));
+                var hasRefOrOut = primaryParams.Parameters.Any(p =>
+                    p.Modifiers.Any(m => m.IsKind(SyntaxKind.RefKeyword) || m.IsKind(SyntaxKind.OutKeyword)));
+                if (!hasRefOrOut)
+                {
+                    var nonParamsArgs = primaryParams.Parameters
+                        .Where(p => !p.Modifiers.Any(m => m.IsKind(SyntaxKind.ParamsKeyword)))
+                        .Select(_ => SyntaxFactory.Argument(SyntaxFactory.ParseExpression("default!")));
+                    var defaultArgs = SyntaxFactory.SeparatedList(nonParamsArgs);
+                    ctor = ctor.WithInitializer(
+                        SyntaxFactory.ConstructorInitializer(
+                            SyntaxKind.ThisConstructorInitializer,
+                            SyntaxFactory.ArgumentList(defaultArgs)));
+                }
             }
 
             updated = updated.WithMembers(updated.Members.Insert(0, ctor));

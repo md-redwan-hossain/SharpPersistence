@@ -58,6 +58,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
   };
 
   const scanAbortRef = useRef<AbortController | null>(null);
+  const userPickedSelectionRef = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -98,6 +99,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
     scanAbortRef.current?.abort();
     const controller = new AbortController();
     scanAbortRef.current = controller;
+    userPickedSelectionRef.current = false;
 
     setScanning(true);
     setScanError(null);
@@ -105,10 +107,12 @@ export function RepairView({ scan, onScanLoaded }: Props) {
       const data = await fetchValidatedJson(API_ROUTES.repairScan(), UiRepairScanSchema, controller.signal);
       if (controller.signal.aborted) return;
       onScanLoaded(data);
-      if (data.registriesWithMissing.length > 0) {
-        setSelection({ kind: "registry", registryName: data.registriesWithMissing[0].registryName });
-      } else {
-        setSelection({ kind: "all" });
+      if (!userPickedSelectionRef.current) {
+        if (data.registriesWithMissing.length > 0) {
+          setSelection({ kind: "registry", registryName: data.registriesWithMissing[0].registryName });
+        } else {
+          setSelection({ kind: "all" });
+        }
       }
       await loadFiles(controller.signal);
     } catch (err) {
@@ -206,6 +210,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                   <button
                     key={reg.registryName}
                     onClick={() => {
+                      userPickedSelectionRef.current = true;
                       setSelection({ kind: "registry", registryName: reg.registryName });
                       setMobileOpen(false);
                     }}
@@ -262,6 +267,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
               <button
                 key={f.fileName}
                 onClick={() => {
+                  userPickedSelectionRef.current = true;
                   setSelection({ kind: "file", fileName: f.fileName });
                   setMobileOpen(false);
                 }}

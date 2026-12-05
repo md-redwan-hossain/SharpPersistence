@@ -18,7 +18,7 @@ interface Props {
   onRepairScanLoaded: (data: UiRepairScan) => void;
   adaptReport: UiAdaptReport | null;
   adaptScannedRegistry: string | null;
-  onAdaptReportLoaded: (data: UiAdaptReport, registry: string | null) => void;
+  onAdaptReportLoaded: (data: UiAdaptReport | null, registry: string | null) => void;
 }
 
 export function MigrationsView({

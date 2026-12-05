@@ -11,6 +11,7 @@ import {
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
+import { Combobox } from "./ui/combobox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 
 interface Props {
@@ -76,14 +77,11 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
     };
   }, []);
 
-  const runCheck = async (checkDb: boolean, externalSignal?: AbortSignal) => {
-    let signal = externalSignal;
-    if (!signal) {
-      manualAbortRef.current?.abort();
-      const controller = new AbortController();
-      manualAbortRef.current = controller;
-      signal = controller.signal;
-    }
+  const runCheck = async (checkDb: boolean) => {
+    manualAbortRef.current?.abort();
+    const controller = new AbortController();
+    manualAbortRef.current = controller;
+    const { signal } = controller;
 
     setLoading(true);
     setError(null);
@@ -103,15 +101,16 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
       if (signal.aborted) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (manualAbortRef.current === controller) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (doctor !== null) return;
-    const controller = new AbortController();
-    void runCheck(false, controller.signal);
-    return () => controller.abort();
+    void runCheck(false);
+    return () => {
+      manualAbortRef.current?.abort();
+    };
   }, [doctor]);
 
   const { generalDbChecks, registryTabs, totalRegistryIssues } = useMemo(() => {
@@ -447,17 +446,18 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                 <CardTitle>Diagnostics by Registry ({totalRegistryIssues})</CardTitle>
               </div>
               <div className="w-full flex flex-wrap items-center justify-between gap-2">
-                <select
+                <Combobox
                   value={activeTab?.registryName ?? ""}
-                  onChange={(e) => setActiveRegistryTab(e.target.value)}
-                  className="h-8 rounded-md border border-border bg-background px-2.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                >
-                  {registryTabs.map((tab) => (
-                    <option key={tab.registryName} value={tab.registryName}>
-                      {tab.registryName} ({tab.totalCount})
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={setActiveRegistryTab}
+                  options={registryTabs.map((tab) => ({
+                    value: tab.registryName,
+                    label: `${tab.registryName} (${tab.totalCount})`,
+                  }))}
+                  searchPlaceholder="Search registries..."
+                  emptyText="No matching registry."
+                  ariaLabel="Select registry"
+                  className="font-mono min-w-56"
+                />
 
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />

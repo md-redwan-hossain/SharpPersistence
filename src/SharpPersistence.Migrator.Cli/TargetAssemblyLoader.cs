@@ -230,6 +230,7 @@ internal static class TargetAssemblyLoader
         {
             if (string.Equals(listener.Name, "Microsoft.Extensions.Hosting", StringComparison.Ordinal))
             {
+                _listenerSubscription?.Dispose();
                 _listenerSubscription = listener.Subscribe(this);
             }
         }
@@ -253,21 +254,31 @@ internal static class TargetAssemblyLoader
         var assemblyName = ReadAssemblyName(csprojPath);
         var binDir = Path.Combine(startupDir, "bin");
 
-        if (!Directory.Exists(binDir))
+        string? dll = null;
+        if (Directory.Exists(binDir))
         {
-            throw new InvalidOperationException(
-                $"No 'bin' directory found for '{csprojPath}'. Run 'dotnet build' on the startup project first.");
+            dll = Directory.EnumerateFiles(binDir, $"{assemblyName}.dll", SearchOption.AllDirectories)
+                .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}ref{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                            !p.Contains($"{Path.DirectorySeparatorChar}refint{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                            !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
+                            !p.Contains($"{Path.DirectorySeparatorChar}publish{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
         }
-
-        var dll = Directory.EnumerateFiles(binDir, $"{assemblyName}.dll", SearchOption.AllDirectories)
-            .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}ref{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
-                        !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
-                        !p.Contains($"{Path.DirectorySeparatorChar}publish{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(File.GetLastWriteTimeUtc)
-            .FirstOrDefault();
 
         if (dll is null)
         {
+            dll = TryResolveTargetPathViaMsBuild(csprojPath);
+        }
+
+        if (dll is null || !File.Exists(dll))
+        {
+            if (!Directory.Exists(binDir))
+            {
+                throw new InvalidOperationException(
+                    $"No 'bin' directory found for '{csprojPath}' and MSBuild TargetPath could not be resolved. Run 'dotnet build' on the startup project first.");
+            }
+
             throw new FileNotFoundException(
                 $"Compiled assembly '{assemblyName}.dll' not found under '{binDir}'. Run 'dotnet build' first.");
         }
@@ -275,14 +286,61 @@ internal static class TargetAssemblyLoader
         return (dll, startupDir);
     }
 
+    private static string? TryResolveTargetPathViaMsBuild(string csprojPath)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add("msbuild");
+            psi.ArgumentList.Add(csprojPath);
+            psi.ArgumentList.Add("-getProperty:TargetPath");
+            psi.ArgumentList.Add("-nologo");
+
+            using var process = Process.Start(psi);
+            if (process is null)
+            {
+                return null;
+            }
+
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            Task.WhenAll(stdoutTask, stderrTask).GetAwaiter().GetResult();
+            process.WaitForExit();
+
+            if (process.ExitCode != 0)
+            {
+                return null;
+            }
+
+            var candidate = stdoutTask.Result
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .LastOrDefault();
+            return !string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate) ? candidate : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static void BuildStartupProject(string csprojPath)
     {
-        var psi = new ProcessStartInfo("dotnet", $"build \"{csprojPath}\" --nologo -v q")
+        var psi = new ProcessStartInfo("dotnet")
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false
         };
+        psi.ArgumentList.Add("build");
+        psi.ArgumentList.Add(csprojPath);
+        psi.ArgumentList.Add("--nologo");
+        psi.ArgumentList.Add("-v");
+        psi.ArgumentList.Add("q");
 
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start 'dotnet build'.");
@@ -373,7 +431,7 @@ internal static class TargetAssemblyLoader
         private readonly AssemblyDependencyResolver _resolver;
         private readonly string _targetDirectory;
 
-        public TargetLoadContext(string targetPath) : base(isCollectible: false)
+        public TargetLoadContext(string targetPath) : base(isCollectible: true)
         {
             _resolver = new AssemblyDependencyResolver(targetPath);
             _targetDirectory = Path.GetDirectoryName(targetPath) ?? string.Empty;

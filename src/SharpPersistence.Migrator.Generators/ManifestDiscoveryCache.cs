@@ -13,10 +13,10 @@ internal static class ManifestDiscoveryCache
 {
     private sealed class AssemblyManifestSnapshot
     {
-        // Non-nullable ImmutableArray<T> wraps a single T[] reference, making
-        // ImmutableInterlocked.InterlockedInitialize atomic and free of torn-struct reads.
         public ImmutableArray<LocalDiscoveredEntity> EntityEntries;
+        public int HasEntityEntries;
         public ImmutableArray<string> AggregatorRegistries;
+        public int HasAggregatorRegistries;
     }
 
     private static readonly ConditionalWeakTable<IAssemblySymbol, AssemblyManifestSnapshot> Cache = new();
@@ -27,43 +27,46 @@ internal static class ManifestDiscoveryCache
         INamedTypeSymbol? defaultEntityAttr,
         INamedTypeSymbol? genericEntityAttr)
     {
+        _ = manifestEntryAttr;
+        _ = defaultEntityAttr;
+        _ = genericEntityAttr;
+
         var snapshot = Cache.GetOrCreateValue(refAsm);
-        var existing = snapshot.EntityEntries;
-        if (!existing.IsDefault)
+        if (Volatile.Read(ref snapshot.HasEntityEntries) == 1)
         {
-            return new EquatableArray<LocalDiscoveredEntity>(existing);
+            return new EquatableArray<LocalDiscoveredEntity>(snapshot.EntityEntries);
         }
 
-        var computed = ReadEntityEntries(refAsm, manifestEntryAttr, defaultEntityAttr, genericEntityAttr);
-        var published = ImmutableInterlocked.InterlockedInitialize(ref snapshot.EntityEntries, computed)
-            ? computed
-            : snapshot.EntityEntries;
-        return new EquatableArray<LocalDiscoveredEntity>(published);
+        var computed = ReadEntityEntries(refAsm);
+        snapshot.EntityEntries = computed;
+        Volatile.Write(ref snapshot.HasEntityEntries, 1);
+        return new EquatableArray<LocalDiscoveredEntity>(computed);
     }
 
     public static EquatableArray<string> GetAggregatorRegistries(
         IAssemblySymbol refAsm,
         INamedTypeSymbol aggEntryAttr)
     {
+        _ = aggEntryAttr;
+
         var snapshot = Cache.GetOrCreateValue(refAsm);
-        var existing = snapshot.AggregatorRegistries;
-        if (!existing.IsDefault)
+        if (Volatile.Read(ref snapshot.HasAggregatorRegistries) == 1)
         {
-            return new EquatableArray<string>(existing);
+            return new EquatableArray<string>(snapshot.AggregatorRegistries);
         }
 
-        var computed = ReadAggregatorRegistries(refAsm, aggEntryAttr);
-        var published = ImmutableInterlocked.InterlockedInitialize(ref snapshot.AggregatorRegistries, computed)
-            ? computed
-            : snapshot.AggregatorRegistries;
-        return new EquatableArray<string>(published);
+        var computed = ReadAggregatorRegistries(refAsm);
+        snapshot.AggregatorRegistries = computed;
+        Volatile.Write(ref snapshot.HasAggregatorRegistries, 1);
+        return new EquatableArray<string>(computed);
     }
 
-    private static ImmutableArray<LocalDiscoveredEntity> ReadEntityEntries(
-        IAssemblySymbol refAsm,
-        INamedTypeSymbol manifestEntryAttr,
-        INamedTypeSymbol? defaultEntityAttr,
-        INamedTypeSymbol? genericEntityAttr)
+    private static bool IsAttributeMetadataName(INamedTypeSymbol? attrClass, string expectedName, string expectedNamespace) =>
+        attrClass is not null &&
+        string.Equals(attrClass.Name, expectedName, StringComparison.Ordinal) &&
+        string.Equals(attrClass.ContainingNamespace?.ToDisplayString(), expectedNamespace, StringComparison.Ordinal);
+
+    private static ImmutableArray<LocalDiscoveredEntity> ReadEntityEntries(IAssemblySymbol refAsm)
     {
         var manifestMetadataName =
             $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityIndexPrefix}{GeneratorConstants.SanitizeAssemblyName(refAsm.Name)}";
@@ -76,7 +79,7 @@ internal static class ManifestDiscoveryCache
         var builder = ImmutableArray.CreateBuilder<LocalDiscoveredEntity>();
         foreach (var entryAttr in manifestType.GetAttributes())
         {
-            if (!SymbolEqualityComparer.Default.Equals(entryAttr.AttributeClass, manifestEntryAttr) ||
+            if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityIndexAttribute", "SharpPersistence.Abstractions.Attributes") ||
                 entryAttr.ConstructorArguments.Length < 2 ||
                 entryAttr.ConstructorArguments[0].Value is not INamedTypeSymbol groupSym)
             {
@@ -99,7 +102,7 @@ internal static class ManifestDiscoveryCache
                         GroupFullName = groupFullName,
                         FullTypeName = entitySym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                         SimpleName = entitySym.Name,
-                        MarkedReadOnly = RoslynSymbolHelper.IsMarkedReadOnly(entitySym, defaultEntityAttr, genericEntityAttr)
+                        MarkedReadOnly = RoslynSymbolHelper.IsMarkedReadOnly(entitySym, groupSym)
                     });
                 }
             }
@@ -108,9 +111,7 @@ internal static class ManifestDiscoveryCache
         return builder.ToImmutable();
     }
 
-    private static ImmutableArray<string> ReadAggregatorRegistries(
-        IAssemblySymbol refAsm,
-        INamedTypeSymbol aggEntryAttr)
+    private static ImmutableArray<string> ReadAggregatorRegistries(IAssemblySymbol refAsm)
     {
         var aggMetadataName =
             $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityRegistryIndexPrefix}{GeneratorConstants.SanitizeAssemblyName(refAsm.Name)}";
@@ -123,7 +124,7 @@ internal static class ManifestDiscoveryCache
         var builder = ImmutableArray.CreateBuilder<string>();
         foreach (var entryAttr in aggType.GetAttributes())
         {
-            if (!SymbolEqualityComparer.Default.Equals(entryAttr.AttributeClass, aggEntryAttr) ||
+            if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityRegistryIndexAttribute", "SharpPersistence.Migrator.Attributes") ||
                 entryAttr.ConstructorArguments.Length < 1)
             {
                 continue;

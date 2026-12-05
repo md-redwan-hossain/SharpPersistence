@@ -19,7 +19,8 @@ internal static class SchemaFinalizer
         SqlDialect dialect)
     {
         var dialectMeta = MigrationDialectRegistry.Get(dialect);
-        var seenQualifiedNames = new Dictionary<string, Type>(StringComparer.Ordinal);
+        var tableComparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var seenQualifiedNames = new Dictionary<string, Type>(tableComparer);
         foreach (var (clrType, tb) in builders)
         {
             if (tb.ExcludeFromMigrations)
@@ -159,6 +160,7 @@ internal static class SchemaFinalizer
                 ColumnName = isPgXmin ? "xmin" : cb.ColumnName,
                 PreviousColumnName = cb.PreviousColumnName,
                 ClrTypeName = FormatCleanClrTypeName(cb.ClrType),
+                IsEnum = (Nullable.GetUnderlyingType(cb.ClrType) ?? cb.ClrType).IsEnum,
                 SqlType = tb.ResolveColumnSqlType(cb, enumLookup),
                 TypeConversionUsingResolver = cb.TypeConversionUsingResolver,
                 IsNullable = !isPgXmin && cb.IsNullable,
@@ -206,13 +208,17 @@ internal static class SchemaFinalizer
         return value switch
         {
             null => "NULL",
-            bool b => dialect == SqlDialect.Oracle ? (b ? "1" : "0") : (b ? "TRUE" : "FALSE"),
+            bool b => IsStringConverter(valueConverter, providerClrType)
+                ? $"'{b.ToString().Replace("'", "''", StringComparison.Ordinal)}'"
+                : dialect == SqlDialect.Oracle ? (b ? "1" : "0") : (b ? "TRUE" : "FALSE"),
+            Enum e => FormatEnumDefaultLiteral(e, dialect, enumLookup, valueConverter, providerClrType),
+            _ when value is not string and not char && IsStringConverter(valueConverter, providerClrType) =>
+                FormatConvertedStringLiteral(value),
             string s => $"'{s.Replace("'", "''", StringComparison.Ordinal)}'",
             char c => $"'{c.ToString().Replace("'", "''", StringComparison.Ordinal)}'",
             byte[] bytes => dialect == SqlDialect.Oracle
                 ? $"HEXTORAW('{Convert.ToHexString(bytes)}')"
                 : $"'\\x{Convert.ToHexStringLower(bytes)}'",
-            Enum e => FormatEnumDefaultLiteral(e, dialect, enumLookup, valueConverter, providerClrType),
             Guid g => dialect == SqlDialect.Oracle
                 ? $"HEXTORAW('{Convert.ToHexString(g.ToByteArray())}')"
                 : $"'{g}'",
@@ -236,6 +242,21 @@ internal static class SchemaFinalizer
             IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
             _ => $"'{value.ToString()?.Replace("'", "''", StringComparison.Ordinal)}'"
         };
+    }
+
+    private static bool IsStringConverter(object? valueConverter, Type? providerClrType) =>
+        providerClrType == typeof(string) ||
+        (valueConverter is not null &&
+         ProviderClrTypePropCache.GetOrAdd(
+             valueConverter.GetType(),
+             static t => t.GetProperty("ProviderClrType"))?.GetValue(valueConverter) as Type == typeof(string));
+
+    private static string FormatConvertedStringLiteral(object value)
+    {
+        var str = value is IFormattable fmt
+            ? fmt.ToString(null, CultureInfo.InvariantCulture)
+            : value.ToString() ?? string.Empty;
+        return $"'{str.Replace("'", "''", StringComparison.Ordinal)}'";
     }
 
     private static string FormatOracleIntervalLiteral(TimeSpan ts)
@@ -491,7 +512,8 @@ internal static class SchemaFinalizer
             table.CheckConstraints.Add(new CheckConstraintSchema
             {
                 Name = NamingFormatter.TruncateIdentifier(ckName, tb.Dialect),
-                Sql = ckDef.RenderSql(tb.Dialect, tb.IdentifierCase, tb.SqlExpressionOptions, tb.ResolveMappedColumnName)
+                Sql = ckDef.RenderSql(tb.Dialect, tb.IdentifierCase, tb.SqlExpressionOptions, tb.ResolveMappedColumnName),
+                IsNotValid = ckDef.IsNotValid
             });
         }
     }
@@ -601,11 +623,14 @@ internal static class SchemaFinalizer
         }
 
         var current = principalType;
-        for (var i = 0; i < 8; i++)
+        HashSet<Type>? visited = null;
+        while (entityReplacements.TryGetValue(current, out var next) && next != current)
         {
-            if (!entityReplacements.TryGetValue(current, out var next) || next == current)
+            visited ??= [current];
+            if (!visited.Add(next))
             {
-                break;
+                throw new InvalidOperationException(
+                    $"Cyclic ReplaceEntityTypes mapping detected involving '{next.Name}'.");
             }
 
             current = next;

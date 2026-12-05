@@ -486,7 +486,7 @@ internal static partial class StandaloneSchemaDiffer
             {
                 if (!newMatched[j] && !newBlocked[j] && IndexDefinitionEquals(o, newList[j], colRenameMap))
                 {
-                    EmitSurvivingIndexUpdates(newTable.Schema, o, newList[j], sqlDialect, ops);
+                    EmitSurvivingIndexUpdates(newTable.Schema, newTable.TableName, o, newList[j], sqlDialect, ops);
                     oldMatched[i] = true;
                     newMatched[j] = true;
                     break;
@@ -532,7 +532,7 @@ internal static partial class StandaloneSchemaDiffer
                 if (!newMatched[j] && IndexDefinitionEquals(o, newList[j], colRenameMap))
                 {
                     ops.Add(new RenameIndexOp(newTable.Schema, newTable.TableName, o.Name, newList[j].Name));
-                    EmitSurvivingIndexUpdates(newTable.Schema, o, newList[j], sqlDialect, ops);
+                    EmitSurvivingIndexUpdates(newTable.Schema, newTable.TableName, o, newList[j], sqlDialect, ops);
                     oldMatched[i] = true;
                     newMatched[j] = true;
                     break;
@@ -580,6 +580,7 @@ internal static partial class StandaloneSchemaDiffer
 
     private static void EmitSurvivingIndexUpdates(
         string? schema,
+        string tableName,
         IndexSchema oldIx,
         IndexSchema newIx,
         SqlDialect sqlDialect,
@@ -589,19 +590,20 @@ internal static partial class StandaloneSchemaDiffer
         {
             if (!string.IsNullOrWhiteSpace(newIx.Tablespace))
             {
-                ops.Add(new SetIndexTablespaceOp(schema, newIx.Name, newIx.Tablespace));
+                ops.Add(new SetIndexTablespaceOp(schema, newIx.Name, newIx.Tablespace, tableName));
             }
             else if (sqlDialect == SqlDialect.PostgreSql && !string.IsNullOrWhiteSpace(oldIx.Tablespace))
             {
-                ops.Add(new SetIndexTablespaceOp(schema, newIx.Name, "pg_default"));
+                ops.Add(new SetIndexTablespaceOp(schema, newIx.Name, "pg_default", tableName));
             }
         }
 
-        DiffIndexStorageParameters(schema, newIx.Name, oldIx.StorageParameters, newIx.StorageParameters, ops);
+        DiffIndexStorageParameters(schema, tableName, newIx.Name, oldIx.StorageParameters, newIx.StorageParameters, ops);
     }
 
     private static void DiffIndexStorageParameters(
         string? schema,
+        string tableName,
         string indexName,
         IReadOnlyDictionary<string, string>? oldParamsInput,
         IReadOnlyDictionary<string, string>? newParamsInput,
@@ -610,7 +612,7 @@ internal static partial class StandaloneSchemaDiffer
         var (toSet, toReset) = ComputeStorageParameterDiff(oldParamsInput, newParamsInput);
         if (toSet.Count > 0 || toReset.Count > 0)
         {
-            ops.Add(new AlterIndexStorageParametersOp(schema, indexName, toSet, toReset));
+            ops.Add(new AlterIndexStorageParametersOp(schema, indexName, toSet, toReset, tableName));
         }
     }
 

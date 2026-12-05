@@ -56,9 +56,13 @@ def main() -> None:
         return
 
     projects = [
+        "SharpPersistence.Abstractions.Generators",
         "SharpPersistence.Abstractions",
+        "SharpPersistence.Generators",
         "SharpPersistence",
         "SharpPersistence.EfCore",
+        "SharpPersistence.Migrator.Generators",
+        "SharpPersistence.Migrator.CodeFixes",
         "SharpPersistence.Migrator",
         "SharpPersistence.Migrator.PostgreSql",
         "SharpPersistence.Migrator.Oracle",
@@ -67,7 +71,8 @@ def main() -> None:
         "SharpPersistence.Migrator.EfCore.Oracle",
         "SharpPersistence.Migrator.Cli",
     ]
-    bumped_projects: list[str] = []
+    packable_bumped: list[str] = []
+    affected: list[str] = []
     version_pattern = re.compile(r"(<Version>\d+\.\d+\.)(\d+)(</Version>)")
 
     for proj in projects:
@@ -81,14 +86,14 @@ def main() -> None:
         if not consumes:
             consumes = any(
                 f"\\{bumped}\\" in content or f"/{bumped}/" in content
-                for bumped in bumped_projects
+                for bumped in affected
             )
         if not consumes:
             continue
 
+        affected.append(proj)
         match = version_pattern.search(content)
         if match is None:
-            print(f"No <Version> tag found in {csproj_path}")
             continue
 
         major_minor = match.group(1)
@@ -97,12 +102,15 @@ def main() -> None:
         new_version_tag = f"{major_minor}{patch + 1}{suffix}"
         new_content = version_pattern.sub(new_version_tag, content, count=1)
         csproj_path.write_text(new_content, encoding="utf-8")
-        bumped_projects.append(proj)
+        packable_bumped.append(proj)
         print(f"Bumped version for: {proj}")
 
-    if not bumped_projects:
+    if not packable_bumped:
         print("No consuming projects matched the updated dependencies.")
         return
+
+    import subprocess
+    subprocess.run(["dotnet", "restore", "--force-evaluate"], check=True)
 
     gh_run("git config user.name 'github-actions[bot]'")
     gh_run(
@@ -112,7 +120,7 @@ def main() -> None:
     gh_run('git commit -m "chore: auto-bump nuget package versions"')
     gh_run("git push")
 
-    set_projects(bumped_projects)
+    set_projects(packable_bumped)
 
 
 if __name__ == "__main__":

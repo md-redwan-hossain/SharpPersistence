@@ -150,6 +150,24 @@ public sealed class SqlColumnBuilder<TEntity, TProp>
     public SqlPredicate LessThanOrEqual<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
         => Compare(SqlOperators.LessThanOrEqual, RequireBuilt(other).Node);
 
+    public SqlPredicate EqualTo<TOtherEntity>(SqlNumericComparison<TOtherEntity> other)
+        => Compare(SqlOperators.Equal, RequireNumeric(other).Node);
+
+    public SqlPredicate NotEqualTo<TOtherEntity>(SqlNumericComparison<TOtherEntity> other)
+        => Compare(SqlOperators.NotEqual, RequireNumeric(other).Node);
+
+    public SqlPredicate GreaterThan<TOtherEntity>(SqlNumericComparison<TOtherEntity> other)
+        => Compare(SqlOperators.GreaterThan, RequireNumeric(other).Node);
+
+    public SqlPredicate GreaterThanOrEqual<TOtherEntity>(SqlNumericComparison<TOtherEntity> other)
+        => Compare(SqlOperators.GreaterThanOrEqual, RequireNumeric(other).Node);
+
+    public SqlPredicate LessThan<TOtherEntity>(SqlNumericComparison<TOtherEntity> other)
+        => Compare(SqlOperators.LessThan, RequireNumeric(other).Node);
+
+    public SqlPredicate LessThanOrEqual<TOtherEntity>(SqlNumericComparison<TOtherEntity> other)
+        => Compare(SqlOperators.LessThanOrEqual, RequireNumeric(other).Node);
+
     public SqlPredicate EqualToRawColumn(string columnName)
         => Compare(SqlOperators.Equal, RawColExpression(columnName));
 
@@ -273,6 +291,12 @@ public sealed class SqlColumnBuilder<TEntity, TProp>
     }
 
     private static SqlColumnBuilder<TEntity, TOther> RequireOther<TOther>(SqlColumnBuilder<TEntity, TOther> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return other;
+    }
+
+    private static SqlNumericComparison<TOtherEntity> RequireNumeric<TOtherEntity>(SqlNumericComparison<TOtherEntity> other)
     {
         ArgumentNullException.ThrowIfNull(other);
         return other;
@@ -425,6 +449,9 @@ public class SqlNumericComparison<TEntity>
         ArgumentNullException.ThrowIfNull(col);
         return new SqlColumnExpression(SqlEntityScope<TEntity>.ExtractSingleMemberName(col));
     }
+
+    public static implicit operator SqlBuiltExpression(SqlNumericComparison<TEntity> numeric)
+        => new(numeric.Node, numeric.Context);
 }
 
 /// <summary>
@@ -488,9 +515,6 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
 
     private SqlNumericExpression<TEntity> Op(string op, SqlExpression right)
         => new(new SqlBinaryExpression(Node, op, right), Context);
-
-    public static implicit operator SqlBuiltExpression(SqlNumericExpression<TEntity> numeric)
-        => new(numeric.Node, numeric.Context);
 }
 
 /// <summary>
@@ -623,6 +647,42 @@ public class SqlBuiltExpression
         return Compare(SqlOperators.LessThanOrEqual, other.Node);
     }
 
+    public SqlPredicate EqualTo<TEntity>(SqlNumericComparison<TEntity> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.Equal, other.Node);
+    }
+
+    public SqlPredicate NotEqualTo<TEntity>(SqlNumericComparison<TEntity> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.NotEqual, other.Node);
+    }
+
+    public SqlPredicate GreaterThan<TEntity>(SqlNumericComparison<TEntity> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.GreaterThan, other.Node);
+    }
+
+    public SqlPredicate GreaterThanOrEqual<TEntity>(SqlNumericComparison<TEntity> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.GreaterThanOrEqual, other.Node);
+    }
+
+    public SqlPredicate LessThan<TEntity>(SqlNumericComparison<TEntity> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.LessThan, other.Node);
+    }
+
+    public SqlPredicate LessThanOrEqual<TEntity>(SqlNumericComparison<TEntity> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        return Compare(SqlOperators.LessThanOrEqual, other.Node);
+    }
+
     public SqlPredicate IsNull() => new(new SqlNullCheckExpression(Node, Negated: false), Context);
 
     public SqlPredicate IsNotNull() => new(new SqlNullCheckExpression(Node, Negated: true), Context);
@@ -747,5 +807,30 @@ internal sealed class SqlIfBuilder(SqlPredicate condition) : ISqlIfThen
     {
         ArgumentNullException.ThrowIfNull(requirement);
         return condition.Not().Or(requirement);
+    }
+}
+
+/// <summary>
+/// Convenience overloads enabling single-step implicit conversion from <see cref="SqlColumnBuilder{TEntity, TProp}"/>
+/// and numeric expressions into <c>CASE</c> branch results.
+/// </summary>
+public static class SqlCaseBuilderExtensions
+{
+    public static IBuildableSqlCase<SqlPredicate, SqlExpression, SqlBuiltExpression> Then(
+        this ISqlCaseThen<SqlPredicate, SqlExpression, SqlBuiltExpression> caseBuilder,
+        SqlBuiltExpression value)
+    {
+        ArgumentNullException.ThrowIfNull(caseBuilder);
+        ArgumentNullException.ThrowIfNull(value);
+        return caseBuilder.Then(value.Node);
+    }
+
+    public static SqlBuiltExpression EndWithElse(
+        this IBuildableSqlCase<SqlPredicate, SqlExpression, SqlBuiltExpression> caseBuilder,
+        SqlBuiltExpression elseValue)
+    {
+        ArgumentNullException.ThrowIfNull(caseBuilder);
+        ArgumentNullException.ThrowIfNull(elseValue);
+        return caseBuilder.EndWithElse(elseValue.Node);
     }
 }

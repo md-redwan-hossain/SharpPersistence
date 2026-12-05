@@ -83,7 +83,7 @@ internal static class CodeFixSyntaxHelpers
 
         return classDecl
             .WithSemicolonToken(default)
-            .WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
+            .WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken).WithTrailingTrivia(SyntaxFactory.CarriageReturnLineFeed))
             .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken))
             .WithAdditionalAnnotations(Formatter.Annotation);
     }
@@ -101,18 +101,17 @@ internal static class CodeFixSyntaxHelpers
         {
             foreach (var bt in baseList.Types)
             {
-                var fullExisting = bt.Type.ToString().Replace(" ", string.Empty);
+                var fullExisting = StripQualifierSegments(bt.Type.ToString().Replace(" ", string.Empty));
                 var existing = StripGenericArgs(fullExisting);
                 if (hasGenericArgs)
                 {
-                    var normalizedTarget = baseTypeName.Replace(" ", string.Empty);
-                    if (string.Equals(fullExisting, normalizedTarget, StringComparison.Ordinal) ||
-                        fullExisting.EndsWith("." + normalizedTarget, StringComparison.Ordinal))
+                    var normalizedTarget = StripQualifierSegments(baseTypeName.Replace(" ", string.Empty));
+                    if (string.Equals(fullExisting, normalizedTarget, StringComparison.Ordinal))
                     {
                         return classDecl;
                     }
                 }
-                else if (existing == simpleTarget || existing.EndsWith("." + simpleTarget, StringComparison.Ordinal))
+                else if (existing == simpleTarget)
                 {
                     return classDecl;
                 }
@@ -229,5 +228,26 @@ internal static class CodeFixSyntaxHelpers
     {
         var idx = typeName.IndexOf('<');
         return idx >= 0 ? typeName.Substring(0, idx).Trim() : typeName.Trim();
+    }
+
+    private static string StripQualifierSegments(string typeText)
+    {
+        var ltIdx = typeText.IndexOf('<');
+        if (ltIdx < 0)
+        {
+            var lastDot = typeText.LastIndexOf('.');
+            return lastDot >= 0 ? typeText.Substring(lastDot + 1) : typeText;
+        }
+
+        var gtIdx = typeText.LastIndexOf('>');
+        if (gtIdx <= ltIdx)
+        {
+            return typeText;
+        }
+
+        var outerName = StripQualifierSegments(typeText.Substring(0, ltIdx));
+        var argsText = typeText.Substring(ltIdx + 1, gtIdx - ltIdx - 1);
+        var args = argsText.Split(',').Select(a => StripQualifierSegments(a.Trim()));
+        return $"{outerName}<{string.Join(",", args)}>";
     }
 }

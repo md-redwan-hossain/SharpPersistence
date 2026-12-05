@@ -62,6 +62,11 @@ internal static class SqlCheckRenderer
             }
         }
 
+        if (bin.Operator == SqlOperators.Modulo && ctx.Dialect == SqlDialect.Oracle)
+        {
+            return $"MOD({Render(bin.Left, ctx)}, {Render(bin.Right, ctx)})";
+        }
+
         var right = ShouldWrapOperand(bin.Operator, bin.Right, isRightOperand: true)
             ? $"({Render(bin.Right, ctx)})"
             : Render(bin.Right, ctx);
@@ -227,9 +232,21 @@ internal static class SqlCheckRenderer
             cased = col.Name;
         }
 
+        if (cased.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("SQL column identifiers cannot contain null (\\0) characters.", nameof(col));
+        }
+
         var delimit = col.Delimit ?? ctx.DelimitIdentifiers;
         if (!delimit)
         {
+            if (!IsValidUnquotedIdentifier(cased))
+            {
+                throw new ArgumentException(
+                    $"Unquoted SQL column identifier '{cased}' contains disallowed characters. Enable identifier delimiting or use a valid SQL identifier.",
+                    nameof(col));
+            }
+
             return cased;
         }
 
@@ -238,6 +255,31 @@ internal static class SqlCheckRenderer
             ? cased
             : cased.Replace(rules.QuoteClose, rules.QuoteClose + rules.QuoteClose, StringComparison.Ordinal);
         return $"{rules.QuoteOpen}{escaped}{rules.QuoteClose}";
+    }
+
+    private static bool IsValidUnquotedIdentifier(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+
+        var first = name[0];
+        if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_'))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < name.Length; i++)
+        {
+            var c = name[i];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string FormatLength(string columnSql, SqlDialect dialect)
@@ -267,13 +309,27 @@ internal static class SqlCheckRenderer
         TimeSpan ts => $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'",
         DateTime dt => FormatDateTimeLiteral(dt, dialect),
         DateTimeOffset dto => FormatDateTimeOffsetLiteral(dto, dialect),
+        sbyte sb => sb.ToString(CultureInfo.InvariantCulture),
+        byte by => by.ToString(CultureInfo.InvariantCulture),
+        short sh => sh.ToString(CultureInfo.InvariantCulture),
+        ushort ush => ush.ToString(CultureInfo.InvariantCulture),
+        int i => i.ToString(CultureInfo.InvariantCulture),
+        uint ui => ui.ToString(CultureInfo.InvariantCulture),
+        long l => l.ToString(CultureInfo.InvariantCulture),
+        ulong ul => ul.ToString(CultureInfo.InvariantCulture),
+        Int128 i128 => i128.ToString(CultureInfo.InvariantCulture),
+        UInt128 u128 => u128.ToString(CultureInfo.InvariantCulture),
+        decimal dec => dec.ToString(CultureInfo.InvariantCulture),
+        System.Numerics.BigInteger bi => bi.ToString(CultureInfo.InvariantCulture),
+        Half h => Half.IsFinite(h)
+            ? h.ToString(CultureInfo.InvariantCulture)
+            : throw new ArgumentOutOfRangeException(nameof(value), h, "Non-finite Half values cannot be rendered as SQL literals."),
         double d => double.IsFinite(d)
             ? d.ToString(CultureInfo.InvariantCulture)
             : throw new ArgumentOutOfRangeException(nameof(value), d, "Non-finite double values cannot be rendered as SQL literals."),
         float f => float.IsFinite(f)
             ? f.ToString(CultureInfo.InvariantCulture)
             : throw new ArgumentOutOfRangeException(nameof(value), f, "Non-finite float values cannot be rendered as SQL literals."),
-        IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString() is { } text ? FormatStringLiteral(text, dialect) : SqlOperators.Null
     };
 
@@ -301,6 +357,11 @@ internal static class SqlCheckRenderer
 
     private static string FormatStringLiteral(string value, SqlDialect dialect)
     {
+        if (value.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("SQL string literals cannot contain null (\\0) characters.", nameof(value));
+        }
+
         var escaped = dialect == SqlDialect.MySql
             ? value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal)
             : value.Replace("'", "''", StringComparison.Ordinal);

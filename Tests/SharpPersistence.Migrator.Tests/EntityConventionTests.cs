@@ -1,4 +1,4 @@
-using SharpPersistence.Enums;
+﻿using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
@@ -117,7 +117,7 @@ public sealed class EntityConventionTests
             .PluralizeTableNames()
             .MapTableNames(ctx =>
                 ctx.SatisfiesType<ILookupEntity>()
-                    ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}"
+                    ? $"{ctx.NamingConvention.Transform("lk_")}{ctx.CurrentTableName}"
                     : ctx.CurrentTableName)
             .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
             {
@@ -393,7 +393,7 @@ public sealed class EntityConventionTests
     }
 
     [Fact]
-    public void MapTableNames_TableNameContext_SupportsOpenGenerics_TransformCase_SchemaName_AndChaining()
+    public void MapTableNames_TableNameContext_SupportsOpenGenerics_NamingConventionTransform_SchemaName_AndChaining()
     {
         var optionsBuilder = new DbMigratorOptionsBuilder();
         optionsBuilder
@@ -402,13 +402,13 @@ public sealed class EntityConventionTests
             .PluralizeTableNames()
             .MapTableNames(ctx =>
                 ctx.SatisfiesType(typeof(IGenericLookup<,>))
-                    ? $"{ctx.TransformCase("lk_")}{ctx.CurrentTableName}"
+                    ? $"{ctx.NamingConvention.Transform("lk_")}{ctx.CurrentTableName}"
                     : ctx.CurrentTableName)
             .MapTableNames(ctx =>
                 ctx.SatisfiesType(typeof(GenericBaseEntity<>)) &&
                 string.Equals(ctx.SchemaName, "catalog", StringComparison.OrdinalIgnoreCase) &&
-                ctx.IdentifierCase == SqlIdentifierCase.UpperSnakeCase
-                    ? $"{ctx.CurrentTableName}{ctx.TransformCase("_v2")}"
+                ctx.NamingConvention == SqlIdentifierCase.UpperSnakeCase
+                    ? $"{ctx.CurrentTableName}{ctx.NamingConvention.Transform("_v2")}"
                     : ctx.CurrentTableName)
             .AddRegistry<TableNameContextRegistry>();
 
@@ -427,5 +427,208 @@ public sealed class EntityConventionTests
 
         Assert.Contains(schema.Tables, t => t.TableName == "LK_CURRENCY_LOOKUPS_V2");
         Assert.Contains(schema.Tables, t => t.TableName == "PLAIN_NOTES_V2");
+    }
+
+    [Fact]
+    public void EntityBuilder_ExposesNamingConvention_Transform_AndSatisfiesType()
+    {
+        var optionsBuilder = new DbMigratorOptionsBuilder();
+        optionsBuilder
+            .UseOracle()
+            .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
+            .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
+            {
+                m.Entity<CurrencyLookup>(e =>
+                {
+                    Assert.Equal(SqlIdentifierCase.UpperSnakeCase, e.NamingConvention);
+                    Assert.True(e.SatisfiesType<CurrencyLookup>());
+                    Assert.True(e.SatisfiesType(typeof(IGenericLookup<,>)));
+                    Assert.True(e.SatisfiesType(typeof(GenericBaseEntity<>)));
+                    Assert.False(e.SatisfiesType<ILookupEntity>());
+
+                    e.ToTable(e.NamingConvention.Transform("RefDataD"));
+                    e.HasKey(x => x.Id).HasName(e.NamingConvention.Transform("PkRefDataD"));
+                    e.Property(x => x.Title).HasColumnName(e.NamingConvention.Transform(nameof(CurrencyLookup.Title)));
+                });
+
+                if (m.SatisfiesType(typeof(GenericBaseEntity<>)) && !m.SatisfiesType(typeof(IGenericLookup<,>)))
+                {
+                    Assert.Equal(SqlIdentifierCase.UpperSnakeCase, m.NamingConvention);
+                    m.ToTable(m.NamingConvention.Transform("PlainNoteCustom"));
+                }
+            })
+            .AddRegistry<TableNameContextRegistry>();
+
+        var options = optionsBuilder.Build();
+        var schema = SchemaScanner.ScanRegistries(
+            options.Dialect,
+            options.IdentifierCase,
+            options.PropertyConventions,
+            options.PostgreSql.Enums,
+            options.SqlExpressionOptions,
+            options.PluralizeTableNames,
+            options.EntityConventions,
+            options.TableNameConventions,
+            options.EntityReplacements,
+            [.. options.Registries]);
+
+        var lookup = Assert.Single(schema.Tables, t => t.EntityName.EndsWith("CurrencyLookup", StringComparison.Ordinal));
+        Assert.Equal("REF_DATA_D", lookup.TableName);
+        Assert.Equal("PK_REF_DATA_D", lookup.PrimaryKey?.Name);
+        Assert.Contains(lookup.Columns, c => c.PropertyName == "Title" && c.ColumnName == "TITLE");
+
+        var note = Assert.Single(schema.Tables, t => t.EntityName.EndsWith("PlainNote", StringComparison.Ordinal));
+        Assert.Equal("PLAIN_NOTE_CUSTOM", note.TableName);
+    }
+
+    private interface IExcludedTestTrackable
+    {
+        DateTime CreatedAtUtc { get; set; }
+    }
+
+    private sealed class ExcludedTrackable : IExcludedTestTrackable
+    {
+        public long Id { get; set; }
+        public DateTime CreatedAtUtc { get; set; }
+    }
+
+    private sealed class RegularTrackable : IExcludedTestTrackable
+    {
+        public long Id { get; set; }
+        public DateTime CreatedAtUtc { get; set; }
+    }
+
+    private sealed class ExcludedTrackableRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Entity<ExcludedTrackable>(e => e.ExcludeFromMigrations());
+            registry.Entity<RegularTrackable>(_ => { });
+        }
+    }
+
+    [Fact]
+    public void ConfigureEntities_ExposesIsExcludedFromMigrations_AndThrowsOnSamePhaseDuplicateCheckConstraint()
+    {
+        var seenExcluded = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var optionsBuilder = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
+            {
+                seenExcluded[m.ClrType.Name] = m.IsExcludedFromMigrations;
+                if (m.IsExcludedFromMigrations)
+                {
+                    return;
+                }
+
+                m.Entity<IExcludedTestTrackable>(e =>
+                    e.HasCheckConstraint($"CK_{m.TableName}_TRACK", cc => cc.Column(x => x.CreatedAtUtc).IsNotNull()));
+            })
+            .AddRegistry<ExcludedTrackableRegistry>();
+
+        var opts = optionsBuilder.Build();
+        var schema = SchemaScanner.ScanRegistries(
+            opts.Dialect,
+            opts.IdentifierCase,
+            opts.PropertyConventions,
+            opts.PostgreSql.Enums,
+            opts.SqlExpressionOptions,
+            opts.PluralizeTableNames,
+            opts.EntityConventions,
+            opts.TableNameConventions,
+            opts.EntityReplacements,
+            [.. opts.Registries]);
+
+        Assert.True(seenExcluded[nameof(ExcludedTrackable)]);
+        Assert.False(seenExcluded[nameof(RegularTrackable)]);
+        Assert.Empty(Assert.Single(schema.Tables, t => t.EntityName.EndsWith(nameof(ExcludedTrackable))).CheckConstraints);
+        Assert.Single(Assert.Single(schema.Tables, t => t.EntityName.EndsWith(nameof(RegularTrackable))).CheckConstraints);
+
+        // Same-phase duplicate HasCheckConstraint must throw
+        var dupBuilder = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
+            {
+                m.Entity<RegularTrackable>(e =>
+                {
+                    e.HasCheckConstraint("CK_DUP_SAME_PHASE", "1 = 1");
+                    e.HasCheckConstraint("CK_DUP_SAME_PHASE", "2 = 2");
+                });
+            })
+            .AddRegistry<ExcludedTrackableRegistry>();
+
+        var dupOpts = dupBuilder.Build();
+        var ex = Assert.Throws<InvalidOperationException>(() => SchemaScanner.ScanRegistries(
+            dupOpts.Dialect,
+            dupOpts.IdentifierCase,
+            dupOpts.PropertyConventions,
+            dupOpts.PostgreSql.Enums,
+            dupOpts.SqlExpressionOptions,
+            dupOpts.PluralizeTableNames,
+            dupOpts.EntityConventions,
+            dupOpts.TableNameConventions,
+            dupOpts.EntityReplacements,
+            [.. dupOpts.Registries]));
+        Assert.Contains("CK_DUP_SAME_PHASE", ex.Message);
+
+        // Cross-phase override (Before -> After) must still succeed
+        var crossBuilder = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
+                m.Entity<RegularTrackable>(e => e.HasCheckConstraint("CK_OVERRIDE_OK", "1 = 1")))
+            .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
+                m.Entity<RegularTrackable>(e => e.HasCheckConstraint("CK_OVERRIDE_OK", "2 = 2")))
+            .AddRegistry<ExcludedTrackableRegistry>();
+
+        var crossOpts = crossBuilder.Build();
+        var crossSchema = SchemaScanner.ScanRegistries(
+            crossOpts.Dialect,
+            crossOpts.IdentifierCase,
+            crossOpts.PropertyConventions,
+            crossOpts.PostgreSql.Enums,
+            crossOpts.SqlExpressionOptions,
+            crossOpts.PluralizeTableNames,
+            crossOpts.EntityConventions,
+            crossOpts.TableNameConventions,
+            crossOpts.EntityReplacements,
+            [.. crossOpts.Registries]);
+        var orderTable = Assert.Single(crossSchema.Tables, t => t.EntityName.EndsWith(nameof(RegularTrackable)));
+        Assert.Equal("2 = 2", Assert.Single(orderTable.CheckConstraints).Sql);
+    }
+
+    private sealed class OverrideCheckConstraintRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder)
+        {
+            builder.Entity<RegularTrackable>(_ => { });
+            builder.ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
+                m.Entity<RegularTrackable>(e => e.HasCheckConstraint("CK_GLOBAL_VS_REGISTRY", "2 = 2")));
+        }
+    }
+
+    [Fact]
+    public void ConfigureEntities_SeparateRuleInSamePhase_CanOverrideGlobalCheckConstraint()
+    {
+        var optionsBuilder = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
+                m.Entity<RegularTrackable>(e => e.HasCheckConstraint("CK_GLOBAL_VS_REGISTRY", "1 = 1")))
+            .AddRegistry<OverrideCheckConstraintRegistry>();
+
+        var opts = optionsBuilder.Build();
+        var schema = SchemaScanner.ScanRegistries(
+            opts.Dialect,
+            opts.IdentifierCase,
+            opts.PropertyConventions,
+            opts.PostgreSql.Enums,
+            opts.SqlExpressionOptions,
+            opts.PluralizeTableNames,
+            opts.EntityConventions,
+            opts.TableNameConventions,
+            opts.EntityReplacements,
+            [.. opts.Registries]);
+
+        var table = Assert.Single(schema.Tables, t => t.EntityName.EndsWith(nameof(RegularTrackable)));
+        Assert.Equal("2 = 2", Assert.Single(table.CheckConstraints).Sql);
     }
 }

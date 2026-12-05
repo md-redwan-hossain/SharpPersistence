@@ -56,7 +56,7 @@ Every predicate/built expression implicitly converts to `string` (`HasCheckConst
 - **Coalesce:** `.Coalesce(fallbackValue)` or `.Coalesce(x => x.FallbackColumn)`.
 - **Value-converter helpers:**
   - Enums: `.EnumAsString()` (`'Draft'`) / `.EnumAsNumeric()` (`1`, default).
-  - Booleans: `.BoolAsNumeric()` (re-types `bool` to `int` for `.EqualTo(1)` / `.EqualTo(0)`) / `.BoolAsString()` (re-types `bool` to `string` for `.EqualTo("Y")`). Note: `SqlDialect.SqlServer` emits `1`/`0` for `bool` by default.
+  - Booleans: `.BoolAsNumeric()` (re-types `bool` to `int` for `.EqualTo(1)` / `.EqualTo(0)`) / `.BoolAsString()` (re-types `bool` to `string` for `.EqualTo("Y")`). Note: both `SqlDialect.SqlServer` and `SqlDialect.Oracle` emit `1`/`0` for `bool` literals by default.
 - **Logical, Conditional & `CASE`:** `cc.And(...)`, `cc.Or(...)`, `.And(...)`, `.Or(...)`, `.Not()`, `cc.If(condition).Then(requirement)` (renders `(NOT (condition) OR requirement)`, works in all dialects including Oracle), `cc.RawPredicate("...")`, and `cc.Case().When(predicate).Then(then).EndWithElse(elseExpr)` / `.End()`.
 
 ## Examples
@@ -111,7 +111,7 @@ builder.ToTable(t =>
 
 ## Using with `SharpPersistence.Migrator`
 
-`EntityBuilder<TEntity>.HasCheckConstraint`, `IndexBuilder<TEntity, TKey>.HasFilter`, and `PostgresExclusionConstraintBuilder<TEntity>.HasFilter` accept `Func<ISqlPredicateBuilder<TEntity>, SqlPredicate>`, and `ColumnBuilder<TEntity>.HasComputedColumnSql` accepts `Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression>` (all backed by `SqlExpressionBuilder<TEntity>`, inheriting `Dialect` and `IdentifierCase` automatically). For full migrator setup, registries, and CLI usage, see the `sharp-persistence-migrator` skill.
+`EntityBuilder<TEntity>.HasCheckConstraint`, `PostgreSqlIndexBuilderExtensions.HasFilter` (`SharpPersistence.Migrator.PostgreSql`), and `PostgresExclusionConstraintBuilder<TEntity>.HasFilter` accept `Func<ISqlPredicateBuilder<TEntity>, SqlPredicate>`, and `ColumnBuilder<TEntity>.HasComputedColumnSql` accepts `Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression>` (all backed by `SqlExpressionBuilder<TEntity>`, inheriting `Dialect` and `IdentifierCase` automatically). For full migrator setup, registries, and CLI usage, see the `sharp-persistence-migrator` skill.
 
 ```csharp
 // Global defaults in AddDbMigrator (defaults: DelimitIdentifiers = true, NestedColumnSeparator = "_")

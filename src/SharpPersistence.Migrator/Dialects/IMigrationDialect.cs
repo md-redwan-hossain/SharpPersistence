@@ -186,7 +186,7 @@ internal static class MigrationDialectRegistry
         var key = (schema, table);
         if (!result.TryGetValue(key, out var cols))
         {
-            cols = new Dictionary<string, LiveColumnInfo>(StringComparer.Ordinal);
+            cols = new Dictionary<string, LiveColumnInfo>(StringComparer.OrdinalIgnoreCase);
             result[key] = cols;
         }
 

@@ -230,12 +230,22 @@ internal sealed class SchemaAdaptationAnalyzer
                         ? AdaptationSnippetGenerator.ToPascalCase(csharpCol.ColumnName)
                         : csharpCol.PropertyName;
 
+                    var csharpIsUnicode = _options.Dialect == SqlDialect.Oracle
+                        ? AdaptationSnippetGenerator.InferOracleIsUnicode(csharpCol.SqlType)
+                        : null;
+
                     var snippet = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
                         propName,
                         liveCol.SqlType,
                         liveCol.IsNullable,
                         includeType: isTypeMismatch,
-                        includeNullability: isNullMismatch) ?? string.Empty;
+                        includeNullability: isNullMismatch,
+                        dialect: _options.Dialect,
+                        csharpClrTypeName: csharpCol.ClrTypeName,
+                        currentProviderClrType: csharpCol.ProviderClrType,
+                        isEnum: csharpCol.IsEnum,
+                        oracleCompatibility: _options.Oracle.Compatibility,
+                        csharpIsUnicode: csharpIsUnicode) ?? string.Empty;
 
                     mismatches.Add(new AdaptedColumnMismatch(
                         propName,
@@ -263,7 +273,8 @@ internal sealed class SchemaAdaptationAnalyzer
                     suggestedProp,
                     liveColName,
                     defaultColName,
-                    liveCol.SqlType);
+                    liveCol.SqlType,
+                    _options.Dialect);
 
                 unmapped.Add(new AdaptedUnmappedColumn(
                     liveColName,

@@ -802,4 +802,39 @@ public sealed class UndoMigrationTests : IDisposable
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => runlist.SyncAsync(prune: false, dryRun: false, ct: ct));
         Assert.Contains("--resume", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    private sealed class PublicOrdersRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Entity<UndoOrderV1>(b =>
+            {
+                b.ToTable("orders");
+                b.HasKey(x => x.Id);
+            });
+        }
+    }
+
+    [Fact]
+    public async Task Undo_BlocksWhenLaterScriptReferencesTableViaColumnQualification()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager(opt =>
+        {
+            opt.AddRegistry<PublicOrdersRegistry>();
+            opt.AllowMigrationUndoIf(() => true);
+        });
+        await manager.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
+
+        var runlist = manager.CreateRunlistManager();
+        var laterId = Guid.CreateVersion7();
+        var laterDir = Path.Combine(_tempDir, DbMigratorConsts.ScriptsDirectory, "OtherRegistry");
+        Directory.CreateDirectory(laterDir);
+        var laterPath = Path.Combine(laterDir, $"{laterId:N}_20260102000000_LaterCheck.sql");
+        await File.WriteAllTextAsync(laterPath, "DO $$ BEGIN IF EXISTS (SELECT 1 WHERE orders.id > 0) THEN PERFORM 1; END IF; END $$;", ct);
+        await runlist.SyncAsync(prune: false, dryRun: false, ct: ct);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.PlanUndoAsync("PublicOrdersRegistry", steps: 1, cancellationToken: ct));
+        Assert.Contains("orders", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
 }

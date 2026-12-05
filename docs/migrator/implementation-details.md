@@ -93,7 +93,7 @@ Manual registries without `[EntityRegistry]` receive no generated partial and co
 
 For each entity, configuration executes in deterministic order (later steps override earlier defaults):
 
-1. CLR property scan (scalar columns, nullability, PK convention `Id` / `<Entity>Id`).
+1. CLR property scan (scalar columns, nullability, PK convention `Id`).
 2. Global `ConfigureProperties<TProperty>(...)` → Registry `ConfigureProperties<TProperty>(...)`.
 3. Global `ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)` → Registry `ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)`.
 4. Per-entity `IEntityConfiguration<TEntity>.Configure(...)`.

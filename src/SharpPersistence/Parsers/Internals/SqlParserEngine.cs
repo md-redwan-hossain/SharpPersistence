@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using SharpPersistence.Abstractions.ValueObjects;
 
 namespace SharpPersistence.Parsers.Internals;
@@ -33,15 +33,16 @@ internal sealed class SqlParserEngine
         var inSingleQuote = false;
         var inDoubleQuote = false;
         var inBacktickQuote = false;
-        var inBracketQuote = false;
+        var bracketDepth = 0;
         var inBlockComment = false;
+        string? dollarTag = null;
 
         for (var i = 0; i < lineRanges.Count; i++)
         {
             var (start, length) = lineRanges[i];
             var lineSpan = source.AsSpan(start, length);
-            var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || inBracketQuote || inBlockComment;
-            AdvanceSqlLexicalState(lineSpan, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref inBracketQuote, ref inBlockComment);
+            var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || bracketDepth > 0 || inBlockComment || dollarTag is not null;
+            SqlLexicalScanner.Advance(source, start, length, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref bracketDepth, ref inBlockComment, ref dollarTag);
 
             if (wasInsideMultiLineToken || lineSpan.IsWhiteSpace())
             {
@@ -180,128 +181,6 @@ internal sealed class SqlParserEngine
 
         ranges.Add((pos, source.Length - pos));
         return ranges;
-    }
-
-    private static void AdvanceSqlLexicalState(
-        ReadOnlySpan<char> line,
-        ref bool inSingleQuote,
-        ref bool inDoubleQuote,
-        ref bool inBacktickQuote,
-        ref bool inBracketQuote,
-        ref bool inBlockComment)
-    {
-        for (var i = 0; i < line.Length; i++)
-        {
-            var c = line[i];
-            if (inBlockComment)
-            {
-                if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
-                {
-                    inBlockComment = false;
-                    i++;
-                }
-
-                continue;
-            }
-
-            if (inSingleQuote)
-            {
-                if (c == '\'')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == '\'')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inSingleQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (inDoubleQuote)
-            {
-                if (c == '"')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == '"')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inDoubleQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (inBacktickQuote)
-            {
-                if (c == '`')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == '`')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inBacktickQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (inBracketQuote)
-            {
-                if (c == '\'')
-                {
-                    inSingleQuote = true;
-                }
-                else if (c == ']')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == ']')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inBracketQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (c == '\'')
-            {
-                inSingleQuote = true;
-            }
-            else if (c == '"')
-            {
-                inDoubleQuote = true;
-            }
-            else if (c == '`')
-            {
-                inBacktickQuote = true;
-            }
-            else if (c == '[')
-            {
-                inBracketQuote = true;
-            }
-            else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
-            {
-                break;
-            }
-            else if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
-            {
-                inBlockComment = true;
-                i++;
-            }
-        }
     }
 
     private static bool IsBlockTag(ReadOnlySpan<char> lineText, ReadOnlySpan<char> prefix)

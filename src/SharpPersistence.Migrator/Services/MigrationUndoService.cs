@@ -541,6 +541,12 @@ internal sealed partial class MigrationUndoService
                         var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
                         undoneProvidedObjects.TryAdd(name, label);
                     }
+
+                    foreach (Match m in CreateSequenceRegex().Matches(sanitized))
+                    {
+                        var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
+                        undoneProvidedObjects.TryAdd(name, label);
+                    }
                 }
             }
 
@@ -552,15 +558,7 @@ internal sealed partial class MigrationUndoService
             }
         }
 
-        // Pre-compile identifier matchers once per undo plan (strictly schema-qualified when a schema is present)
-        var tableMatchers = undoneProvidedTables
-            .Select(kv => (Name: kv.Key, UndoneBy: kv.Value, Matcher: BuildIdentifierRegex(kv.Key)))
-            .ToList();
-        var objectMatchers = undoneProvidedObjects
-            .Select(kv => (Name: kv.Key, UndoneBy: kv.Value, Matcher: BuildIdentifierRegex(kv.Key)))
-            .ToList();
-
-        // Inspect remaining scripts in the runlist that sit after any undone script
+        // Inspect remaining scripts in the runlist that sit after any undone script using O(1) identifier lookup
         var seenAnyUndone = false;
         foreach (var script in effectiveOrder)
         {
@@ -580,23 +578,27 @@ internal sealed partial class MigrationUndoService
                 stripDollarQuoted: false);
             var scriptLabel = $"{script.RegistryName}/{script.ScriptName}";
 
-            foreach (var (table, undoneBy, matcher) in tableMatchers)
+            if (undoneProvidedTables.Count > 0 || undoneProvidedObjects.Count > 0)
             {
-                if (matcher.IsMatch(sanitizedSql))
+                var referencedIds = ExtractReferencedIdentifiers(sanitizedSql);
+                foreach (var (table, undoneBy) in undoneProvidedTables)
                 {
-                    throw new InvalidOperationException(
-                        $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on table '{table}'. " +
-                        $"Undo '{script.RegistryName}' first.");
+                    if (ContainsIdentifierReference(referencedIds, table))
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on table '{table}'. " +
+                            $"Undo '{script.RegistryName}' first.");
+                    }
                 }
-            }
 
-            foreach (var (obj, undoneBy, matcher) in objectMatchers)
-            {
-                if (matcher.IsMatch(sanitizedSql))
+                foreach (var (obj, undoneBy) in undoneProvidedObjects)
                 {
-                    throw new InvalidOperationException(
-                        $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on object '{obj}'. " +
-                        $"Undo '{script.RegistryName}' first.");
+                    if (ContainsIdentifierReference(referencedIds, obj))
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on object '{obj}'. " +
+                            $"Undo '{script.RegistryName}' first.");
+                    }
                 }
             }
 
@@ -611,6 +613,98 @@ internal sealed partial class MigrationUndoService
                 }
             }
         }
+    }
+
+    private static HashSet<string> ExtractReferencedIdentifiers(string sanitizedSql)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var i = 0;
+        var len = sanitizedSql.Length;
+        while (i < len)
+        {
+            if (!TryReadIdentifierToken(sanitizedSql, ref i, out var first))
+            {
+                i++;
+                continue;
+            }
+
+            var j = i;
+            while (j < len && char.IsWhiteSpace(sanitizedSql[j]))
+            {
+                j++;
+            }
+
+            if (j < len && sanitizedSql[j] == '.')
+            {
+                j++;
+                while (j < len && char.IsWhiteSpace(sanitizedSql[j]))
+                {
+                    j++;
+                }
+
+                if (TryReadIdentifierToken(sanitizedSql, ref j, out var second))
+                {
+                    ids.Add(first);
+                    ids.Add($"{first}.{second}");
+                    i = j;
+                    continue;
+                }
+            }
+
+            ids.Add(first);
+        }
+
+        return ids;
+    }
+
+    private static bool TryReadIdentifierToken(string sql, ref int index, out string ident)
+    {
+        ident = string.Empty;
+        var len = sql.Length;
+        if (index >= len)
+        {
+            return false;
+        }
+
+        if (sql[index] == '"')
+        {
+            var start = index + 1;
+            var cur = start;
+            while (cur < len)
+            {
+                if (sql[cur] == '"')
+                {
+                    if (cur + 1 < len && sql[cur + 1] == '"')
+                    {
+                        cur += 2;
+                        continue;
+                    }
+
+                    ident = sql[start..cur].Replace("\"\"", "\"", StringComparison.Ordinal);
+                    index = cur + 1;
+                    return ident.Length > 0;
+                }
+
+                cur++;
+            }
+
+            return false;
+        }
+
+        if (char.IsLetter(sql[index]) || sql[index] == '_')
+        {
+            var start = index;
+            index++;
+            while (index < len && (char.IsLetterOrDigit(sql[index]) || sql[index] is '_' or '$'))
+            {
+                index++;
+            }
+
+            ident = sql[start..index];
+            return true;
+        }
+
+        return false;
     }
 
     private async Task<HashSet<Guid>> ReadAppliedIdsIfReachableAsync(CancellationToken ct)
@@ -682,30 +776,19 @@ internal sealed partial class MigrationUndoService
         return string.IsNullOrWhiteSpace(s) ? n : $"{s}.{n}";
     }
 
-    private static Regex BuildIdentifierRegex(string qualifiedOrBareName)
-    {
-        var parts = qualifiedOrBareName.Split('.', 2);
-        if (parts.Length == 2)
-        {
-            var qualifiedPattern = $@"(?<![\w""])""?{Regex.Escape(parts[0])}""?\s*\.\s*""?{Regex.Escape(parts[1])}""?(?![\w""])";
-            if (string.Equals(parts[0], "public", StringComparison.OrdinalIgnoreCase))
-            {
-                var barePublicPattern = $@"(?<![\w""\.])""?{Regex.Escape(parts[1])}""?(?![\w""])";
-                return new Regex($"(?:{qualifiedPattern}|{barePublicPattern})", RegexOptions.IgnoreCase);
-            }
-
-            return new Regex(qualifiedPattern, RegexOptions.IgnoreCase);
-        }
-
-        var barePattern = $@"(?<![\w""])(?:""?[\w]+""?\s*\.\s*)?""?{Regex.Escape(parts[0])}""?(?![\w""])";
-        return new Regex(barePattern, RegexOptions.IgnoreCase);
-    }
+    private static bool ContainsIdentifierReference(HashSet<string> referencedIds, string qualifiedOrBareName) =>
+        referencedIds.Contains(qualifiedOrBareName) ||
+        (qualifiedOrBareName.StartsWith("public.", StringComparison.OrdinalIgnoreCase) &&
+         referencedIds.Contains(qualifiedOrBareName["public.".Length..]));
 
     [GeneratedRegex(@"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(]+)""?", RegexOptions.IgnoreCase)]
     private static partial Regex CreateTableRegex();
 
     [GeneratedRegex(@"CREATE\s+TYPE\s+(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(]+)""?", RegexOptions.IgnoreCase)]
     private static partial Regex CreateTypeRegex();
+
+    [GeneratedRegex(@"CREATE\s+SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(]+)""?", RegexOptions.IgnoreCase)]
+    private static partial Regex CreateSequenceRegex();
 
     [GeneratedRegex(@"DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?(?:""?([^""\s.(;]+)""?\s*\.\s*)?""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase)]
     private static partial Regex DropTypeRegex();

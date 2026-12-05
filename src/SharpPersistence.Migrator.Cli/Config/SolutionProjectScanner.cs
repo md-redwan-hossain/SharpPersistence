@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -317,6 +318,11 @@ internal static partial class SolutionProjectScanner
                 isMigratorRoot = true;
             }
 
+            if (!isMigratorRoot && (!hasMigratorRef || !isExe))
+            {
+                InspectAncestorBuildProps(Path.GetDirectoryName(csprojPath), ref hasMigratorRef, ref isExe, ref isMigratorRoot);
+            }
+
             if (!isMigratorRoot && !hasMigratorRef && !isExe)
             {
                 return (false, false);
@@ -362,30 +368,15 @@ internal static partial class SolutionProjectScanner
                     return;
                 }
 
-                using var reader = new StringReader(content);
-                while (reader.ReadLine() is { } rawLine)
+                var cleaned = StripCSharpComments(content);
+                if (cleaned.Contains("[assembly: EntityRegistryRoot", StringComparison.Ordinal) ||
+                    cleaned.Contains(".AddDbMigrator(", StringComparison.Ordinal) ||
+                    cleaned.Contains(": IDesignTimeDbMigratorFactory", StringComparison.Ordinal) ||
+                    cleaned.Contains(", IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
                 {
-                    if (Volatile.Read(ref found) != 0)
-                    {
-                        loopState.Stop();
-                        return;
-                    }
-
-                    var line = StripLineComment(rawLine);
-                    if (line.Length == 0)
-                    {
-                        continue;
-                    }
-
-                    if (line.Contains("[assembly: EntityRegistryRoot", StringComparison.Ordinal) ||
-                        line.Contains(".AddDbMigrator(", StringComparison.Ordinal) ||
-                        line.Contains(": IDesignTimeDbMigratorFactory", StringComparison.Ordinal) ||
-                        line.Contains(", IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
-                    {
-                        Interlocked.Exchange(ref found, 1);
-                        loopState.Stop();
-                        return;
-                    }
+                    Interlocked.Exchange(ref found, 1);
+                    loopState.Stop();
+                    return;
                 }
             }
             catch
@@ -400,66 +391,242 @@ internal static partial class SolutionProjectScanner
         }
     }
 
-    private static string StripLineComment(string line)
+    private static void InspectAncestorBuildProps(
+        string? startDir,
+        ref bool hasMigratorRef,
+        ref bool isExe,
+        ref bool isMigratorRoot)
     {
-        var trimmed = line.Trim();
-        if (trimmed.StartsWith("//", StringComparison.Ordinal))
+        var dir = startDir;
+        while (!string.IsNullOrWhiteSpace(dir))
         {
-            return string.Empty;
-        }
+            foreach (var fileName in new[] { "Directory.Build.props", "Directory.Packages.props" })
+            {
+                var path = Path.Combine(dir, fileName);
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
 
+                try
+                {
+                    var doc = XDocument.Load(path);
+                    if (!hasMigratorRef && doc.Descendants().Any(static e =>
+                            (e.Name.LocalName.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
+                             e.Name.LocalName.Equals("PackageVersion", StringComparison.OrdinalIgnoreCase) ||
+                             e.Name.LocalName.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase)) &&
+                            (e.Attribute("Include")?.Value ?? string.Empty).Contains("SharpPersistence", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        hasMigratorRef = true;
+                    }
+
+                    if (!isExe)
+                    {
+                        var ot = doc.Descendants()
+                            .FirstOrDefault(static e => e.Name.LocalName.Equals("OutputType", StringComparison.OrdinalIgnoreCase))
+                            ?.Value?.Trim();
+                        if (string.Equals(ot, "Exe", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(ot, "WinExe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            isExe = true;
+                        }
+                    }
+
+                    if (!isMigratorRoot)
+                    {
+                        var rp = doc.Descendants()
+                            .FirstOrDefault(static e => e.Name.LocalName.Equals("EntityRegistryRoot", StringComparison.OrdinalIgnoreCase))
+                            ?.Value?.Trim();
+                        if (string.Equals(rp, "true", StringComparison.OrdinalIgnoreCase))
+                        {
+                            isMigratorRoot = true;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Ignore malformed props file
+                }
+            }
+
+            if (File.Exists(Path.Combine(dir, "global.json")) || Directory.Exists(Path.Combine(dir, ".git")))
+            {
+                break;
+            }
+
+            dir = Path.GetDirectoryName(dir);
+        }
+    }
+
+    private static string StripCSharpComments(string source)
+    {
+        var sb = new StringBuilder(source.Length);
+        var inLineComment = false;
+        var inBlockComment = false;
+        var inChar = false;
         var inString = false;
         var inVerbatim = false;
-        for (var i = 0; i < trimmed.Length - 1; i++)
+        var rawQuoteCount = 0;
+
+        for (var i = 0; i < source.Length; i++)
         {
-            var c = trimmed[i];
-            if (!inString)
+            var c = source[i];
+            if (inLineComment)
             {
-                if (c == '@' && trimmed[i + 1] == '"')
+                if (c is '\r' or '\n')
                 {
-                    inString = true;
-                    inVerbatim = true;
+                    inLineComment = false;
+                    sb.Append(c);
+                }
+                continue;
+            }
+
+            if (inBlockComment)
+            {
+                if (c == '*' && i + 1 < source.Length && source[i + 1] == '/')
+                {
+                    inBlockComment = false;
                     i++;
+                    sb.Append(' ');
                 }
-                else if (c == '"')
-                {
-                    inString = true;
-                    inVerbatim = false;
-                }
-                else if (c == '/' && trimmed[i + 1] == '/')
-                {
-                    return trimmed[..i].TrimEnd();
-                }
+                continue;
             }
-            else if (inVerbatim)
+
+            if (inChar)
             {
-                if (c == '"')
-                {
-                    if (trimmed[i + 1] == '"')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inString = false;
-                        inVerbatim = false;
-                    }
-                }
-            }
-            else
-            {
+                sb.Append(c);
                 if (c == '\\')
                 {
-                    i++;
+                    if (i + 1 < source.Length)
+                    {
+                        sb.Append(source[++i]);
+                    }
+                }
+                else if (c == '\'')
+                {
+                    inChar = false;
+                }
+                continue;
+            }
+
+            if (rawQuoteCount > 0)
+            {
+                sb.Append(c);
+                if (c == '"')
+                {
+                    var closeCount = 1;
+                    while (i + closeCount < source.Length && source[i + closeCount] == '"')
+                    {
+                        sb.Append('"');
+                        closeCount++;
+                    }
+                    i += closeCount - 1;
+                    if (closeCount >= rawQuoteCount)
+                    {
+                        rawQuoteCount = 0;
+                    }
+                }
+                continue;
+            }
+
+            if (inString)
+            {
+                sb.Append(c);
+                if (inVerbatim)
+                {
+                    if (c == '"')
+                    {
+                        if (i + 1 < source.Length && source[i + 1] == '"')
+                        {
+                            sb.Append('"');
+                            i++;
+                        }
+                        else
+                        {
+                            inString = false;
+                            inVerbatim = false;
+                        }
+                    }
+                }
+                else if (c == '\\')
+                {
+                    if (i + 1 < source.Length)
+                    {
+                        sb.Append(source[++i]);
+                    }
                 }
                 else if (c == '"')
                 {
                     inString = false;
                 }
+                continue;
             }
+
+            if (c == '/' && i + 1 < source.Length)
+            {
+                if (source[i + 1] == '/')
+                {
+                    inLineComment = true;
+                    i++;
+                    continue;
+                }
+                if (source[i + 1] == '*')
+                {
+                    inBlockComment = true;
+                    i++;
+                    continue;
+                }
+            }
+
+            if (c == '\'')
+            {
+                inChar = true;
+                sb.Append(c);
+                continue;
+            }
+
+            if (c == '@' && i + 1 < source.Length && source[i + 1] == '"')
+            {
+                inString = true;
+                inVerbatim = true;
+                sb.Append("@\"");
+                i++;
+                continue;
+            }
+
+            if (c == '"')
+            {
+                var qCount = 1;
+                while (i + qCount < source.Length && source[i + qCount] == '"')
+                {
+                    qCount++;
+                }
+
+                if (qCount >= 3)
+                {
+                    rawQuoteCount = qCount;
+                    sb.Append('"', qCount);
+                    i += qCount - 1;
+                    continue;
+                }
+
+                if (qCount == 2)
+                {
+                    sb.Append("\"\"");
+                    i++;
+                    continue;
+                }
+
+                inString = true;
+                inVerbatim = false;
+                sb.Append(c);
+                continue;
+            }
+
+            sb.Append(c);
         }
 
-        return trimmed;
+        return sb.ToString();
     }
 
     [GeneratedRegex(@"Project\(""\{[^}]+\}""\)\s*=\s*""[^""]+"",\s*""([^""]+\.csproj)""", RegexOptions.IgnoreCase)]

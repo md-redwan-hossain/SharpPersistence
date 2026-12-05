@@ -155,7 +155,7 @@ export function RunlistDdlPanel({
         [stmt.index]: { index: stmt.index, target: stmt.target, passed: false, existsInDb: false, detail: msg, error: msg },
       }));
     } finally {
-      if (!controller.signal.aborted && activeScriptRef.current === targetScriptId) {
+      if (activeScriptRef.current === targetScriptId) {
         setCheckingRow((prev) => ({ ...prev, [stmt.index]: false }));
       }
     }

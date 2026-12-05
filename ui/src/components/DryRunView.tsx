@@ -40,14 +40,11 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
     };
   }, []);
 
-  const loadDryRun = (externalSignal?: AbortSignal) => {
-    let signal = externalSignal;
-    if (!signal) {
-      manualAbortRef.current?.abort();
-      const controller = new AbortController();
-      manualAbortRef.current = controller;
-      signal = controller.signal;
-    }
+  const loadDryRun = () => {
+    manualAbortRef.current?.abort();
+    const controller = new AbortController();
+    manualAbortRef.current = controller;
+    const { signal } = controller;
 
     setLoading(true);
     setError(null);
@@ -65,7 +62,7 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!signal.aborted) setLoading(false);
+        if (manualAbortRef.current === controller) setLoading(false);
       });
   };
 
@@ -77,9 +74,10 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
       });
       return;
     }
-    const controller = new AbortController();
-    loadDryRun(controller.signal);
-    return () => controller.abort();
+    loadDryRun();
+    return () => {
+      manualAbortRef.current?.abort();
+    };
   }, [dryRun]);
 
   const changedRegistries = useMemo(

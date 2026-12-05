@@ -32,10 +32,8 @@ internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
 
     public IProjectedEntityQuery<T> OffsetPaginate(int page, int limit)
     {
-        if (page <= 0) page = 1;
-        if (limit <= 0) limit = 1;
-        var skip = (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
-        return WithQuery(Query.Skip(skip).Take(limit));
+        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
+        return WithQuery(Query.Skip(skip).Take(normalizedLimit));
     }
 
     public IProjectedEntityQuery<TResult> Select<TResult>(Expression<Func<T, TResult>> selector)
@@ -119,6 +117,15 @@ internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
                 selector.Parameters);
             var longSum = await Query.SumAsync(converted, cancellationToken).ConfigureAwait(false);
             return TNumber.CreateChecked(longSum);
+        }
+
+        if (typeof(TNumber) == typeof(ulong))
+        {
+            var converted = Expression.Lambda<Func<T, decimal>>(
+                Expression.Convert(selector.Body, typeof(decimal)),
+                selector.Parameters);
+            var decimalSum = await Query.SumAsync(converted, cancellationToken).ConfigureAwait(false);
+            return TNumber.CreateChecked(decimalSum);
         }
 
         throw new NotSupportedException($"SumAsync is not supported for {typeof(TNumber).Name}.");

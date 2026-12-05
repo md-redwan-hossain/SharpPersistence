@@ -9,6 +9,7 @@ import {
   type UiOverview,
 } from "../schemas/apiSchemas";
 import { Button } from "./ui/button";
+import { Combobox } from "./ui/combobox";
 
 interface Props {
   overview: UiOverview;
@@ -372,10 +373,13 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       const pos = entry[1];
       if (pos.x + CARD_W >= minX && pos.x <= maxX && pos.y + pos.h >= minY && pos.y <= maxY) {
         cards.push(entry);
+        if (cards.length >= 250) break;
       }
     }
 
+    const visibleKeys = new Set(cards.map(([k]) => k));
     const edges = layout.edges.filter((edge) => {
+      if (!visibleKeys.has(edge.fromKey) && !visibleKeys.has(edge.toKey)) return false;
       const edgeMinX = Math.min(edge.fromX, edge.toX);
       const edgeMaxX = Math.max(edge.fromX, edge.toX);
       const edgeMinY = Math.min(edge.fromY, edge.toY);
@@ -415,22 +419,22 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       {/* Toolbar */}
       <div className="px-3 sm:px-4 py-2 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Filter className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5 pointer-events-none" />
-            <select
-              aria-label="Filter by registry"
-              value={activeRegistry}
-              onChange={(e) => setActiveRegistry(e.target.value)}
-              className="h-8 pl-8 pr-7 rounded-md border border-input bg-background text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            >
-              <option value="ALL">All registries ({filteredTotalCount})</option>
-              {overview.registries.map((r) => (
-                <option key={r.name} value={r.name}>
-                  {r.name} ({registryFilteredCounts.get(r.name) ?? 0})
-                </option>
-              ))}
-            </select>
-          </div>
+          <Combobox
+            value={activeRegistry}
+            onValueChange={setActiveRegistry}
+            options={[
+              { value: "ALL", label: `All registries (${filteredTotalCount})` },
+              ...overview.registries.map((r) => ({
+                value: r.name,
+                label: `${r.name} (${registryFilteredCounts.get(r.name) ?? 0})`,
+              })),
+            ]}
+            icon={<Filter className="w-3.5 h-3.5" />}
+            searchPlaceholder="Search registries..."
+            emptyText="No matching registry."
+            ariaLabel="Filter by registry"
+            className="min-w-52"
+          />
 
           <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-xs">
             {(

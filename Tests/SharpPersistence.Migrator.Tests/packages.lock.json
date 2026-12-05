@@ -1064,7 +1064,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence.Abstractions": "[2.1.0, )"
+          "SharpPersistence.Abstractions": "[2.1.4, )"
         }
       },
       "sharppersistence.abstractions": {
@@ -1078,16 +1078,16 @@
         "dependencies": {
           "Humanizer": "[3.0.10, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.0, )",
-          "SharpPersistence": "[2.1.0, )"
+          "SharpPersistence": "[2.1.4, )"
         }
       },
       "sharppersistence.migrator.cli": {
         "type": "Project",
         "dependencies": {
           "Microsoft.CodeAnalysis.CSharp": "[5.6.0, )",
-          "SharpPersistence.Migrator": "[1.0.0, )",
-          "SharpPersistence.Migrator.Oracle": "[1.0.0, )",
-          "SharpPersistence.Migrator.PostgreSql": "[1.0.0, )",
+          "SharpPersistence.Migrator": "[1.2.0, )",
+          "SharpPersistence.Migrator.Oracle": "[1.1.3, )",
+          "SharpPersistence.Migrator.PostgreSql": "[1.1.3, )",
           "Spectre.Console.Cli": "[0.50.0, )"
         }
       },
@@ -1099,15 +1099,15 @@
         "dependencies": {
           "Microsoft.EntityFrameworkCore": "[10.0.15, )",
           "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "sharppersistence.migrator.efcore.oracle": {
         "type": "Project",
         "dependencies": {
           "Oracle.EntityFrameworkCore": "[10.23.26400, )",
-          "SharpPersistence.Migrator.EfCore": "[11.0.1, )",
-          "SharpPersistence.Migrator.Oracle": "[1.0.0, )",
+          "SharpPersistence.Migrator.EfCore": "[11.1.3, )",
+          "SharpPersistence.Migrator.Oracle": "[1.1.3, )",
           "System.Security.Cryptography.Pkcs": "[10.0.13, )"
         }
       },
@@ -1115,8 +1115,8 @@
         "type": "Project",
         "dependencies": {
           "Npgsql.EntityFrameworkCore.PostgreSQL": "[10.0.4, )",
-          "SharpPersistence.Migrator.EfCore": "[11.0.1, )",
-          "SharpPersistence.Migrator.PostgreSql": "[1.0.0, )"
+          "SharpPersistence.Migrator.EfCore": "[11.1.3, )",
+          "SharpPersistence.Migrator.PostgreSql": "[1.1.3, )"
         }
       },
       "sharppersistence.migrator.generators": {
@@ -1125,13 +1125,13 @@
       "sharppersistence.migrator.oracle": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "sharppersistence.migrator.postgresql": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "Humanizer": {
@@ -2251,7 +2251,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence.Abstractions": "[2.1.0, )"
+          "SharpPersistence.Abstractions": "[2.1.4, )"
         }
       },
       "sharppersistence.abstractions": {
@@ -2264,16 +2264,16 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence": "[2.1.0, )"
+          "SharpPersistence": "[2.1.4, )"
         }
       },
       "sharppersistence.migrator.cli": {
         "type": "Project",
         "dependencies": {
           "Microsoft.CodeAnalysis.CSharp": "[5.6.0, )",
-          "SharpPersistence.Migrator": "[1.0.0, )",
-          "SharpPersistence.Migrator.Oracle": "[1.0.0, )",
-          "SharpPersistence.Migrator.PostgreSql": "[1.0.0, )",
+          "SharpPersistence.Migrator": "[1.2.0, )",
+          "SharpPersistence.Migrator.Oracle": "[1.1.3, )",
+          "SharpPersistence.Migrator.PostgreSql": "[1.1.3, )",
           "Spectre.Console.Cli": "[0.50.0, )"
         }
       },
@@ -2283,17 +2283,17 @@
       "sharppersistence.migrator.efcore": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.EntityFrameworkCore": "[10.0.15, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "Microsoft.EntityFrameworkCore": "[11.0.0, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[11.0.0, )",
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "sharppersistence.migrator.efcore.postgresql": {
         "type": "Project",
         "dependencies": {
           "Npgsql.EntityFrameworkCore.PostgreSQL": "[11.0.0, )",
-          "SharpPersistence.Migrator.EfCore": "[11.0.1, )",
-          "SharpPersistence.Migrator.PostgreSql": "[1.0.0, )"
+          "SharpPersistence.Migrator.EfCore": "[11.1.3, )",
+          "SharpPersistence.Migrator.PostgreSql": "[1.1.3, )"
         }
       },
       "sharppersistence.migrator.generators": {
@@ -2302,13 +2302,13 @@
       "sharppersistence.migrator.oracle": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "sharppersistence.migrator.postgresql": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "Humanizer": {

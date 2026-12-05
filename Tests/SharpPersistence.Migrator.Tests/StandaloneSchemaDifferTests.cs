@@ -1,3 +1,4 @@
+﻿using SharpPersistence.Migrator.PostgreSql;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Dialects;

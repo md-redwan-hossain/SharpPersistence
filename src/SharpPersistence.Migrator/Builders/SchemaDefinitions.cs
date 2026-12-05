@@ -65,16 +65,22 @@ internal sealed class TableDefinition
     public Dictionary<string, ExclusionConstraintDefinition> ExclusionConstraints { get; } = new(StringComparer.Ordinal);
     public List<ForeignKeyDefinition> ForeignKeys { get; } = [];
     private bool _isApplyingEntityConventions;
+    private HashSet<string>? _checkConstraintsInCurrentPhase;
 
     public IDisposable BeginConventionScope()
     {
         _isApplyingEntityConventions = true;
+        _checkConstraintsInCurrentPhase?.Clear();
         return new ConventionScope(this);
     }
 
     private sealed class ConventionScope(TableDefinition owner) : IDisposable
     {
-        public void Dispose() => owner._isApplyingEntityConventions = false;
+        public void Dispose()
+        {
+            owner._isApplyingEntityConventions = false;
+            owner._checkConstraintsInCurrentPhase?.Clear();
+        }
     }
 
     public TableDefinition(
@@ -195,7 +201,7 @@ internal sealed class TableDefinition
             return existing;
         }
 
-        var navProperty = parentType.GetProperty(navigationPropertyName, BindingFlags.Public | BindingFlags.Instance)
+        var navProperty = FindPublicInstanceProperty(parentType, navigationPropertyName)
             ?? throw new InvalidOperationException(
                 $"Owned navigation property '{navigationPropertyName}' was not found on '{parentType.Name}'.");
 
@@ -335,16 +341,31 @@ internal sealed class TableDefinition
         return idx;
     }
 
-    public void AddCheckConstraint(string name, string sql) =>
+    public void AddCheckConstraint(string name, string sql)
+    {
+        TrackCheckConstraintInCurrentPhase(name);
         CheckConstraints[name] = new CheckConstraintDefinition(name, rawSql: sql, sqlRenderer: null);
+    }
 
     public CheckConstraintDefinition AddCheckConstraint(
         string name,
         SqlExpressionRenderDelegate sqlRenderer)
     {
+        TrackCheckConstraintInCurrentPhase(name);
         var def = new CheckConstraintDefinition(name, rawSql: null, sqlRenderer: sqlRenderer);
         CheckConstraints[name] = def;
         return def;
+    }
+
+    private void TrackCheckConstraintInCurrentPhase(string name)
+    {
+        _checkConstraintsInCurrentPhase ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!_checkConstraintsInCurrentPhase.Add(name))
+        {
+            throw new InvalidOperationException(
+                $"Check constraint '{name}' was registered multiple times on entity '{EntityType.Name}' within the same configuration phase. " +
+                "Use distinct constraint names or guard mutually-exclusive interface rules with m.SatisfiesType<T>().");
+        }
     }
 
     public ExclusionConstraintDefinition AddExclusionConstraint(string name)
@@ -457,7 +478,9 @@ internal sealed class TableDefinition
         bool isUnique = false,
         bool isNotValid = false)
     {
-        ForeignKeys.RemoveAll(x => x.DependentProps.SequenceEqual(depProps, StringComparer.Ordinal));
+        ForeignKeys.RemoveAll(x =>
+            x.PrincipalType == principalType &&
+            x.DependentProps.SequenceEqual(depProps, StringComparer.Ordinal));
         ForeignKeys.Add(new ForeignKeyDefinition(principalType, depProps, principalProps, name, onDelete, isCircular, isUnique, isNotValid));
     }
 }

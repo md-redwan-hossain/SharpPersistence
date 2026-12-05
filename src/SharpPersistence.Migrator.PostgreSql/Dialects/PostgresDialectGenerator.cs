@@ -178,12 +178,12 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     {
                         var setClause = string.Join(", ", asp.SetParameters
                             .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                            .Select(kv => $"{kv.Key} = {kv.Value}"));
+                            .Select(FormatStorageParameterAssignment));
                         sb.AppendLine($"ALTER TABLE IF EXISTS {Qualify(asp.Schema, asp.TableName)} SET ({setClause});");
                     }
                     if (asp.ResetParameters.Count > 0)
                     {
-                        var resetClause = string.Join(", ", asp.ResetParameters);
+                        var resetClause = string.Join(", ", asp.ResetParameters.Select(ValidateStorageParameterKey));
                         sb.AppendLine($"ALTER TABLE IF EXISTS {Qualify(asp.Schema, asp.TableName)} RESET ({resetClause});");
                     }
                     sb.AppendLine();
@@ -205,12 +205,12 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     {
                         var setClause = string.Join(", ", aisp.SetParameters
                             .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                            .Select(kv => $"{kv.Key} = {kv.Value}"));
+                            .Select(FormatStorageParameterAssignment));
                         sb.AppendLine($"ALTER INDEX IF EXISTS {qualifiedParamIx} SET ({setClause});");
                     }
                     if (aisp.ResetParameters.Count > 0)
                     {
-                        var resetClause = string.Join(", ", aisp.ResetParameters);
+                        var resetClause = string.Join(", ", aisp.ResetParameters.Select(ValidateStorageParameterKey));
                         sb.AppendLine($"ALTER INDEX IF EXISTS {qualifiedParamIx} RESET ({resetClause});");
                     }
                     sb.AppendLine();
@@ -304,8 +304,23 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case AddColumnOp ac:
-                    sb.AppendLine(
-                        $"ALTER TABLE IF EXISTS {Qualify(ac.Schema, ac.TableName)} ADD COLUMN IF NOT EXISTS {FormatColumnDef(ac.Column)};");
+                    if (!ac.Column.IsNullable && ac.Column.IsNotValid)
+                    {
+                        var nnName = NamingFormatter.FormatNotNullConstraintName(ac.TableName, ac.Column.ColumnName, SqlDialect.PostgreSql);
+                        sb.AppendLine(
+                            $"ALTER TABLE IF EXISTS {Qualify(ac.Schema, ac.TableName)} ADD COLUMN IF NOT EXISTS {FormatColumnDef(ac.Column, forceNullable: true)};");
+                        AppendAddConstraintIdempotent(
+                            sb,
+                            ac.Schema,
+                            ac.TableName,
+                            nnName,
+                            $"CONSTRAINT {Quote(nnName)} NOT NULL {Quote(ac.Column.ColumnName)} NOT VALID");
+                    }
+                    else
+                    {
+                        sb.AppendLine(
+                            $"ALTER TABLE IF EXISTS {Qualify(ac.Schema, ac.TableName)} ADD COLUMN IF NOT EXISTS {FormatColumnDef(ac.Column)};");
+                    }
                     sb.AppendLine();
                     break;
 
@@ -344,7 +359,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var concurrent = ci.Index.IsCreatedConcurrently ? "CONCURRENTLY " : string.Empty;
         var usingClause = string.IsNullOrWhiteSpace(ci.Index.Method)
             ? string.Empty
-            : $" USING {ci.Index.Method}";
+            : $" USING {ValidatePgToken(ci.Index.Method, "index method")}";
         var cols = string.Join(", ", ci.Index.Keys.Select(key =>
         {
             var keyExpr = key.IsExpression
@@ -353,7 +368,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
             if (!string.IsNullOrWhiteSpace(key.OperatorClass))
             {
-                keyExpr = $"{keyExpr} {key.OperatorClass}";
+                keyExpr = $"{keyExpr} {ValidatePgToken(key.OperatorClass, "operator class")}";
             }
 
             return key.IsDescending ? $"{keyExpr} DESC" : keyExpr;
@@ -371,7 +386,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             ? " NULLS NOT DISTINCT"
             : string.Empty;
         var indexWithClause = ci.Index.StorageParameters is { Count: > 0 }
-            ? $" WITH ({string.Join(", ", ci.Index.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key} = {kv.Value}"))})"
+            ? $" WITH ({string.Join(", ", ci.Index.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(FormatStorageParameterAssignment))})"
             : string.Empty;
         var indexTablespace = string.IsNullOrWhiteSpace(ci.Index.Tablespace)
             ? string.Empty
@@ -409,7 +424,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendCreateEnum(StringBuilder sb, PostgresEnumSchema pgEnum)
     {
-        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(pgEnum.Schema) ? "public" : pgEnum.Schema);
+        var schemaPred = SchemaPredicate(pgEnum.Schema);
         var typ = EscapeLiteral(pgEnum.Name);
         var labels = string.Join(", ", pgEnum.Labels.Select(l => $"'{EscapeLiteral(l)}'"));
 
@@ -417,7 +432,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         inner.AppendLine("    IF NOT EXISTS (");
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_type t");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.typname = '{typ}'");
+        inner.AppendLine($"        WHERE {schemaPred} AND t.typname = '{typ}'");
         inner.AppendLine("    ) THEN");
         inner.AppendLine($"        CREATE TYPE {Qualify(pgEnum.Schema, pgEnum.Name)} AS ENUM ({labels});");
         inner.AppendLine("    END IF;");
@@ -426,24 +441,25 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendCreateSequence(StringBuilder sb, SequenceSchema seq)
     {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
         var parts = new List<string>
         {
             $"CREATE SEQUENCE IF NOT EXISTS {Qualify(seq.Schema, seq.Name)}",
             $"AS {seq.SqlType}",
-            $"INCREMENT BY {seq.IncrementBy}"
+            $"INCREMENT BY {seq.IncrementBy.ToString(inv)}"
         };
 
         if (seq.MinValue.HasValue)
         {
-            parts.Add($"MINVALUE {seq.MinValue.Value}");
+            parts.Add($"MINVALUE {seq.MinValue.Value.ToString(inv)}");
         }
 
         if (seq.MaxValue.HasValue)
         {
-            parts.Add($"MAXVALUE {seq.MaxValue.Value}");
+            parts.Add($"MAXVALUE {seq.MaxValue.Value.ToString(inv)}");
         }
 
-        parts.Add($"START WITH {seq.StartValue}");
+        parts.Add($"START WITH {seq.StartValue.ToString(inv)}");
         parts.Add(seq.IsCyclic ? "CYCLE" : "NO CYCLE");
 
         sb.AppendLine($"{string.Join(" ", parts)};");
@@ -451,6 +467,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendAlterSequence(StringBuilder sb, AlterSequenceOp alt)
     {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
         var s = alt.NewSeq;
         var parts = new List<string>
         {
@@ -462,9 +479,9 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             parts.Add($"AS {s.SqlType}");
         }
 
-        parts.Add($"INCREMENT BY {s.IncrementBy}");
-        parts.Add(s.MinValue.HasValue ? $"MINVALUE {s.MinValue.Value}" : "NO MINVALUE");
-        parts.Add(s.MaxValue.HasValue ? $"MAXVALUE {s.MaxValue.Value}" : "NO MAXVALUE");
+        parts.Add($"INCREMENT BY {s.IncrementBy.ToString(inv)}");
+        parts.Add(s.MinValue.HasValue ? $"MINVALUE {s.MinValue.Value.ToString(inv)}" : "NO MINVALUE");
+        parts.Add(s.MaxValue.HasValue ? $"MAXVALUE {s.MaxValue.Value.ToString(inv)}" : "NO MAXVALUE");
         parts.Add(s.IsCyclic ? "CYCLE" : "NO CYCLE");
 
         sb.AppendLine($"{string.Join(" ", parts)};");
@@ -504,7 +521,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             sb.AppendLine("WITH (");
             var paramLines = table.StorageParameters!
                 .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(kv => $"    {kv.Key} = {kv.Value}")
+                .Select(kv => $"    {FormatStorageParameterAssignment(kv)}")
                 .ToList();
             sb.AppendLine(string.Join("," + Environment.NewLine, paramLines));
             sb.AppendLine(hasTablespace ? ")" : ");");
@@ -523,7 +540,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         string constraintName,
         string constraintDefinitionSql)
     {
-        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(schema) ? "public" : schema);
+        var schemaPred = SchemaPredicate(schema);
         var rel = EscapeLiteral(tableName);
         var con = EscapeLiteral(constraintName);
 
@@ -532,7 +549,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
         inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{con}'");
+        inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND c.conname = '{con}'");
         inner.AppendLine("    ) THEN");
         inner.AppendLine($"        ALTER TABLE {Qualify(schema, tableName)} ADD {constraintDefinitionSql};");
         inner.AppendLine("    END IF;");
@@ -541,8 +558,8 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendRenameTable(StringBuilder sb, RenameTableOp rt)
     {
-        var oldNs = string.IsNullOrWhiteSpace(rt.OldSchema) ? "public" : rt.OldSchema;
-        var newNs = string.IsNullOrWhiteSpace(rt.NewSchema) ? "public" : rt.NewSchema;
+        var oldNs = string.IsNullOrWhiteSpace(rt.OldSchema) ? null : rt.OldSchema;
+        var newNs = string.IsNullOrWhiteSpace(rt.NewSchema) ? null : rt.NewSchema;
         var currentSchema = rt.OldSchema;
 
         if (!string.Equals(oldNs, newNs, StringComparison.Ordinal))
@@ -557,14 +574,30 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerMove.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerMove.AppendLine(
-                $"        WHERE n.nspname = '{EscapeLiteral(oldNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
+                $"        WHERE {SchemaPredicate(rt.OldSchema)} AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
             innerMove.AppendLine("    ) AND NOT EXISTS (");
             innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerMove.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerMove.AppendLine(
-                $"        WHERE n.nspname = '{EscapeLiteral(newNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
+                $"        WHERE {SchemaPredicate(rt.NewSchema)} AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
             innerMove.AppendLine("    ) THEN");
-            innerMove.AppendLine($"        ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} SET SCHEMA {Quote(newNs)};");
+            if (string.IsNullOrWhiteSpace(rt.NewSchema))
+            {
+                if (string.IsNullOrWhiteSpace(rt.OldSchema))
+                {
+                    innerMove.AppendLine(
+                        $"        EXECUTE format('ALTER TABLE %I SET SCHEMA %I', '{EscapeLiteral(rt.OldTableName)}', current_schema());");
+                }
+                else
+                {
+                    innerMove.AppendLine(
+                        $"        EXECUTE format('ALTER TABLE %I.%I SET SCHEMA %I', '{EscapeLiteral(rt.OldSchema)}', '{EscapeLiteral(rt.OldTableName)}', current_schema());");
+                }
+            }
+            else
+            {
+                innerMove.AppendLine($"        ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} SET SCHEMA {Quote(rt.NewSchema)};");
+            }
             innerMove.AppendLine("    END IF;");
             AppendDoBlock(sb, innerMove.ToString());
 
@@ -573,18 +606,17 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
         if (!string.Equals(rt.OldTableName, rt.NewTableName, StringComparison.Ordinal))
         {
-            var targetNs = string.IsNullOrWhiteSpace(currentSchema) ? "public" : currentSchema;
             var innerRename = new StringBuilder();
             innerRename.AppendLine("    IF EXISTS (");
             innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerRename.AppendLine(
-                $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
+                $"        WHERE {SchemaPredicate(currentSchema)} AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
             innerRename.AppendLine("    ) AND NOT EXISTS (");
             innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerRename.AppendLine(
-                $"        WHERE n.nspname = '{EscapeLiteral(targetNs)}' AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind IN ('r', 'p')");
+                $"        WHERE {SchemaPredicate(currentSchema)} AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind IN ('r', 'p')");
             innerRename.AppendLine("    ) THEN");
             innerRename.AppendLine(
                 $"        ALTER TABLE {Qualify(currentSchema, rt.OldTableName)} RENAME TO {Quote(rt.NewTableName)};");
@@ -595,7 +627,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendRenameConstraint(StringBuilder sb, RenameConstraintOp rc)
     {
-        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(rc.Schema) ? "public" : rc.Schema);
+        var schemaPred = SchemaPredicate(rc.Schema);
         var rel = EscapeLiteral(rc.TableName);
         var oldCon = EscapeLiteral(rc.OldName);
         var newCon = EscapeLiteral(rc.NewName);
@@ -605,12 +637,12 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
         inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{oldCon}'");
+        inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND c.conname = '{oldCon}'");
         inner.AppendLine("    ) AND NOT EXISTS (");
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
         inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{newCon}'");
+        inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND c.conname = '{newCon}'");
         inner.AppendLine("    ) THEN");
         inner.AppendLine(
             $"        ALTER TABLE {Qualify(rc.Schema, rc.TableName)} RENAME CONSTRAINT {Quote(rc.OldName)} TO {Quote(rc.NewName)};");
@@ -620,7 +652,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendRenameColumn(StringBuilder sb, RenameColumnOp rc)
     {
-        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(rc.Schema) ? "public" : rc.Schema);
+        var schemaPred = SchemaPredicate(rc.Schema);
         var rel = EscapeLiteral(rc.TableName);
         var oldCol = EscapeLiteral(rc.OldName);
         var newCol = EscapeLiteral(rc.NewName);
@@ -631,13 +663,13 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
         inner.AppendLine(
-            $"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{oldCol}' AND NOT a.attisdropped");
+            $"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{oldCol}' AND NOT a.attisdropped");
         inner.AppendLine("    ) AND NOT EXISTS (");
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
         inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
         inner.AppendLine(
-            $"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{newCol}' AND NOT a.attisdropped");
+            $"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{newCol}' AND NOT a.attisdropped");
         inner.AppendLine("    ) THEN");
         inner.AppendLine(
             $"        ALTER TABLE {Qualify(rc.Schema, rc.TableName)} RENAME COLUMN {Quote(rc.OldName)} TO {Quote(rc.NewName)};");
@@ -647,7 +679,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendRenameIndex(StringBuilder sb, RenameIndexOp ri)
     {
-        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(ri.Schema) ? "public" : ri.Schema);
+        var schemaPred = SchemaPredicate(ri.Schema);
         var oldIx = EscapeLiteral(ri.OldName);
         var newIx = EscapeLiteral(ri.NewName);
         var qualifiedOld = string.IsNullOrWhiteSpace(ri.Schema)
@@ -658,11 +690,11 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         inner.AppendLine("    IF EXISTS (");
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{oldIx}' AND i.relkind IN ('i', 'I')");
+        inner.AppendLine($"        WHERE {schemaPred} AND i.relname = '{oldIx}' AND i.relkind IN ('i', 'I')");
         inner.AppendLine("    ) AND NOT EXISTS (");
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class i");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = i.relnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND i.relname = '{newIx}' AND i.relkind IN ('i', 'I')");
+        inner.AppendLine($"        WHERE {schemaPred} AND i.relname = '{newIx}' AND i.relkind IN ('i', 'I')");
         inner.AppendLine("    ) THEN");
         inner.AppendLine($"        ALTER INDEX {qualifiedOld} RENAME TO {Quote(ri.NewName)};");
         inner.AppendLine("    END IF;");
@@ -671,7 +703,10 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendAlterColumn(StringBuilder sb, AlterColumnOp alt)
     {
-        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(alt.Schema) ? "public" : alt.Schema);
+        var schemaPred = SchemaPredicate(alt.Schema);
+        var schemaExpr = string.IsNullOrWhiteSpace(alt.Schema)
+            ? "current_schema()"
+            : $"'{EscapeLiteral(alt.Schema)}'";
         var rel = EscapeLiteral(alt.TableName);
         var colName = EscapeLiteral(alt.NewCol.ColumnName);
         var table = Qualify(alt.Schema, alt.TableName);
@@ -698,7 +733,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
             inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
             inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}'");
             inner.AppendLine("          AND NOT a.attisdropped AND a.attgenerated <> ''");
             inner.AppendLine("    ) THEN");
             inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} DROP EXPRESSION;");
@@ -728,7 +763,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
             inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             inner.AppendLine(
-                $"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}' AND NOT a.attisdropped");
+                $"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}' AND NOT a.attisdropped");
             inner.AppendLine("    ) THEN");
             inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} DROP DEFAULT;");
             inner.AppendLine("    END IF;");
@@ -742,7 +777,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
             inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
             inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}'");
             inner.AppendLine(
                 $"          AND NOT a.attisdropped AND pg_catalog.format_type(a.atttypid, a.atttypmod) <> '{targetType}'");
             inner.AppendLine("    ) THEN");
@@ -761,7 +796,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
             inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
             inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}'");
             inner.AppendLine($"          AND NOT a.attisdropped AND a.attnotnull = {expectedNotNull}");
             inner.AppendLine("    ) THEN");
             if (!alt.NewCol.IsNullable && alt.NewCol.IsNotValid)
@@ -785,7 +820,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
             inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
             inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{nnEsc}' AND NOT c.convalidated");
+            inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND c.conname = '{nnEsc}' AND NOT c.convalidated");
             inner.AppendLine("    ) THEN");
             inner.AppendLine($"        ALTER TABLE {table} VALIDATE CONSTRAINT {Quote(nnName)};");
             inner.AppendLine("    ELSE");
@@ -798,10 +833,10 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine("                JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
             inner.AppendLine("                JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             inner.AppendLine("                JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(c.conkey)");
-            inner.AppendLine($"                WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine($"                WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}'");
             inner.AppendLine("                  AND NOT a.attisdropped AND c.contype = 'n' AND NOT c.convalidated");
             inner.AppendLine("            LOOP");
-            inner.AppendLine($"                EXECUTE format('ALTER TABLE %I.%I VALIDATE CONSTRAINT %I', '{ns}', '{rel}', v_nn_name);");
+            inner.AppendLine($"                EXECUTE format('ALTER TABLE %I.%I VALIDATE CONSTRAINT %I', {schemaExpr}, '{rel}', v_nn_name);");
             inner.AppendLine("            END LOOP;");
             inner.AppendLine("        END;");
             inner.AppendLine("    END IF;");
@@ -814,7 +849,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
             inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
             inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}'");
             inner.AppendLine("          AND NOT a.attisdropped AND a.attidentity = ''");
             inner.AppendLine("    ) THEN");
             inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} ADD{FormatIdentityClause(alt.NewCol)};");
@@ -830,7 +865,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                 inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
                 inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
                 inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-                inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+                inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}'");
                 inner.AppendLine($"          AND NOT a.attisdropped AND a.attidentity <> '' AND a.attidentity <> '{expectedCode}'");
                 inner.AppendLine("    ) THEN");
                 inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} SET GENERATED {strategySql};");
@@ -846,7 +881,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
                     inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
                     inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-                    inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+                    inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}'");
                     inner.AppendLine("          AND NOT a.attisdropped AND a.attidentity <> ''");
                     inner.AppendLine("    ) THEN");
                     inner.AppendLine($"        ALTER TABLE {table} ALTER COLUMN {col} {string.Join(' ', optionClauses)};");
@@ -862,7 +897,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_attribute a");
             inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = a.attrelid");
             inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-            inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND a.attname = '{colName}'");
+            inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND a.attname = '{colName}'");
             inner.AppendLine("          AND NOT a.attisdropped");
             inner.AppendLine("    ) THEN");
             inner.AppendLine(
@@ -876,9 +911,15 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         }
     }
 
-    private static string FormatColumnDef(ColumnSchema col)
+    private static string SchemaPredicate(string? schema) =>
+        string.IsNullOrWhiteSpace(schema)
+            ? "n.nspname = current_schema()"
+            : $"n.nspname = '{EscapeLiteral(schema)}'";
+
+    private static string FormatColumnDef(ColumnSchema col, bool forceNullable = false)
     {
-        var nullClause = col.IsNullable ? "NULL" : "NOT NULL";
+        var isNullable = forceNullable || col.IsNullable;
+        var nullClause = isNullable ? "NULL" : "NOT NULL";
 
         if (!string.IsNullOrWhiteSpace(col.ComputedColumnSql))
         {
@@ -887,7 +928,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                 return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) STORED {nullClause}";
             }
 
-            var virtualNullClause = col.IsNullable ? string.Empty : " NOT NULL";
+            var virtualNullClause = isNullable ? string.Empty : " NOT NULL";
             return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL{virtualNullClause}";
         }
 
@@ -922,13 +963,14 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
         var parts = new List<string>(6)
         {
-            $"START WITH {options.StartValue}",
-            $"INCREMENT BY {options.IncrementBy}"
+            $"START WITH {options.StartValue.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+            $"INCREMENT BY {options.IncrementBy.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
         };
 
-        if (options.MinValue.HasValue) parts.Add($"MINVALUE {options.MinValue.Value}");
-        if (options.MaxValue.HasValue) parts.Add($"MAXVALUE {options.MaxValue.Value}");
-        if (options.NumbersToCache.HasValue) parts.Add($"CACHE {options.NumbersToCache.Value}");
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        if (options.MinValue.HasValue) parts.Add($"MINVALUE {options.MinValue.Value.ToString(inv)}");
+        if (options.MaxValue.HasValue) parts.Add($"MAXVALUE {options.MaxValue.Value.ToString(inv)}");
+        if (options.NumbersToCache.HasValue) parts.Add($"CACHE {options.NumbersToCache.Value.ToString(inv)}");
         if (options.Cyclic.HasValue) parts.Add(options.Cyclic.Value ? "CYCLE" : "NO CYCLE");
 
         return string.Join(' ', parts);
@@ -938,6 +980,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         IdentityColumnOptions? oldOpts,
         IdentityColumnOptions? newOpts)
     {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
         var clauses = new List<string>(6);
 
         if (newOpts is null)
@@ -957,27 +1000,27 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
         if (oldOpts?.MinValue != newOpts.MinValue)
         {
-            clauses.Add(newOpts.MinValue.HasValue ? $"SET MINVALUE {newOpts.MinValue.Value}" : "SET NO MINVALUE");
+            clauses.Add(newOpts.MinValue.HasValue ? $"SET MINVALUE {newOpts.MinValue.Value.ToString(inv)}" : "SET NO MINVALUE");
         }
 
         if (oldOpts?.MaxValue != newOpts.MaxValue)
         {
-            clauses.Add(newOpts.MaxValue.HasValue ? $"SET MAXVALUE {newOpts.MaxValue.Value}" : "SET NO MAXVALUE");
+            clauses.Add(newOpts.MaxValue.HasValue ? $"SET MAXVALUE {newOpts.MaxValue.Value.ToString(inv)}" : "SET NO MAXVALUE");
         }
 
         if (oldOpts is null || oldOpts.StartValue != newOpts.StartValue)
         {
-            clauses.Add($"SET START WITH {newOpts.StartValue}");
+            clauses.Add($"SET START WITH {newOpts.StartValue.ToString(inv)}");
         }
 
         if (oldOpts is null || oldOpts.IncrementBy != newOpts.IncrementBy)
         {
-            clauses.Add($"SET INCREMENT BY {newOpts.IncrementBy}");
+            clauses.Add($"SET INCREMENT BY {newOpts.IncrementBy.ToString(inv)}");
         }
 
         if (oldOpts?.NumbersToCache != newOpts.NumbersToCache)
         {
-            clauses.Add(newOpts.NumbersToCache.HasValue ? $"SET CACHE {newOpts.NumbersToCache.Value}" : "SET CACHE 1");
+            clauses.Add(newOpts.NumbersToCache.HasValue ? $"SET CACHE {newOpts.NumbersToCache.Value.ToString(inv)}" : "SET CACHE 1");
         }
 
         if (oldOpts?.Cyclic != newOpts.Cyclic)
@@ -992,19 +1035,26 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
     {
         var elements = string.Join(", ", ex.Elements.Select(el =>
         {
-            var target = el.ColumnName is not null
-                ? (string.IsNullOrWhiteSpace(el.OperatorClass)
+            string target;
+            if (el.ColumnName is not null)
+            {
+                target = string.IsNullOrWhiteSpace(el.OperatorClass)
                     ? Quote(el.ColumnName)
-                    : $"{Quote(el.ColumnName)} {el.OperatorClass}")
-                : el.ExpressionSql!;
-            return $"{target} WITH {el.Operator}";
+                    : $"{Quote(el.ColumnName)} {ValidatePgToken(el.OperatorClass, "operator class")}";
+            }
+            else
+            {
+                target = WrapExclusionExpressionIfNeeded(el.ExpressionSql!);
+            }
+
+            return $"{target} WITH {ValidatePgOperator(el.Operator)}";
         }));
 
         var includeClause = ex.IncludedColumnNames is { Count: > 0 }
             ? $" INCLUDE ({string.Join(", ", ex.IncludedColumnNames.Select(Quote))})"
             : string.Empty;
         var withClause = ex.StorageParameters is { Count: > 0 }
-            ? $" WITH ({string.Join(", ", ex.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key} = {kv.Value}"))})"
+            ? $" WITH ({string.Join(", ", ex.StorageParameters.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(FormatStorageParameterAssignment))})"
             : string.Empty;
         var tablespaceClause = string.IsNullOrWhiteSpace(ex.Tablespace)
             ? string.Empty
@@ -1013,7 +1063,181 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             ? string.Empty
             : $" WHERE ({ex.FilterSql})";
 
-        return $"CONSTRAINT {Quote(ex.Name)} EXCLUDE USING {ex.Method} ({elements}){includeClause}{withClause}{tablespaceClause}{filterClause}";
+        return $"CONSTRAINT {Quote(ex.Name)} EXCLUDE USING {ValidatePgToken(ex.Method, "exclusion method")} ({elements}){includeClause}{withClause}{tablespaceClause}{filterClause}";
+    }
+
+    private static string WrapExclusionExpressionIfNeeded(string expr)
+    {
+        var trimmed = expr.Trim();
+        if (IsSingleParenthesizedExpression(trimmed))
+        {
+            return trimmed;
+        }
+
+        var parenDepth = 0;
+        var inQuotes = false;
+        var inDoubleQuotes = false;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            if (inQuotes)
+            {
+                if (c == '\'' && (i + 1 >= trimmed.Length || trimmed[i + 1] != '\'')) inQuotes = false;
+                else if (c == '\'') i++;
+                continue;
+            }
+
+            if (inDoubleQuotes)
+            {
+                if (c == '"' && (i + 1 >= trimmed.Length || trimmed[i + 1] != '"')) inDoubleQuotes = false;
+                else if (c == '"') i++;
+                continue;
+            }
+
+            if (c == '\'') { inQuotes = true; continue; }
+            if (c == '"') { inDoubleQuotes = true; continue; }
+            if (c == '(') { parenDepth++; continue; }
+            if (c == ')') { parenDepth = Math.Max(0, parenDepth - 1); continue; }
+
+            if (parenDepth == 0 && (char.IsWhiteSpace(c) || (!char.IsLetterOrDigit(c) && c is not '_' and not '.')))
+            {
+                return $"({trimmed})";
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static bool IsSingleParenthesizedExpression(string trimmed)
+    {
+        if (trimmed.Length < 2 || trimmed[0] != '(' || trimmed[^1] != ')')
+        {
+            return false;
+        }
+
+        var depth = 0;
+        var inQuotes = false;
+        var inDoubleQuotes = false;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            if (inQuotes)
+            {
+                if (c == '\'' && (i + 1 >= trimmed.Length || trimmed[i + 1] != '\'')) inQuotes = false;
+                else if (c == '\'') i++;
+                continue;
+            }
+
+            if (inDoubleQuotes)
+            {
+                if (c == '"' && (i + 1 >= trimmed.Length || trimmed[i + 1] != '"')) inDoubleQuotes = false;
+                else if (c == '"') i++;
+                continue;
+            }
+
+            if (c == '\'') { inQuotes = true; continue; }
+            if (c == '"') { inDoubleQuotes = true; continue; }
+            if (c == '(') depth++;
+            else if (c == ')')
+            {
+                depth--;
+                if (depth == 0 && i < trimmed.Length - 1)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return depth == 0;
+    }
+
+    private static string ValidatePgToken(string value, string kind)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0)
+        {
+            throw new ArgumentException($"PostgreSQL {kind} cannot be empty.", nameof(value));
+        }
+
+        foreach (var c in trimmed)
+        {
+            if (!(char.IsLetterOrDigit(c) || c is '_' or '.'))
+            {
+                throw new ArgumentException($"Invalid PostgreSQL {kind} '{value}'.", nameof(value));
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static string ValidatePgOperator(string op)
+    {
+        var trimmed = op.Trim();
+        if (trimmed.Length == 0 || trimmed.Contains(';', StringComparison.Ordinal) ||
+            trimmed.Contains("--", StringComparison.Ordinal) || trimmed.Contains("/*", StringComparison.Ordinal))
+        {
+            throw new ArgumentException($"Invalid PostgreSQL exclusion operator '{op}'.", nameof(op));
+        }
+
+        if (trimmed.StartsWith("OPERATOR(", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(
+                    trimmed,
+                    @"^OPERATOR\((?:[A-Za-z_][A-Za-z0-9_$]*\.)?[+\-*/<>=~!@#%^&|`?]+\)$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            {
+                throw new ArgumentException($"Invalid PostgreSQL exclusion operator '{op}'.", nameof(op));
+            }
+
+            return trimmed;
+        }
+
+        foreach (var c in trimmed)
+        {
+            if (char.IsControl(c) || c is '\'' or '"' or ';' or '(' or ')')
+            {
+                throw new ArgumentException($"Invalid PostgreSQL exclusion operator '{op}'.", nameof(op));
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static string ValidateStorageParameterKey(string key) => ValidatePgToken(key, "storage parameter key");
+
+    private static string FormatStorageParameterAssignment(KeyValuePair<string, string> kv)
+    {
+        var validKey = ValidateStorageParameterKey(kv.Key);
+        var val = kv.Value.Trim();
+        if (val.Contains(';', StringComparison.Ordinal) ||
+            val.Contains("--", StringComparison.Ordinal) ||
+            val.Contains("/*", StringComparison.Ordinal) ||
+            val.Any(char.IsControl))
+        {
+            throw new ArgumentException($"Invalid storage parameter value '{kv.Value}' for '{validKey}'.");
+        }
+
+        if (val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+            val.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+            decimal.TryParse(val, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out _))
+        {
+            return $"{validKey} = {val}";
+        }
+
+        if (val.Length >= 2 && val[0] == '\'' && val[^1] == '\'')
+        {
+            return $"{validKey} = '{EscapeLiteral(val[1..^1])}'";
+        }
+
+        foreach (var c in val)
+        {
+            if (!(char.IsLetterOrDigit(c) || c == '_'))
+            {
+                return $"{validKey} = '{EscapeLiteral(val)}'";
+            }
+        }
+
+        return $"{validKey} = {val}";
     }
 
     private static string FormatForeignKeyConstraint(ForeignKeySchema fk)
@@ -1036,7 +1260,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
     private static void AppendValidateConstraint(StringBuilder sb, ValidateConstraintOp vc)
     {
-        var ns = EscapeLiteral(string.IsNullOrWhiteSpace(vc.Schema) ? "public" : vc.Schema);
+        var schemaPred = SchemaPredicate(vc.Schema);
         var rel = EscapeLiteral(vc.TableName);
         var con = EscapeLiteral(vc.ConstraintName);
 
@@ -1045,7 +1269,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_constraint c");
         inner.AppendLine("        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid");
         inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
-        inner.AppendLine($"        WHERE n.nspname = '{ns}' AND t.relname = '{rel}' AND c.conname = '{con}' AND NOT c.convalidated");
+        inner.AppendLine($"        WHERE {schemaPred} AND t.relname = '{rel}' AND c.conname = '{con}' AND NOT c.convalidated");
         inner.AppendLine("    ) THEN");
         inner.AppendLine($"        ALTER TABLE {Qualify(vc.Schema, vc.TableName)} VALIDATE CONSTRAINT {Quote(vc.ConstraintName)};");
         inner.AppendLine("    END IF;");

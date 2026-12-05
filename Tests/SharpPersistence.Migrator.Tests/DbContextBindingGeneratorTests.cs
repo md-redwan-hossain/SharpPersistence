@@ -166,16 +166,16 @@ public sealed class DbContextBindingGeneratorTests
         Assert.Contains(": this(options)", generated);
         Assert.Contains("if (____dbModel is not null)", generated);
         Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(____dbModel, ____boundEntityTypes);", generated);
-        Assert.Contains("partial void OnModelCreatingPartial(ModelBuilder modelBuilder);", generated);
+        Assert.Contains("partial void OnModelCreatingPartial(global::Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder);", generated);
 
         // DbSet vs IQueryable precedence
-        Assert.Contains("public DbSet<global::Billing.Invoice> Invoices => Set<global::Billing.Invoice>();", generated);
-        Assert.Contains("public IQueryable<global::Billing.AuditLog> AuditLogs => Set<global::Billing.AuditLog>().AsNoTracking();", generated);
-        Assert.Contains("public IQueryable<global::Billing.RefUser> RefUsers => Set<global::Billing.RefUser>().AsNoTracking();", generated);
-        Assert.Contains("public IQueryable<global::Billing.FinancialCurrency> FinancialCurrencies => Set<global::Billing.FinancialCurrency>().AsNoTracking();", generated);
+        Assert.Contains("public global::Microsoft.EntityFrameworkCore.DbSet<global::Billing.Invoice> Invoices => Set<global::Billing.Invoice>();", generated);
+        Assert.Contains("public global::System.Linq.IQueryable<global::Billing.AuditLog> AuditLogs => Set<global::Billing.AuditLog>().AsNoTracking();", generated);
+        Assert.Contains("public global::System.Linq.IQueryable<global::Billing.RefUser> RefUsers => Set<global::Billing.RefUser>().AsNoTracking();", generated);
+        Assert.Contains("public global::System.Linq.IQueryable<global::Billing.FinancialCurrency> FinancialCurrencies => Set<global::Billing.FinancialCurrency>().AsNoTracking();", generated);
 
         // Pluralize = false override
-        Assert.Contains("public DbSet<global::Billing.InventoryCategory> InventoryCategory => Set<global::Billing.InventoryCategory>();", generated);
+        Assert.Contains("public global::Microsoft.EntityFrameworkCore.DbSet<global::Billing.InventoryCategory> InventoryCategory => Set<global::Billing.InventoryCategory>();", generated);
 
         // Exclude = true omitted completely
         Assert.DoesNotContain("OutboxMessage", generated);
@@ -232,7 +232,7 @@ public sealed class DbContextBindingGeneratorTests
 
         Assert.DoesNotContain("public AppDbContext(", generated);
         Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(_mySchema, ____boundEntityTypes);", generated);
-        Assert.Contains("public DbSet<global::CustomCtorDemo.Order> Orders => Set<global::CustomCtorDemo.Order>();", generated);
+        Assert.Contains("public global::Microsoft.EntityFrameworkCore.DbSet<global::CustomCtorDemo.Order> Orders => Set<global::CustomCtorDemo.Order>();", generated);
     }
 
     [Fact]

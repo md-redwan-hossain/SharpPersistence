@@ -196,7 +196,8 @@ internal static class DbContextBindingAnalyzer
             inheritsDbContext &&
             !dbContextSymbol.IsAbstract &&
             !dbContextSymbol.IsGenericType &&
-            !dbContextSymbol.IsRecord)
+            !dbContextSymbol.IsRecord &&
+            !SharedRoslynHelpers.HasFileLocalModifier(dbContextSymbol))
         {
             return true;
         }
@@ -341,6 +342,7 @@ internal static class DbContextBindingAnalyzer
 
                 if (!reachedDbContextBase &&
                     member is IPropertySymbol prop &&
+                    !prop.IsStatic &&
                     !prop.IsIndexer &&
                     prop.Type is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } propType &&
                     ((dbSetDef is not null && SymbolEqualityComparer.Default.Equals(propType.OriginalDefinition, dbSetDef)) ||
@@ -764,11 +766,19 @@ internal static class DbContextBindingAnalyzer
                 var syntax = syntaxRef.GetSyntax();
                 foreach (var node in syntax.DescendantNodes())
                 {
-                    if (node is IdentifierNameSyntax id &&
-                        (string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplyDatabaseModelForPostgreSql, StringComparison.Ordinal) ||
-                         string.Equals(id.Identifier.ValueText, KnownNames.Methods.ApplyDatabaseModelForOracle, StringComparison.Ordinal)))
+                    if (node is InvocationExpressionSyntax inv)
                     {
-                        return true;
+                        var invokedName = inv.Expression switch
+                        {
+                            MemberAccessExpressionSyntax ma => ma.Name.Identifier.ValueText,
+                            IdentifierNameSyntax id => id.Identifier.ValueText,
+                            _ => null
+                        };
+                        if (string.Equals(invokedName, KnownNames.Methods.ApplyDatabaseModelForPostgreSql, StringComparison.Ordinal) ||
+                            string.Equals(invokedName, KnownNames.Methods.ApplyDatabaseModelForOracle, StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
                     }
 
                     if (node is InvocationExpressionSyntax

@@ -219,6 +219,19 @@ internal sealed class SchemaDriftVerifier
 
         if (expectedPk is null || expectedPk.ColumnNames.Count == 0)
         {
+            if (livePk is not null)
+            {
+                drift.Add(new SchemaDriftItem(
+                    registryName,
+                    table.QualifiedName,
+                    $"PK: {livePk.Name}",
+                    "ExtraPrimaryKey",
+                    $"Primary key '{livePk.Name}' ({string.Join(", ", livePk.Columns)}) exists in database but is not mapped in C# schema.",
+                    EntityName: shortEntityName,
+                    Expected: "Not mapped",
+                    Actual: $"({string.Join(", ", livePk.Columns)})"));
+            }
+
             return;
         }
 

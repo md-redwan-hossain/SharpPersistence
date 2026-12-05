@@ -30,6 +30,7 @@ import {
 } from "../schemas/apiSchemas";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
+import { Combobox } from "./ui/combobox";
 
 type FilterMode = "needs-alignment" | "aligned" | "other-tables";
 type IssueTypeFilter = "mismatch" | "unmapped-col" | "foreign-key" | "index" | "primary-key" | "other";
@@ -45,7 +46,7 @@ interface Props {
   registries: string[];
   report: UiAdaptReport | null;
   scannedRegistry: string | null;
-  onReportLoaded: (data: UiAdaptReport, registry: string | null) => void;
+  onReportLoaded: (data: UiAdaptReport | null, registry: string | null) => void;
 }
 
 function formatTableExport(t: UiAdaptTable, markdown: boolean): string {
@@ -403,6 +404,7 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return;
       if (controller.signal.aborted) return;
+      onReportLoaded(null, targetRegistry);
       setError(e instanceof Error ? e.message : "Failed to run adaptation scan.");
     } finally {
       if (scanAbortRef.current === controller) {
@@ -604,18 +606,16 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {registries.length > 0 && (
-            <select
+            <Combobox
               value={activeRegistry}
-              onChange={(e) => handleRegistryChange(e.target.value)}
+              onValueChange={handleRegistryChange}
+              options={registries.map((r) => ({ value: r, label: r }))}
+              searchPlaceholder="Search registries..."
+              emptyText="No matching registry."
               disabled={loading}
-              className="h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            >
-              {registries.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
+              ariaLabel="Select registry"
+              className="min-w-56"
+            />
           )}
 
           <Button
