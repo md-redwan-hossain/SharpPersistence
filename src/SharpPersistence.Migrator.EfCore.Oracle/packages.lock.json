@@ -564,13 +564,13 @@
         "dependencies": {
           "Microsoft.EntityFrameworkCore": "[10.0.15, )",
           "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
-          "SharpPersistence.Migrator": "[1.2.0, )"
+          "SharpPersistence.Migrator": "[1.2.1, )"
         }
       },
       "sharppersistence.migrator.oracle": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.2.0, )"
+          "SharpPersistence.Migrator": "[1.2.1, )"
         }
       },
       "Humanizer": {

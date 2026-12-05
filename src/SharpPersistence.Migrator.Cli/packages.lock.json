@@ -467,13 +467,13 @@
       "sharppersistence.migrator.oracle": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.2.0, )"
+          "SharpPersistence.Migrator": "[1.2.1, )"
         }
       },
       "sharppersistence.migrator.postgresql": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.2.0, )"
+          "SharpPersistence.Migrator": "[1.2.1, )"
         }
       },
       "Humanizer": {

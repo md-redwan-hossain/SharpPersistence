@@ -81,6 +81,20 @@ internal sealed record BoundDbContextSnapshot
     public required EfCoreProviderKind ProviderKind { get; init; }
     public required EquatableArray<PendingDiagnostic> InitialDiagnostics { get; init; }
     public required bool IsInvalidDeclaration { get; init; }
+
+    public BoundDbContextSnapshot WithoutLocations()
+    {
+        var strippedOverrides = ItemOverrides.Length == 0
+            ? ItemOverrides
+            : new EquatableArray<ItemOverrideSnapshot>([.. ItemOverrides.Select(static o => o with { Location = null })]);
+
+        return this with
+        {
+            TypeLocation = null,
+            ItemOverrides = strippedOverrides,
+            InitialDiagnostics = EquatableArray<PendingDiagnostic>.Empty
+        };
+    }
 }
 
 internal sealed record DbContextEmitModel

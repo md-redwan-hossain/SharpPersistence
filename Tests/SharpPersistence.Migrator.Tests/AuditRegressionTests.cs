@@ -800,5 +800,138 @@ public sealed class AuditRegressionTests
         Assert.NotNull(projType.FindProperty(nameof(IndexerProjectionEntity.Name)));
     }
 
+    private sealed class FilteredOwnerEntity
+    {
+        public long Id { get; set; }
+        public bool IsDeleted { get; set; }
+        public string Name { get; set; } = string.Empty;
+    }
+
+    private sealed class FilteredTwinEntity
+    {
+        public long Id { get; set; }
+        public bool IsDeleted { get; set; }
+        public string Name { get; set; } = string.Empty;
+    }
+
+    private sealed class FilteredOwnerRegistry : SharpPersistence.Migrator.Abstractions.IEntityRegistry
+    {
+        public void Configure(SharpPersistence.Migrator.Abstractions.IEntityRegistryBuilder builder)
+        {
+            builder.Entity<FilteredOwnerEntity>(e =>
+            {
+                e.HasKey(x => x.Id);
+                e.HasQueryFilter(x => !x.IsDeleted);
+            });
+        }
+    }
+
+    private sealed class FilteredTwinDbContext(
+        Microsoft.EntityFrameworkCore.DbContextOptions<FilteredTwinDbContext> options,
+        DatabaseModel schema) : Microsoft.EntityFrameworkCore.DbContext(options)
+    {
+        protected override void OnModelCreating(Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyDatabaseModelForPostgreSql(schema, [typeof(FilteredTwinEntity)]);
+        }
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_ReplacedProjection_RebindsQueryFilter()
+    {
+        var opts = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .AddRegistry<FilteredOwnerRegistry>()
+            .ReplaceEntityTypes(r => r.Replace<FilteredTwinEntity, FilteredOwnerEntity>())
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            opts.Dialect,
+            opts.IdentifierCase,
+            opts.PropertyConventions,
+            opts.PostgreSql.Enums,
+            opts.SqlExpressionOptions,
+            opts.PluralizeTableNames,
+            opts.EntityConventions,
+            opts.TableNameConventions,
+            opts.EntityReplacements,
+            [.. opts.Registries]);
+
+        var dbOptions = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<FilteredTwinDbContext>()
+            .UseNpgsql("Host=localhost;Database=unused")
+            .Options;
+
+        using var ctx = new FilteredTwinDbContext(dbOptions, schema);
+        var et = ctx.Model.FindEntityType(typeof(FilteredTwinEntity));
+        Assert.NotNull(et);
+        Assert.NotEmpty(et.GetDeclaredQueryFilters());
+    }
+
+    [Fact]
+    public void PostgresDialectGenerator_ValidatesOperatorSyntax_AndUsesFormatArgForRenameSchema()
+    {
+        var generator = new PostgresDialectGenerator();
+
+        var exConstraint = new ExclusionConstraintSchema
+        {
+            Name = "ex_slots",
+            Method = "gist",
+            Elements =
+            [
+                new ExclusionConstraintElementSchema
+                {
+                    ColumnName = "room_id",
+                    Operator = "OPERATOR(pg_catalog.=)) WHERE (true"
+                }
+            ]
+        };
+
+        Assert.Throws<ArgumentException>(() => generator.GenerateSql([new AddExclusionConstraintOp(null, "slots", exConstraint)]));
+
+        var renameSql = generator.GenerateSql([new RenameTableOp("sales%2026", "orders%1", null, "orders%1")]);
+        Assert.Contains("EXECUTE format('ALTER TABLE %I.%I SET SCHEMA %I', 'sales%2026', 'orders%1', current_schema());", renameSql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MigrationScriptStore_ComputeFileSha256Async_MatchesStringHashAcrossBomAndLineEndings()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"sp_sha_{Guid.NewGuid():N}.sql");
+        try
+        {
+            const string body = "CREATE TABLE t1 (id bigint);\r\nCREATE TABLE t2 (id bigint);\rCREATE TABLE t3 (id bigint);\n";
+            var utf8WithBom = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+            await File.WriteAllTextAsync(tempFile, body, utf8WithBom, TestContext.Current.CancellationToken);
+
+            var expected = MigrationScriptStore.ComputeSha256(body);
+            var actual = await MigrationScriptStore.ComputeFileSha256Async(tempFile, TestContext.Current.CancellationToken);
+            Assert.Equal(expected, actual);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [Fact]
+    public void DbMigrator_TryParseConcurrentIndexTarget_ExtractsTableSchemaAndIndexName()
+    {
+        Assert.True(DbMigrator.TryParseConcurrentIndexTarget(
+            "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS \"IX_Orders_Code\" ON ONLY \"sales\".\"orders\" (\"code\");",
+            out var schema,
+            out var indexName));
+        Assert.Equal("sales", schema);
+        Assert.Equal("IX_Orders_Code", indexName);
+
+        Assert.True(DbMigrator.TryParseConcurrentIndexTarget(
+            "CREATE INDEX CONCURRENTLY ix_orders_id ON orders (id);",
+            out var defaultSchema,
+            out var unquotedIndex));
+        Assert.Null(defaultSchema);
+        Assert.Equal("ix_orders_id", unquotedIndex);
+    }
+
     private enum TestRole { Admin, User }
 }

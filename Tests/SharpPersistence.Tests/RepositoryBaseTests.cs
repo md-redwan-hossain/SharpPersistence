@@ -1041,4 +1041,67 @@ public class RepositoryBaseTests : IAsyncLifetime
         uow.CurrentTransaction.ShouldBeNull();
         _dbContext.TestEntities.Any(e => e.Name == "NestedTx").ShouldBeTrue();
     }
+
+    [Fact]
+    public async Task RepositoryBase_GetOneAsync_EnableTrackingTrue_TracksEntityEvenWhenDbContextDefaultsToNoTracking()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var noTrackOptions = new DbContextOptionsBuilder<TestDbContext>()
+            .UseSqlite(_connection)
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .Options;
+
+        await using var noTrackCtx = new TestDbContext(noTrackOptions);
+        var repo = new TestRepository(noTrackCtx);
+
+        var tracked = await repo.GetOneAsync(e => e.Name == "A", enableTracking: true, ct);
+        tracked.ShouldNotBeNull();
+        noTrackCtx.Entry(tracked).State.ShouldBe(EntityState.Unchanged);
+
+        tracked.NumericValue = 777;
+        (await noTrackCtx.SaveChangesAsync(ct)).ShouldBe(1);
+    }
+
+    private sealed class RetryingOnceExecutionStrategy(Microsoft.EntityFrameworkCore.Storage.ExecutionStrategyDependencies deps)
+        : Microsoft.EntityFrameworkCore.Storage.ExecutionStrategy(deps, maxRetryCount: 2, maxRetryDelay: TimeSpan.Zero)
+    {
+        protected override bool ShouldRetryOn(Exception exception) => exception is InvalidOperationException;
+    }
+
+    private sealed class RetryingOnceStrategyFactory(Microsoft.EntityFrameworkCore.Storage.ExecutionStrategyDependencies deps)
+        : Microsoft.EntityFrameworkCore.Storage.IExecutionStrategyFactory
+    {
+        public Microsoft.EntityFrameworkCore.Storage.IExecutionStrategy Create() => new RetryingOnceExecutionStrategy(deps);
+    }
+
+    [Fact]
+    public async Task UnitOfWork_ExecuteInTransactionAsync_ClearsChangeTrackerOnRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var retryOptions = new DbContextOptionsBuilder<TestDbContext>()
+            .UseSqlite(_connection)
+            .ReplaceService<Microsoft.EntityFrameworkCore.Storage.IExecutionStrategyFactory, RetryingOnceStrategyFactory>()
+            .Options;
+
+        await using var retryCtx = new TestDbContext(retryOptions);
+        var repo = new TestRepository(retryCtx);
+        var uow = new TestUnitOfWork(retryCtx);
+        var attempts = 0;
+
+        await uow.ExecuteInTransactionAsync(async innerCt =>
+        {
+            attempts++;
+            retryCtx.ChangeTracker.Entries().ShouldBeEmpty();
+            await repo.CreateAsync(new TestEntity { Name = "RetryTx", NumericValue = attempts }, innerCt);
+            if (attempts == 1)
+            {
+                throw new InvalidOperationException("Simulated transient failure");
+            }
+
+            await uow.SaveAsync(innerCt);
+        }, ct);
+
+        attempts.ShouldBe(2);
+        retryCtx.TestEntities.Count(e => e.Name == "RetryTx").ShouldBe(1);
+    }
 }

@@ -251,11 +251,11 @@ internal static class TargetAssemblyLoader
     private static (string AssemblyPath, string StartupDir) LocateStartupAssembly(string csprojPath)
     {
         var startupDir = Path.GetDirectoryName(csprojPath)!;
+        var dll = TryResolveTargetPathViaMsBuild(csprojPath);
         var assemblyName = ReadAssemblyName(csprojPath);
         var binDir = Path.Combine(startupDir, "bin");
 
-        string? dll = null;
-        if (Directory.Exists(binDir))
+        if (dll is null && Directory.Exists(binDir))
         {
             dll = Directory.EnumerateFiles(binDir, $"{assemblyName}.dll", SearchOption.AllDirectories)
                 .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}ref{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
@@ -264,11 +264,6 @@ internal static class TargetAssemblyLoader
                             !p.Contains($"{Path.DirectorySeparatorChar}publish{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(File.GetLastWriteTimeUtc)
                 .FirstOrDefault();
-        }
-
-        if (dll is null)
-        {
-            dll = TryResolveTargetPathViaMsBuild(csprojPath);
         }
 
         if (dll is null || !File.Exists(dll))
@@ -286,7 +281,7 @@ internal static class TargetAssemblyLoader
         return (dll, startupDir);
     }
 
-    private static string? TryResolveTargetPathViaMsBuild(string csprojPath)
+    private static string? TryResolveTargetPathViaMsBuild(string csprojPath, string? targetFramework = null)
     {
         try
         {
@@ -299,6 +294,10 @@ internal static class TargetAssemblyLoader
             psi.ArgumentList.Add("msbuild");
             psi.ArgumentList.Add(csprojPath);
             psi.ArgumentList.Add("-getProperty:TargetPath");
+            if (!string.IsNullOrWhiteSpace(targetFramework))
+            {
+                psi.ArgumentList.Add($"-p:TargetFramework={targetFramework}");
+            }
             psi.ArgumentList.Add("-nologo");
 
             using var process = Process.Start(psi);
@@ -312,15 +311,51 @@ internal static class TargetAssemblyLoader
             Task.WhenAll(stdoutTask, stderrTask).GetAwaiter().GetResult();
             process.WaitForExit();
 
-            if (process.ExitCode != 0)
+            if (process.ExitCode == 0)
             {
-                return null;
+                var candidate = stdoutTask.Result
+                    .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .LastOrDefault();
+                if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+                {
+                    return candidate;
+                }
             }
 
-            var candidate = stdoutTask.Result
-                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .LastOrDefault();
-            return !string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate) ? candidate : null;
+            if (targetFramework is null)
+            {
+                var tfmPsi = new ProcessStartInfo("dotnet")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false
+                };
+                tfmPsi.ArgumentList.Add("msbuild");
+                tfmPsi.ArgumentList.Add(csprojPath);
+                tfmPsi.ArgumentList.Add("-getProperty:TargetFrameworks");
+                tfmPsi.ArgumentList.Add("-nologo");
+
+                using var tfmProc = Process.Start(tfmPsi);
+                if (tfmProc is not null)
+                {
+                    var tfmOut = tfmProc.StandardOutput.ReadToEndAsync();
+                    var tfmErr = tfmProc.StandardError.ReadToEndAsync();
+                    Task.WhenAll(tfmOut, tfmErr).GetAwaiter().GetResult();
+                    tfmProc.WaitForExit();
+                    if (tfmProc.ExitCode == 0)
+                    {
+                        var firstTfm = tfmOut.Result
+                            .Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .FirstOrDefault();
+                        if (!string.IsNullOrWhiteSpace(firstTfm))
+                        {
+                            return TryResolveTargetPathViaMsBuild(csprojPath, firstTfm);
+                        }
+                    }
+                }
+            }
+
+            return null;
         }
         catch
         {

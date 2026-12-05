@@ -443,10 +443,7 @@ internal sealed class DbMigrator : IDbMigrator
         }
     }
 
-    private async Task TryDropInvalidPostgresConcurrentIndexAsync(
-        DbConnection conn,
-        string stmt,
-        CancellationToken ct)
+    internal static bool TryParseConcurrentIndexTarget(string stmt, out string? schema, out string indexName)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt);
         var match = System.Text.RegularExpressions.Regex.Match(
@@ -455,15 +452,29 @@ internal sealed class DbMigrator : IDbMigrator
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (!match.Success)
         {
-            return;
+            schema = null;
+            indexName = string.Empty;
+            return false;
         }
 
-        var indexName = match.Groups[1].Success
+        indexName = match.Groups[1].Success
             ? match.Groups[1].Value
             : match.Groups[2].Value.ToLowerInvariant();
-        var schema = match.Groups[3].Success
+        schema = match.Groups[3].Success
             ? match.Groups[3].Value
             : match.Groups[4].Success ? match.Groups[4].Value.ToLowerInvariant() : null;
+        return true;
+    }
+
+    private async Task TryDropInvalidPostgresConcurrentIndexAsync(
+        DbConnection conn,
+        string stmt,
+        CancellationToken ct)
+    {
+        if (!TryParseConcurrentIndexTarget(stmt, out var schema, out var indexName))
+        {
+            return;
+        }
 
         await using var checkCmd = conn.CreateCommand();
         checkCmd.CommandTimeout = _options.CommandTimeoutSeconds;
