@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -34,6 +34,10 @@
     <ItemGroup>
         <EmbeddedResource Include="Ui\index.html" LogicalName="SharpPersistence.Migrator.Cli.Ui.index.html" Condition="Exists('Ui\index.html')" />
     </ItemGroup>
+
+    <Target Name="EnsureUiBundleExistsBeforePack" BeforeTargets="GenerateNuspec">
+        <Error Condition="!Exists('Ui\index.html')" Text="Browser UI asset 'Ui\index.html' is missing. Run 'npm --prefix ui run build' before packing SharpPersistence.Migrator.Cli." />
+    </Target>
 
     <ItemGroup>
         <ProjectReference Include="..\SharpPersistence.Migrator\SharpPersistence.Migrator.csproj" />

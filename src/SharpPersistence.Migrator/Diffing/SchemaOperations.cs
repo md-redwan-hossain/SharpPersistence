@@ -82,13 +82,14 @@ internal sealed record AlterTableStorageParametersOp(
     IReadOnlyDictionary<string, string> SetParameters,
     IReadOnlyList<string> ResetParameters) : SchemaOperation;
 
-internal sealed record SetIndexTablespaceOp(string? Schema, string IndexName, string Tablespace) : SchemaOperation;
+internal sealed record SetIndexTablespaceOp(string? Schema, string IndexName, string Tablespace, string? TableName = null) : SchemaOperation;
 
 internal sealed record AlterIndexStorageParametersOp(
     string? Schema,
     string IndexName,
     IReadOnlyDictionary<string, string> SetParameters,
-    IReadOnlyList<string> ResetParameters) : SchemaOperation;
+    IReadOnlyList<string> ResetParameters,
+    string? TableName = null) : SchemaOperation;
 
 internal sealed record SchemaDiffResult(
     bool HasChanges,

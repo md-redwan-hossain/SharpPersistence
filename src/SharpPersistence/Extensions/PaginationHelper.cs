@@ -14,7 +14,15 @@ internal static class PaginationHelper
             limit = 1;
         }
 
-        var skip = (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
-        return (skip, limit);
+        var rawSkip = (long)(page - 1) * limit;
+        if (rawSkip > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(page),
+                page,
+                $"Page offset ({rawSkip}) exceeds maximum supported Int32 skip offset.");
+        }
+
+        return ((int)rawSkip, limit);
     }
 }

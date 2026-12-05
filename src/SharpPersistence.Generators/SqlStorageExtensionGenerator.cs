@@ -377,14 +377,15 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         var inSingleQuote = false;
         var inDoubleQuote = false;
         var inBacktickQuote = false;
-        var inBracketQuote = false;
+        var bracketDepth = 0;
         var inBlockComment = false;
+        string? dollarTag = null;
 
         for (var i = 0; i < lines.Length; i++)
         {
             var lineText = lines[i];
-            var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || inBracketQuote || inBlockComment;
-            AdvanceSqlLexicalState(lineText, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref inBracketQuote, ref inBlockComment);
+            var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || bracketDepth > 0 || inBlockComment || dollarTag is not null;
+            SharpPersistence.Parsers.Internals.SqlLexicalScanner.Advance(lineText, 0, lineText.Length, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref bracketDepth, ref inBlockComment, ref dollarTag);
 
             if (wasInsideMultiLineToken || string.IsNullOrWhiteSpace(lineText))
             {
@@ -417,8 +418,10 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                     continue;
                 }
 
+                var overlapped = false;
                 if (activeOpenTag is not null)
                 {
+                    overlapped = true;
                     diagnostics.Add(new SqlDiagnosticRecord(
                         "SPSQL001",
                         $"Nested or overlapping start tag '{tag}' found while block '{activeOpenTag}' is still open.",
@@ -437,7 +440,8 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                     StartLineIndex = i,
                     StartCol = col,
                     EndCol = lineText.Length,
-                    EndFound = false
+                    EndFound = false,
+                    HasOverlapError = overlapped
                 };
                 tagOrder.Add(tag);
                 activeOpenTag = tag;
@@ -510,11 +514,6 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if (info.HasOverlapError)
-            {
-                continue;
-            }
-
             var previewLines = new List<string>(3);
             for (var lineIdx = info.StartLineIndex + 1; lineIdx < info.EndLineIndex; lineIdx++)
             {
@@ -541,6 +540,11 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                 continue;
             }
 
+            if (info.HasOverlapError)
+            {
+                continue;
+            }
+
             var preview = BuildSqlPreview(previewLines);
             validBlocks.Add(new SqlBlockRecord(
                 tag,
@@ -555,129 +559,6 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             filePath,
             new EquatableArray<SqlBlockRecord>(validBlocks.ToImmutable()),
             new EquatableArray<SqlDiagnosticRecord>(diagnostics.ToImmutable()));
-    }
-
-    private static void AdvanceSqlLexicalState(
-        string line,
-        ref bool inSingleQuote,
-        ref bool inDoubleQuote,
-        ref bool inBacktickQuote,
-        ref bool inBracketQuote,
-        ref bool inBlockComment)
-    {
-        for (var i = 0; i < line.Length; i++)
-        {
-            var c = line[i];
-
-            if (inBlockComment)
-            {
-                if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
-                {
-                    inBlockComment = false;
-                    i++;
-                }
-
-                continue;
-            }
-
-            if (inSingleQuote)
-            {
-                if (c == '\'')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == '\'')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inSingleQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (inDoubleQuote)
-            {
-                if (c == '"')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == '"')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inDoubleQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (inBacktickQuote)
-            {
-                if (c == '`')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == '`')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inBacktickQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (inBracketQuote)
-            {
-                if (c == '\'')
-                {
-                    inSingleQuote = true;
-                }
-                else if (c == ']')
-                {
-                    if (i + 1 < line.Length && line[i + 1] == ']')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        inBracketQuote = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (c == '\'')
-            {
-                inSingleQuote = true;
-            }
-            else if (c == '"')
-            {
-                inDoubleQuote = true;
-            }
-            else if (c == '`')
-            {
-                inBacktickQuote = true;
-            }
-            else if (c == '[')
-            {
-                inBracketQuote = true;
-            }
-            else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
-            {
-                break;
-            }
-            else if (c == '/' && i + 1 < line.Length && line[i + 1] == '*')
-            {
-                inBlockComment = true;
-                i++;
-            }
-        }
     }
 
     private static bool TryMatchBlockTag(string lineText, string prefix, out string tag, out int col)

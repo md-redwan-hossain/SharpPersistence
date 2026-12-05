@@ -13,6 +13,53 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
     {
     }
 
+    public void ConfigureModel(ModelBuilder modelBuilder, DatabaseModel schema)
+    {
+        if (schema.Extensions is { Count: > 0 })
+        {
+            foreach (var ext in schema.Extensions)
+            {
+                if (string.IsNullOrWhiteSpace(ext.Schema))
+                {
+                    modelBuilder.HasPostgresExtension(ext.Name);
+                }
+                else
+                {
+                    modelBuilder.HasPostgresExtension(ext.Schema, ext.Name, null);
+                }
+            }
+        }
+
+        if (schema.Enums is { Count: > 0 })
+        {
+            foreach (var pgEnum in schema.Enums)
+            {
+                modelBuilder.HasPostgresEnum(pgEnum.Schema, pgEnum.Name, [.. pgEnum.Labels]);
+            }
+        }
+    }
+
+    public void ConfigureTable(EntityTypeBuilder entityBuilder, TableBuilder tableBuilder, TableSchema table)
+    {
+        if (table.IsUnlogged)
+        {
+            entityBuilder.IsUnlogged();
+        }
+
+        if (table.StorageParameters is { Count: > 0 })
+        {
+            foreach (var (paramName, rawVal) in table.StorageParameters)
+            {
+                ApplyStorageParameter(
+                    rawVal,
+                    val => entityBuilder.HasStorageParameter(paramName, val),
+                    val => entityBuilder.HasStorageParameter(paramName, val),
+                    val => entityBuilder.HasStorageParameter(paramName, val),
+                    val => entityBuilder.HasStorageParameter(paramName, val));
+            }
+        }
+    }
+
     public void ConfigureIdentity(PropertyBuilder propertyBuilder, ColumnSchema column)
     {
         if (column.IdentityStrategy == IdentityGenerationStrategy.Always)
@@ -63,23 +110,38 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
         {
             foreach (var (paramName, rawVal) in index.StorageParameters)
             {
-                if (bool.TryParse(rawVal, out var boolVal))
-                {
-                    indexBuilder.HasStorageParameter(paramName, boolVal);
-                }
-                else if (int.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intVal))
-                {
-                    indexBuilder.HasStorageParameter(paramName, intVal);
-                }
-                else if (double.TryParse(rawVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleVal))
-                {
-                    indexBuilder.HasStorageParameter(paramName, doubleVal);
-                }
-                else
-                {
-                    indexBuilder.HasStorageParameter(paramName, rawVal);
-                }
+                ApplyStorageParameter(
+                    rawVal,
+                    val => indexBuilder.HasStorageParameter(paramName, val),
+                    val => indexBuilder.HasStorageParameter(paramName, val),
+                    val => indexBuilder.HasStorageParameter(paramName, val),
+                    val => indexBuilder.HasStorageParameter(paramName, val));
             }
+        }
+    }
+
+    private static void ApplyStorageParameter(
+        string rawVal,
+        Action<bool> setBool,
+        Action<int> setInt,
+        Action<double> setDouble,
+        Action<string> setString)
+    {
+        if (bool.TryParse(rawVal, out var boolVal))
+        {
+            setBool(boolVal);
+        }
+        else if (int.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intVal))
+        {
+            setInt(intVal);
+        }
+        else if (double.TryParse(rawVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleVal))
+        {
+            setDouble(doubleVal);
+        }
+        else
+        {
+            setString(rawVal);
         }
     }
 }

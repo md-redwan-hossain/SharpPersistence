@@ -58,7 +58,12 @@ function sameColumnSet(a: readonly string[], b: readonly string[]): boolean {
 const SIDEBAR_PAGE_SIZE = 100;
 
 export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) {
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(searchInput), 120);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
   const [entityMode, setEntityMode] = useState<"regular" | "readonly" | "all">("regular");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [visibleLimits, setVisibleLimits] = useState<Record<string, number>>({});
@@ -283,8 +288,8 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
           <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Filter entities or tables..."
             className="pl-8"
           />
@@ -320,15 +325,22 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
         {filteredRegistries.map((reg, regIdx) => {
           const isSearching = search.trim().length > 0;
+          const hasSelectedInReg = selectedKey?.startsWith(`${reg.name}::`) ?? false;
           const defaultCollapsed =
-            !isSearching &&
+            !(isSearching && regIdx < 20) &&
+            !hasSelectedInReg &&
             overview.totalEntities > SIDEBAR_PAGE_SIZE &&
             overview.registries.length > 1 &&
-            regIdx > 0 &&
-            !(selectedKey?.startsWith(`${reg.name}::`) ?? false);
-          const isCollapsed = isSearching ? false : (collapsed[reg.name] ?? defaultCollapsed);
+            regIdx > 0;
+          const isCollapsed = hasSelectedInReg ? (collapsed[reg.name] ?? false) : (isSearching && regIdx < 20 ? false : (collapsed[reg.name] ?? defaultCollapsed));
           const limit = visibleLimits[reg.name] ?? SIDEBAR_PAGE_SIZE;
-          const visibleTables = reg.tables.slice(0, limit);
+          let visibleTables = reg.tables.slice(0, limit);
+          if (hasSelectedInReg && selectedKey) {
+            const selectedIdx = reg.tables.findIndex((t) => tableKey(t) === selectedKey);
+            if (selectedIdx >= visibleTables.length) {
+              visibleTables = [...visibleTables, reg.tables[selectedIdx]];
+            }
+          }
           const remainingCount = reg.tables.length - visibleTables.length;
 
           return (
@@ -641,10 +653,10 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {activeDetail.columns.map((c) => {
+                  {activeDetail.columns.map((c, idx) => {
                     const colIndexes = columnIndexesMap.get(c.columnName.toLowerCase()) ?? [];
                     return (
-                      <TableRow key={c.columnName}>
+                      <TableRow key={`${c.columnName}::${idx}`}>
                         <TableCell className="whitespace-nowrap">
                           <SourceTriggerButton
                             title={`Inspect configuration source for ${c.columnName} (${c.propertyName})`}
@@ -736,7 +748,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {activeDetail.foreignKeys.map((fk) => {
+                    {activeDetail.foreignKeys.map((fk, idx) => {
                       const isRequired =
                         fk.dependentColumns.length > 0 &&
                         fk.dependentColumns.every((col) => columnNullabilityMap.get(col.toLowerCase()) === false);
@@ -750,7 +762,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                       const isOneToOne = matchesPk || matchesUniqueIx;
 
                       return (
-                        <TableRow key={fk.name}>
+                        <TableRow key={`${fk.name}::${idx}`}>
                           <TableCell className="whitespace-nowrap">
                             <SourceTriggerButton
                               title={`Inspect configuration source for ${fk.name}`}
@@ -827,10 +839,10 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {activeDetail.indexes.map((ix) => {
+                    {activeDetail.indexes.map((ix, idx) => {
                       const storageEntries = ix.storageParameters ? Object.entries(ix.storageParameters) : [];
                       return (
-                        <TableRow key={ix.name}>
+                        <TableRow key={`${ix.name}::${idx}`}>
                           <TableCell className="whitespace-nowrap">
                             <SourceTriggerButton
                               title={`Inspect configuration source for ${ix.name}`}

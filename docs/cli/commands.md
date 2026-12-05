@@ -15,6 +15,8 @@ dotnet tool install --global SharpPersistence.Migrator.Cli
 | `--project <PATH>` | Migrator `.csproj` or directory containing `IDesignTimeDbMigratorFactory` and `DbMigrator/` (resolved from `db-migrator-config.json` if omitted) |
 | `--no-build` | Skip `dotnet build` before loading the migrator assembly |
 | `--ci`, `--non-interactive` | Disable interactive prompts (project pickers and rename prompts) |
+| `-n`, `--name <NAME>` | Migration or repair label name (on `generate`, `repair`) |
+| `-r`, `--registry <REGISTRY>` | Target registry filter (on `doctor`, `generate`, `pending-model-changes`, `repair`, `adapt`, `undo`) |
 
 ## Commands
 

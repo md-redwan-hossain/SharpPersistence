@@ -9,7 +9,7 @@
           BeforeTargets="AssignTargetPaths;BeforeCompile;CollectUpToDateCheckInputDesignTime"
           Condition="'$(SharpPersistenceAutoCopySqlFiles)' == 'true' Or '$(SharpPersistenceGenerateSqlExtensions)' == 'true'">
     <ItemGroup>
-      <_SharpPersistenceSqlRunlistFiles Include="$(MSBuildProjectDirectory)\**\db-migrator-runlist.jsonc"
+      <_SharpPersistenceSqlRunlistFiles Include="$(MSBuildProjectDirectory)\**\db-migrator-runlist*.jsonc;$(MSBuildProjectDirectory)\**\db-migrator-runlist*.json"
                                         Exclude="$(MSBuildProjectDirectory)\bin\**;$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\out\**;$(MSBuildProjectDirectory)\publish\**" />
     </ItemGroup>
 

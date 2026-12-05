@@ -46,7 +46,7 @@ interface Props {
   registries: string[];
   report: UiAdaptReport | null;
   scannedRegistry: string | null;
-  onReportLoaded: (data: UiAdaptReport, registry: string | null) => void;
+  onReportLoaded: (data: UiAdaptReport | null, registry: string | null) => void;
 }
 
 function formatTableExport(t: UiAdaptTable, markdown: boolean): string {
@@ -404,6 +404,7 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return;
       if (controller.signal.aborted) return;
+      onReportLoaded(null, targetRegistry);
       setError(e instanceof Error ? e.message : "Failed to run adaptation scan.");
     } finally {
       if (scanAbortRef.current === controller) {

@@ -63,19 +63,39 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        if (invocation.Expression is MemberBindingExpressionSyntax &&
-            invocation.Parent is ConditionalAccessExpressionSyntax condAccess)
+        if (invocation.Expression is MemberBindingExpressionSyntax)
         {
-            if (condAccess.Parent is ExpressionStatementSyntax condStmt)
+            if (invocation.Parent is ConditionalAccessExpressionSyntax condAccess)
             {
-                var removedRoot = root.RemoveNode(condStmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
-                return document.WithSyntaxRoot(removedRoot);
+                if (condAccess.Expression == invocation)
+                {
+                    var chainReplacement = condAccess.WhenNotNull
+                        .WithLeadingTrivia(condAccess.GetLeadingTrivia())
+                        .WithTrailingTrivia(condAccess.GetTrailingTrivia())
+                        .WithAdditionalAnnotations(Formatter.Annotation);
+                    return document.WithSyntaxRoot(root.ReplaceNode(condAccess, chainReplacement));
+                }
+
+                if (condAccess.Parent is ExpressionStatementSyntax condStmt)
+                {
+                    var removedRoot = root.RemoveNode(condStmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
+                    return document.WithSyntaxRoot(removedRoot);
+                }
+
+                var condReplacement = condAccess.Expression
+                    .WithTrailingTrivia(condAccess.GetTrailingTrivia())
+                    .WithAdditionalAnnotations(Formatter.Annotation);
+                return document.WithSyntaxRoot(root.ReplaceNode(condAccess, condReplacement));
             }
 
-            var condReplacement = condAccess.Expression
-                .WithTrailingTrivia(condAccess.GetTrailingTrivia())
-                .WithAdditionalAnnotations(Formatter.Annotation);
-            return document.WithSyntaxRoot(root.ReplaceNode(condAccess, condReplacement));
+            if (invocation.Parent is MemberAccessExpressionSyntax outerMemberAccess &&
+                outerMemberAccess.Expression == invocation)
+            {
+                var binding = SyntaxFactory.MemberBindingExpression(outerMemberAccess.Name.WithoutTrivia())
+                    .WithOperatorToken(SyntaxFactory.Token(SyntaxKind.DotToken))
+                    .WithAdditionalAnnotations(Formatter.Annotation);
+                return document.WithSyntaxRoot(root.ReplaceNode(outerMemberAccess, binding));
+            }
         }
 
         if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)

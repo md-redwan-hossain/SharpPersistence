@@ -73,6 +73,47 @@ internal static class SharedRoslynHelpers
         return true;
     }
 
+    public static bool HasFileLocalModifier(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            foreach (var syntaxRef in current.DeclaringSyntaxReferences)
+            {
+                if (syntaxRef.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax td)
+                {
+                    foreach (var modifier in td.Modifiers)
+                    {
+                        if (modifier.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.FileKeyword))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsAccessibleFromGeneratedSource(INamedTypeSymbol symbol)
+    {
+        if (HasFileLocalModifier(symbol))
+        {
+            return false;
+        }
+
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (current.ContainingType is not null &&
+                current.DeclaredAccessibility is Accessibility.Private or Accessibility.Protected or Accessibility.ProtectedAndInternal)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public static string SanitizeAssemblyName(string? assemblyName)
     {
         if (string.IsNullOrWhiteSpace(assemblyName))

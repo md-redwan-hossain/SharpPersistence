@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using SharpPersistence.Abstractions;
+using SharpPersistence.EfCore.Internals;
 
 namespace SharpPersistence.EfCore;
 
@@ -26,10 +27,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     {
         var query = EntityDbSet.Where(condition);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -44,10 +42,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -72,10 +67,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query
             .Select(subsetSelector)
@@ -97,10 +89,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     {
         var query = EntityDbSet.Where(condition);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query
             .Select(subsetSelector)
@@ -143,16 +132,13 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
+        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
-            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
-            .Take(safePageLimit.limit)
+            .Skip(skip)
+            .Take(normalizedLimit)
             .Select(subsetSelector)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -169,16 +155,13 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
+        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
-            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
-            .Take(safePageLimit.limit)
+            .Skip(skip)
+            .Take(normalizedLimit)
             .Select(subsetSelector)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -207,16 +190,13 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
+        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
-            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
-            .Take(safePageLimit.limit)
+            .Skip(skip)
+            .Take(normalizedLimit)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -231,16 +211,13 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var safePageLimit = AvoidNegativeOrZeroPagination(page, limit);
+        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
-            .Skip(ComputeSkip(safePageLimit.page, safePageLimit.limit))
-            .Take(safePageLimit.limit)
+            .Skip(skip)
+            .Take(normalizedLimit)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -271,10 +248,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query
             .Select(subsetSelector)
@@ -294,10 +268,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query
             .Select(subsetSelector)
@@ -315,10 +286,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query.ToListAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -340,10 +308,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
             ? query.OrderByDescending(sorter.orderBy)
             : query.OrderBy(sorter.orderBy);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query.ToListAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -360,10 +325,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     {
         var query = EntityDbSet.Where(condition);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query
             .Select(subsetSelector)
@@ -384,10 +346,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     {
         var query = EntityDbSet.AsQueryable();
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query
             .Select(subsetSelector)
@@ -404,10 +363,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     {
         var query = EntityDbSet.Where(condition);
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query
             .ToListAsync(cancellationToken)
@@ -425,10 +381,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     {
         var query = EntityDbSet.AsQueryable();
 
-        if (!enableTracking)
-        {
-            query = query.AsNoTracking();
-        }
+        query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
         return await query
             .ToListAsync(cancellationToken)
@@ -477,25 +430,5 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
     public virtual Task<long> GetCountAsync(CancellationToken cancellationToken = default)
     {
         return EntityDbSet.LongCountAsync(cancellationToken);
-    }
-
-    private static int ComputeSkip(int page, int limit) =>
-        (int)Math.Min((long)(page - 1) * limit, int.MaxValue);
-
-    private static (int page, int limit) AvoidNegativeOrZeroPagination(int page, int limit)
-    {
-        var pagination = (page, limit);
-
-        if (page <= 0)
-        {
-            pagination.page = 1;
-        }
-
-        if (limit <= 0)
-        {
-            pagination.limit = 1;
-        }
-
-        return pagination;
     }
 }

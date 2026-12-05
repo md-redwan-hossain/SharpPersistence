@@ -17,8 +17,10 @@
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="..\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
-        <ProjectReference Include="..\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj"
+                          PrivateAssets="none" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.PostgreSql\SharpPersistence.Migrator.PostgreSql.csproj"
+                          PrivateAssets="none" />
     </ItemGroup>
 
 </Project>

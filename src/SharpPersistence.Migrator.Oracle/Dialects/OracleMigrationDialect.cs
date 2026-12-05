@@ -50,6 +50,23 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             .Replace(" CHAR)", ")", StringComparison.Ordinal)
             .Replace(" BYTE)", ")", StringComparison.Ordinal);
 
+        if (normalized.StartsWith("DECIMAL(", StringComparison.Ordinal))
+        {
+            normalized = "NUMBER(" + normalized[8..];
+        }
+        else if (normalized.StartsWith("NUMERIC(", StringComparison.Ordinal))
+        {
+            normalized = "NUMBER(" + normalized[8..];
+        }
+        else if (normalized.StartsWith("DEC(", StringComparison.Ordinal))
+        {
+            normalized = "NUMBER(" + normalized[4..];
+        }
+        else if (normalized.StartsWith("VARCHAR(", StringComparison.Ordinal))
+        {
+            normalized = "VARCHAR2(" + normalized[8..];
+        }
+
         if (normalized.EndsWith(",0)", StringComparison.Ordinal) &&
             normalized.StartsWith("NUMBER(", StringComparison.Ordinal))
         {
@@ -58,7 +75,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
 
         return normalized switch
         {
-            "INT" or "INTEGER" or "SMALLINT" => "NUMBER(38)",
+            "INT" or "INTEGER" or "SMALLINT" or "DECIMAL" or "NUMERIC" or "DEC" => "NUMBER(38)",
             "TIMESTAMP" => "TIMESTAMP(6)",
             "TIMESTAMP WITH TIME ZONE" => "TIMESTAMP(6) WITH TIME ZONE",
             "TIMESTAMP WITH LOCAL TIME ZONE" => "TIMESTAMP(6) WITH LOCAL TIME ZONE",
@@ -87,11 +104,13 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         var inPlSqlBlock = false;
         var inSingleQuote = false;
         var inBlockComment = false;
+        char? altQuoteEnd = null;
 
         while (reader.ReadLine() is { } rawLine)
         {
             var trimmed = rawLine.Trim();
-            if (!inSingleQuote && !inBlockComment && (trimmed.StartsWith("--", StringComparison.Ordinal) || string.IsNullOrEmpty(trimmed)))
+            if (!inSingleQuote && !inBlockComment && altQuoteEnd is null &&
+                (trimmed.StartsWith("--", StringComparison.Ordinal) || string.IsNullOrEmpty(trimmed)))
             {
                 if (inPlSqlBlock)
                 {
@@ -101,14 +120,15 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 continue;
             }
 
-            if (!inPlSqlBlock && !inSingleQuote && !inBlockComment && IsPlSqlBlockStart(current, trimmed))
+            if (!inPlSqlBlock && !inSingleQuote && !inBlockComment && altQuoteEnd is null &&
+                IsPlSqlBlockStart(current, trimmed))
             {
                 inPlSqlBlock = true;
             }
 
             if (inPlSqlBlock)
             {
-                if (!inSingleQuote && !inBlockComment && trimmed == "/")
+                if (!inSingleQuote && !inBlockComment && altQuoteEnd is null && IsSlashTerminator(trimmed))
                 {
                     var block = current.ToString().Trim();
                     current.Clear();
@@ -120,20 +140,36 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 }
                 else
                 {
-                    UpdateQuoteAndCommentState(rawLine, ref inSingleQuote, ref inBlockComment);
+                    UpdateQuoteAndCommentState(rawLine, ref inSingleQuote, ref inBlockComment, ref altQuoteEnd);
                     current.AppendLine(rawLine);
                 }
             }
             else
             {
-                if (!inSingleQuote && !inBlockComment && trimmed == "/" && current.Length == 0)
+                if (!inSingleQuote && !inBlockComment && altQuoteEnd is null &&
+                    IsSlashTerminator(trimmed) && current.Length == 0)
                 {
                     continue;
                 }
 
-                foreach (var completed in ConsumeNonPlSqlLine(rawLine, current, ref inSingleQuote, ref inBlockComment))
+                var completed = ConsumeNonPlSqlLine(
+                    rawLine,
+                    current,
+                    ref inSingleQuote,
+                    ref inBlockComment,
+                    ref altQuoteEnd,
+                    out var startedPlSqlRemainder);
+
+                foreach (var stmt in completed)
                 {
-                    yield return completed;
+                    yield return stmt;
+                }
+
+                if (startedPlSqlRemainder is not null)
+                {
+                    inPlSqlBlock = true;
+                    UpdateQuoteAndCommentState(startedPlSqlRemainder, ref inSingleQuote, ref inBlockComment, ref altQuoteEnd);
+                    current.AppendLine(startedPlSqlRemainder);
                 }
             }
         }
@@ -145,12 +181,31 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         }
     }
 
-    private static IEnumerable<string> ConsumeNonPlSqlLine(
+    private static bool IsSlashTerminator(string trimmed)
+    {
+        if (trimmed == "/")
+        {
+            return true;
+        }
+
+        if (trimmed.Length > 1 && trimmed[0] == '/')
+        {
+            var rest = trimmed[1..].TrimStart();
+            return rest.StartsWith("--", StringComparison.Ordinal);
+        }
+
+        return false;
+    }
+
+    private static List<string> ConsumeNonPlSqlLine(
         string line,
         StringBuilder current,
         ref bool inSingleQuote,
-        ref bool inBlockComment)
+        ref bool inBlockComment,
+        ref char? altQuoteEnd,
+        out string? startedPlSqlRemainder)
     {
+        startedPlSqlRemainder = null;
         var completed = new List<string>();
         var segmentStart = 0;
 
@@ -163,6 +218,25 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
                 {
                     inBlockComment = false;
+                    i++;
+                    if (string.IsNullOrWhiteSpace(Services.SqlDdlPatterns.StripComments(current.ToString())) &&
+                        i + 1 < line.Length &&
+                        IsPlSqlBlockStart(current, line[(i + 1)..].Trim()))
+                    {
+                        current.Append(line, segmentStart, i + 1 - segmentStart);
+                        startedPlSqlRemainder = line[(i + 1)..];
+                        return completed;
+                    }
+                }
+
+                continue;
+            }
+
+            if (altQuoteEnd is { } endDelim)
+            {
+                if (c == endDelim && i + 1 < line.Length && line[i + 1] == '\'')
+                {
+                    altQuoteEnd = null;
                     i++;
                 }
 
@@ -186,7 +260,12 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 continue;
             }
 
-            if (c == '\'')
+            if (IsAltQuoteStart(line, i, out var closingDelim))
+            {
+                altQuoteEnd = closingDelim;
+                i += 2;
+            }
+            else if (c == '\'')
             {
                 inSingleQuote = true;
             }
@@ -212,6 +291,11 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 }
 
                 segmentStart = i + 1;
+                if (segmentStart < line.Length && IsPlSqlBlockStart(current, line[segmentStart..].TrimStart()))
+                {
+                    startedPlSqlRemainder = line[segmentStart..];
+                    return completed;
+                }
             }
         }
 
@@ -220,7 +304,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             current.Append(line, segmentStart, line.Length - segmentStart);
         }
 
-        if (!inSingleQuote && !inBlockComment && string.IsNullOrWhiteSpace(current.ToString()))
+        if (!inSingleQuote && !inBlockComment && altQuoteEnd is null && string.IsNullOrWhiteSpace(current.ToString()))
         {
             current.Clear();
         }
@@ -232,7 +316,11 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         return completed;
     }
 
-    private static void UpdateQuoteAndCommentState(string line, ref bool inSingleQuote, ref bool inBlockComment)
+    private static void UpdateQuoteAndCommentState(
+        string line,
+        ref bool inSingleQuote,
+        ref bool inBlockComment,
+        ref char? altQuoteEnd)
     {
         for (var i = 0; i < line.Length; i++)
         {
@@ -243,6 +331,17 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 if (c == '*' && i + 1 < line.Length && line[i + 1] == '/')
                 {
                     inBlockComment = false;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (altQuoteEnd is { } endDelim)
+            {
+                if (c == endDelim && i + 1 < line.Length && line[i + 1] == '\'')
+                {
+                    altQuoteEnd = null;
                     i++;
                 }
 
@@ -266,7 +365,12 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 continue;
             }
 
-            if (c == '\'')
+            if (IsAltQuoteStart(line, i, out var closingDelim))
+            {
+                altQuoteEnd = closingDelim;
+                i += 2;
+            }
+            else if (c == '\'')
             {
                 inSingleQuote = true;
             }
@@ -280,6 +384,47 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
                 i++;
             }
         }
+    }
+
+    private static bool IsAltQuoteStart(string line, int index, out char closingDelimiter)
+    {
+        closingDelimiter = default;
+        if (index + 2 >= line.Length)
+        {
+            return false;
+        }
+
+        if (line[index] is not ('q' or 'Q') || line[index + 1] != '\'')
+        {
+            return false;
+        }
+
+        if (index > 0)
+        {
+            var prev = line[index - 1];
+            if (prev is 'n' or 'N')
+            {
+                if (index > 1 && IsIdentifierChar(line[index - 2]))
+                {
+                    return false;
+                }
+            }
+            else if (IsIdentifierChar(prev))
+            {
+                return false;
+            }
+        }
+
+        var open = line[index + 2];
+        closingDelimiter = open switch
+        {
+            '[' => ']',
+            '{' => '}',
+            '(' => ')',
+            '<' => '>',
+            _ => open
+        };
+        return true;
     }
 
     private static bool IsPlSqlBlockStart(StringBuilder current, string trimmedLine)
@@ -314,11 +459,16 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             rest = afterNonEd;
         }
 
-        return StartsWithKeyword(rest, "PROCEDURE") ||
-               StartsWithKeyword(rest, "FUNCTION") ||
-               StartsWithKeyword(rest, "TRIGGER") ||
-               StartsWithKeyword(rest, "PACKAGE") ||
-               StartsWithKeyword(rest, "TYPE");
+        if (StartsWithKeyword(rest, "PROCEDURE") ||
+            StartsWithKeyword(rest, "FUNCTION") ||
+            StartsWithKeyword(rest, "TRIGGER") ||
+            StartsWithKeyword(rest, "PACKAGE"))
+        {
+            return true;
+        }
+
+        return TryConsumeKeyword(rest, "TYPE", out var afterType) &&
+               StartsWithKeyword(afterType, "BODY");
     }
 
     private static bool StartsWithKeyword(string text, string keyword) =>
@@ -345,7 +495,9 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         CancellationToken ct)
     {
         var lockId = ComputeLockId(options);
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromMinutes(5);
+        var deadline = options.CommandTimeoutSeconds > 0
+            ? DateTimeOffset.UtcNow + TimeSpan.FromSeconds(options.CommandTimeoutSeconds)
+            : DateTimeOffset.MaxValue;
 
         while (true)
         {
@@ -433,6 +585,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             """;
 
         await using var oracleCmd = conn.CreateCommand();
+        oracleCmd.CommandTimeout = options.CommandTimeoutSeconds;
         oracleCmd.CommandText =
             $"BEGIN EXECUTE IMMEDIATE '{EscapeLiteral(createSql)}'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;";
         await oracleCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -444,9 +597,10 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
         cmd.CommandText = string.IsNullOrWhiteSpace(options.HistorySchema)
             ? $"SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'"
-            : $"SELECT COUNT(*) FROM ALL_TABLES WHERE UPPER(OWNER) = UPPER('{EscapeLiteral(options.HistorySchema)}') AND TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'";
+            : $"SELECT COUNT(*) FROM ALL_TABLES WHERE OWNER = '{EscapeLiteral(options.HistorySchema)}' AND TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'";
 
         var count = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
         return count > 0;
@@ -464,6 +618,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
         OracleCommandHelper.EnableBindByName(cmd);
         cmd.CommandText = $"""
             MERGE INTO {table} t
@@ -529,7 +684,10 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
         OracleLiveSchemaReader.ReadLiveColumnsAsync(conn, expectedTables, ct);
     private static int ComputeLockId(DbMigratorOptions options)
     {
-        var key = $"SharpPersistence.Migrator:{options.HistorySchema ?? "default"}.{DbMigratorConsts.HistoryTableName}";
+        var schema = string.IsNullOrWhiteSpace(options.HistorySchema)
+            ? "default"
+            : options.HistorySchema.Trim();
+        var key = $"SharpPersistence.Migrator:{schema}.{DbMigratorConsts.HistoryTableName}";
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
         return BitConverter.ToInt32(hash, 0) & 0x3FFFFFFF;
     }

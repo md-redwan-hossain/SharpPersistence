@@ -74,7 +74,7 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     return;
                 }
 
-                if (ctx.Request.Path.StartsWithSegments("/api", StringComparison.Ordinal))
+                if (ctx.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
                 {
                     if (ctx.Request.Headers.TryGetValue("Origin", out var originValues))
                     {

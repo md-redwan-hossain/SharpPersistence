@@ -614,7 +614,7 @@ internal static class EntityProvenanceAnalyzer
             $"{tb.PkName ?? string.Empty}|{string.Join(",", tb.PkProperties)}";
 
         private static string BuildIndexKey(IndexDefinition ix) =>
-            ix.IndexName ?? string.Join(",", ix.PropertyNames);
+            ix.PropertyNames.Count > 0 ? string.Join(",", ix.PropertyNames) : (ix.IndexName ?? string.Empty);
 
         private static string BuildIndexSignature(IndexDefinition ix) =>
             $"{ix.IndexName}|{string.Join(",", ix.PropertyNames)}|{ix.IsUnique}|{ix.Method}|{ix.FilterSql}|{ix.Tablespace}";

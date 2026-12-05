@@ -1,7 +1,12 @@
+using Microsoft.EntityFrameworkCore;
 using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Cli.Translators;
+using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
+using SharpPersistence.Migrator.EfCore.PostgreSql;
+using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
 
@@ -524,6 +529,275 @@ public sealed class AuditRegressionTests
         Assert.Same(
             System.Runtime.Loader.AssemblyLoadContext.Default,
             System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(loaded));
+    }
+
+    [Fact]
+    public void OracleDialect_HandlesNoValidateGuards_SearchConditionRollback_And_CacheOne()
+    {
+        var gen = new OracleDialectGenerator();
+        var oldNullable = new ColumnSchema { PropertyName = "Code", ColumnName = "CODE", ClrTypeName = "string", SqlType = "NVARCHAR2(20)", IsNullable = true };
+        var newNoValidate = new ColumnSchema { PropertyName = "Code", ColumnName = "CODE", ClrTypeName = "string", SqlType = "NVARCHAR2(20)", IsNullable = false, IsNotValid = true };
+
+        var addNoValidateSql = gen.GenerateSql([new AlterColumnOp("APP", "ITEMS", oldNullable, newNoValidate)]);
+        Assert.Contains("FROM ALL_CONSTRAINTS WHERE OWNER = 'APP' AND TABLE_NAME = 'ITEMS' AND CONSTRAINT_NAME = 'NN_ITEMS_CODE'", addNoValidateSql);
+        Assert.Contains("IF v_cnt = 0 THEN", addNoValidateSql);
+
+        var rollbackSql = gen.GenerateSql([new AlterColumnOp("APP", "ITEMS", newNoValidate, oldNullable)]);
+        Assert.Contains("SELECT c.CONSTRAINT_NAME, c.SEARCH_CONDITION", rollbackSql);
+        Assert.Contains("UPPER(TRIM(r.SEARCH_CONDITION)) LIKE '%IS NOT NULL'", rollbackSql);
+
+        var idCol = new ColumnSchema
+        {
+            PropertyName = "Id",
+            ColumnName = "ID",
+            ClrTypeName = "long",
+            SqlType = "NUMBER(19)",
+            IsNullable = false,
+            IdentityStrategy = IdentityGenerationStrategy.ByDefault,
+            IdentityOptions = new IdentityColumnOptions { StartValue = 1, IncrementBy = 1, NumbersToCache = 1 }
+        };
+        var createTableSql = gen.GenerateSql([new CreateTableOp(new TableSchema { EntityName = "Items", TableName = "ITEMS", Columns = [idCol] })]);
+        Assert.Contains("NOCACHE", createTableSql);
+        Assert.DoesNotContain("CACHE 1", createTableSql);
+    }
+
+    [Fact]
+    public void PostgresAndOracleSplitters_HandleEscapeStrings_NqAltQuotes_DoComments_And_CompoundExclusions()
+    {
+        var pgDialect = new PostgresMigrationDialect();
+        var pgStmts = pgDialect.SplitTopLevelStatements("UPDATE notes SET body = E'it\\'s; done'; CREATE INDEX CONCURRENTLY ix_notes ON notes (id);").ToList();
+        Assert.Equal(2, pgStmts.Count);
+        Assert.Contains("E'it\\'s; done'", pgStmts[0]);
+
+        var oraStmts = OracleMigrationDialect.SplitStatements("INSERT INTO notes VALUES (nq'[it's; ok]');\nINSERT INTO notes VALUES ('done');").ToList();
+        Assert.Equal(2, oraStmts.Count);
+        Assert.Contains("nq'[it's; ok]'", oraStmts[0]);
+
+        var doDdls = SharpPersistence.Migrator.Cli.Ui.UiDdlCatalogChecker.ParseScriptDdls("""
+            DO $$
+            BEGIN
+                -- don't fail if already exists;
+                /* nested /* 'quote'; */ comment */
+                ALTER TABLE "public"."orders" ADD CONSTRAINT "ck_orders_total" CHECK ("total" > 0);
+            END $$;
+            """, SqlDialect.PostgreSql);
+        Assert.Contains(doDdls, d => d.ObjectType == "Constraint" && d.ObjectName == "ck_orders_total");
+
+        var pgGen = new PostgresDialectGenerator();
+        var ex = new ExclusionConstraintSchema
+        {
+            Name = "ex_orders_expr",
+            Method = "gist",
+            Elements = [new ExclusionConstraintElementSchema { ExpressionSql = "(a + b) + (c + d)", Operator = "=" }]
+        };
+        var exSql = pgGen.GenerateSql([new AddExclusionConstraintOp("public", "orders", ex)]);
+        Assert.Contains("EXCLUDE USING gist (((a + b) + (c + d)) WITH =)", exSql);
+    }
+
+    [Fact]
+    public void SolutionProjectScanner_IgnoresCharLiteralQuote_WhenStrippingComments()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"sp_scan_char_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var csprojPath = Path.Combine(dir, "App.csproj");
+            File.WriteAllText(csprojPath, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+                  <ItemGroup><PackageReference Include="SharpPersistence.Migrator" /></ItemGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(dir, "Program.cs"), """
+                class Helper { bool IsQuote(char c) => c == '"'; }
+                // .AddDbMigrator(opt => { });
+                """);
+
+            var slnDir = Path.Combine(dir, "sln");
+            Directory.CreateDirectory(slnDir);
+            var slnPath = Path.Combine(slnDir, "Test.sln");
+            File.WriteAllText(slnPath, $$"""
+                Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "..\App.csproj", "{11111111-1111-1111-1111-111111111111}"
+                EndProject
+                """);
+
+            var discovered = SharpPersistence.Migrator.Cli.Config.SolutionProjectScanner.ScanSolution(slnDir);
+            Assert.False(Assert.Single(discovered).IsMigratorRoot);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private sealed class OwnedOwnerAddr { public string City { get; set; } = string.Empty; }
+    private sealed class OwnedOwnerEntity { public long Id { get; set; } public OwnedOwnerAddr Address { get; set; } = new(); }
+    private sealed class MismatchedOwnedProjection { public long Id { get; set; } public string? Address { get; set; } }
+
+    private sealed class MismatchedOwnedRegistry : SharpPersistence.Migrator.Abstractions.IEntityRegistry
+    {
+        public void Configure(SharpPersistence.Migrator.Abstractions.IEntityRegistryBuilder builder)
+        {
+            builder.Entity<OwnedOwnerEntity>(e =>
+            {
+                e.HasKey(x => x.Id);
+                e.OwnsOne(x => x.Address);
+            });
+        }
+    }
+
+    private sealed class MismatchedProjectionDbContext(
+        Microsoft.EntityFrameworkCore.DbContextOptions<MismatchedProjectionDbContext> options,
+        DatabaseModel schema) : Microsoft.EntityFrameworkCore.DbContext(options)
+    {
+        protected override void OnModelCreating(Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyDatabaseModelForPostgreSql(schema, [typeof(MismatchedOwnedProjection)]);
+        }
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_ReplacedProjection_IgnoresOwnedNavigationWithMismatchedClrType()
+    {
+        var opts = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .AddRegistry<MismatchedOwnedRegistry>()
+            .ReplaceEntityTypes(r => r.Replace<MismatchedOwnedProjection, OwnedOwnerEntity>())
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            opts.Dialect,
+            opts.IdentifierCase,
+            opts.PropertyConventions,
+            opts.PostgreSql.Enums,
+            opts.SqlExpressionOptions,
+            opts.PluralizeTableNames,
+            opts.EntityConventions,
+            opts.TableNameConventions,
+            opts.EntityReplacements,
+            [.. opts.Registries]);
+
+        var dbOptions = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<MismatchedProjectionDbContext>()
+            .UseNpgsql("Host=localhost;Database=unused")
+            .Options;
+
+        using var ctx = new MismatchedProjectionDbContext(dbOptions, schema);
+        var et = ctx.Model.FindEntityType(typeof(MismatchedOwnedProjection));
+        Assert.NotNull(et);
+        Assert.Empty(et.GetNavigations());
+    }
+
+    [Fact]
+    public void PostgresDialect_TryStripOuterTransaction_HandlesTrailingLineComments()
+    {
+        const string sql = """
+            BEGIN; -- start migration
+            CREATE TABLE demo (id bigint PRIMARY KEY);
+            COMMIT; -- end migration
+            """;
+
+        var dialect = MigrationDialectRegistry.Get(SqlDialect.PostgreSql);
+        var stripped = dialect.TryStripOuterTransaction(sql, out var innerSql);
+
+        Assert.True(stripped);
+        Assert.Contains("CREATE TABLE demo", innerSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("BEGIN;", innerSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("COMMIT;", innerSql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SqlDdlPatterns_HandlesBracketInsideStringAfterConcatInsideArray()
+    {
+        const string sql = "SELECT ARRAY['a' || '[b'] FROM orders; DROP TABLE legacy_tbl;";
+        var stripped = SqlDdlPatterns.StripCommentsAndLiterals(sql);
+
+        Assert.Contains("DROP TABLE legacy_tbl", stripped, StringComparison.Ordinal);
+        Assert.DoesNotContain("[b", stripped, StringComparison.Ordinal);
+    }
+
+    private sealed class KeylessAuditEntity { public string Code { get; set; } = string.Empty; }
+    private sealed class OwnedIncludeAddr { public string City { get; set; } = string.Empty; public string Zip { get; set; } = string.Empty; }
+    private sealed class OwnedIncludeOwner { public long Id { get; set; } public OwnedIncludeAddr Addr { get; set; } = new(); }
+    private sealed class IndexerSourceEntity { public long Id { get; set; } public string Name { get; set; } = string.Empty; }
+    private sealed class IndexerProjectionEntity
+    {
+        public long Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string this[int i] => Name;
+        public string this[string k] => Name;
+    }
+
+    private sealed class BridgeEdgeCasesRegistry : SharpPersistence.Migrator.Abstractions.IEntityRegistry
+    {
+        public void Configure(SharpPersistence.Migrator.Abstractions.IEntityRegistryBuilder builder)
+        {
+            builder.Entity<KeylessAuditEntity>(e => e.Property(x => x.Code));
+            builder.Entity<OwnedIncludeOwner>(e =>
+            {
+                e.HasKey(x => x.Id);
+                e.OwnsOne(x => x.Addr, o =>
+                {
+                    o.HasIndex(a => a.City).IncludeProperties(x => x.Addr.Zip);
+                });
+            });
+            builder.Entity<IndexerSourceEntity>(e =>
+            {
+                e.HasKey(x => x.Id);
+                e.Property(x => x.Name);
+            });
+        }
+    }
+
+    private sealed class BridgeEdgeCasesDbContext(
+        Microsoft.EntityFrameworkCore.DbContextOptions<BridgeEdgeCasesDbContext> options,
+        DatabaseModel schema) : Microsoft.EntityFrameworkCore.DbContext(options)
+    {
+        protected override void OnModelCreating(Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder)
+        {
+            modelBuilder.ApplyDatabaseModelForPostgreSql(
+                schema,
+                [typeof(KeylessAuditEntity), typeof(OwnedIncludeOwner), typeof(IndexerProjectionEntity)]);
+        }
+    }
+
+    [Fact]
+    public void EfCoreModelBridge_HandlesKeylessEntity_OwnedIncludeIndex_AndOverloadedIndexers()
+    {
+        var opts = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .AddRegistry<BridgeEdgeCasesRegistry>()
+            .ReplaceEntityTypes(r => r.Replace<IndexerProjectionEntity, IndexerSourceEntity>())
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            opts.Dialect,
+            opts.IdentifierCase,
+            opts.PropertyConventions,
+            opts.PostgreSql.Enums,
+            opts.SqlExpressionOptions,
+            opts.PluralizeTableNames,
+            opts.EntityConventions,
+            opts.TableNameConventions,
+            opts.EntityReplacements,
+            [.. opts.Registries]);
+
+        var dbOptions = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<BridgeEdgeCasesDbContext>()
+            .UseNpgsql("Host=localhost;Database=unused")
+            .Options;
+
+        using var ctx = new BridgeEdgeCasesDbContext(dbOptions, schema);
+
+        var keylessType = ctx.Model.FindEntityType(typeof(KeylessAuditEntity));
+        Assert.NotNull(keylessType);
+        Assert.Null(keylessType.FindPrimaryKey());
+
+        var ownedNav = ctx.Model.FindEntityType(typeof(OwnedIncludeOwner))?.FindNavigation(nameof(OwnedIncludeOwner.Addr));
+        Assert.NotNull(ownedNav);
+        Assert.NotEmpty(ownedNav.TargetEntityType.GetIndexes());
+
+        var projType = ctx.Model.FindEntityType(typeof(IndexerProjectionEntity));
+        Assert.NotNull(projType);
+        Assert.NotNull(projType.FindProperty(nameof(IndexerProjectionEntity.Name)));
     }
 
     private enum TestRole { Admin, User }

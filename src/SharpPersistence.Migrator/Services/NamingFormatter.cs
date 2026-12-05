@@ -8,8 +8,9 @@ namespace SharpPersistence.Migrator.Services;
 
 internal static class NamingFormatter
 {
-    private const int MaxFormatCacheEntries = 32_768;
+    private const int MaxFormatCacheEntries = 524_288;
     private static readonly ConcurrentDictionary<(string Identifier, SqlIdentifierCase Convention), string> FormatCache = new();
+    private static int _formatCacheCount;
 
     public static string Format(string identifier, SqlIdentifierCase convention)
     {
@@ -33,9 +34,10 @@ internal static class NamingFormatter
             _ => identifier.Underscore().ToLowerInvariant()
         };
 
-        if (FormatCache.Count < MaxFormatCacheEntries)
+        if (Volatile.Read(ref _formatCacheCount) < MaxFormatCacheEntries &&
+            FormatCache.TryAdd((identifier, convention), formatted))
         {
-            FormatCache.TryAdd((identifier, convention), formatted);
+            Interlocked.Increment(ref _formatCacheCount);
         }
 
         return formatted;

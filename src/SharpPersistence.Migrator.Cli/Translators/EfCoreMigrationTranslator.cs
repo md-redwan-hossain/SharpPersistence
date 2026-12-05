@@ -26,7 +26,7 @@ internal static partial class EfCoreMigrationTranslator
     private const string EfCoreMigrationBuilderTypeName = "Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder";
     private const string EfCoreDbContextAttributeTypeName = "Microsoft.EntityFrameworkCore.Infrastructure.DbContextAttribute";
 
-    [GeneratedRegex(@"\[Migration\(""([^""]+)""\)\]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\[\s*(?:[\w.]*\.)?Migration(?:Attribute)?\s*\(\s*""([^""]+)""\s*\)\s*\]", RegexOptions.CultureInvariant)]
     private static partial Regex MigrationAttrRegex();
 
     public static IReadOnlyList<TranslatedEfCoreMigration> TranslateFromDirectory(
@@ -120,7 +120,7 @@ internal static partial class EfCoreMigrationTranslator
 
         foreach (var (migrationId, (migrationType, migrationBaseType)) in compiledById.OrderBy(kv => kv.Key, StringComparer.Ordinal))
         {
-            var migration = Activator.CreateInstance(migrationType)
+            var migration = Activator.CreateInstance(migrationType, nonPublic: true)
                             ?? throw new InvalidOperationException($"Could not instantiate EF Core migration '{migrationType.FullName}'.");
 
             var providerName = sqlDialect == SqlDialect.Oracle
@@ -248,12 +248,15 @@ internal static partial class EfCoreMigrationTranslator
                     var oldSeqObj = GetProp<object>(op, "OldSequence")!;
                     var seqName = GetRequiredString(op, "Name");
                     var seqSchema = GetProp<string>(op, "Schema");
-                    var newSeq = MapSequence(sqlDialect, seqName, seqSchema, typeof(long), 1,
+                    var seqClrType = GetProp<Type>(op, "ClrType") ?? GetProp<Type>(oldSeqObj, "ClrType") ?? typeof(long);
+                    var oldStartVal = GetValueProp(oldSeqObj, "StartValue", 1L);
+                    var newStartVal = GetValueProp(op, "StartValue", oldStartVal);
+                    var newSeq = MapSequence(sqlDialect, seqName, seqSchema, seqClrType, newStartVal,
                         GetValueProp(op, "IncrementBy", 1),
                         GetProp<long?>(op, "MinValue"),
                         GetProp<long?>(op, "MaxValue"),
                         GetValueProp(op, "IsCyclic", false));
-                    var oldSeq = MapSequence(sqlDialect, seqName, seqSchema, typeof(long), 1,
+                    var oldSeq = MapSequence(sqlDialect, seqName, seqSchema, seqClrType, oldStartVal,
                         GetValueProp(oldSeqObj, "IncrementBy", 1),
                         GetProp<long?>(oldSeqObj, "MinValue"),
                         GetProp<long?>(oldSeqObj, "MaxValue"),
@@ -934,7 +937,7 @@ internal static partial class EfCoreMigrationTranslator
             byte[] bytes => sqlDialect == SqlDialect.Oracle
                 ? $"HEXTORAW('{Convert.ToHexString(bytes)}')"
                 : $"'\\x{Convert.ToHexStringLower(bytes)}'",
-            Enum e => Convert.ToInt64(e, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture),
+            Enum e => Enum.Format(e.GetType(), e, "D"),
             _ => $"'{value.ToString()!.Replace("'", "''")}'"
         };
     }

@@ -373,10 +373,13 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       const pos = entry[1];
       if (pos.x + CARD_W >= minX && pos.x <= maxX && pos.y + pos.h >= minY && pos.y <= maxY) {
         cards.push(entry);
+        if (cards.length >= 250) break;
       }
     }
 
+    const visibleKeys = new Set(cards.map(([k]) => k));
     const edges = layout.edges.filter((edge) => {
+      if (!visibleKeys.has(edge.fromKey) && !visibleKeys.has(edge.toKey)) return false;
       const edgeMinX = Math.min(edge.fromX, edge.toX);
       const edgeMaxX = Math.max(edge.fromX, edge.toX);
       const edgeMinY = Math.min(edge.fromY, edge.toY);

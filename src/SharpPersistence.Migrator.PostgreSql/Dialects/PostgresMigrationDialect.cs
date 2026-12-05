@@ -64,6 +64,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
     {
         var start = 0;
         var inSingleQuote = false;
+        var inEscapeString = false;
         var inDoubleQuote = false;
         var inLineComment = false;
         var blockCommentDepth = 0;
@@ -111,10 +112,20 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
             if (inSingleQuote)
             {
+                if (inEscapeString && c == '\\' && i + 1 < sql.Length)
+                {
+                    i++;
+                    continue;
+                }
+
                 if (c == '\'')
                 {
                     if (i + 1 < sql.Length && sql[i + 1] == '\'') i++;
-                    else inSingleQuote = false;
+                    else
+                    {
+                        inSingleQuote = false;
+                        inEscapeString = false;
+                    }
                 }
 
                 continue;
@@ -145,7 +156,19 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                 continue;
             }
 
-            if (c == '\'') { inSingleQuote = true; prevWord = null; continue; }
+            if (c is 'E' or 'e' &&
+                i + 1 < sql.Length &&
+                sql[i + 1] == '\'' &&
+                (i == 0 || (!char.IsLetterOrDigit(sql[i - 1]) && sql[i - 1] != '_')))
+            {
+                inSingleQuote = true;
+                inEscapeString = true;
+                prevWord = null;
+                i++;
+                continue;
+            }
+
+            if (c == '\'') { inSingleQuote = true; inEscapeString = false; prevWord = null; continue; }
             if (c == '"') { inDoubleQuote = true; prevWord = null; continue; }
 
             if (c == '$' && TryReadDollarTag(sql, i, out var tag))
@@ -264,10 +287,10 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                 nextPos++;
             }
 
-            var trimmed = StripLeadingBlockComments(span[lineStart..lineEnd], ref inBlockComment).Trim();
-            if (!inBlockComment && trimmed.Length > 0 && !trimmed.StartsWith("--", StringComparison.Ordinal))
+            var trimmed = StripTrailingLineComment(StripLeadingBlockComments(span[lineStart..lineEnd], ref inBlockComment)).Trim();
+            if (!inBlockComment && trimmed.Length > 0)
             {
-                hasBegin = trimmed.Equals("BEGIN;", StringComparison.OrdinalIgnoreCase);
+                hasBegin = SqlTransactionScanner.IsTransactionBeginStatement(trimmed.ToString());
                 firstEnd = nextPos;
                 break;
             }
@@ -301,10 +324,10 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
             var prevNl = span[..lineEnd].LastIndexOfAny('\r', '\n');
             var lineStart = prevNl < 0 ? 0 : prevNl + 1;
-            var trimmed = StripTrailingBlockComments(span[lineStart..lineEnd], ref inBlockComment).Trim();
-            if (!inBlockComment && trimmed.Length > 0 && !trimmed.StartsWith("--", StringComparison.Ordinal))
+            var trimmed = StripTrailingLineComment(StripTrailingBlockComments(span[lineStart..lineEnd], ref inBlockComment)).Trim();
+            if (!inBlockComment && trimmed.Length > 0)
             {
-                hasCommit = trimmed.Equals("COMMIT;", StringComparison.OrdinalIgnoreCase);
+                hasCommit = SqlTransactionScanner.IsTransactionCommitStatement(trimmed.ToString());
                 lastStart = lineStart;
                 break;
             }
@@ -336,6 +359,12 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
         innerSql = sql;
         return false;
+    }
+
+    private static ReadOnlySpan<char> StripTrailingLineComment(ReadOnlySpan<char> line)
+    {
+        var idx = line.IndexOf("--", StringComparison.Ordinal);
+        return idx >= 0 ? line[..idx] : line;
     }
 
     private static ReadOnlySpan<char> StripLeadingBlockComments(ReadOnlySpan<char> line, ref bool inBlockComment)
@@ -457,15 +486,22 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             : string.Empty;
 
         await using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
         cmd.CommandText =
             $"""
-            {schemaCreate}CREATE TABLE IF NOT EXISTS {table} (
-                "script_id" uuid NOT NULL,
-                "script_name" varchar(512) NOT NULL,
-                "checksum_sha256" varchar(64) NOT NULL,
-                "applied_at" timestamp with time zone NOT NULL DEFAULT now(),
-                CONSTRAINT "pk_{DbMigratorConsts.HistoryTableName}" PRIMARY KEY ("script_id")
-            );
+            DO $$
+            BEGIN
+                {schemaCreate}CREATE TABLE IF NOT EXISTS {table} (
+                    "script_id" uuid NOT NULL,
+                    "script_name" varchar(512) NOT NULL,
+                    "checksum_sha256" varchar(64) NOT NULL,
+                    "applied_at" timestamp with time zone NOT NULL DEFAULT now(),
+                    CONSTRAINT "pk_{DbMigratorConsts.HistoryTableName}" PRIMARY KEY ("script_id")
+                );
+            EXCEPTION
+                WHEN unique_violation OR duplicate_table OR duplicate_schema THEN
+                    NULL;
+            END $$;
             """;
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
@@ -477,6 +513,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
     {
         var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
         await using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
         cmd.CommandText = $"SELECT to_regclass('{EscapeLiteral(table)}') IS NOT NULL;";
         var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return result is true;
@@ -494,6 +531,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
         cmd.CommandText = $"""
             INSERT INTO {table} ("script_id", "script_name", "checksum_sha256")
             VALUES (@id, @script, @sum)
@@ -555,7 +593,10 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         PostgresLiveSchemaReader.ReadLiveColumnsAsync(conn, expectedTables, ct);
     private static long ComputeLockId(DbMigratorOptions options)
     {
-        var key = $"SharpPersistence.Migrator:{options.HistorySchema ?? "default"}.{DbMigratorConsts.HistoryTableName}";
+        var schema = string.IsNullOrWhiteSpace(options.HistorySchema)
+            ? "public"
+            : options.HistorySchema.Trim();
+        var key = $"SharpPersistence.Migrator:{schema}.{DbMigratorConsts.HistoryTableName}";
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
         return BitConverter.ToInt64(hash, 0);
     }
@@ -574,13 +615,43 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         }
         catch
         {
-            // Lock is automatically released when the PostgreSQL session closes.
+            TryClearPool(conn);
+        }
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo?> ClearPoolMethodCache = new();
+
+    private static void TryClearPool(DbConnection conn)
+    {
+        try
+        {
+            var clearPool = ClearPoolMethodCache.GetOrAdd(
+                conn.GetType(),
+                static t => t.GetMethod("ClearPool", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, [t]));
+            clearPool?.Invoke(null, [conn]);
+        }
+        catch
+        {
+            // Best-effort pool eviction when session cleanup fails.
         }
     }
 
     internal static string NormalizeTypeName(string sqlType)
     {
         var trimmed = sqlType.Trim();
+        var arraySuffix = string.Empty;
+        while (trimmed.EndsWith("[]", StringComparison.Ordinal))
+        {
+            arraySuffix += "[]";
+            trimmed = trimmed[..^2].TrimEnd();
+        }
+
+        var normalizedBase = NormalizeNonArrayTypeName(trimmed);
+        return string.IsNullOrEmpty(arraySuffix) ? normalizedBase : normalizedBase + arraySuffix;
+    }
+
+    private static string NormalizeNonArrayTypeName(string trimmed)
+    {
         var lower = trimmed.ToLowerInvariant().Replace(", ", ",", StringComparison.Ordinal);
         if (lower.StartsWith("varchar(", StringComparison.Ordinal))
         {
@@ -594,7 +665,18 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
         if (lower.StartsWith("decimal(", StringComparison.Ordinal))
         {
-            return "numeric" + lower["decimal".Length..];
+            lower = "numeric" + lower["decimal".Length..];
+        }
+
+        if (lower.StartsWith("numeric(", StringComparison.Ordinal) &&
+            lower.EndsWith(')') &&
+            !lower.Contains(',', StringComparison.Ordinal))
+        {
+            var prec = lower["numeric(".Length..^1].Trim();
+            if (prec.Length > 0 && prec.All(char.IsDigit))
+            {
+                return $"numeric({prec},0)";
+            }
         }
 
         if (lower.StartsWith("timestamptz(", StringComparison.Ordinal) && lower.EndsWith(')'))
@@ -624,9 +706,10 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             "int2" or "smallserial" or "serial2" => "smallint",
             "bool" => "boolean",
             "float4" => "real",
-            "float8" => "double precision",
+            "float8" or "float" => "double precision",
+            "varbit" => "bit varying",
             "varchar" => "character varying",
-            "char" => "character",
+            "char" => "character(1)",
             "decimal" => "numeric",
             "timestamptz" => "timestamp with time zone",
             "timestamp" => "timestamp without time zone",
@@ -745,7 +828,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                 }
                 catch
                 {
-                    // Session settings automatically clear when the connection closes.
+                    TryClearPool(conn);
                 }
             }
 
@@ -777,7 +860,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             }
             catch
             {
-                // Session settings automatically clear when the connection closes.
+                TryClearPool(conn);
             }
         });
     }

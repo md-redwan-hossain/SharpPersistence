@@ -72,6 +72,41 @@ internal static class RoslynSymbolHelper
         return false;
     }
 
+    public static bool IsMarkedReadOnly(
+        INamedTypeSymbol entitySym,
+        INamedTypeSymbol groupSym)
+    {
+        var isDefaultGroup = groupSym.Name is "EntityAttribute" or "DefaultEntityGroup" &&
+                             string.Equals(
+                                 groupSym.ContainingNamespace?.ToDisplayString(),
+                                 "SharpPersistence.Abstractions.Attributes",
+                                 StringComparison.Ordinal);
+
+        foreach (var attr in entitySym.GetAttributes())
+        {
+            var attrClass = attr.AttributeClass;
+            if (attrClass is null ||
+                !string.Equals(attrClass.Name, "EntityAttribute", StringComparison.Ordinal) ||
+                !string.Equals(attrClass.ContainingNamespace?.ToDisplayString(), "SharpPersistence.Abstractions.Attributes", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var matchesGroup = isDefaultGroup
+                ? !attrClass.IsGenericType
+                : attrClass.IsGenericType &&
+                  attrClass.TypeArguments.Length == 1 &&
+                  SymbolEqualityComparer.Default.Equals(attrClass.TypeArguments[0], groupSym);
+
+            if (matchesGroup && GetNamedBool(attr, KnownNames.AttributeProperties.ReadOnly, out _))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static bool GetNamedBool(AttributeData attr, string name, out bool isExplicitlySet)
     {
         foreach (var kv in attr.NamedArguments)

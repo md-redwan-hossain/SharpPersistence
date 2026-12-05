@@ -100,12 +100,12 @@ internal static class DbContextBindingEmitter
                 if (prop.IsReadOnly)
                 {
                     sb.AppendLine(
-                        $"{memberIndent}public IQueryable<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>().AsNoTracking();");
+                        $"{memberIndent}public global::System.Linq.IQueryable<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>().AsNoTracking();");
                 }
                 else
                 {
                     sb.AppendLine(
-                        $"{memberIndent}public DbSet<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>();");
+                        $"{memberIndent}public global::Microsoft.EntityFrameworkCore.DbSet<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>();");
                 }
             }
 
@@ -130,7 +130,7 @@ internal static class DbContextBindingEmitter
                 ? KnownNames.Methods.ApplyDatabaseModelForOracle
                 : KnownNames.Methods.ApplyDatabaseModelForPostgreSql;
 
-            sb.AppendLine($"{memberIndent}protected override void OnModelCreating(ModelBuilder modelBuilder)");
+            sb.AppendLine($"{memberIndent}protected override void OnModelCreating(global::Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder)");
             sb.AppendLine($"{memberIndent}{{");
             sb.AppendLine($"{memberIndent}    base.OnModelCreating(modelBuilder);");
             sb.AppendLine($"{memberIndent}    if ({schemaRef} is not null)");
@@ -148,7 +148,7 @@ internal static class DbContextBindingEmitter
             sb.AppendLine($"{memberIndent}    OnModelCreatingPartial(modelBuilder);");
             sb.AppendLine($"{memberIndent}}}");
             sb.AppendLine();
-            sb.AppendLine($"{memberIndent}partial void OnModelCreatingPartial(ModelBuilder modelBuilder);");
+            sb.AppendLine($"{memberIndent}partial void OnModelCreatingPartial(global::Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder);");
         }
 
         sb.AppendLine($"{indent}}}");

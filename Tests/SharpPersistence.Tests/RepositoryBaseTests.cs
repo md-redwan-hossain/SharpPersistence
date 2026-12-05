@@ -1014,4 +1014,31 @@ public class RepositoryBaseTests : IAsyncLifetime
         await Should.ThrowAsync<ArgumentNullException>(() =>
             _repository.Query().MaxOrNullAsync<int>(null!, ct));
     }
+
+    private sealed class TestUnitOfWork(TestDbContext dbContext) : SharpPersistence.EfCore.UnitOfWork<TestDbContext>(dbContext);
+
+    [Fact]
+    public async Task UnitOfWork_ExecuteInTransactionAsync_ReusesAmbientTransactionWhenNested()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var uow = new TestUnitOfWork(_dbContext);
+
+        await uow.ExecuteInTransactionAsync(async innerCt =>
+        {
+            var outerTx = uow.CurrentTransaction;
+            outerTx.ShouldNotBeNull();
+
+            await uow.ExecuteInTransactionAsync(async nestedCt =>
+            {
+                uow.CurrentTransaction.ShouldBeSameAs(outerTx);
+                await _repository.CreateAsync(new TestEntity { Name = "NestedTx", NumericValue = 42 }, nestedCt);
+                await uow.SaveAsync(nestedCt);
+            }, innerCt);
+
+            uow.CurrentTransaction.ShouldBeSameAs(outerTx);
+        }, ct);
+
+        uow.CurrentTransaction.ShouldBeNull();
+        _dbContext.TestEntities.Any(e => e.Name == "NestedTx").ShouldBeTrue();
+    }
 }

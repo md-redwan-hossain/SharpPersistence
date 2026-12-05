@@ -78,7 +78,7 @@ public sealed partial class BillingRegistry : IEntityRegistry;
 | Mark migrator root project | `[assembly: EntityRegistryRoot]` | `<EntityRegistryRoot>true</EntityRegistryRoot>` |
 | Disable discovery | `[assembly: DisableEntityDiscovery]` | `<DisableEntityDiscovery>true</DisableEntityDiscovery>` |
 
-## Build-Time Diagnostics (`SPM001`–`SPM016`)
+## Build-Time Diagnostics (`SPM001`–`SPM017`)
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
@@ -88,9 +88,11 @@ public sealed partial class BillingRegistry : IEntityRegistry;
 | `SPM005` | Error | Same entity is matched by multiple `[EntityRegistry]` classes in the same project |
 | `SPM006` | Error | Discovered entity or `IEntityGroup` struct must be `public` |
 | `SPM007` | Warning | `[EntityConfiguration<T>]` is not matched by any `[EntityRegistry]` in this project |
+| `SPM008` | Error | `[BindEntityRegistry]` type must be `sealed`, `partial`, and inherit `DbContext` |
 | `SPM014` | Error | `.IsRequired()` cannot be called inside an optional `OwnsOne(...)` navigation |
 | `SPM015` | Error | `ReplaceEntityTypes` cannot replace a type with itself or with a `ReadOnly = true` target |
 | `SPM016` | Error | Concrete entity type referenced in `[EntityRegistry]` `Configure(...)` does not belong to that registry |
+| `SPM017` | Error | `[BindEntityRegistry]` requires referencing either `SharpPersistence.Migrator.EfCore.PostgreSql` or `.Oracle` (not neither or both) |
 
 ## Manual Registration & Registry Conventions (Optional)
 

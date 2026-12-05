@@ -17,7 +17,7 @@ SPM009 | SharpPersistence.Migrator | Error | EntityRegistryItem with Exclude=tru
 SPM010 | SharpPersistence.Migrator | Error | Duplicate BindEntityRegistry or EntityRegistryItem attribute on the same DbContext
 SPM011 | SharpPersistence.Migrator | Error | EntityRegistryItem requires a bound EntityRegistry containing the target entity
 SPM012 | SharpPersistence.Migrator | Error | Generated DbContext property name collides with another entity or existing member
-SPM013 | SharpPersistence.Migrator | Error | Custom DbContext constructor or OnModelCreating does not wire DatabaseModel via ApplySchemaToEfCore
+SPM013 | SharpPersistence.Migrator | Error | Custom DbContext constructor or OnModelCreating does not wire DatabaseModel via ApplyDatabaseModelForPostgreSql or ApplyDatabaseModelForOracle
 SPM014 | SharpPersistence.Migrator | Error | Calling IsRequired() on a property inside an optional OwnsOne navigation is not allowed
 SPM015 | SharpPersistence.Migrator | Error | ReplaceEntityTypes cannot replace a type with itself or with a ReadOnly entity type
 SPM016 | SharpPersistence.Migrator | Error | Concrete entity type referenced in registry Configure does not belong to that registry

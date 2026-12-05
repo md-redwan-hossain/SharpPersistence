@@ -16,18 +16,13 @@
                  Link="EquatableArray.cs" />
         <Compile Include="..\SharpPersistence.Migrator.Generators\SharedRoslynHelpers.cs"
                  Link="SharedRoslynHelpers.cs" />
+        <Compile Include="..\SharpPersistence\Parsers\Internals\SqlLexicalScanner.cs"
+                 Link="SqlLexicalScanner.cs" />
     </ItemGroup>
 
     <ItemGroup>
         <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
-    </ItemGroup>
-
-    <ItemGroup>
-        <None Include="$(OutputPath)\$(AssemblyName).dll"
-              Pack="true"
-              PackagePath="analyzers/dotnet/cs"
-              Visible="false" />
     </ItemGroup>
 
     <ItemGroup>

@@ -349,5 +349,18 @@ public sealed class MigratorCodeFixTests
             """;
         var usageResult = await ApplyCodeFixAsync(new MigratorUsageCodeFixProvider(), conditionalCall, "SPM014", "IsRequired");
         usageResult.ShouldNotContain("IsRequired");
+
+        const string chainedConditionalCall = """
+            class C
+            {
+                void M(dynamic? col)
+                {
+                    col?.IsRequired()?.HasMaxLength(50);
+                }
+            }
+            """;
+        var chainedResult = await ApplyCodeFixAsync(new MigratorUsageCodeFixProvider(), chainedConditionalCall, "SPM014", "IsRequired");
+        chainedResult.ShouldNotContain("IsRequired");
+        chainedResult.ShouldContain("HasMaxLength(50)");
     }
 }

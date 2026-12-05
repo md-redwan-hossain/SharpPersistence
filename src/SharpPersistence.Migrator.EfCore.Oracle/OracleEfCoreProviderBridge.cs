@@ -17,9 +17,14 @@ internal sealed class OracleEfCoreProviderBridge : IEfCoreProviderBridge
         if (column.IdentityOptions is { } opts &&
             (opts.StartValue != 1 || opts.IncrementBy != 1))
         {
-            var seed = checked((int)opts.StartValue);
-            var increment = checked((int)opts.IncrementBy);
-            propertyBuilder.UseIdentityColumn(seed, increment);
+            if (opts.StartValue < int.MinValue || opts.StartValue > int.MaxValue ||
+                opts.IncrementBy < int.MinValue || opts.IncrementBy > int.MaxValue)
+            {
+                throw new NotSupportedException(
+                    $"Oracle EF Core UseIdentityColumn supports Int32 seed/increment values only (column '{column.ColumnName}' requested StartValue={opts.StartValue}, IncrementBy={opts.IncrementBy}).");
+            }
+
+            propertyBuilder.UseIdentityColumn((int)opts.StartValue, (int)opts.IncrementBy);
             return;
         }
 

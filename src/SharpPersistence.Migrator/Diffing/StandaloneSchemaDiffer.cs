@@ -40,7 +40,8 @@ internal static partial class StandaloneSchemaDiffer
         SqlDialect sqlDialect = SqlDialect.PostgreSql,
         bool interactiveRenamePrompt = true,
         OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19,
-        Func<string, bool>? confirmRename = null)
+        Func<string, bool>? confirmRename = null,
+        bool serializeUpdatedSnapshot = true)
     {
         var migratableCurrent = FilterMigratableSchema(currentSchema);
         var previousSchema = DeserializeSnapshot(existingSnapshotJson, sqlDialect);
@@ -71,8 +72,9 @@ internal static partial class StandaloneSchemaDiffer
 
         var sql = mainOps.Count > 0 ? generator.GenerateSql(mainOps) : string.Empty;
         var deferredSql = deferredOps.Count > 0 ? generator.GenerateSql(deferredOps) : string.Empty;
-        var canonical = CanonicalizeForSnapshot(migratableCurrent, sqlDialect);
-        var updatedJson = SnapshotJsonSerializer.SerializeSnapshot(canonical);
+        var updatedJson = serializeUpdatedSnapshot
+            ? SnapshotJsonSerializer.SerializeSnapshot(CanonicalizeForSnapshot(migratableCurrent, sqlDialect))
+            : string.Empty;
 
         return new SchemaDiffResult(true, sql, deferredSql, updatedJson, operations);
     }
@@ -526,18 +528,39 @@ internal static partial class StandaloneSchemaDiffer
 
         if (confirmRename is not null && unmatchedOld.Count > 0 && unmatchedNew.Count > 0)
         {
-            for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+            var pairCount = (long)unmatchedOld.Count * unmatchedNew.Count;
+            if (pairCount <= 256)
             {
-                var o = unmatchedOld[i];
-                for (var j = 0; j < unmatchedNew.Count; j++)
+                var requireColumnOverlap = pairCount > 16;
+                Dictionary<TableSchema, HashSet<string>>? newColSets = null;
+                if (requireColumnOverlap)
                 {
-                    var n = unmatchedNew[j];
-                    if (confirmRename($"Was table '{o.QualifiedName}' renamed to '{n.QualifiedName}'?"))
+                    newColSets = new Dictionary<TableSchema, HashSet<string>>(unmatchedNew.Count);
+                    foreach (var n in unmatchedNew)
                     {
-                        AddMatchedTableRename(o, n, dialect, pendingRenames, renamedTableMap, matchedPairs);
-                        unmatchedOld.RemoveAt(i);
-                        unmatchedNew.RemoveAt(j);
-                        break;
+                        newColSets[n] = n.Columns.Select(static c => c.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    }
+                }
+
+                for (var i = unmatchedOld.Count - 1; i >= 0; i--)
+                {
+                    var o = unmatchedOld[i];
+                    for (var j = 0; j < unmatchedNew.Count; j++)
+                    {
+                        var n = unmatchedNew[j];
+                        if (newColSets is not null &&
+                            !o.Columns.Any(c => newColSets[n].Contains(c.ColumnName)))
+                        {
+                            continue;
+                        }
+
+                        if (confirmRename($"Was table '{o.QualifiedName}' renamed to '{n.QualifiedName}'?"))
+                        {
+                            AddMatchedTableRename(o, n, dialect, pendingRenames, renamedTableMap, matchedPairs);
+                            unmatchedOld.RemoveAt(i);
+                            unmatchedNew.RemoveAt(j);
+                            break;
+                        }
                     }
                 }
             }

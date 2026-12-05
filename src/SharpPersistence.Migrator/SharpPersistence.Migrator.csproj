@@ -36,7 +36,8 @@
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="..\SharpPersistence\SharpPersistence.csproj" />
+        <ProjectReference Include="..\SharpPersistence\SharpPersistence.csproj"
+                          PrivateAssets="none" />
         <ProjectReference Include="..\SharpPersistence.Migrator.Generators\SharpPersistence.Migrator.Generators.csproj"
                           ReferenceOutputAssembly="false"
                           OutputItemType="Analyzer"
@@ -56,11 +57,11 @@
               Pack="true"
               PackagePath="analyzers/dotnet/cs"
               Visible="false" />
-        <None Update="buildTransitive\SharpPersistence.Migrator.props"
+        <None Include="buildTransitive\SharpPersistence.Migrator.props"
               Pack="true"
               PackagePath="buildTransitive\SharpPersistence.Migrator.props"
               Visible="false" />
-        <None Update="buildTransitive\SharpPersistence.Migrator.targets"
+        <None Include="buildTransitive\SharpPersistence.Migrator.targets"
               Pack="true"
               PackagePath="buildTransitive\SharpPersistence.Migrator.targets"
               Visible="false" />

@@ -77,14 +77,11 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
     };
   }, []);
 
-  const runCheck = async (checkDb: boolean, externalSignal?: AbortSignal) => {
-    let signal = externalSignal;
-    if (!signal) {
-      manualAbortRef.current?.abort();
-      const controller = new AbortController();
-      manualAbortRef.current = controller;
-      signal = controller.signal;
-    }
+  const runCheck = async (checkDb: boolean) => {
+    manualAbortRef.current?.abort();
+    const controller = new AbortController();
+    manualAbortRef.current = controller;
+    const { signal } = controller;
 
     setLoading(true);
     setError(null);
@@ -104,15 +101,16 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
       if (signal.aborted) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (manualAbortRef.current === controller) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (doctor !== null) return;
-    const controller = new AbortController();
-    void runCheck(false, controller.signal);
-    return () => controller.abort();
+    void runCheck(false);
+    return () => {
+      manualAbortRef.current?.abort();
+    };
   }, [doctor]);
 
   const { generalDbChecks, registryTabs, totalRegistryIssues } = useMemo(() => {

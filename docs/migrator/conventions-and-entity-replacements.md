@@ -75,9 +75,11 @@ options.MapTableNames(ctx =>
 
 `MapTableNames` calls are composable and run in registration order. `TableNameContext` exposes `EntityType`, `CurrentTableName`, `SchemaName`, `NamingConvention`, `SatisfiesType<T>()` / `SatisfiesType(Type)` (supports closed types and open generic interfaces/base classes), and `SqlIdentifierCase.Transform(string)`.
 
-`EntityBuilder<TEntity>` and `EntityBuilder` expose the same `NamingConvention`, `SqlIdentifierCase.Transform(string)`, and `SatisfiesType<T>()` / `SatisfiesType(Type)` helpers so you can format explicit table, key, index, and column names according to the active naming convention (prefer `nameof(...)` when the property exists on the class):
+`EntityBuilder<TEntity>` and `EntityBuilder` expose the same `NamingConvention`, `SqlIdentifierCase.Transform(string)` (via `using SharpPersistence.Enums;`), and `SatisfiesType<T>()` / `SatisfiesType(Type)` helpers so you can format explicit table, key, index, and column names according to the active naming convention (prefer `nameof(...)` when the property exists on the class):
 
 ```csharp
+using SharpPersistence.Enums;
+
 e.ToTable(e.NamingConvention.Transform("RefDataD"));
 e.HasKey(x => x.Id).HasName(e.NamingConvention.Transform("PkRefDataH"));
 e.Property(x => x.LastActivityById).HasColumnName(e.NamingConvention.Transform(nameof(IAuditable.LastActivityById)));

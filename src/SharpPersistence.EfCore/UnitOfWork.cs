@@ -67,4 +67,59 @@ public abstract class UnitOfWork<TDbContext> : IUnitOfWork
             .UseTransactionAsync(transaction, cancellationToken)
             .ConfigureAwait(false);
     }
+
+    public virtual Task ExecuteInTransactionAsync(
+        Func<CancellationToken, Task> operation,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        if (_dbContext.Database.CurrentTransaction is not null)
+        {
+            return operation(cancellationToken);
+        }
+
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
+        var attempt = 0;
+        return strategy.ExecuteAsync(
+            async ct =>
+            {
+                if (attempt++ > 0)
+                {
+                    _dbContext.ChangeTracker.Clear();
+                }
+
+                await using var trx = await BeginTransactionAsync(ct).ConfigureAwait(false);
+                await operation(ct).ConfigureAwait(false);
+                await trx.CommitAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken);
+    }
+
+    public virtual Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        if (_dbContext.Database.CurrentTransaction is not null)
+        {
+            return operation(cancellationToken);
+        }
+
+        var strategy = _dbContext.Database.CreateExecutionStrategy();
+        var attempt = 0;
+        return strategy.ExecuteAsync(
+            async ct =>
+            {
+                if (attempt++ > 0)
+                {
+                    _dbContext.ChangeTracker.Clear();
+                }
+
+                await using var trx = await BeginTransactionAsync(ct).ConfigureAwait(false);
+                var result = await operation(ct).ConfigureAwait(false);
+                await trx.CommitAsync(ct).ConfigureAwait(false);
+                return result;
+            },
+            cancellationToken);
+    }
 }

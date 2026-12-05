@@ -18,8 +18,10 @@
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="..\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj" />
-        <ProjectReference Include="..\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.EfCore\SharpPersistence.Migrator.EfCore.csproj"
+                          PrivateAssets="none" />
+        <ProjectReference Include="..\SharpPersistence.Migrator.Oracle\SharpPersistence.Migrator.Oracle.csproj"
+                          PrivateAssets="none" />
     </ItemGroup>
 
 </Project>

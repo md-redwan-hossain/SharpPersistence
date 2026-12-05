@@ -59,7 +59,12 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
             .Where(static x => x.HasValue)
             .Select(static (x, _) => x!.Value)
             .Collect()
-            .Select(static (arr, _) => new EquatableArray<LocalDiscoveredEntity>(arr));
+            .Select(static (arr, _) => new EquatableArray<LocalDiscoveredEntity>(
+                arr.Sort(Comparer<LocalDiscoveredEntity>.Create(static (a, b) =>
+                {
+                    var cmp = string.CompareOrdinal(a.GroupFullName, b.GroupFullName);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.FullTypeName, b.FullTypeName);
+                }))));
 
         var localGroupedEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
@@ -70,7 +75,12 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
             .Where(static arr => arr.Length > 0)
             .SelectMany(static (arr, _) => arr)
             .Collect()
-            .Select(static (arr, _) => new EquatableArray<LocalDiscoveredEntity>(arr));
+            .Select(static (arr, _) => new EquatableArray<LocalDiscoveredEntity>(
+                arr.Sort(Comparer<LocalDiscoveredEntity>.Create(static (a, b) =>
+                {
+                    var cmp = string.CompareOrdinal(a.GroupFullName, b.GroupFullName);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.FullTypeName, b.FullTypeName);
+                }))));
 
         var localEntities = localDefaultEntities.Combine(localGroupedEntities);
 

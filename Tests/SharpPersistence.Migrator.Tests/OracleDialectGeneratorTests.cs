@@ -318,15 +318,11 @@ public sealed class OracleDialectGeneratorTests
 
         var sql = generator.GenerateSql(ops);
 
-        // VARCHAR2(50) guarded by ALL_TAB_COLUMNS + CHAR_LENGTH = 50; old default cleared before type MODIFY, new default set after
+        // VARCHAR2(50) guarded by ALL_TAB_COLUMNS + CHAR_LENGTH = 50; type + new default combined atomically into a single MODIFY
         const string codeTypeGuard = "FROM ALL_TAB_COLUMNS WHERE OWNER = 'ACM' AND TABLE_NAME = 'USERS' AND COLUMN_NAME = 'CODE' AND NOT (DATA_TYPE = 'VARCHAR2' AND CHAR_LENGTH = 50);";
-        var firstCodeGuardPos = sql.IndexOf(codeTypeGuard, StringComparison.Ordinal);
-        var clearCodeDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" DEFAULT NULL)';", StringComparison.Ordinal);
-        var modifyCodeTypePos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" VARCHAR2(50))';", StringComparison.Ordinal);
-        var secondCodeGuardPos = sql.IndexOf(codeTypeGuard, clearCodeDefaultPos, StringComparison.Ordinal);
-        var setCodeDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" DEFAULT ''NEW'')';", StringComparison.Ordinal);
-        Assert.True(firstCodeGuardPos >= 0 && firstCodeGuardPos < clearCodeDefaultPos);
-        Assert.True(clearCodeDefaultPos < secondCodeGuardPos && secondCodeGuardPos < modifyCodeTypePos && modifyCodeTypePos < setCodeDefaultPos);
+        var codeGuardPos = sql.IndexOf(codeTypeGuard, StringComparison.Ordinal);
+        var modifyCodePos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" VARCHAR2(50) DEFAULT ''NEW'')';", StringComparison.Ordinal);
+        Assert.True(codeGuardPos >= 0 && codeGuardPos < modifyCodePos);
 
         // VARCHAR2(50 BYTE) guarded by DATA_LENGTH + CHAR_USED = 'B'
         Assert.Contains("AND NOT (DATA_TYPE = 'VARCHAR2' AND DATA_LENGTH = 50 AND CHAR_USED = 'B');", sql);
@@ -335,13 +331,10 @@ public sealed class OracleDialectGeneratorTests
         Assert.Contains("AND NOT (DATA_TYPE = 'NUMBER' AND NVL(DATA_PRECISION, -1) = 18 AND NVL(DATA_SCALE, 0) = 2);", sql);
         Assert.Contains("AND NOT (DATA_TYPE = 'NUMBER' AND NVL(DATA_PRECISION, -1) = 10 AND NVL(DATA_SCALE, 0) = 0);", sql);
 
-        // Bare TIMESTAMP normalized to TIMESTAMP(6) and DEFAULT NULL emitted once before type MODIFY (not LONG DATA_DEFAULT)
+        // Bare TIMESTAMP normalized to TIMESTAMP(6) and combined atomically with DEFAULT NULL (not LONG DATA_DEFAULT)
         Assert.Contains("AND NOT (UPPER(DATA_TYPE) = 'TIMESTAMP(6)');", sql);
         Assert.DoesNotContain("DATA_DEFAULT", sql);
-        var clearCreatedAtDefaultPos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"EVENTS\" MODIFY (\"CREATED_AT\" DEFAULT NULL)';", StringComparison.Ordinal);
-        var modifyCreatedAtTypePos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"EVENTS\" MODIFY (\"CREATED_AT\" TIMESTAMP)';", StringComparison.Ordinal);
-        Assert.True(clearCreatedAtDefaultPos >= 0 && clearCreatedAtDefaultPos < modifyCreatedAtTypePos);
-        Assert.Equal(clearCreatedAtDefaultPos, sql.LastIndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"EVENTS\" MODIFY (\"CREATED_AT\" DEFAULT NULL)';", StringComparison.Ordinal));
+        Assert.Contains("EXECUTE IMMEDIATE 'ALTER TABLE \"EVENTS\" MODIFY (\"CREATED_AT\" TIMESTAMP DEFAULT NULL)';", sql);
 
         // ALTER SEQUENCE guarded by ALL_SEQUENCES
         Assert.Contains("FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = 'ACM' AND SEQUENCE_NAME = 'SEQ_ORDERS';", sql);

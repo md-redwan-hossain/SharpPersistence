@@ -412,8 +412,15 @@ public class SqlCheckConstraintGenerator
         SqlComparisonOperator comparisonOperator, T value, bool? delimitColumns = null)
         where T : struct, INumber<T>
     {
-        var sb = new StringBuilder();
         var delimit = delimitColumns ?? _delimitString;
+        if (_rdbms == Rdbms.Oracle && columnWithOperators.Any(static x => x.mathOperator == SqlMathOperator.Modulo))
+        {
+            var oracleExpr = BuildOracleMathExpression(columnWithOperators, delimit);
+            return NormalizeAndTrim(
+                $"{oracleExpr} {GetComparisonOperatorString(comparisonOperator)} {value.ToString(null, CultureInfo.InvariantCulture)}");
+        }
+
+        var sb = new StringBuilder();
 
         foreach (var item in columnWithOperators)
         {
@@ -446,6 +453,67 @@ public class SqlCheckConstraintGenerator
         var str = sb.ToString();
 
         return NormalizeAndTrim($"{str} {GetComparisonOperatorString(comparisonOperator)} {value.ToString(null, CultureInfo.InvariantCulture)}");
+    }
+
+    private string BuildOracleMathExpression(
+        ICollection<(string column, SqlMathOperator? mathOperator)> columnWithOperators,
+        bool delimit)
+    {
+        var additive = new StringBuilder();
+        string? currentTerm = null;
+        SqlMathOperator? pendingMulOp = null;
+
+        foreach (var item in columnWithOperators)
+        {
+            var col = OperandHandler(TransformCase(item.column), delimit);
+            if (currentTerm is null)
+            {
+                currentTerm = col;
+            }
+            else if (pendingMulOp == SqlMathOperator.Modulo)
+            {
+                currentTerm = $"MOD({currentTerm}, {col})";
+            }
+            else if (pendingMulOp == SqlMathOperator.Multiply)
+            {
+                currentTerm = $"{currentTerm} {SqlOperators.Multiply} {col}";
+            }
+            else if (pendingMulOp == SqlMathOperator.Divide)
+            {
+                currentTerm = $"{currentTerm} {SqlOperators.Divide} {col}";
+            }
+
+            pendingMulOp = null;
+            switch (item.mathOperator)
+            {
+                case null:
+                    additive.Append(currentTerm);
+                    currentTerm = null;
+                    break;
+                case SqlMathOperator.Add:
+                    additive.Append(currentTerm).Append($" {SqlOperators.Add} ");
+                    currentTerm = null;
+                    break;
+                case SqlMathOperator.Subtract:
+                    additive.Append(currentTerm).Append($" {SqlOperators.Subtract} ");
+                    currentTerm = null;
+                    break;
+                case SqlMathOperator.Multiply:
+                case SqlMathOperator.Divide:
+                case SqlMathOperator.Modulo:
+                    pendingMulOp = item.mathOperator;
+                    break;
+                default:
+                    throw new InvalidEnumArgumentException();
+            }
+        }
+
+        if (currentTerm is not null)
+        {
+            additive.Append(currentTerm);
+        }
+
+        return additive.ToString();
     }
 
     private string LengthOperatorHandler(string data)

@@ -606,4 +606,46 @@ public sealed class EntityRegistryGeneratorTests
         var cachedCountAfterGroupEdit = groupEditSteps.Count(o => o.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged);
         Assert.True(cachedCountAfterGroupEdit >= 2, $"Expected BillingRegistry + aggregator to stay Cached/Unchanged when only SalesGroup changed, got {cachedCountAfterGroupEdit}");
     }
+
+    [Fact]
+    public void FileLocalEntityConfiguration_IsSkippedByGenerator()
+    {
+        const string source = """
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.Configuration;
+            namespace FileConfigDemo;
+
+            public sealed class GroupA;
+
+            [Entity<GroupA>]
+            public sealed class Order { public int Id { get; set; } }
+
+            [EntityConfiguration<Order>]
+            file sealed class HiddenOrderConfig : IEntityConfiguration<Order>
+            {
+                public void Configure(EntityBuilder<Order> entity) { }
+            }
+
+            [EntityRegistry<GroupA>]
+            public sealed partial class GroupARegistry : IEntityRegistry;
+            """;
+
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        var tree = CSharpSyntaxTree.ParseText(source, parseOptions, path: "FileConfig.cs", cancellationToken: TestContext.Current.CancellationToken);
+        var compilation = CSharpCompilation.Create(
+            "FileConfigDemo",
+            [tree],
+            BaseReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new EntityRegistryGenerator().AsSourceGenerator()],
+            parseOptions: parseOptions);
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out _, TestContext.Current.CancellationToken);
+
+        var generatedSources = string.Join("\n", outputCompilation.SyntaxTrees.Skip(1).Select(t => t.ToString()));
+        Assert.DoesNotContain("HiddenOrderConfig", generatedSources, StringComparison.Ordinal);
+    }
 }

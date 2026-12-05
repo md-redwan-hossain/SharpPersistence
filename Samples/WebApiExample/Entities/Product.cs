@@ -1,5 +1,8 @@
+using SharpPersistence.Abstractions.Attributes;
+
 namespace WebApiExample.Entities;
 
+[Entity]
 public sealed class Product
 {
     public long Id { get; set; }

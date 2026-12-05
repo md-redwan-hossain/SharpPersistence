@@ -173,11 +173,15 @@ internal static class EntityAnnotator
                 cls.Parent is not TypeDeclarationSyntax &&
                 !cls.Modifiers.Any(SyntaxKind.AbstractKeyword) &&
                 !cls.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+                !cls.Modifiers.Any(SyntaxKind.FileKeyword) &&
                 cls.TypeParameterList is null);
 
     private static string BuildClassKey(ClassDeclarationSyntax cls)
     {
-        var ns = cls.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().FirstOrDefault()?.Name.ToString() ?? string.Empty;
+        var nsParts = cls.Ancestors().OfType<BaseNamespaceDeclarationSyntax>()
+            .Reverse()
+            .Select(static n => n.Name.ToString());
+        var ns = string.Join('.', nsParts);
         return $"{ns}::{cls.Identifier.ValueText}";
     }
 
@@ -199,9 +203,12 @@ internal static class EntityAnnotator
             return root;
         }
 
-        var fileNamespace = root.DescendantNodes()
-            .OfType<BaseNamespaceDeclarationSyntax>()
-            .FirstOrDefault()?.Name.ToString();
+        var fileNamespace = string.Join(
+            '.',
+            root.DescendantNodes()
+                .OfType<BaseNamespaceDeclarationSyntax>()
+                .TakeWhile(static ns => ns is FileScopedNamespaceDeclarationSyntax || ns.Parent is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax)
+                .Select(static ns => ns.Name.ToString()));
         if (string.Equals(fileNamespace, targetNamespace, StringComparison.Ordinal))
         {
             return root;
@@ -213,28 +220,61 @@ internal static class EntityAnnotator
 
         if (root.Usings.Count > 0)
         {
-            return root.WithUsings(root.Usings.Add(usingDirective));
+            var last = root.Usings[^1];
+            var hadBlankAfterLast = last.GetTrailingTrivia().ToFullString().Contains(newline + newline, StringComparison.Ordinal);
+            var normalizedExisting = root.Usings
+                .Select((u, idx) => idx == root.Usings.Count - 1
+                    ? u.WithTrailingTrivia(SyntaxFactory.EndOfLine(newline))
+                    : u)
+                .ToList();
+            var finalNew = hadBlankAfterLast
+                ? usingDirective.WithTrailingTrivia(SyntaxFactory.EndOfLine(newline), SyntaxFactory.EndOfLine(newline))
+                : usingDirective;
+            normalizedExisting.Add(finalNew);
+            return root.WithUsings(SyntaxFactory.List(normalizedExisting));
         }
 
-        // Preserve leading #nullable/#pragma directives and file-header comments above inserted usings.
+        // Preserve leading #nullable/#pragma directives separated from the first declaration by a blank line.
         var firstToken = root.GetFirstToken();
         if (firstToken != default && firstToken.LeadingTrivia.Count > 0)
         {
             var leading = firstToken.LeadingTrivia;
             var splitIdx = -1;
+            var sawBlankAfterSplit = false;
             for (var i = 0; i < leading.Count; i++)
             {
-                if (leading[i].IsDirective ||
-                    leading[i].IsKind(SyntaxKind.SingleLineCommentTrivia) ||
-                    leading[i].IsKind(SyntaxKind.MultiLineCommentTrivia))
+                if (leading[i].IsDirective)
                 {
                     splitIdx = i;
+                    sawBlankAfterSplit = false;
+                }
+                else if (leading[i].IsKind(SyntaxKind.EndOfLineTrivia) &&
+                         i + 1 < leading.Count &&
+                         leading[i + 1].IsKind(SyntaxKind.EndOfLineTrivia) &&
+                         i > splitIdx)
+                {
+                    // Treat comments before a blank line as file header rather than member doc/inline comments.
+                    var hasCommentBefore = false;
+                    for (var j = Math.Max(0, splitIdx + 1); j < i; j++)
+                    {
+                        if (leading[j].IsKind(SyntaxKind.SingleLineCommentTrivia) ||
+                            leading[j].IsKind(SyntaxKind.MultiLineCommentTrivia))
+                        {
+                            hasCommentBefore = true;
+                            break;
+                        }
+                    }
+
+                    if (hasCommentBefore)
+                    {
+                        splitIdx = i - 1;
+                        sawBlankAfterSplit = true;
+                    }
                 }
             }
 
             if (splitIdx >= 0)
             {
-                // Include trailing end-of-line after the last directive/comment in the header.
                 var headerEnd = splitIdx + 1;
                 while (headerEnd < leading.Count && leading[headerEnd].IsKind(SyntaxKind.EndOfLineTrivia))
                 {
@@ -247,7 +287,9 @@ internal static class EntityAnnotator
                     headerTrivia = headerTrivia.Add(SyntaxFactory.EndOfLine(newline));
                 }
 
-                var remainderTrivia = SyntaxFactory.TriviaList(leading.Skip(headerEnd));
+                var remainderTrivia = sawBlankAfterSplit || headerEnd < leading.Count
+                    ? SyntaxFactory.TriviaList(leading.Skip(headerEnd))
+                    : SyntaxFactory.TriviaList();
                 var updatedRoot = root.ReplaceToken(firstToken, firstToken.WithLeadingTrivia(remainderTrivia));
                 var insertedUsing = usingDirective
                     .WithLeadingTrivia(headerTrivia)

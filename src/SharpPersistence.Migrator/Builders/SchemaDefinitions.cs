@@ -201,7 +201,7 @@ internal sealed class TableDefinition
             return existing;
         }
 
-        var navProperty = parentType.GetProperty(navigationPropertyName, BindingFlags.Public | BindingFlags.Instance)
+        var navProperty = FindPublicInstanceProperty(parentType, navigationPropertyName)
             ?? throw new InvalidOperationException(
                 $"Owned navigation property '{navigationPropertyName}' was not found on '{parentType.Name}'.");
 
@@ -478,7 +478,9 @@ internal sealed class TableDefinition
         bool isUnique = false,
         bool isNotValid = false)
     {
-        ForeignKeys.RemoveAll(x => x.DependentProps.SequenceEqual(depProps, StringComparer.Ordinal));
+        ForeignKeys.RemoveAll(x =>
+            x.PrincipalType == principalType &&
+            x.DependentProps.SequenceEqual(depProps, StringComparer.Ordinal));
         ForeignKeys.Add(new ForeignKeyDefinition(principalType, depProps, principalProps, name, onDelete, isCircular, isUnique, isNotValid));
     }
 }

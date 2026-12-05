@@ -7,7 +7,7 @@
 | Interface | Role |
 | --- | --- |
 | `IRepositoryCore<TEntity>` | Composable, non-tracking-by-default repository (`Query()`, writes, bulk deletes) |
-| `IEntityQuery<T>` | Fluent query pipeline (`.Where`, `.OrderBy`, `.OffsetPaginate`, `.Select`, `.EnableTracking`, `.IgnoreQueryFilters`, async terminals) |
+| `IEntityQuery<T>` | Fluent query pipeline (`.Where`, `.OrderBy`, `.OrderByDesc`, `.ThenBy`, `.ThenByDesc`, `.OffsetPaginate`, `.Select`, `.EnableTracking`, `.IgnoreQueryFilters`, async terminals) |
 | `IUnitOfWork` | `Save()`, `SaveAsync(ct)`, `BeginTransaction(...)`, `BeginTransactionAsync(...)` (returning `IUnitOfWorkTransaction`), `UseTransactionAsync(...)`, `CurrentTransaction` |
 | `IRepositoryBase<TEntity>` | Legacy overload-based repository interface (prefer `IRepositoryCore<TEntity>` for new code) |
 
@@ -73,6 +73,9 @@ using SharpPersistence.Abstractions.Attributes;
 
 You can also disable it via MSBuild: `<DisableEntityDiscovery>true</DisableEntityDiscovery>`.
 
-## SQL Parser & Value Objects
+## SQL Parser, Keys, & Utility Types
 
-`SharpPersistence.Abstractions` also includes `IParsedSqlStorage` (see [SQL Parser & ParsedSqlStorage](/core/sql-parser)) and SQL value objects (`ParsedSql`, `SqlFile`, `SqlLine`, `SqlBlockInfo`).
+`SharpPersistence.Abstractions` also includes:
+* `IParsedSqlStorage` (see [SQL Parser & ParsedSqlStorage](/core/sql-parser)) and SQL value objects (`ParsedSql`, `SqlFile`, `SqlLine`, `SqlBlockInfo`).
+* Query/projection DTO helpers: `EntityKey<TKey>`, `KeyData<TKey, TData>`, and `PagedData<T>`.
+* `[HideFromDbContextAssemblyScan]` attribute for excluding EF Core `IEntityTypeConfiguration<T>` classes from assembly scanning when migrating gradually.

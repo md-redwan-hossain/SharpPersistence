@@ -61,6 +61,16 @@ export function App() {
   const [doctor, setDoctor] = useState<UiDoctor | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("entities");
+  const [visitedTabs, setVisitedTabs] = useState<Set<Tab>>(() => new Set<Tab>(["entities"]));
+  const switchTab = (next: Tab) => {
+    setTab(next);
+    setVisitedTabs((prev) => {
+      if (prev.has(next)) return prev;
+      const copy = new Set(prev);
+      copy.add(next);
+      return copy;
+    });
+  };
   const [selectedTableKey, setSelectedTableKey] = useState<string | null>(null);
   const [erdRegistryFilter, setErdRegistryFilter] = useState<string | null>(null);
 
@@ -238,7 +248,7 @@ export function App() {
 
         <Tabs
           value={tab}
-          onValueChange={(v) => setTab(v as Tab)}
+          onValueChange={(v) => switchTab(v as Tab)}
           className="w-full lg:w-auto lg:order-2 overflow-x-auto"
         >
           <TabsList className="w-full lg:w-auto justify-start">
@@ -398,59 +408,71 @@ export function App() {
         </CommandList>
       </CommandDialog>
 
-      {tab === "entities" && (
-        <EntityExplorer
-          overview={overview}
-          selectedKey={selectedTableKey}
-          onSelectTable={setSelectedTableKey}
-        />
+      {visitedTabs.has("entities") && (
+        <div className={tab === "entities" ? "flex-1 flex flex-col min-h-0" : "hidden"}>
+          <EntityExplorer
+            overview={overview}
+            selectedKey={selectedTableKey}
+            onSelectTable={setSelectedTableKey}
+          />
+        </div>
       )}
 
-      {tab === "erd" && (
-        <ErdView
-          overview={overview}
-          initialRegistry={erdRegistryFilter}
-          onInspectTable={(key) => {
-            setSelectedTableKey(key);
-            setTab("entities");
-          }}
-        />
+      {visitedTabs.has("erd") && (
+        <div className={tab === "erd" ? "flex-1 flex flex-col min-h-0" : "hidden"}>
+          <ErdView
+            overview={overview}
+            initialRegistry={erdRegistryFilter}
+            onInspectTable={(key) => {
+              setSelectedTableKey(key);
+              switchTab("entities");
+            }}
+          />
+        </div>
       )}
 
-      {tab === "dependencies" && (
-        <DependenciesView
-          dependencies={dependencies}
-          onLoaded={setDependencies}
-          onOpenInErd={(regName) => {
-            setErdRegistryFilter(regName);
-            setTab("erd");
-          }}
-          onOpenInEntities={(regName) => {
-            const first = overview.registries.find((r) => r.name === regName)?.tables[0];
-            if (first) setSelectedTableKey(tableKey(first));
-            setTab("entities");
-          }}
-        />
+      {visitedTabs.has("dependencies") && (
+        <div className={tab === "dependencies" ? "flex-1 flex flex-col min-h-0" : "hidden"}>
+          <DependenciesView
+            dependencies={dependencies}
+            onLoaded={setDependencies}
+            onOpenInErd={(regName) => {
+              setErdRegistryFilter(regName);
+              switchTab("erd");
+            }}
+            onOpenInEntities={(regName) => {
+              const first = overview.registries.find((r) => r.name === regName)?.tables[0];
+              if (first) setSelectedTableKey(tableKey(first));
+              switchTab("entities");
+            }}
+          />
+        </div>
       )}
 
-      {tab === "migrations" && (
-        <MigrationsView
-          runlistCount={overview.runlistScriptCount}
-          registries={overview.registries.map((r) => r.name)}
-          dryRun={dryRun}
-          onDryRunLoaded={setDryRun}
-          repairScan={repairScan}
-          onRepairScanLoaded={setRepairScan}
-          adaptReport={adaptReport}
-          adaptScannedRegistry={adaptScannedRegistry}
-          onAdaptReportLoaded={(report, registry) => {
-            setAdaptReport(report);
-            setAdaptScannedRegistry(registry);
-          }}
-        />
+      {visitedTabs.has("migrations") && (
+        <div className={tab === "migrations" ? "flex-1 flex flex-col min-h-0" : "hidden"}>
+          <MigrationsView
+            runlistCount={overview.runlistScriptCount}
+            registries={overview.registries.map((r) => r.name)}
+            dryRun={dryRun}
+            onDryRunLoaded={setDryRun}
+            repairScan={repairScan}
+            onRepairScanLoaded={setRepairScan}
+            adaptReport={adaptReport}
+            adaptScannedRegistry={adaptScannedRegistry}
+            onAdaptReportLoaded={(report, registry) => {
+              setAdaptReport(report);
+              setAdaptScannedRegistry(registry);
+            }}
+          />
+        </div>
       )}
 
-      {tab === "doctor" && <DoctorView doctor={doctor} onDoctorLoaded={setDoctor} />}
+      {visitedTabs.has("doctor") && (
+        <div className={tab === "doctor" ? "flex-1 flex flex-col min-h-0" : "hidden"}>
+          <DoctorView doctor={doctor} onDoctorLoaded={setDoctor} />
+        </div>
+      )}
     </div>
   );
 }

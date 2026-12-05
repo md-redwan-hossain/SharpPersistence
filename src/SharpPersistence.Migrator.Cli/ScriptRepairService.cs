@@ -216,12 +216,19 @@ internal static partial class ScriptRepairService
             if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(stmt.Action, "RENAME", StringComparison.OrdinalIgnoreCase))
             {
-                if (!surviving.Remove(key, dialect) &&
-                    string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
-                    string.IsNullOrWhiteSpace(stmt.Schema))
+                if (!surviving.Remove(key, dialect))
                 {
-                    surviving.RemoveUnqualifiedIndex(stmt.ObjectName, dialect);
+                    if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                        string.IsNullOrWhiteSpace(stmt.Schema))
+                    {
+                        surviving.RemoveUnqualifiedIndex(stmt.ObjectName, dialect);
+                    }
+                    else if (dialect == SqlDialect.Oracle && !string.IsNullOrWhiteSpace(stmt.Schema))
+                    {
+                        var unqualifiedStmt = stmt with { Schema = null };
+                        surviving.Remove(BuildObjectKey(unqualifiedStmt, dialect), dialect);
+                    }
                 }
 
                 if (string.Equals(stmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
@@ -541,15 +548,26 @@ internal static partial class ScriptRepairService
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql).TrimStart();
         if (dialect == SqlDialect.PostgreSql)
         {
+            if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase) ||
+                sanitized.Contains("IF EXISTS", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             if (sanitized.StartsWith("DO ", StringComparison.OrdinalIgnoreCase) ||
                 sanitized.StartsWith("DO$", StringComparison.OrdinalIgnoreCase) ||
                 sanitized.StartsWith("DO\r", StringComparison.OrdinalIgnoreCase) ||
                 sanitized.StartsWith("DO\n", StringComparison.OrdinalIgnoreCase))
             {
-                return true;
+                return sanitized.Contains("pg_catalog.", StringComparison.OrdinalIgnoreCase) ||
+                       sanitized.Contains("information_schema.", StringComparison.OrdinalIgnoreCase) ||
+                       sanitized.Contains("pg_class", StringComparison.OrdinalIgnoreCase) ||
+                       sanitized.Contains("pg_constraint", StringComparison.OrdinalIgnoreCase) ||
+                       sanitized.Contains("pg_type", StringComparison.OrdinalIgnoreCase) ||
+                       sanitized.Contains("EXCEPTION", StringComparison.OrdinalIgnoreCase);
             }
 
-            return sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase);
+            return false;
         }
 
         if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
@@ -562,7 +580,16 @@ internal static partial class ScriptRepairService
         {
             return sanitized.Contains("EXCEPTION", StringComparison.OrdinalIgnoreCase) ||
                    sanitized.Contains("COUNT(*)", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("IF ", StringComparison.OrdinalIgnoreCase);
+                   sanitized.Contains("ALL_TABLES", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("USER_TABLES", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("ALL_TAB_COLUMNS", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("USER_TAB_COLUMNS", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("ALL_CONSTRAINTS", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("USER_CONSTRAINTS", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("ALL_INDEXES", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("USER_INDEXES", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("ALL_SEQUENCES", StringComparison.OrdinalIgnoreCase) ||
+                   sanitized.Contains("ALL_TYPES", StringComparison.OrdinalIgnoreCase);
         }
 
         return false;

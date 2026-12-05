@@ -595,4 +595,40 @@ public sealed class EntityConventionTests
         var orderTable = Assert.Single(crossSchema.Tables, t => t.EntityName.EndsWith(nameof(RegularTrackable)));
         Assert.Equal("2 = 2", Assert.Single(orderTable.CheckConstraints).Sql);
     }
+
+    private sealed class OverrideCheckConstraintRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder)
+        {
+            builder.Entity<RegularTrackable>(_ => { });
+            builder.ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
+                m.Entity<RegularTrackable>(e => e.HasCheckConstraint("CK_GLOBAL_VS_REGISTRY", "2 = 2")));
+        }
+    }
+
+    [Fact]
+    public void ConfigureEntities_SeparateRuleInSamePhase_CanOverrideGlobalCheckConstraint()
+    {
+        var optionsBuilder = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
+                m.Entity<RegularTrackable>(e => e.HasCheckConstraint("CK_GLOBAL_VS_REGISTRY", "1 = 1")))
+            .AddRegistry<OverrideCheckConstraintRegistry>();
+
+        var opts = optionsBuilder.Build();
+        var schema = SchemaScanner.ScanRegistries(
+            opts.Dialect,
+            opts.IdentifierCase,
+            opts.PropertyConventions,
+            opts.PostgreSql.Enums,
+            opts.SqlExpressionOptions,
+            opts.PluralizeTableNames,
+            opts.EntityConventions,
+            opts.TableNameConventions,
+            opts.EntityReplacements,
+            [.. opts.Registries]);
+
+        var table = Assert.Single(schema.Tables, t => t.EntityName.EndsWith(nameof(RegularTrackable)));
+        Assert.Equal("2 = 2", Assert.Single(table.CheckConstraints).Sql);
+    }
 }

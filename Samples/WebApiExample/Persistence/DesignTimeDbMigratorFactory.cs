@@ -1,13 +1,18 @@
 using Npgsql;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Attributes;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Generated;
 using WebApiExample.Entities;
+
+[assembly: EntityRegistryRoot]
 
 namespace WebApiExample.Persistence;
 
+[EntityConfiguration<Category>]
 public sealed class CategoryConfiguration : IEntityConfiguration<Category>
 {
     public void Configure(EntityBuilder<Category> b)
@@ -25,6 +30,7 @@ public sealed class CategoryConfiguration : IEntityConfiguration<Category>
     }
 }
 
+[EntityConfiguration<Product>]
 public sealed class ProductConfiguration : IEntityConfiguration<Product>
 {
     public void Configure(EntityBuilder<Product> b)
@@ -51,13 +57,12 @@ public sealed class ProductConfiguration : IEntityConfiguration<Product>
     }
 }
 
-public sealed class WebApiExampleRegistry : IEntityRegistry
+[EntityRegistry]
+public sealed partial class WebApiExampleRegistry : IEntityRegistry
 {
     public void Configure(IEntityRegistryBuilder registry)
     {
         registry.HasDefaultSchema("public");
-        registry.Map<Category, CategoryConfiguration>();
-        registry.Map<Product, ProductConfiguration>();
     }
 }
 
@@ -67,6 +72,6 @@ public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory
     {
         options.UsePostgreSql(() => new NpgsqlConnection("Host=localhost;Database=webapi_example;Username=postgres;Password=postgres"))
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
-            .AddRegistry<WebApiExampleRegistry>();
+            .AddGeneratedEntityRegistries();
     }
 }

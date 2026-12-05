@@ -18,6 +18,12 @@
     <ProjectReference Include="..\..\src\SharpPersistence.Abstractions\SharpPersistence.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\SharpPersistence.Migrator.EfCore.PostgreSql\SharpPersistence.Migrator.EfCore.PostgreSql.csproj" />
     <ProjectReference Include="..\..\src\SharpPersistence\SharpPersistence.csproj" />
+    <ProjectReference Include="..\..\src\SharpPersistence.Abstractions.Generators\SharpPersistence.Abstractions.Generators.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\src\SharpPersistence.Migrator.Generators\SharpPersistence.Migrator.Generators.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>

@@ -43,13 +43,15 @@ internal static partial class UiDdlCatalogChecker
             var execMatches = SqlDdlPatterns.ExecuteImmediate().Matches(noComments);
             if (execMatches.Count > 0)
             {
+                var useInnerSql = execMatches.Count > 1;
                 foreach (Match em in execMatches)
                 {
-                    var innerRaw = em.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
+                    var innerRaw = em.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal).Trim();
                     var innerSanitized = SqlDdlPatterns.StripCommentsAndLiterals(innerRaw).Trim();
-                    if (innerSanitized.Length > 0 && TryParseDdl(innerSanitized, trimmed, result.Count, includeRenames, dialect, out var innerDto))
+                    if (innerSanitized.Length > 0)
                     {
-                        result.Add(innerDto);
+                        var orig = useInnerSql ? innerRaw : trimmed;
+                        AppendParsedDdls(innerSanitized, orig, result, includeRenames, dialect);
                     }
                 }
 
@@ -58,27 +60,262 @@ internal static partial class UiDdlCatalogChecker
 
             if (TryExtractDoBlockBody(noComments, out var doBody))
             {
-                var doSanitized = SqlDdlPatterns.StripCommentsAndLiterals(doBody, stripDollarQuoted: false);
-                foreach (var part in doSanitized.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                var doParts = SplitDoBodyStatements(doBody);
+                var innerMatches = new List<(string Sanitized, string Raw)>();
+                foreach (var rawPart in doParts)
                 {
-                    var candidate = StripPlPgSqlLeadIn(part);
-                    if (candidate.Length > 0 && TryParseDdl(candidate, trimmed, result.Count, includeRenames, dialect, out var innerDto))
+                    var sanitizedPart = SqlDdlPatterns.StripCommentsAndLiterals(rawPart, stripDollarQuoted: false).Trim();
+                    var candidate = StripPlPgSqlLeadIn(sanitizedPart);
+                    var rawCandidate = StripPlPgSqlLeadIn(rawPart);
+                    if (candidate.Length > 0)
                     {
-                        result.Add(innerDto);
+                        innerMatches.Add((candidate, rawCandidate.Length > 0 ? rawCandidate : trimmed));
                     }
+                }
+
+                var useInnerSql = innerMatches.Count > 1;
+                foreach (var (candidate, rawCandidate) in innerMatches)
+                {
+                    AppendParsedDdls(candidate, useInnerSql ? rawCandidate : trimmed, result, includeRenames, dialect);
                 }
 
                 continue;
             }
 
             var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(noComments).Trim();
-            if (sanitized.Length > 0 && TryParseDdl(sanitized, trimmed, result.Count, includeRenames, dialect, out var dto))
+            if (sanitized.Length > 0)
             {
-                result.Add(dto);
+                AppendParsedDdls(sanitized, trimmed, result, includeRenames, dialect);
             }
         }
 
         return result;
+    }
+
+    private static List<string> SplitDoBodyStatements(string body)
+    {
+        var results = new List<string>();
+        var current = new StringBuilder();
+        var depth = 0;
+        var inSingle = false;
+        var inDouble = false;
+        var inLineComment = false;
+        var blockCommentDepth = 0;
+        for (var i = 0; i < body.Length; i++)
+        {
+            var c = body[i];
+            if (inLineComment)
+            {
+                if (c == '\n')
+                {
+                    inLineComment = false;
+                    current.Append(c);
+                }
+                continue;
+            }
+
+            if (blockCommentDepth > 0)
+            {
+                if (c == '/' && i + 1 < body.Length && body[i + 1] == '*')
+                {
+                    blockCommentDepth++;
+                    i++;
+                }
+                else if (c == '*' && i + 1 < body.Length && body[i + 1] == '/')
+                {
+                    blockCommentDepth--;
+                    i++;
+                    if (blockCommentDepth == 0) current.Append(' ');
+                }
+                continue;
+            }
+
+            if (inSingle)
+            {
+                current.Append(c);
+                if (c == '\'' && (i + 1 >= body.Length || body[i + 1] != '\'')) inSingle = false;
+                else if (c == '\'') current.Append(body[++i]);
+                continue;
+            }
+
+            if (inDouble)
+            {
+                current.Append(c);
+                if (c == '"' && (i + 1 >= body.Length || body[i + 1] != '"')) inDouble = false;
+                else if (c == '"') current.Append(body[++i]);
+                continue;
+            }
+
+            if (c == '-' && i + 1 < body.Length && body[i + 1] == '-')
+            {
+                inLineComment = true;
+                i++;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < body.Length && body[i + 1] == '*')
+            {
+                blockCommentDepth = 1;
+                i++;
+                continue;
+            }
+
+            if (c == '\'') { inSingle = true; current.Append(c); continue; }
+            if (c == '"') { inDouble = true; current.Append(c); continue; }
+            if (c == '(') { depth++; current.Append(c); continue; }
+            if (c == ')') { depth = Math.Max(0, depth - 1); current.Append(c); continue; }
+
+            if (c == ';' && depth == 0)
+            {
+                var stmt = current.ToString().Trim();
+                current.Clear();
+                if (stmt.Length > 0) results.Add(stmt);
+                continue;
+            }
+
+            current.Append(c);
+        }
+
+        var tail = current.ToString().Trim();
+        if (tail.Length > 0) results.Add(tail);
+        return results;
+    }
+
+    private static void AppendParsedDdls(
+        string clean,
+        string originalSql,
+        List<UiDdlStatementDto> output,
+        bool includeRenames,
+        SqlDialect dialect)
+    {
+        if (AddColumnRx().Match(clean) is { Success: true } addMatch)
+        {
+            var (schema, table) = SplitQualified(addMatch.Groups[1].Value, dialect);
+            var cols = ExtractAdditionalAddColumns(clean, addMatch, dialect);
+            foreach (var col in cols)
+            {
+                output.Add(new UiDdlStatementDto(
+                    output.Count,
+                    "ADD",
+                    "Column",
+                    schema,
+                    table,
+                    col,
+                    $"{FormatTarget(schema, table)}.{col}",
+                    originalSql));
+            }
+            return;
+        }
+
+        if (TryParseDdl(clean, originalSql, output.Count, includeRenames, dialect, out var single))
+        {
+            output.Add(single);
+        }
+    }
+
+    private static List<string> ExtractAdditionalAddColumns(string clean, Match firstMatch, SqlDialect dialect)
+    {
+        var cols = new List<string> { Unquote(firstMatch.Groups[2].Value, dialect) };
+        var seen = new HashSet<string>(cols, StringComparer.OrdinalIgnoreCase);
+
+        var addIdx = clean.IndexOf("ADD", firstMatch.Groups[1].Index + firstMatch.Groups[1].Length, StringComparison.OrdinalIgnoreCase);
+        if (addIdx < 0)
+        {
+            return cols;
+        }
+
+        var tail = clean[(addIdx + 3)..].TrimStart();
+        if (tail.StartsWith('('))
+        {
+            var parenEnd = FindMatchingParen(tail, 0);
+            if (parenEnd > 1)
+            {
+                foreach (var item in SplitTopLevelCommas(tail[1..parenEnd]))
+                {
+                    var nameMatch = LeadingIdentRx().Match(item);
+                    if (nameMatch.Success)
+                    {
+                        var candidate = Unquote(nameMatch.Groups[1].Value, dialect);
+                        if (!IsConstraintKeyword(candidate) && seen.Add(candidate))
+                        {
+                            cols.Add(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            foreach (var item in SplitTopLevelCommas(clean[(addIdx)..]))
+            {
+                var m = MultiAddClauseRx().Match(item);
+                if (m.Success)
+                {
+                    var candidate = Unquote(m.Groups[1].Value, dialect);
+                    if (!IsConstraintKeyword(candidate) && seen.Add(candidate))
+                    {
+                        cols.Add(candidate);
+                    }
+                }
+            }
+        }
+
+        return cols;
+    }
+
+    private static bool IsConstraintKeyword(string ident) =>
+        ident.Equals("CONSTRAINT", StringComparison.OrdinalIgnoreCase) ||
+        ident.Equals("PRIMARY", StringComparison.OrdinalIgnoreCase) ||
+        ident.Equals("FOREIGN", StringComparison.OrdinalIgnoreCase) ||
+        ident.Equals("UNIQUE", StringComparison.OrdinalIgnoreCase) ||
+        ident.Equals("CHECK", StringComparison.OrdinalIgnoreCase) ||
+        ident.Equals("EXCLUDE", StringComparison.OrdinalIgnoreCase) ||
+        ident.Equals("SUPPLEMENTAL", StringComparison.OrdinalIgnoreCase) ||
+        ident.Equals("PERIOD", StringComparison.OrdinalIgnoreCase);
+
+    private static int FindMatchingParen(string text, int openIndex)
+    {
+        var depth = 0;
+        var inDouble = false;
+        for (var i = openIndex; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '"') { inDouble = !inDouble; continue; }
+            if (inDouble) continue;
+            if (c == '(') depth++;
+            else if (c == ')')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static List<string> SplitTopLevelCommas(string text)
+    {
+        var list = new List<string>();
+        var depth = 0;
+        var inDouble = false;
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == '"') { inDouble = !inDouble; continue; }
+            if (inDouble) continue;
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.Max(0, depth - 1);
+            else if (c == ',' && depth == 0)
+            {
+                list.Add(text[start..i].Trim());
+                start = i + 1;
+            }
+        }
+        if (start < text.Length)
+        {
+            list.Add(text[start..].Trim());
+        }
+        return list;
     }
 
     private static bool TryExtractDoBlockBody(string sql, out string body)
@@ -144,10 +381,10 @@ internal static partial class UiDdlCatalogChecker
                 current.StartsWith("IF\r", StringComparison.OrdinalIgnoreCase) ||
                 current.StartsWith("IF\n", StringComparison.OrdinalIgnoreCase))
             {
-                var thenIdx = current.IndexOf("THEN", StringComparison.OrdinalIgnoreCase);
-                if (thenIdx >= 0)
+                var thenMatch = ThenKeywordRx().Match(current);
+                if (thenMatch.Success)
                 {
-                    current = current[(thenIdx + 4)..].TrimStart();
+                    current = current[(thenMatch.Index + thenMatch.Length)..].TrimStart();
                     continue;
                 }
             }
@@ -567,21 +804,12 @@ internal static partial class UiDdlCatalogChecker
                 continue;
             }
 
-            if (c == '$')
+            if (c == '$' && SqlDdlPatterns.TryReadDollarTag(sql, i, out var tag))
             {
-                var tagEnd = i + 1;
-                while (tagEnd < sql.Length && (char.IsLetterOrDigit(sql[tagEnd]) || sql[tagEnd] == '_'))
-                {
-                    tagEnd++;
-                }
-
-                if (tagEnd < sql.Length && sql[tagEnd] == '$')
-                {
-                    dollarTag = sql[i..(tagEnd + 1)];
-                    sb.Append(dollarTag);
-                    i = tagEnd;
-                    continue;
-                }
+                dollarTag = tag;
+                sb.Append(dollarTag);
+                i += tag.Length - 1;
+                continue;
             }
 
             if (c == '\'')
@@ -745,4 +973,13 @@ internal static partial class UiDdlCatalogChecker
 
     [GeneratedRegex(@"\A\s*ALTER\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+TO\s+", RegexOptions.IgnoreCase)]
     private static partial Regex RenameSequenceRx();
+
+    [GeneratedRegex(@"\bTHEN\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ThenKeywordRx();
+
+    [GeneratedRegex(@"\A\s*(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    private static partial Regex LeadingIdentRx();
+
+    [GeneratedRegex(@"\A\s*ADD\s+(?:COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?|(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|SUPPLEMENTAL|PERIOD)\b)(?:IF\s+NOT\s+EXISTS\s+)?)(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    private static partial Regex MultiAddClauseRx();
 }

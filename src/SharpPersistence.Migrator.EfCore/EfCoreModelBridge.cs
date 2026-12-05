@@ -26,6 +26,7 @@ internal static class EfCoreModelBridge
 
         HashSet<Type>? includedSet = includedEntityTypes is null ? null : [.. includedEntityTypes];
         ApplySequences(modelBuilder, schema.Sequences);
+        providerBridge.ConfigureModel(modelBuilder, schema);
 
         var clrTypeByEntityName = schema.ClrTypeByEntityName.Count > 0
             ? schema.ClrTypeByEntityName
@@ -121,9 +122,11 @@ internal static class EfCoreModelBridge
         }
 
         var current = clrType;
-        for (var i = 0; i < 8; i++)
+        HashSet<Type>? visited = null;
+        while (schema.EntityReplacements.TryGetValue(current, out var next) && next != current)
         {
-            if (!schema.EntityReplacements.TryGetValue(current, out var next) || next == current)
+            visited ??= [clrType];
+            if (!visited.Add(next))
             {
                 break;
             }
@@ -251,13 +254,54 @@ internal static class EfCoreModelBridge
             var mappedColumns = new HashSet<string>(StringComparer.Ordinal);
             foreach (var col in owningTable.Columns)
             {
-                if (col.IsOwnedColumn || !propNames.Contains(col.PropertyName))
+                if (!col.IsOwnedColumn && propNames.Contains(col.PropertyName))
                 {
-                    continue;
+                    mappedColumns.Add(col.PropertyName);
+                    ApplyColumnFacets(entity.Property(col.PropertyName), col, providerBridge);
                 }
+            }
 
-                mappedColumns.Add(col.PropertyName);
-                ApplyColumnFacets(entity.Property(col.PropertyName), col, providerBridge);
+            if (owningTable.OwnedNavigations is { Count: > 0 })
+            {
+                var propTypeByName = new Dictionary<string, Type>(props.Length, StringComparer.Ordinal);
+                foreach (var p in props)
+                {
+                    if (p.GetIndexParameters().Length == 0)
+                    {
+                        propTypeByName.TryAdd(p.Name, p.PropertyType);
+                    }
+                }
+                var matchingOwned = owningTable.OwnedNavigations
+                    .Where(o => propTypeByName.TryGetValue(o.NavigationName, out var propType) && propType == o.OwnedClrType)
+                    .ToList();
+                if (matchingOwned.Count > 0)
+                {
+                    var ownedColsByOwner = new Dictionary<string, List<(string LocalProp, ColumnSchema Column)>>(StringComparer.Ordinal);
+                    foreach (var col in owningTable.Columns)
+                    {
+                        if (!col.IsOwnedColumn) continue;
+                        var lastDot = col.PropertyName.LastIndexOf('.');
+                        if (lastDot > 0)
+                        {
+                            var ownerPath = col.PropertyName[..lastDot];
+                            var localProp = col.PropertyName[(lastDot + 1)..];
+                            if (!ownedColsByOwner.TryGetValue(ownerPath, out var list))
+                            {
+                                list = [];
+                                ownedColsByOwner[ownerPath] = list;
+                            }
+                            list.Add((localProp, col));
+                        }
+                    }
+
+                    foreach (var owned in matchingOwned)
+                    {
+                        mappedColumns.Add(owned.NavigationName);
+                        entity.OwnsOne(owned.OwnedClrType, owned.NavigationName, ob =>
+                            ApplyOwnedNavigation(ob, owned, ownedColsByOwner, ownedIndexesByOwner: null, providerBridge, owned.IsOptional));
+                        entity.Navigation(owned.NavigationName).IsRequired(!owned.IsOptional);
+                    }
+                }
             }
 
             IgnoreUnboundNavigations(
@@ -269,7 +313,85 @@ internal static class EfCoreModelBridge
                 entityReplacements,
                 includedSet,
                 ignoreListedProperties: true);
+
+            if (owningTable.QueryFilter is not null)
+            {
+                entity.HasQueryFilter(RebindQueryFilter(owningTable.QueryFilter, clrType, owningTable.EntityName));
+            }
+
+            foreach (var (name, value) in owningTable.Annotations)
+            {
+                entity.Metadata.SetAnnotation(name, value);
+            }
+
+            foreach (var (filterKey, filter) in owningTable.NamedQueryFilters)
+            {
+                entity.HasQueryFilter(filterKey, filter is null ? null : RebindQueryFilter(filter, clrType, owningTable.EntityName));
+            }
         });
+    }
+
+    private static System.Linq.Expressions.LambdaExpression RebindQueryFilter(
+        System.Linq.Expressions.LambdaExpression filter,
+        Type targetClrType,
+        string owningEntityName)
+    {
+        if (filter.Parameters.Count != 1)
+        {
+            return filter;
+        }
+
+        var oldParam = filter.Parameters[0];
+        if (oldParam.Type == targetClrType)
+        {
+            return filter;
+        }
+
+        var newParam = System.Linq.Expressions.Expression.Parameter(targetClrType, oldParam.Name);
+        var rebinder = new QueryFilterRebinder(oldParam, newParam, targetClrType, owningEntityName);
+        var newBody = rebinder.Visit(filter.Body)!;
+        var delegateType = typeof(Func<,>).MakeGenericType(targetClrType, filter.ReturnType);
+        return System.Linq.Expressions.Expression.Lambda(delegateType, newBody, newParam);
+    }
+
+    private sealed class QueryFilterRebinder(
+        System.Linq.Expressions.ParameterExpression oldParam,
+        System.Linq.Expressions.ParameterExpression newParam,
+        Type targetClrType,
+        string owningEntityName) : System.Linq.Expressions.ExpressionVisitor
+    {
+        protected override System.Linq.Expressions.Expression VisitParameter(System.Linq.Expressions.ParameterExpression node) =>
+            ReferenceEquals(node, oldParam) ? newParam : base.VisitParameter(node);
+
+        protected override System.Linq.Expressions.Expression VisitMember(System.Linq.Expressions.MemberExpression node)
+        {
+            if (ReferenceEquals(node.Expression, oldParam))
+            {
+                var props = PublicInstancePropertyCache.GetOrAdd(
+                    targetClrType,
+                    static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
+                PropertyInfo? targetProp = null;
+                foreach (var p in props)
+                {
+                    if (p.GetIndexParameters().Length == 0 &&
+                        string.Equals(p.Name, node.Member.Name, StringComparison.Ordinal))
+                    {
+                        targetProp = p;
+                        break;
+                    }
+                }
+
+                if (targetProp is null)
+                {
+                    throw new InvalidOperationException(
+                        $"Replaced entity projection '{targetClrType.Name}' is missing property '{node.Member.Name}' required by the query filter on '{owningEntityName}'.");
+                }
+
+                return System.Linq.Expressions.Expression.Property(newParam, targetProp);
+            }
+
+            return base.VisitMember(node);
+        }
     }
 
     private static void IgnoreUnboundNavigations(
@@ -371,6 +493,8 @@ internal static class EfCoreModelBridge
                 {
                     tb.HasCheckConstraint(ck.Name, ck.Sql);
                 }
+
+                providerBridge.ConfigureTable(entity, tb, table);
             });
 
             foreach (var ignoredProp in table.IgnoredProperties)
@@ -413,6 +537,10 @@ internal static class EfCoreModelBridge
             {
                 entity.HasKey([.. table.PrimaryKey.PropertyNames])
                       .HasName(table.PrimaryKey.Name);
+            }
+            else
+            {
+                entity.HasNoKey();
             }
 
             var hasOwned = table.OwnedNavigations is { Count: > 0 };
@@ -525,7 +653,12 @@ internal static class EfCoreModelBridge
                 genDef == typeof(List<>) ||
                 genDef == typeof(IReadOnlyCollection<>) ||
                 genDef == typeof(IReadOnlyList<>) ||
-                genDef == typeof(HashSet<>))
+                genDef == typeof(HashSet<>) ||
+                genDef == typeof(ISet<>) ||
+                genDef == typeof(IReadOnlySet<>) ||
+                genDef == typeof(SortedSet<>) ||
+                genDef == typeof(System.Collections.ObjectModel.Collection<>) ||
+                genDef == typeof(System.Collections.ObjectModel.ReadOnlyCollection<>))
             {
                 return propertyType.GetGenericArguments()[0];
             }
@@ -595,7 +728,8 @@ internal static class EfCoreModelBridge
                 var depProps = new List<IMutableProperty>(fk.DependentProperties.Count);
                 foreach (var p in fk.DependentProperties)
                 {
-                    depProps.Add(mutableEntity.FindProperty(p) ?? entity.Property(p).Metadata);
+                    var prop = mutableEntity.FindProperty(p) ?? FindOwnedProperty(mutableEntity, p);
+                    depProps.Add(prop ?? entity.Property(p).Metadata);
                 }
 
                 IMutableKey principalKey;
@@ -620,13 +754,42 @@ internal static class EfCoreModelBridge
                 var isOneToOne = string.Equals(pkKey, fkDepKey, StringComparison.Ordinal) ||
                                  uniqueIndexKeys.Contains(fkDepKey);
 
-                var existingFk = mutableEntity.FindForeignKey(depProps, principalKey, principalEntity);
-                var mutableFk = existingFk ?? mutableEntity.AddForeignKey(depProps, principalKey, principalEntity);
+                var depOwnerEntity = depProps.Count > 0 ? depProps[0].DeclaringType as IMutableEntityType ?? mutableEntity : mutableEntity;
+                if (depProps.Any(dp => dp.DeclaringType != depOwnerEntity))
+                {
+                    depOwnerEntity = mutableEntity;
+                }
+
+                var existingFk = depOwnerEntity.FindForeignKey(depProps, principalKey, principalEntity);
+                var mutableFk = existingFk ?? depOwnerEntity.AddForeignKey(depProps, principalKey, principalEntity);
                 mutableFk.IsUnique = isOneToOne;
                 mutableFk.DeleteBehavior = MapDeleteBehavior(fk.OnDelete);
                 mutableFk.SetConstraintName(fk.Name);
             }
         });
+    }
+
+    private static IMutableProperty? FindOwnedProperty(IMutableEntityType rootEntity, string dottedPath)
+    {
+        if (!dottedPath.Contains('.', StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var segments = dottedPath.Split('.');
+        IMutableEntityType current = rootEntity;
+        for (var i = 0; i < segments.Length - 1; i++)
+        {
+            var nav = current.FindNavigation(segments[i]);
+            if (nav is null)
+            {
+                return null;
+            }
+
+            current = nav.TargetEntityType;
+        }
+
+        return current.FindProperty(segments[^1]);
     }
 
     private static void ApplyOwnedNavigation(
@@ -683,9 +846,35 @@ internal static class EfCoreModelBridge
         if (ownedIndexesByOwner is not null &&
             ownedIndexesByOwner.TryGetValue(owned.PropertyPathPrefix, out var ownedIndexes))
         {
+            var prefixWithDot = $"{owned.PropertyPathPrefix}.";
             foreach (var (localProps, ix) in ownedIndexes)
             {
-                ApplyIndexFacets(ownedBuilder.HasIndex(localProps), ix, providerBridge);
+                var effectiveIx = ix;
+                if (ix.IncludedPropertyNames is { Count: > 0 } incProps)
+                {
+                    var localInc = incProps
+                        .Select(p => p.StartsWith(prefixWithDot, StringComparison.Ordinal) ? p[prefixWithDot.Length..] : p)
+                        .ToList();
+                    effectiveIx = new IndexSchema
+                    {
+                        Name = ix.Name,
+                        Keys = ix.Keys,
+                        PropertyNames = ix.PropertyNames,
+                        IsUnique = ix.IsUnique,
+                        IsCreatedConcurrently = ix.IsCreatedConcurrently,
+                        IsDroppedConcurrently = ix.IsDroppedConcurrently,
+                        AreNullsDistinct = ix.AreNullsDistinct,
+                        FilterSql = ix.FilterSql,
+                        IncludedColumnNames = ix.IncludedColumnNames,
+                        IncludedPropertyNames = localInc,
+                        Method = ix.Method,
+                        Tablespace = ix.Tablespace,
+                        StorageParameters = ix.StorageParameters,
+                        OperatorsByProperty = ix.OperatorsByProperty
+                    };
+                }
+
+                ApplyIndexFacets(ownedBuilder.HasIndex(localProps), effectiveIx, providerBridge);
             }
         }
 

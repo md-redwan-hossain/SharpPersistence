@@ -60,7 +60,7 @@ internal static class PostgresLiveSchemaReader
             AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, c.relname, con.conname,
-                       (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+                       (SELECT string_agg(a.attname, chr(31) ORDER BY k.ord)
                         FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum)
                 FROM pg_catalog.pg_constraint con
@@ -74,7 +74,7 @@ internal static class PostgresLiveSchemaReader
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
                 var objs = GetOrAdd(result, reader.GetString(0), reader.GetString(1));
-                var cols = reader.IsDBNull(3) ? [] : reader.GetString(3).Split(',');
+                var cols = reader.IsDBNull(3) ? [] : SplitAggregatedColumnNames(reader.GetString(3));
                 objs.PrimaryKey = new LivePrimaryKeyInfo(reader.GetString(2), cols);
             }
         }
@@ -85,11 +85,11 @@ internal static class PostgresLiveSchemaReader
             AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, c.relname, con.conname,
-                       (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+                       (SELECT string_agg(a.attname, chr(31) ORDER BY k.ord)
                         FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum),
                        fn.nspname, fc.relname,
-                       (SELECT string_agg(fa.attname, ',' ORDER BY fk.ord)
+                       (SELECT string_agg(fa.attname, chr(31) ORDER BY fk.ord)
                         FROM unnest(con.confkey) WITH ORDINALITY AS fk(attnum, ord)
                         JOIN pg_catalog.pg_attribute fa ON fa.attrelid = fc.oid AND fa.attnum = fk.attnum),
                        con.confdeltype::text,
@@ -108,10 +108,10 @@ internal static class PostgresLiveSchemaReader
             {
                 var objs = GetOrAdd(result, reader.GetString(0), reader.GetString(1));
                 var fkName = reader.GetString(2);
-                var depCols = reader.IsDBNull(3) ? [] : reader.GetString(3).Split(',');
+                var depCols = reader.IsDBNull(3) ? [] : SplitAggregatedColumnNames(reader.GetString(3));
                 var prinSchema = reader.GetString(4);
                 var prinTable = reader.GetString(5);
-                var prinCols = reader.IsDBNull(6) ? [] : reader.GetString(6).Split(',');
+                var prinCols = reader.IsDBNull(6) ? [] : SplitAggregatedColumnNames(reader.GetString(6));
                 var delCode = reader.IsDBNull(7) ? "a" : reader.GetString(7);
                 var onDelete = delCode switch
                 {
@@ -127,13 +127,13 @@ internal static class PostgresLiveSchemaReader
             }
         }
 
-        // 3. Indexes (excluding primary-key and exclusion-constraint backing indexes)
+        // 3. Indexes (excluding primary-key, invalid concurrent, and exclusion-constraint backing indexes)
         await using (var cmd = conn.CreateCommand())
         {
             AddTablesParam(cmd, tableNames);
             cmd.CommandText = $"""
                 SELECT n.nspname, t.relname, ic.relname, i.indisunique,
-                       (SELECT string_agg(COALESCE(a.attname, ''), ',' ORDER BY k.ord)
+                       (SELECT string_agg(COALESCE(a.attname, ''), chr(31) ORDER BY k.ord)
                         FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
                         LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
                         WHERE k.ord <= i.indnkeyatts),
@@ -143,6 +143,7 @@ internal static class PostgresLiveSchemaReader
                 JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
                 JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
                 WHERE NOT i.indisprimary
+                  AND i.indisvalid
                   AND t.relkind IN ('r', 'p')
                   AND NOT EXISTS (
                       SELECT 1 FROM pg_catalog.pg_constraint con
@@ -157,7 +158,7 @@ internal static class PostgresLiveSchemaReader
                 var idxName = reader.GetString(2);
                 var isUnique = reader.GetBoolean(3);
                 var rawCols = reader.IsDBNull(4) ? string.Empty : reader.GetString(4);
-                var parts = string.IsNullOrEmpty(rawCols) ? [] : rawCols.Split(',');
+                var parts = string.IsNullOrEmpty(rawCols) ? [] : SplitAggregatedColumnNames(rawCols);
                 var hasExpr = !reader.IsDBNull(5) && reader.GetBoolean(5);
                 var keyCols = parts.Where(p => !string.IsNullOrEmpty(p)).ToArray();
                 objs.Indexes[idxName] = new LiveIndexInfo(idxName, keyCols, isUnique, hasExpr);
@@ -187,7 +188,11 @@ internal static class PostgresLiveSchemaReader
             }
         }
 
+        // Split on ASCII unit separator from chr(31) when present, falling back to comma for legacy/mock values.
         return result;
+
+        static string[] SplitAggregatedColumnNames(string raw) =>
+            raw.Contains('\x1f') ? raw.Split('\x1f') : raw.Split(',');
     }
 
     public static Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
@@ -261,13 +266,26 @@ internal static class PostgresLiveSchemaReader
               {schemaFilter}{relTableFilter}
             """;
 
+        var expectedTableSet = expectedTables.Count > 0
+            ? expectedTables
+                .Select(t => (NormalizeSchemaName(t.Table.Schema), t.Table.TableName))
+                .ToHashSet(SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+            : null;
+
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
+            var schemaName = reader.GetString(0);
+            var tableName = reader.GetString(1);
+            if (expectedTableSet is not null && !expectedTableSet.Contains((schemaName, tableName)))
+            {
+                continue;
+            }
+
             MigrationDialectRegistry.AddLiveColumn(
                 result,
-                reader.GetString(0),
-                reader.GetString(1),
+                schemaName,
+                tableName,
                 reader.GetString(2),
                 reader.GetBoolean(3),
                 reader.GetString(4));
@@ -275,7 +293,6 @@ internal static class PostgresLiveSchemaReader
 
         return result;
     }
-
 
     public static async Task<IReadOnlyList<(string Schema, string Table)>> ReadLiveTableNamesAsync(
         DbConnection conn,

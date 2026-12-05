@@ -508,7 +508,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence.Abstractions": "[2.1.0, )"
+          "SharpPersistence.Abstractions": "[2.1.4, )"
         }
       },
       "sharppersistence.abstractions": {
@@ -519,7 +519,7 @@
         "dependencies": {
           "Humanizer": "[3.0.10, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.0, )",
-          "SharpPersistence": "[2.1.0, )"
+          "SharpPersistence": "[2.1.4, )"
         }
       },
       "sharppersistence.migrator.efcore": {
@@ -527,13 +527,13 @@
         "dependencies": {
           "Microsoft.EntityFrameworkCore": "[10.0.15, )",
           "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "sharppersistence.migrator.postgresql": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "Humanizer": {
@@ -1092,7 +1092,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence.Abstractions": "[2.1.0, )"
+          "SharpPersistence.Abstractions": "[2.1.4, )"
         }
       },
       "sharppersistence.abstractions": {
@@ -1102,21 +1102,21 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence": "[2.1.0, )"
+          "SharpPersistence": "[2.1.4, )"
         }
       },
       "sharppersistence.migrator.efcore": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.EntityFrameworkCore": "[10.0.15, )",
-          "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "Microsoft.EntityFrameworkCore": "[11.0.0, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[11.0.0, )",
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "sharppersistence.migrator.postgresql": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.0.0, )"
+          "SharpPersistence.Migrator": "[1.2.0, )"
         }
       },
       "Humanizer": {

@@ -257,12 +257,26 @@ internal sealed class MigrationScriptGenerator(
                     if (!hasMainSql)
                     {
                         deferredPatch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
-                            resolvedDeferredId, registryName, previousJson, result.UpdatedSnapshotJson, deferredSql, renamedFromName, dialect);
+                            resolvedDeferredId,
+                            registryName,
+                            previousJson,
+                            result.UpdatedSnapshotJson,
+                            deferredSql,
+                            renamedFromName,
+                            dialect,
+                            forwardOperations: result.Operations);
                     }
                     else if (circularFkOps.Count > 0)
                     {
                         deferredPatch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
-                            resolvedDeferredId, registryName, mainPostSnapshotJson, result.UpdatedSnapshotJson, deferredSql, renamedFromSnapshot: null, dialect);
+                            resolvedDeferredId,
+                            registryName,
+                            mainPostSnapshotJson,
+                            result.UpdatedSnapshotJson,
+                            deferredSql,
+                            renamedFromSnapshot: null,
+                            dialect,
+                            forwardOperations: circularFkOps);
                     }
                     else
                     {

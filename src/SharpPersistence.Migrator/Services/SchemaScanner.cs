@@ -397,11 +397,11 @@ internal static class SchemaScanner
             return;
         }
 
-        using var _ = tableBuilder.BeginConventionScope();
         foreach (var rule in conventions)
         {
             if (rule.Phase == phase)
             {
+                using var _ = tableBuilder.BeginConventionScope();
                 rule.Apply(tableBuilder);
             }
         }
@@ -474,10 +474,10 @@ internal static class SchemaScanner
 
     internal static void InvokeEntityConfig(Type entityType, Type configType, TableDefinition tableBuilder)
     {
-        var invoker = ConfigInvokerCache.GetOrAdd(
+        var runner = ConfigInvokerCache.GetOrAdd(
             (entityType, configType),
             static key => BuildConfigInvoker(key.EntityType, key.ConfigType));
-        invoker(tableBuilder);
+        runner(tableBuilder);
     }
 
     private static Action<TableDefinition> BuildConfigInvoker(Type entityType, Type configType)
@@ -498,22 +498,12 @@ internal static class SchemaScanner
     }
 
     private static Action<TableDefinition> CreateGenericConfigInvoker<TEntity, TConfig>()
-        where TEntity : class
-    {
-        var ctor = typeof(TConfig).GetConstructor(
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-            Type.EmptyTypes);
-        var factory = ctor is { IsPublic: true }
-            ? Expression.Lambda<Func<IEntityConfiguration<TEntity>>>(
-                Expression.Convert(Expression.New(ctor), typeof(IEntityConfiguration<TEntity>))).Compile()
-            : static () => (IEntityConfiguration<TEntity>)Activator.CreateInstance(typeof(TConfig), nonPublic: true)!;
-
-        return tableBuilder =>
+        where TEntity : class =>
+        static tableBuilder =>
         {
-            var configInstance = factory();
+            var configInstance = (IEntityConfiguration<TEntity>)Activator.CreateInstance(typeof(TConfig), nonPublic: true)!;
             configInstance.Configure(new EntityBuilder<TEntity>(tableBuilder));
         };
-    }
 
     internal static bool IsScalarType(Type type)
     {

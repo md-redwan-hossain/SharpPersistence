@@ -183,13 +183,16 @@ internal static class PostgresPermissionChecker
         if (schemas.Count == 0) return result;
 
         await using var cmd = conn.CreateCommand();
-        var placeholders = SqlFormatHelper.AddInParameters(cmd, "s", schemas);
-        cmd.CommandText = $"""
+        var schemasParam = cmd.CreateParameter();
+        schemasParam.ParameterName = "@schemas";
+        schemasParam.Value = schemas.ToArray();
+        cmd.Parameters.Add(schemasParam);
+        cmd.CommandText = """
             SELECT n.nspname,
                    has_schema_privilege(current_user, n.oid, 'USAGE'),
                    has_schema_privilege(current_user, n.oid, 'CREATE')
             FROM pg_catalog.pg_namespace n
-            WHERE n.nspname IN ({placeholders})
+            WHERE n.nspname = ANY(@schemas)
             """;
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -208,7 +211,10 @@ internal static class PostgresPermissionChecker
     {
         var result = new Dictionary<(string, string), (bool, bool)>();
         await using var cmd = conn.CreateCommand();
-        var placeholders = SqlFormatHelper.AddInParameters(cmd, "ts", schemas);
+        var schemasParam = cmd.CreateParameter();
+        schemasParam.ParameterName = "@schemas";
+        schemasParam.Value = schemas.ToArray();
+        cmd.Parameters.Add(schemasParam);
         var tableFilter = string.Empty;
         if (targetTableNames.Count > 0)
         {
@@ -224,7 +230,7 @@ internal static class PostgresPermissionChecker
                    has_table_privilege(current_user, c.oid, 'REFERENCES')
             FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p') AND n.nspname IN ({placeholders}){tableFilter}
+            WHERE c.relkind IN ('r', 'p') AND n.nspname = ANY(@schemas){tableFilter}
             """;
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))

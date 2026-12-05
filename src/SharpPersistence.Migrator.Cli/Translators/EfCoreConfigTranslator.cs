@@ -365,7 +365,13 @@ internal static class EfCoreConfigTranslator
             sb.Insert(0, '_');
         }
 
-        return sb.ToString();
+        var ident = sb.ToString();
+        if (SyntaxFacts.GetKeywordKind(ident) != SyntaxKind.None)
+        {
+            return "@" + ident;
+        }
+
+        return ident;
     }
 
     private static CompilationUnitSyntax RewriteNamespaces(
@@ -509,7 +515,12 @@ internal static class EfCoreConfigTranslator
 
         foreach (var nsDecl in root.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>())
         {
-            var ns = nsDecl.Name.WithoutTrivia().ToFullString();
+            var fullNs = string.Join(
+                '.',
+                nsDecl.AncestorsAndSelf().OfType<BaseNamespaceDeclarationSyntax>()
+                    .Reverse()
+                    .Select(static n => n.Name.WithoutTrivia().ToFullString()));
+            var ns = fullNs;
             while (!string.IsNullOrWhiteSpace(ns))
             {
                 if (seen.Add(ns))
@@ -1040,9 +1051,10 @@ internal static class EfCoreConfigTranslator
                     return visited.WithExpression(newMember);
                 }
 
-                // Strip .Metadata on any custom EF Core extension call (e.g. .Property(x => x.Name).Metadata.SkipAutomatedIndexCreation())
+                // Strip .Metadata on parameterless custom metadata markers (e.g. .Property(x => x.Name).Metadata.SkipAutomatedIndexCreation())
                 if (member.Expression is MemberAccessExpressionSyntax customMetaAccess &&
-                    string.Equals(customMetaAccess.Name.Identifier.ValueText, "Metadata", StringComparison.Ordinal))
+                    string.Equals(customMetaAccess.Name.Identifier.ValueText, "Metadata", StringComparison.Ordinal) &&
+                    !methodName.StartsWith("Set", StringComparison.Ordinal))
                 {
                     var isColumnTarget = IsPropertyBuilderExpression(customMetaAccess.Expression);
                     CustomMetadataHints.Add(new CustomMetadataCallHint(
@@ -1053,16 +1065,17 @@ internal static class EfCoreConfigTranslator
                     return visited.WithExpression(newMember);
                 }
 
-                // Rewrite builder.ToTable("orders", "sales") -> builder.ToTable("orders").HasSchema("sales")
+                // Rewrite builder.ToTable("orders", "sales") or builder.ToTable(schema: "sales", name: "orders") -> builder.ToTable("orders").HasSchema("sales")
                 if (_activeBuilderParam is not null &&
                     string.Equals(methodName, "ToTable", StringComparison.Ordinal) &&
                     string.Equals(member.Expression.ToString(), _activeBuilderParam, StringComparison.Ordinal) &&
                     visited.ArgumentList.Arguments.Count == 2 &&
-                    visited.ArgumentList.Arguments[1].Expression is not LambdaExpressionSyntax)
+                    !visited.ArgumentList.Arguments.Any(static a => a.Expression is LambdaExpressionSyntax))
                 {
-                    var tableArg = visited.ArgumentList.Arguments[0];
-                    var schemaArg = visited.ArgumentList.Arguments[1];
-                    return SyntaxFactory.ParseExpression($"{_activeBuilderParam}.ToTable({tableArg}).HasSchema({schemaArg})")
+                    var args = visited.ArgumentList.Arguments;
+                    var tableArg = args.FirstOrDefault(static a => string.Equals(a.NameColon?.Name.Identifier.ValueText, "name", StringComparison.Ordinal)) ?? args[0];
+                    var schemaArg = args.FirstOrDefault(static a => string.Equals(a.NameColon?.Name.Identifier.ValueText, "schema", StringComparison.Ordinal)) ?? args[1];
+                    return SyntaxFactory.ParseExpression($"{_activeBuilderParam}.ToTable({tableArg.Expression}).HasSchema({schemaArg.Expression})")
                         .WithTriviaFrom(visited);
                 }
 
@@ -1366,7 +1379,9 @@ internal static class EfCoreConfigTranslator
         public override SyntaxNode? VisitMemberAccessExpression(MemberAccessExpressionSyntax node)
         {
             var visited = (MemberAccessExpressionSyntax)base.VisitMemberAccessExpression(node)!;
-            if (string.Equals(visited.Expression.ToString(), "DeleteBehavior", StringComparison.Ordinal))
+            var exprText = visited.Expression.ToString();
+            if (string.Equals(exprText, "DeleteBehavior", StringComparison.Ordinal) ||
+                exprText.EndsWith(".DeleteBehavior", StringComparison.Ordinal))
             {
                 UsesEnums = true;
                 var mapped = visited.Name.Identifier.ValueText switch
@@ -1452,6 +1467,16 @@ internal static class EfCoreConfigTranslator
                 else
                 {
                     var visitedOther = (StatementSyntax)Visit(inner);
+                    var tableIds = visitedOther.DescendantNodes()
+                        .OfType<IdentifierNameSyntax>()
+                        .Where(id => string.Equals(id.Identifier.ValueText, tableParam, StringComparison.Ordinal) &&
+                                     !(id.Parent is MemberAccessExpressionSyntax ma && ma.Name == id))
+                        .ToList();
+                    if (tableIds.Count > 0)
+                    {
+                        visitedOther = visitedOther.ReplaceNodes(tableIds, (orig, _) =>
+                            SyntaxFactory.IdentifierName(builderParam).WithTriviaFrom(orig));
+                    }
                     output.Add(visitedOther);
                 }
             }
@@ -1498,6 +1523,7 @@ internal static class EfCoreConfigTranslator
             string? principalKeyExpr = null;
             string? constraintNameExpr = null;
             string? onDeleteExpr = null;
+            bool? fkIsRequired = null;
             var isOneToOne = false;
 
             foreach (var (name, typeArgs, args) in calls.Skip(1))
@@ -1518,6 +1544,10 @@ internal static class EfCoreConfigTranslator
                     case "HasConstraintName":
                         constraintNameExpr = args.Arguments.FirstOrDefault()?.ToString();
                         break;
+                    case "IsRequired":
+                        fkIsRequired = args.Arguments.Count == 0 ||
+                                       !string.Equals(args.Arguments[0].Expression.ToString(), "false", StringComparison.OrdinalIgnoreCase);
+                        break;
                     case "OnDelete":
                         if (args.Arguments.Count == 1)
                         {
@@ -1536,9 +1566,14 @@ internal static class EfCoreConfigTranslator
             var indent = GetIndentationString(stmt);
             var sb = new StringBuilder();
             List<string>? todoComments = null;
+            static string SimpleTypeName(string t)
+            {
+                var dot = t.LastIndexOf('.');
+                return dot >= 0 ? t[(dot + 1)..] : t;
+            }
             var targetsAnotherEntity = !string.IsNullOrWhiteSpace(fkDependentType) &&
                 !string.IsNullOrWhiteSpace(_activeEntityTypeName) &&
-                !string.Equals(fkDependentType, _activeEntityTypeName, StringComparison.Ordinal);
+                !string.Equals(SimpleTypeName(fkDependentType), SimpleTypeName(_activeEntityTypeName), StringComparison.Ordinal);
 
             if (targetsAnotherEntity)
             {
@@ -1597,6 +1632,14 @@ internal static class EfCoreConfigTranslator
             var fkStmt = SyntaxFactory.ParseStatement(sb.ToString())
                 .WithLeadingTrivia(leadingTrivia);
             rewrittenStatements.Add(fkStmt);
+
+            if (fkIsRequired.HasValue && !targetsAnotherEntity && !fkExpr.Contains("new {", StringComparison.Ordinal))
+            {
+                var reqArg = fkIsRequired.Value ? string.Empty : "false";
+                var reqStmt = SyntaxFactory.ParseStatement($"{builderParam}.Property({fkExpr}).IsRequired({reqArg});{newline}")
+                    .WithLeadingTrivia(SyntaxFactory.Whitespace(indent));
+                rewrittenStatements.Add(reqStmt);
+            }
 
             if (!isOneToOne &&
                 !targetsAnotherEntity &&

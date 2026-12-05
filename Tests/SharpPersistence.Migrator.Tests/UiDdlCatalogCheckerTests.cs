@@ -74,4 +74,28 @@ public sealed class UiDdlCatalogCheckerTests
         Assert.Contains(stmts, s => s.ObjectType == "Table" && s.Schema == "SALES" && s.ObjectName == "mixedCaseTbl");
         Assert.Contains(stmts, s => s.ObjectType == "Type" && s.Schema == "SALES" && s.ObjectName == "ORDER_TYPE");
     }
+
+    [Fact]
+    public void ParseScriptDdls_Postgres_HandlesDigitDollarTagAndWordBoundaryThen()
+    {
+        const string sql = """
+            CREATE FUNCTION public.fn_demo() RETURNS void AS $1$
+            BEGIN
+                PERFORM 1;
+            END;
+            $1$ LANGUAGE plpgsql;
+
+            DO $$
+            BEGIN
+                IF authenticity > 0 THEN
+                    CREATE TABLE public.then_events (id bigint PRIMARY KEY);
+                END IF;
+            END
+            $$;
+            """;
+
+        var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, SqlDialect.PostgreSql);
+
+        Assert.Contains(stmts, s => s.ObjectType == "Table" && s.Action == "CREATE" && s.ObjectName == "then_events");
+    }
 }

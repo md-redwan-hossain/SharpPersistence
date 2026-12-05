@@ -116,6 +116,14 @@ cc.Case()
     .Then(cc.Column(x => x.Discount).LessThanOrEqual(50m))
     .EndWithElse(cc.Column(x => x.Discount).LessThanOrEqual(10m));
 
+// Or / Not / Raw expressions and standalone predicates
+cc.Or(
+    cc.Column(x => x.Status).EqualTo("Draft"),
+    cc.Not(cc.Column(x => x.Total).LessThanOrEqual(0m)));
+cc.Case().When(cc.Column(x => x.Total).GreaterThan(0m)).Then(1).End().EqualTo(1);
+cc.Raw<int>("COALESCE(retry_count, 0)").LessThan(5);
+cc.RawPredicate("retry_count >= 0");
+
 // Column-level raw predicates (postfix or format lambda)
 cc.Column(x => x.Code).RawPredicate("~ '^ORD-[0-9]+$'");
 cc.Column(x => x.Code).RawPredicate(col => $"REGEXP_LIKE({col}, '^ORD-[0-9]+$')");
