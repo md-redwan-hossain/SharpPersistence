@@ -271,7 +271,7 @@ internal static class AdaptationSnippetGenerator
             {
                 var altCalls = calls.Select(c => c == $".HasConversion<{conv}>()" ? $".HasConversion({efCtor})" : c).ToList();
                 var altChain = FormatPropertyChain(propertyName, altCalls, linePrefix: "// ");
-                return $"{primary}{Environment.NewLine}{Environment.NewLine}// EF Core alternative:{Environment.NewLine}{altChain}";
+                return $"{primary}{Environment.NewLine}{Environment.NewLine}// If using the EF Core Bridge:{Environment.NewLine}{altChain}";
             }
         }
 

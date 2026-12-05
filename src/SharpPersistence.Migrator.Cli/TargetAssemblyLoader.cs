@@ -62,12 +62,12 @@ internal static class TargetAssemblyLoader
 
         var hostName = Path.GetFileNameWithoutExtension(assemblyPath);
 
-        var primaryAssembly = RunWithStatus(errConsole, $"Loading assembly ([cyan]{Markup.Escape(hostName)}[/])...", () =>
+        var (alc, primaryAssembly) = RunWithStatus(errConsole, $"Loading assembly ([cyan]{Markup.Escape(hostName)}[/])...", () =>
         {
-            var alc = new TargetLoadContext(assemblyPath);
-            var primary = alc.LoadFromAssemblyPath(assemblyPath);
+            var loadContext = new TargetLoadContext(assemblyPath);
+            var primary = loadContext.LoadFromAssemblyPath(assemblyPath);
             hostName = primary.GetName().Name ?? hostName;
-            return primary;
+            return (loadContext, primary);
         });
 
         // Tier 1: Optional IDesignTimeDbMigratorFactory fallback (for class libraries or custom offline config)
@@ -80,6 +80,7 @@ internal static class TargetAssemblyLoader
 
             var (provider, manager) = RunWithStatus(errConsole, $"Bootstrapping IDbMigrator via [cyan]{Markup.Escape(factoryType.Name)}[/]...", () =>
             {
+                using var _ = alc.EnterContextualReflection();
                 var designFactory = (IDesignTimeDbMigratorFactory)Activator.CreateInstance(factoryType)!;
                 var services = new ServiceCollection();
                 services.AddDbMigrator(options =>
@@ -101,7 +102,10 @@ internal static class TargetAssemblyLoader
         // Tier 2: Resolve IHost / IServiceProvider from Program.Main via Microsoft.Extensions.Hosting DiagnosticListener
         var hostSw = Stopwatch.StartNew();
         var host = RunWithStatus(errConsole, $"Bootstrapping IDbMigrator via [cyan]{Markup.Escape(hostName)}[/] (Program.cs)...", () =>
-            ResolveHostFromEntryPoint(primaryAssembly, projectDir));
+        {
+            using var _ = alc.EnterContextualReflection();
+            return ResolveHostFromEntryPoint(primaryAssembly, projectDir);
+        });
         hostSw.Stop();
 
         var hostManager = host.Services.GetService<IDbMigrator>() as DbMigrator
@@ -466,7 +470,7 @@ internal static class TargetAssemblyLoader
         private readonly AssemblyDependencyResolver _resolver;
         private readonly string _targetDirectory;
 
-        public TargetLoadContext(string targetPath) : base(isCollectible: true)
+        public TargetLoadContext(string targetPath) : base(isCollectible: false)
         {
             _resolver = new AssemblyDependencyResolver(targetPath);
             _targetDirectory = Path.GetDirectoryName(targetPath) ?? string.Empty;

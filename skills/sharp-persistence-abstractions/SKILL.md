@@ -100,8 +100,9 @@ DateTime? latestOrderAt = await orderRepo.Query()
 ## Unit of Work & Transactions (`IUnitOfWork`, `IUnitOfWorkTransaction`)
 
 - `IUnitOfWork` does **not** inherit `IDisposable` or `IAsyncDisposable` (the DI container owns the `DbContext` lifetime).
-- `BeginTransaction()` / `BeginTransactionAsync(ct)` return `IUnitOfWorkTransaction` (EF-Core-free wrapper around `IDbContextTransaction` with `Commit`/`CommitAsync`, `Rollback`/`RollbackAsync`, `IDisposable`/`IAsyncDisposable`, and `DbTransaction UnderlyingTransaction` for Dapper/ADO.NET).
+- `BeginTransaction([IsolationLevel])` / `BeginTransactionAsync([IsolationLevel,] ct)` return `IUnitOfWorkTransaction` (EF-Core-free wrapper around `IDbContextTransaction` with `Commit`/`CommitAsync`, `Rollback`/`RollbackAsync`, `IDisposable`/`IAsyncDisposable`, and `DbTransaction UnderlyingTransaction` for Dapper/ADO.NET). `IUnitOfWork.CurrentTransaction` exposes the active `DbTransaction?`.
 - `UseTransactionAsync` accepts either `IUnitOfWorkTransaction` or `DbTransaction`.
+- `UnitOfWork<TDbContext>` (`SharpPersistence.EfCore`, abstract — subclass per `DbContext`) also provides `ExecuteInTransactionAsync(Func<CancellationToken, Task> / Func<CancellationToken, Task<TResult>>)`: nested calls join an active ambient transaction directly, while top-level calls wrap execution in EF Core's `CreateExecutionStrategy()` and call `ChangeTracker.Clear()` before each retry attempt (callers must call `SaveAsync(ct)` inside the delegate).
 
 ```csharp
 await using var tx = await unitOfWork.BeginTransactionAsync(ct);
@@ -120,7 +121,9 @@ var saved = await orderRepo.Query().Where(x => x.Id == order.Id).GetFirstOrDefau
 
 - `[Entity]` - built-in attribute for ungrouped / single-registry projects. Set `[Entity(ReadOnly = true)]` to automatically exclude read-only reference/view entities from migrations.
 - `[Entity<TGroup>]` where `TGroup : struct, IEntityGroup` - typed per-module/group discovery (e.g., `public readonly record struct BillingGroup : IEntityGroup;`), paired 1-to-1 with `[EntityRegistry<TGroup>]` and also supporting `ReadOnly = true`.
+- `[HideFromDbContextAssemblyScan]` - excludes a type from assembly-wide `DbContext` scans.
 - `[assembly: DisableEntityDiscovery]` (or MSBuild `<DisableEntityDiscovery>true</DisableEntityDiscovery>`) - opts an assembly out of source generation.
+- Value objects: `EntityKey<TKey>`, `KeyData<TKey, TData>`, and `PagedData<T>`.
 
 ```csharp
 using SharpPersistence.Abstractions.Attributes;

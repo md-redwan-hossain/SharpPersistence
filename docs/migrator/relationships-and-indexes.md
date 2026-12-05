@@ -87,7 +87,7 @@ builder.HasIndex(x => new { x.TenantId, x.CreatedAt })
 | `HasDatabaseName(name)` | Explicit index name (auto-truncated to dialect max identifier length) |
 | `IsUnique(bool = true)` | Creates `UNIQUE INDEX` |
 | `HasFilter(sql)` | PostgreSQL-only (`SharpPersistence.Migrator.PostgreSql`): raw partial index `WHERE` predicate |
-| `HasFilter(expr => ...)` | PostgreSQL-only (`SharpPersistence.Migrator.PostgreSql`): type-safe partial index `WHERE` predicate using `ISqlPredicateBuilder<TEntity>` (on Oracle, use `HasFunctionalIndex` with `Case().When(...).Then(...).ElseNull()` instead) |
+| `HasFilter(expr => ...)` | PostgreSQL-only (`SharpPersistence.Migrator.PostgreSql`): type-safe partial index `WHERE` predicate using `ISqlPredicateBuilder<TEntity>` (on Oracle, use `HasFunctionalIndex` with `Case().When(...).Then(...).End()` instead) |
 | `IncludeProperties(x => ...)` | Covering index `INCLUDE (...)` columns |
 | `IsDescending(params bool[])` | Per-column `ASC` / `DESC` sort order |
 | `HasMethod(...)` | PostgreSQL index method (`BTree`, `Gin`, `Gist`, `Hash`, etc.) |

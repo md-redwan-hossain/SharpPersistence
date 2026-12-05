@@ -90,7 +90,7 @@ cc.Column(x => x.Subtotal)
 
 ```csharp
 cc.Column(x => x.Status).EnumAsString().In(OrderStatus.Draft, OrderStatus.Confirmed);
-cc.Column(x => x.Status).EnumAsNumeric().Between(1, 3);
+cc.Column(x => x.Status).EnumAsNumeric().Between(OrderStatus.Draft, OrderStatus.Confirmed);
 cc.Column(x => x.IsPriority).BoolAsNumeric().EqualTo(1);
 cc.Column(x => x.IsActive).BoolAsString().In("Y", "N");
 ```
@@ -119,9 +119,9 @@ cc.Case()
 // Or / Not / Raw expressions and standalone predicates
 cc.Or(
     cc.Column(x => x.Status).EqualTo("Draft"),
-    cc.Not(cc.Column(x => x.Total).LessThanOrEqual(0m)));
+    cc.Column(x => x.Total).LessThanOrEqual(0m).Not());
 cc.Case().When(cc.Column(x => x.Total).GreaterThan(0m)).Then(1).End().EqualTo(1);
-cc.Raw<int>("COALESCE(retry_count, 0)").LessThan(5);
+cc.Raw("COALESCE(retry_count, 0)").LessThan(5);
 cc.RawPredicate("retry_count >= 0");
 
 // Column-level raw predicates (postfix or format lambda)

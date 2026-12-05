@@ -78,7 +78,7 @@ public sealed partial class BillingRegistry : IEntityRegistry;
 | Mark migrator root project | `[assembly: EntityRegistryRoot]` | `<EntityRegistryRoot>true</EntityRegistryRoot>` |
 | Disable discovery | `[assembly: DisableEntityDiscovery]` | `<DisableEntityDiscovery>true</DisableEntityDiscovery>` |
 
-## Build-Time Diagnostics (`SPM001`–`SPM017`)
+## Build-Time Diagnostics (`SPM001`-`SPM017`, `SPM099`)
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
@@ -89,10 +89,16 @@ public sealed partial class BillingRegistry : IEntityRegistry;
 | `SPM006` | Error | Discovered entity or `IEntityGroup` struct must be `public` |
 | `SPM007` | Warning | `[EntityConfiguration<T>]` is not matched by any `[EntityRegistry]` in this project |
 | `SPM008` | Error | `[BindEntityRegistry]` type must be `sealed`, `partial`, and inherit `DbContext` |
+| `SPM009` | Error | `[EntityRegistryItem<TEntity>]` cannot combine `Exclude = true` with `ReadOnly` or `Pluralize` |
+| `SPM010` | Error | `[BindEntityRegistry]` or `[EntityRegistryItem]` targets an invalid or duplicate registry/entity |
+| `SPM011` | Error | `[EntityRegistryItem<TEntity>]` targets an entity not found in any bound `[BindEntityRegistry]` |
+| `SPM012` | Error | Generated `DbSet<T>` / `IQueryable<T>` property name collides with an existing member on the `DbContext` |
+| `SPM013` | Error | Manual `OnModelCreating` or constructor on a bound `DbContext` is missing `DatabaseModel` / `ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle` wiring |
 | `SPM014` | Error | `.IsRequired()` cannot be called inside an optional `OwnsOne(...)` navigation |
 | `SPM015` | Error | `ReplaceEntityTypes` cannot replace a type with itself or with a `ReadOnly = true` target |
 | `SPM016` | Error | Concrete entity type referenced in `[EntityRegistry]` `Configure(...)` does not belong to that registry |
 | `SPM017` | Error | `[BindEntityRegistry]` requires referencing either `SharpPersistence.Migrator.EfCore.PostgreSql` or `.Oracle` (not neither or both) |
+| `SPM099` | Error | Both `SharpPersistence.Migrator.PostgreSql` and `SharpPersistence.Migrator.Oracle` are referenced in the same project (set `<SharpPersistenceAllowMultipleDialects>true</SharpPersistenceAllowMultipleDialects>` to opt in) |
 
 ## Manual Registration & Registry Conventions (Optional)
 

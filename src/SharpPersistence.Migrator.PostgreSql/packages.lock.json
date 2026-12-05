@@ -419,7 +419,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence.Abstractions": "[2.1.4, )"
+          "SharpPersistence.Abstractions": "[2.1.5, )"
         }
       },
       "sharppersistence.abstractions": {
@@ -430,7 +430,7 @@
         "dependencies": {
           "Humanizer": "[3.0.10, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.0, )",
-          "SharpPersistence": "[2.1.4, )"
+          "SharpPersistence": "[2.1.5, )"
         }
       },
       "Humanizer": {
@@ -917,7 +917,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence.Abstractions": "[2.1.4, )"
+          "SharpPersistence.Abstractions": "[2.1.5, )"
         }
       },
       "sharppersistence.abstractions": {
@@ -927,7 +927,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence": "[2.1.4, )"
+          "SharpPersistence": "[2.1.5, )"
         }
       },
       "Humanizer": {
