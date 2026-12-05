@@ -2,6 +2,7 @@ using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Services;
@@ -24,10 +25,10 @@ internal sealed class DoctorEntityValidator(
 
         ValidatePrimaryKey(tb, entityName, items);
         var resolvedSqlTypes = ValidateColumns(tb, entityName, enumLookup, items);
-        ValidateIndexes(tb, entityName, items);
+        var resolvedIndexes = ValidateIndexes(tb, entityName, items);
         ValidateCheckConstraints(tb, entityName, items);
         ValidateExclusionConstraints(tb, entityName, items);
-        ValidateForeignKeys(tb, entityName, allTables, resolvedSqlTypes, enumLookup, items);
+        ValidateForeignKeys(tb, entityName, allTables, resolvedSqlTypes, resolvedIndexes, enumLookup, items);
 
         for (var i = startIndex; i < items.Count; i++)
         {
@@ -140,17 +141,38 @@ internal sealed class DoctorEntityValidator(
             }
         }
 
+        if (!tb.ExcludeFromMigrations)
+        {
+            var colPairs = tb.ColumnsByProp.Values
+                .Select(static c => (c.PropertyName, c.ColumnName))
+                .ToList();
+            foreach (var (firstProp, secondProp, colName) in SchemaFinalizer.FindColumnNameCollisions(colPairs, tb.Dialect))
+            {
+                items.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Duplicate column name '{colName}' mapped by both '{firstProp}' and '{secondProp}'.",
+                    Hint: "Use .HasColumnName(...) to assign distinct column names (or check dialect identifier truncation).",
+                    EntityName: entityName,
+                    ColumnName: colName));
+            }
+        }
+
         return resolvedSqlTypes;
     }
 
-    private static void ValidateIndexes(TableDefinition tb, string entityName, List<DoctorCheckItem> items)
+    private static List<IndexSchema>? ValidateIndexes(TableDefinition tb, string entityName, List<DoctorCheckItem> items)
     {
+        var resolvedIndexes = tb.ExcludeFromMigrations ? null : new List<IndexSchema>(tb.Indexes.Count);
+
         foreach (var ix in tb.Indexes)
         {
+            var indexHasError = false;
+
             foreach (var prop in ix.PropertyNames)
             {
                 if (!tb.ColumnsByProp.ContainsKey(prop))
                 {
+                    indexHasError = true;
                     items.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Index '{ix.IndexName ?? string.Join("_", ix.PropertyNames)}' references unmapped or ignored property '{prop}'.",
@@ -164,6 +186,7 @@ internal sealed class DoctorEntityValidator(
                 {
                     if (!tb.ColumnsByProp.ContainsKey(incProp))
                     {
+                        indexHasError = true;
                         items.Add(new DoctorCheckItem(
                             DoctorSeverity.Error,
                             $"Index INCLUDE references unmapped or ignored property '{incProp}'.",
@@ -185,18 +208,87 @@ internal sealed class DoctorEntityValidator(
                 }
                 catch (Exception ex)
                 {
+                    indexHasError = true;
                     items.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Index filter failed to render: {ex.Message}",
                         EntityName: entityName));
                 }
             }
+
+            if (!indexHasError && resolvedIndexes is not null)
+            {
+                try
+                {
+                    resolvedIndexes.Add(SchemaFinalizer.BuildIndexSchema(tb, ix));
+                }
+                catch (Exception ex)
+                {
+                    items.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Index '{ix.IndexName ?? string.Join("_", ix.PropertyNames)}' failed to finalize: {ex.Message}",
+                        EntityName: entityName));
+                }
+            }
         }
+
+        if (resolvedIndexes is null)
+        {
+            return null;
+        }
+
+        foreach (var fk in tb.ForeignKeys)
+        {
+            if (!fk.DependentProps.All(tb.ColumnsByProp.ContainsKey))
+            {
+                continue;
+            }
+
+            var depCols = fk.DependentProps.Select(p => tb.ColumnsByProp[p].ColumnName).ToList();
+            var autoIxName = tb.TryResolveAutoForeignKeyIndexName(fk, depCols);
+            if (autoIxName is not null)
+            {
+                resolvedIndexes.Add(new IndexSchema
+                {
+                    Name = autoIxName,
+                    Keys = depCols.Select(static c => new IndexKeySchema { ColumnName = c }).ToList(),
+                    PropertyNames = [.. fk.DependentProps],
+                    IsUnique = true
+                });
+            }
+        }
+
+        List<string>? pkCols = null;
+        string? pkName = null;
+        if (tb.PkProperties.Count > 0 && tb.PkProperties.All(tb.ColumnsByProp.ContainsKey))
+        {
+            pkCols = tb.PkProperties.Select(p => tb.ColumnsByProp[p].ColumnName).ToList();
+            var pkPrefix = NamingFormatter.FormatPrefix("pk", tb.IdentifierCase);
+            pkName = NamingFormatter.TruncateIdentifier(tb.PkName ?? $"{pkPrefix}_{tb.TableName}", tb.Dialect);
+        }
+
+        var fullTableName = string.IsNullOrWhiteSpace(tb.Schema)
+            ? tb.TableName
+            : $"{tb.Schema}.{tb.TableName}";
+
+        foreach (var collision in SchemaFinalizer.FindIndexCollisions(pkName, pkCols, resolvedIndexes))
+        {
+            items.Add(new DoctorCheckItem(
+                DoctorSeverity.Error,
+                SchemaFinalizer.FormatIndexCollisionMessage(fullTableName, collision),
+                Hint: collision.IsPrimaryKeyOverlap
+                    ? "Remove this redundant index; the primary key already creates an index on these columns."
+                    : "Remove one of the duplicate HasIndex(...) calls, or add a distinct .HasFilter(...) if a partial index was intended.",
+                EntityName: entityName));
+        }
+
+        return resolvedIndexes;
     }
 
     private static void ValidateCheckConstraints(TableDefinition tb, string entityName, List<DoctorCheckItem> items)
     {
-        foreach (var (ckName, ckDef) in tb.CheckConstraints)
+        var resolvedChecks = tb.ExcludeFromMigrations ? null : new List<(string Name, string Sql)>(tb.CheckConstraints.Count);
+        foreach (var (ckName, ckDef) in tb.CheckConstraints.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             try
             {
@@ -208,6 +300,10 @@ internal sealed class DoctorEntityValidator(
                         $"Check constraint '{ckName}' produced empty SQL.",
                         EntityName: entityName));
                 }
+                else
+                {
+                    resolvedChecks?.Add((NamingFormatter.TruncateIdentifier(ckName, tb.Dialect), sql));
+                }
             }
             catch (Exception ex)
             {
@@ -217,11 +313,28 @@ internal sealed class DoctorEntityValidator(
                     EntityName: entityName));
             }
         }
+
+        if (resolvedChecks is { Count: > 1 })
+        {
+            var fullTableName = string.IsNullOrWhiteSpace(tb.Schema) ? tb.TableName : $"{tb.Schema}.{tb.TableName}";
+            foreach (var collision in SchemaFinalizer.FindCheckConstraintCollisions(resolvedChecks, tb.Dialect))
+            {
+                items.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    SchemaFinalizer.FormatNamedCollisionMessage("check constraint", fullTableName, collision),
+                    Hint: collision.IsNameCollision
+                        ? "Use distinct check constraint names that remain unique after dialect identifier truncation."
+                        : "Remove one of the duplicate check constraints.",
+                    EntityName: entityName));
+            }
+        }
     }
 
     private void ValidateExclusionConstraints(TableDefinition tb, string entityName, List<DoctorCheckItem> items)
     {
-        foreach (var (exName, exDef) in tb.ExclusionConstraints)
+        var resolvedExclusions = tb.ExcludeFromMigrations ? null : new List<ExclusionConstraintSchema>(tb.ExclusionConstraints.Count);
+
+        foreach (var (exName, exDef) in tb.ExclusionConstraints.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
             if (tb.Dialect != SqlDialect.PostgreSql)
             {
@@ -241,6 +354,7 @@ internal sealed class DoctorEntityValidator(
                 continue;
             }
 
+            var hasError = false;
             var hasBtreeGist = options.PostgreSql.Extensions.Any(e =>
                 string.Equals(e.Name, "btree_gist", StringComparison.OrdinalIgnoreCase));
 
@@ -250,6 +364,7 @@ internal sealed class DoctorEntityValidator(
                 {
                     if (!tb.ColumnsByProp.TryGetValue(el.PropertyName, out var col))
                     {
+                        hasError = true;
                         items.Add(new DoctorCheckItem(
                             DoctorSeverity.Error,
                             $"Exclusion constraint '{exName}' references unmapped or ignored property '{el.PropertyName}'.",
@@ -275,6 +390,7 @@ internal sealed class DoctorEntityValidator(
                     }
                     catch (Exception ex)
                     {
+                        hasError = true;
                         items.Add(new DoctorCheckItem(
                             DoctorSeverity.Error,
                             $"Exclusion constraint '{exName}' expression failed: {ex.Message}",
@@ -293,6 +409,7 @@ internal sealed class DoctorEntityValidator(
                             tb.ResolveMappedColumnName);
                         if (string.IsNullOrWhiteSpace(sql))
                         {
+                            hasError = true;
                             items.Add(new DoctorCheckItem(
                                 DoctorSeverity.Error,
                                 $"Exclusion constraint '{exName}' expression produced empty SQL.",
@@ -301,6 +418,7 @@ internal sealed class DoctorEntityValidator(
                     }
                     catch (Exception ex)
                     {
+                        hasError = true;
                         items.Add(new DoctorCheckItem(
                             DoctorSeverity.Error,
                             $"Exclusion constraint '{exName}' expression failed to render: {ex.Message}",
@@ -322,11 +440,42 @@ internal sealed class DoctorEntityValidator(
                 }
                 catch (Exception ex)
                 {
+                    hasError = true;
                     items.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Exclusion constraint '{exName}' filter failed to render: {ex.Message}",
                         EntityName: entityName));
                 }
+            }
+
+            if (!hasError && resolvedExclusions is not null)
+            {
+                try
+                {
+                    resolvedExclusions.Add(SchemaFinalizer.BuildExclusionConstraintSchema(tb, exName, exDef));
+                }
+                catch (Exception ex)
+                {
+                    items.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Exclusion constraint '{exName}' failed to finalize: {ex.Message}",
+                        EntityName: entityName));
+                }
+            }
+        }
+
+        if (resolvedExclusions is { Count: > 1 })
+        {
+            var fullTableName = string.IsNullOrWhiteSpace(tb.Schema) ? tb.TableName : $"{tb.Schema}.{tb.TableName}";
+            foreach (var collision in SchemaFinalizer.FindExclusionConstraintCollisions(resolvedExclusions, tb.Dialect))
+            {
+                items.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    SchemaFinalizer.FormatNamedCollisionMessage("exclusion constraint", fullTableName, collision),
+                    Hint: collision.IsNameCollision
+                        ? "Use distinct exclusion constraint names that remain unique after dialect identifier truncation."
+                        : "Remove one of the duplicate exclusion constraints.",
+                    EntityName: entityName));
             }
         }
     }
@@ -336,9 +485,13 @@ internal sealed class DoctorEntityValidator(
         string entityName,
         Dictionary<Type, (string RegistryName, TableDefinition Table)> allTables,
         Dictionary<string, string> resolvedSqlTypes,
+        IReadOnlyList<IndexSchema>? resolvedIndexes,
         IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup,
         List<DoctorCheckItem> items)
     {
+        var resolvedFks = tb.ExcludeFromMigrations ? null : new List<ForeignKeySchema>(tb.ForeignKeys.Count);
+        var cascadePrincipals = new Dictionary<Type, int>();
+
         foreach (var fk in tb.ForeignKeys)
         {
             var resolvedPrincipalType = SchemaFinalizer.ResolveEntityReplacement(fk.PrincipalType, options.EntityReplacements);
@@ -366,6 +519,7 @@ internal sealed class DoctorEntityValidator(
                 continue;
             }
 
+            var fkValid = true;
             for (var i = 0; i < fk.DependentProps.Count; i++)
             {
                 var depProp = fk.DependentProps[i];
@@ -373,6 +527,7 @@ internal sealed class DoctorEntityValidator(
 
                 if (!tb.ColumnsByProp.ContainsKey(depProp))
                 {
+                    fkValid = false;
                     items.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Foreign key '{fkDisplayName}' references unmapped dependent property '{depProp}'.",
@@ -382,6 +537,7 @@ internal sealed class DoctorEntityValidator(
 
                 if (!principalTb.ColumnsByProp.TryGetValue(prinProp, out var prinCol))
                 {
+                    fkValid = false;
                     items.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Foreign key '{fkDisplayName}' references unmapped principal property '{principalTb.EntityType.Name}.{prinProp}'.",
@@ -407,6 +563,84 @@ internal sealed class DoctorEntityValidator(
                     {
                         // Principal column error is already reported under the principal entity.
                     }
+                }
+            }
+
+            if (fk.OnDelete == DbReferentialAction.Cascade)
+            {
+                cascadePrincipals[resolvedPrincipalType] = cascadePrincipals.GetValueOrDefault(resolvedPrincipalType) + 1;
+            }
+
+            if (fkValid && resolvedFks is not null)
+            {
+                var depCols = fk.DependentProps.Select(p => tb.ColumnsByProp[p].ColumnName).ToList();
+                var prinCols = fk.PrincipalProps.Select(p => principalTb.ColumnsByProp[p].ColumnName).ToList();
+                var fkPrefix = NamingFormatter.FormatPrefix("fk", tb.IdentifierCase);
+                var fkName = NamingFormatter.TruncateIdentifier(
+                    fk.ConstraintName ?? $"{fkPrefix}_{tb.TableName}_{principalTb.TableName}_{string.Join("_", depCols)}",
+                    tb.Dialect);
+
+                resolvedFks.Add(new ForeignKeySchema
+                {
+                    Name = fkName,
+                    DependentColumns = depCols,
+                    DependentProperties = [.. fk.DependentProps],
+                    PrincipalEntityName = resolvedPrincipalType.FullName ?? resolvedPrincipalType.Name,
+                    PrincipalSchema = string.IsNullOrWhiteSpace(principalTb.Schema) ? null : principalTb.Schema,
+                    PrincipalTable = principalTb.TableName,
+                    PrincipalColumns = prinCols,
+                    PrincipalProperties = [.. fk.PrincipalProps],
+                    OnDelete = fk.OnDelete,
+                    IsCircular = fk.IsCircular,
+                    IsNotValid = fk.IsNotValid
+                });
+            }
+        }
+
+        foreach (var (prinType, count) in cascadePrincipals)
+        {
+            if (count > 1)
+            {
+                items.Add(new DoctorCheckItem(
+                    DoctorSeverity.Warning,
+                    $"Entity '{entityName}' defines {count} ON DELETE CASCADE foreign keys referencing '{prinType.Name}'.",
+                    Hint: "Multiple cascading delete paths to the same principal table can cause ambiguous or rejected deletes.",
+                    EntityName: entityName));
+            }
+        }
+
+        if (resolvedFks is null)
+        {
+            return;
+        }
+
+        var fullTableName = string.IsNullOrWhiteSpace(tb.Schema) ? tb.TableName : $"{tb.Schema}.{tb.TableName}";
+        foreach (var collision in SchemaFinalizer.FindForeignKeyCollisions(resolvedFks, tb.Dialect))
+        {
+            items.Add(new DoctorCheckItem(
+                DoctorSeverity.Error,
+                SchemaFinalizer.FormatNamedCollisionMessage("foreign key", fullTableName, collision),
+                Hint: collision.IsNameCollision
+                    ? "Use .HasConstraintName(...) with distinct names that remain unique after dialect identifier truncation."
+                    : "Remove one of the duplicate HasForeignKey(...) calls.",
+                EntityName: entityName));
+        }
+
+        if (resolvedIndexes is not null)
+        {
+            var pkCols = tb.PkProperties.Count > 0 && tb.PkProperties.All(tb.ColumnsByProp.ContainsKey)
+                ? tb.PkProperties.Select(p => tb.ColumnsByProp[p].ColumnName).ToList()
+                : null;
+
+            foreach (var fk in resolvedFks)
+            {
+                if (!SchemaFinalizer.IsForeignKeyCoveredByIndexOrPrimaryKey(fk.DependentColumns, pkCols, resolvedIndexes))
+                {
+                    items.Add(new DoctorCheckItem(
+                        DoctorSeverity.Info,
+                        $"Foreign key '{fk.Name}' ({string.Join(", ", fk.DependentColumns)}) has no covering index.",
+                        Hint: "Consider adding .HasIndex(...) on the foreign key column(s) to speed up joins and avoid parent-table locks on Oracle.",
+                        EntityName: entityName));
                 }
             }
         }

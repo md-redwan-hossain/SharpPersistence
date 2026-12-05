@@ -5,8 +5,9 @@ namespace SharpPersistence.Migrator.Models;
 internal enum DoctorSeverity
 {
     Pass = 0,
-    Warning = 1,
-    Error = 2
+    Info = 1,
+    Warning = 2,
+    Error = 3
 }
 
 internal sealed record DoctorCheckItem(
@@ -53,6 +54,7 @@ internal sealed record DoctorReport(
             .Concat(DatabaseChecks);
 
     public int PassedCount => AllItems.Count(i => i.Severity == DoctorSeverity.Pass);
+    public int InfoCount => AllItems.Count(i => i.Severity == DoctorSeverity.Info);
     public int WarningCount => AllItems.Count(i => i.Severity == DoctorSeverity.Warning);
     public int ErrorCount => AllItems.Count(i => i.Severity == DoctorSeverity.Error);
     public bool HasErrors => ErrorCount > 0;

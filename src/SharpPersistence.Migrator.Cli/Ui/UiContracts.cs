@@ -9,7 +9,8 @@ internal sealed record UiOverviewDto(
     string? RunlistError,
     IReadOnlyList<UiRegistrySummaryDto> Registries,
     IReadOnlyList<UiPostgresEnumDto> PostgresEnums,
-    IReadOnlyList<UiSequenceDto> Sequences);
+    IReadOnlyList<UiSequenceDto> Sequences,
+    string? ScanError = null);
 
 internal sealed record UiRegistrySummaryDto(
     string Name,
@@ -162,11 +163,27 @@ internal sealed record UiRunlistScriptDto(
     string Id,
     string RegistryName,
     string ScriptName,
-    bool IsOverridden);
+    bool IsOverridden,
+    bool HasUndoSql = false);
+
+internal sealed record UiMigrationStatusDto(
+    int AppliedCount,
+    int PendingCount,
+    int ChecksumMismatchCount,
+    IReadOnlyList<UiMigrationScriptStatusDto> Scripts);
+
+internal sealed record UiMigrationScriptStatusDto(
+    string Id,
+    string RegistryName,
+    string ScriptName,
+    bool IsApplied,
+    bool HasChecksumMismatch,
+    DateTimeOffset? AppliedAt);
 
 internal sealed record UiDoctorDto(
     bool CheckedDatabase,
     int PassedCount,
+    int InfoCount,
     int WarningCount,
     int ErrorCount,
     IReadOnlyList<UiDoctorItemDto> WiringChecks,

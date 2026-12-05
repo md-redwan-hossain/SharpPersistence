@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Loader2, RefreshCw, Search, X, XCircle } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Info, Loader2, RefreshCw, Search, X, XCircle } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import { classifyDoctorObjectTarget, type DoctorObjectKind } from "../lib/objectTarget";
 import {
@@ -26,6 +26,7 @@ interface EntityIssueGroup {
   columns: { columnName: string; propertyName: string | null; items: UiDoctorItem[] }[];
   totalCount: number;
   hasError: boolean;
+  hasWarning: boolean;
 }
 
 interface RegistryTabData {
@@ -254,12 +255,16 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
         const hasError =
           tableItems.some((item) => item.severity === "Error") ||
           columns.some((col) => col.items.some((item) => item.severity === "Error"));
+        const hasWarning =
+          tableItems.some((item) => item.severity === "Warning") ||
+          columns.some((col) => col.items.some((item) => item.severity === "Warning"));
         return {
           ...group,
           tableItems,
           columns,
           totalCount,
           hasError,
+          hasWarning,
         };
       })
       .filter((group) => group.totalCount > 0);
@@ -330,8 +335,11 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
     <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto p-3 sm:p-6">
       <div className="max-w-5xl mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="grid grid-cols-3 gap-2 sm:gap-3 w-full sm:w-auto">
+          <div className={`grid ${doctor.infoCount > 0 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"} gap-2 sm:gap-3 w-full sm:w-auto`}>
             <SummaryCard label="Passed" value={doctor.passedCount} tone="emerald" />
+            {doctor.infoCount > 0 && (
+              <SummaryCard label="Info" value={doctor.infoCount} tone="sky" />
+            )}
             <SummaryCard label="Warnings" value={doctor.warningCount} tone="amber" />
             <SummaryCard label="Errors" value={doctor.errorCount} tone="rose" />
           </div>
@@ -658,7 +666,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                               </span>
                             )}
                           </div>
-                          <Badge variant={group.hasError ? "destructive" : "warning"}>
+                          <Badge variant={group.hasError ? "destructive" : group.hasWarning ? "warning" : "secondary"}>
                             {group.totalCount} {group.totalCount === 1 ? "issue" : "issues"}
                           </Badge>
                         </div>
@@ -712,6 +720,7 @@ function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): Regi
       tableItems: UiDoctorItem[];
       columnMap: Map<string, UiDoctorItem[]>;
       hasError: boolean;
+      hasWarning: boolean;
     }
   >();
 
@@ -735,6 +744,7 @@ function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): Regi
         tableItems: [],
         columnMap: new Map(),
         hasError: false,
+        hasWarning: false,
       };
       entityMap.set(entityKey, entry);
     }
@@ -745,6 +755,8 @@ function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): Regi
 
     if (item.severity === "Error") {
       entry.hasError = true;
+    } else if (item.severity === "Warning") {
+      entry.hasWarning = true;
     }
 
     if (item.columnName) {
@@ -774,6 +786,7 @@ function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): Regi
         columns,
         totalCount: data.tableItems.length + colCount,
         hasError: data.hasError,
+        hasWarning: data.hasWarning,
       };
     });
 
@@ -794,7 +807,11 @@ function DiagnosticDetailRow({ item }: { item: UiDoctorItem }) {
     <div className="flex items-start gap-2 text-xs">
       <span
         className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
-          item.severity === "Error" ? "bg-rose-500" : "bg-amber-500"
+          item.severity === "Error"
+            ? "bg-rose-500"
+            : item.severity === "Warning"
+              ? "bg-amber-500"
+              : "bg-sky-500"
         }`}
       />
       <div className="min-w-0 flex-1 space-y-1">
@@ -850,10 +867,11 @@ function SummaryCard({
 }: {
   label: string;
   value: number;
-  tone: "emerald" | "amber" | "rose";
+  tone: "emerald" | "sky" | "amber" | "rose";
 }) {
   const colors = {
     emerald: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    sky: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400",
     amber: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
     rose: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-400",
   }[tone];
@@ -1028,7 +1046,7 @@ interface DuplicateIssueGroup {
   kind: string;
   name: string;
   schema: string;
-  severity: "Error" | "Warning" | "Pass";
+  severity: UiDoctorItem["severity"];
   tables: DuplicateTableRef[];
   registries: string[];
   hint: string | null;
@@ -1135,7 +1153,7 @@ function CheckSection({
     let errs = 0;
     let warns = 0;
     for (const item of items) {
-      if (item.severity === "Pass") pass++;
+      if (item.severity === "Pass" || item.severity === "Info") pass++;
       else if (item.severity === "Warning") warns++;
       else if (item.severity === "Error") errs++;
     }
@@ -1146,7 +1164,11 @@ function CheckSection({
     if (!filterable) return items;
     const q = search.trim().toLowerCase();
     return items.filter((item) => {
-      if (severityFilter !== "all" && item.severity !== severityFilter) return false;
+      if (severityFilter === "Pass") {
+        if (item.severity !== "Pass" && item.severity !== "Info") return false;
+      } else if (severityFilter !== "all" && item.severity !== severityFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         item.message.toLowerCase().includes(q) ||
@@ -1389,6 +1411,7 @@ function CheckSection({
           {plainItems.map((item, idx) => (
             <div key={`plain-${idx}`} className="px-4 sm:px-5 py-3 flex items-start gap-3 text-xs">
               {item.severity === "Pass" && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />}
+              {item.severity === "Info" && <Info className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />}
               {item.severity === "Warning" && <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />}
               {item.severity === "Error" && <XCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />}
               <div className="min-w-0 flex-1">

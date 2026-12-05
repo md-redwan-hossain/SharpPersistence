@@ -17,6 +17,7 @@ internal sealed class UiDataService
 
     private readonly LoadedMigrationContext _loaded;
     private readonly UiLiveDbService _liveDb;
+    private readonly string? _scanError;
     private readonly IReadOnlyList<(string RegistryName, DatabaseModel Model)> _scannedRegistries;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
@@ -25,24 +26,35 @@ internal sealed class UiDataService
     private readonly Lazy<UiOverviewDto> _staticOverviewCache;
     private readonly Lazy<DoctorNamingLookup> _doctorLookupCache;
 
+    public string? ScanError => _scanError;
+
     public UiDataService(LoadedMigrationContext loaded)
     {
         _loaded = loaded;
         _liveDb = new UiLiveDbService(loaded);
         var options = loaded.Manager.Options;
-        var scannedByRegistry = RegistryDependencyResolver.SortAndScanTopologically(options);
-        var scanned = new List<(string, DatabaseModel)>(scannedByRegistry.Count);
+        var scanned = new List<(string, DatabaseModel)>();
         var lookup = new Dictionary<(string, string), TableSchema>(TupleKeyComparer.Instance);
 
-        foreach (var (registry, model) in scannedByRegistry)
+        try
         {
-            var registryName = registry.GetType().Name;
-            scanned.Add((registryName, model));
+            var scannedByRegistry = RegistryDependencyResolver.SortAndScanTopologically(options);
+            scanned.Capacity = scannedByRegistry.Count;
 
-            foreach (var table in model.Tables)
+            foreach (var (registry, model) in scannedByRegistry)
             {
-                lookup[(registryName, table.EntityName)] = table;
+                var registryName = registry.GetType().Name;
+                scanned.Add((registryName, model));
+
+                foreach (var table in model.Tables)
+                {
+                    lookup[(registryName, table.EntityName)] = table;
+                }
             }
+        }
+        catch (InvalidOperationException ex)
+        {
+            _scanError = ex.Message;
         }
 
         _scannedRegistries = scanned;
@@ -127,7 +139,8 @@ internal sealed class UiDataService
             RunlistError: null,
             Registries: registrySummaries,
             PostgresEnums: enums,
-            Sequences: sequences.OrderBy(static s => s.Name, StringComparer.Ordinal).ToList());
+            Sequences: sequences.OrderBy(static s => s.Name, StringComparer.Ordinal).ToList(),
+            ScanError: _scanError);
     }
 
     public UiTableDetailDto? GetTableDetail(string registryName, string entityName)
@@ -272,12 +285,14 @@ internal sealed class UiDataService
             for (var i = 0; i < entries.Count; i++)
             {
                 var e = entries[i];
+                var undoPath = ResolveUndoSqlPath(e.FullPath);
                 scripts.Add(new UiRunlistScriptDto(
                     Order: i + 1,
                     Id: e.Id.ToString("D"),
                     RegistryName: e.RegistryName,
                     ScriptName: e.ScriptName,
-                    IsOverridden: e.IsOverridden));
+                    IsOverridden: e.IsOverridden,
+                    HasUndoSql: undoPath is not null && File.Exists(undoPath)));
             }
 
             return new UiRunlistDto(Error: null, scripts);
@@ -302,6 +317,37 @@ internal sealed class UiDataService
             : null;
     }
 
+    public string? ReadRunlistScriptUndoSql(string scriptId)
+    {
+        if (!Guid.TryParse(scriptId, out var targetId))
+        {
+            return null;
+        }
+
+        var entries = _loaded.Manager.CreateRunlistManager().ResolveEffectiveOrder();
+        var match = entries.FirstOrDefault(e => e.Id == targetId);
+        if (match is null)
+        {
+            return null;
+        }
+
+        var undoPath = ResolveUndoSqlPath(match.FullPath);
+        return undoPath is not null && File.Exists(undoPath)
+            ? File.ReadAllText(undoPath)
+            : null;
+    }
+
+    private static string? ResolveUndoSqlPath(string fullPath)
+    {
+        if (!fullPath.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) ||
+            fullPath.EndsWith(".undo.sql", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return string.Concat(fullPath.AsSpan(0, fullPath.Length - 4), ".undo.sql");
+    }
+
     public async Task<UiDoctorDto> BuildDoctorAsync(bool checkDatabase, CancellationToken ct)
     {
         var report = await _loaded.Manager.DiagnoseAsync(
@@ -312,6 +358,7 @@ internal sealed class UiDataService
         return new UiDoctorDto(
             CheckedDatabase: report.CheckedDatabase,
             PassedCount: report.PassedCount,
+            InfoCount: report.InfoCount,
             WarningCount: report.WarningCount,
             ErrorCount: report.ErrorCount,
             WiringChecks: MapDoctorItems(report.WiringChecks),
@@ -328,6 +375,30 @@ internal sealed class UiDataService
             CrossRegistryChecks: MapDoctorItems(report.CrossRegistryChecks),
             MigrationCoverageChecks: MapDoctorItems(report.MigrationCoverageChecks),
             DatabaseChecks: MapDoctorItems(report.DatabaseChecks));
+    }
+
+    public async Task<UiMigrationStatusDto> BuildMigrationStatusAsync(CancellationToken ct)
+    {
+        var statuses = await _loaded.Manager.GetStatusAsync(ct).ConfigureAwait(false);
+        var scripts = statuses
+            .Select(static s => new UiMigrationScriptStatusDto(
+                Id: s.ScriptId.ToString("D"),
+                RegistryName: s.RegistryName,
+                ScriptName: s.ScriptName,
+                IsApplied: s.IsApplied,
+                HasChecksumMismatch: s.HasChecksumMismatch,
+                AppliedAt: s.AppliedAt))
+            .ToList();
+
+        var appliedCount = scripts.Count(static s => s.IsApplied && !s.HasChecksumMismatch);
+        var mismatchCount = scripts.Count(static s => s.HasChecksumMismatch);
+        var pendingCount = scripts.Count(static s => !s.IsApplied);
+
+        return new UiMigrationStatusDto(
+            AppliedCount: appliedCount,
+            PendingCount: pendingCount,
+            ChecksumMismatchCount: mismatchCount,
+            Scripts: scripts);
     }
 
     public UiDependenciesDto BuildDependencies() => _dependenciesCache.Value;

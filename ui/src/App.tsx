@@ -24,6 +24,7 @@ import {
   type UiDependencies,
   type UiDoctor,
   type UiDryRun,
+  type UiMigrationStatus,
   type UiOverview,
   type UiRepairScan,
   type UiSearchHit,
@@ -55,6 +56,7 @@ export function App() {
   const [overview, setOverview] = useState<UiOverview | null>(null);
   const [dependencies, setDependencies] = useState<UiDependencies | null>(null);
   const [dryRun, setDryRun] = useState<UiDryRun | null>(null);
+  const [migrationStatus, setMigrationStatus] = useState<UiMigrationStatus | null>(null);
   const [repairScan, setRepairScan] = useState<UiRepairScan | null>(null);
   const [adaptReport, setAdaptReport] = useState<UiAdaptReport | null>(null);
   const [adaptScannedRegistry, setAdaptScannedRegistry] = useState<string | null>(null);
@@ -408,6 +410,18 @@ export function App() {
         </CommandList>
       </CommandDialog>
 
+      {overview.scanError && tab !== "doctor" && (
+        <div className="border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+          <div className="min-w-0 truncate">
+            <span className="font-semibold">Schema scan failed:</span> {overview.scanError}
+          </div>
+          <Button size="sm" variant="outline" onClick={() => switchTab("doctor")}>
+            <Stethoscope className="w-3.5 h-3.5" />
+            Open Doctor Tab
+          </Button>
+        </div>
+      )}
+
       {visitedTabs.has("entities") && (
         <div className={tab === "entities" ? "flex-1 flex flex-col min-h-0" : "hidden"}>
           <EntityExplorer
@@ -454,6 +468,8 @@ export function App() {
           <MigrationsView
             runlistCount={overview.runlistScriptCount}
             registries={overview.registries.map((r) => r.name)}
+            migrationStatus={migrationStatus}
+            onMigrationStatusLoaded={setMigrationStatus}
             dryRun={dryRun}
             onDryRunLoaded={setDryRun}
             repairScan={repairScan}

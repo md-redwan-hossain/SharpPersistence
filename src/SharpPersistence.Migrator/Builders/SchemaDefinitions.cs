@@ -468,7 +468,7 @@ internal sealed class TableDefinition
             Dialect);
     }
 
-    public void SetForeignKey(
+    public ForeignKeyDefinition SetForeignKey(
         Type principalType,
         IReadOnlyList<string> depProps,
         IReadOnlyList<string> principalProps,
@@ -476,12 +476,36 @@ internal sealed class TableDefinition
         DbReferentialAction onDelete,
         bool isCircular,
         bool isUnique = false,
-        bool isNotValid = false)
+        bool isNotValid = false,
+        ForeignKeyDefinition? existingToReplace = null)
     {
+        var updated = new ForeignKeyDefinition(
+            principalType,
+            depProps,
+            principalProps,
+            name,
+            onDelete,
+            isCircular,
+            isUnique,
+            isNotValid,
+            IsFromConvention: _isApplyingEntityConventions);
+
+        if (existingToReplace is not null)
+        {
+            var idx = ForeignKeys.FindIndex(x => ReferenceEquals(x, existingToReplace));
+            if (idx >= 0)
+            {
+                ForeignKeys[idx] = updated;
+                return updated;
+            }
+        }
+
         ForeignKeys.RemoveAll(x =>
+            x.IsFromConvention &&
             x.PrincipalType == principalType &&
             x.DependentProps.SequenceEqual(depProps, StringComparer.Ordinal));
-        ForeignKeys.Add(new ForeignKeyDefinition(principalType, depProps, principalProps, name, onDelete, isCircular, isUnique, isNotValid));
+        ForeignKeys.Add(updated);
+        return updated;
     }
 }
 
@@ -657,7 +681,8 @@ internal sealed record ForeignKeyDefinition(
     DbReferentialAction OnDelete,
     bool IsCircular,
     bool IsUnique = false,
-    bool IsNotValid = false);
+    bool IsNotValid = false,
+    bool IsFromConvention = false);
 
 internal sealed class SequenceDefinition
 {

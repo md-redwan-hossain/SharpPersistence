@@ -6,9 +6,8 @@ using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Generated;
+using Testcontainers.PostgreSql;
 using WebApiExample.Entities;
-
-[assembly: EntityRegistryRoot]
 
 namespace WebApiExample.Persistence;
 
@@ -19,6 +18,9 @@ public sealed class CategoryConfiguration : IEntityConfiguration<Category>
     {
         b.ToTable("categories")
             .HasComment("Product catalog categories");
+
+        b.Property(x => x.Id).UseIdentityAlwaysColumn();
+
         b.Property(x => x.Name)
             .HasMaxLength(120)
             .HasComment("Unique category display name");
@@ -35,6 +37,8 @@ public sealed class ProductConfiguration : IEntityConfiguration<Product>
 {
     public void Configure(EntityBuilder<Product> b)
     {
+        b.Property(x => x.Id).UseIdentityAlwaysColumn();
+
         b.ToTable("products")
             .HasComment("Catalog products linked to categories");
         b.Property(x => x.Name)
@@ -57,21 +61,39 @@ public sealed class ProductConfiguration : IEntityConfiguration<Product>
     }
 }
 
-[EntityRegistry]
-public sealed partial class WebApiExampleRegistry : IEntityRegistry
+public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory, IAsyncDisposable
 {
-    public void Configure(IEntityRegistryBuilder registry)
-    {
-        registry.HasDefaultSchema("public");
-    }
-}
+    private PostgreSqlContainer? _pgContainer;
 
-public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory
-{
-    public void Configure(DbMigratorOptionsBuilder options, string[] args)
+    public async ValueTask ConfigureAsync(
+        DbMigratorOptionsBuilder options,
+        string[] args,
+        CancellationToken cancellationToken = default)
     {
-        options.UsePostgreSql(() => new NpgsqlConnection("Host=localhost;Database=webapi_example;Username=postgres;Password=postgres"))
+        _pgContainer = new PostgreSqlBuilder("postgres:18")
+            .WithDatabase("webapi_example")
+            .WithUsername("postgres")
+            .WithPassword("postgres")
+            .WithVolumeMount("sharp-persistence-pg-db-data", "/var/lib/postgresql")
+            .WithPortBinding(5495, 5432)
+            .WithReuse(true)
+            .Build();
+
+        await _pgContainer.StartAsync(cancellationToken).ConfigureAwait(false);
+
+        var connectionString = _pgContainer.GetConnectionString();
+
+        options.UsePostgreSql(() => new NpgsqlConnection(connectionString))
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
+             .AllowMigrationUndoIf(x => true)
             .AddGeneratedEntityRegistries();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_pgContainer is not null)
+        {
+            await _pgContainer.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

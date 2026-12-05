@@ -8,6 +8,7 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
     public override async Task<int> ExecuteAsync(CommandContext context, UndoSettings settings)
     {
         Guid? toScriptId = null;
+        int? steps = settings.Steps;
         if (!settings.Resume)
         {
             if (string.IsNullOrWhiteSpace(settings.Registry))
@@ -16,14 +17,18 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                 return 1;
             }
 
-            if ((settings.Steps.HasValue && !string.IsNullOrWhiteSpace(settings.ToScriptId)) ||
-                (!settings.Steps.HasValue && string.IsNullOrWhiteSpace(settings.ToScriptId)))
+            if (steps.HasValue && !string.IsNullOrWhiteSpace(settings.ToScriptId))
             {
-                AnsiConsole.MarkupLine("[red]Error:[/] Specify exactly one of --steps <COUNT> or --to <SCRIPT_ID>.");
+                AnsiConsole.MarkupLine("[red]Error:[/] Cannot specify both --steps <COUNT> and --to <SCRIPT_ID>.");
                 return 1;
             }
 
-            if (settings.Steps is <= 0)
+            if (!steps.HasValue && string.IsNullOrWhiteSpace(settings.ToScriptId))
+            {
+                steps = 1;
+            }
+
+            if (steps is <= 0)
             {
                 AnsiConsole.MarkupLine("[red]Error:[/] --steps must be greater than 0.");
                 return 1;
@@ -47,14 +52,17 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
             return 1;
         }
 
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
-            var plan = await manager.PlanUndoAsync(
-                settings.Registry,
-                settings.Steps,
-                toScriptId,
-                settings.Resume);
+            var plan = await CliStatus.RunAsync(
+                settings.Resume ? "Loading interrupted undo plan..." : "Planning migration undo...",
+                progress => manager.PlanUndoAsync(
+                    settings.Registry,
+                    steps,
+                    toScriptId,
+                    settings.Resume,
+                    progress: progress)).ConfigureAwait(false);
 
             var header = plan.IsResume
                 ? $"[bold yellow]Resuming interrupted undo in {Markup.Escape(plan.RegistryName)}[/]"
@@ -122,7 +130,9 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                 return 0;
             }
 
-            var result = await manager.ExecuteUndoAsync(plan);
+            var result = await CliStatus.RunAsync(
+                $"Undoing {plan.Items.Count} migration(s) in {plan.RegistryName}...",
+                progress => manager.ExecuteUndoAsync(plan, progress: progress)).ConfigureAwait(false);
             AnsiConsole.MarkupLine($"[green]Successfully undid {result.UndoneScripts.Count} migration(s) in {Markup.Escape(result.RegistryName)}:[/]");
             foreach (var script in result.UndoneScripts)
             {
@@ -130,6 +140,11 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
             }
 
             return 0;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AnsiConsole.MarkupLine($"[red]Undo failed:[/] {Markup.Escape(ex.Message)}");
+            return 1;
         }
         finally
         {

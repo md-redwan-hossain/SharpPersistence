@@ -4,5 +4,8 @@ namespace SharpPersistence.Migrator.Abstractions;
 
 public interface IDesignTimeDbMigratorFactory
 {
-    void Configure(DbMigratorOptionsBuilder options, string[] args);
+    ValueTask ConfigureAsync(
+        DbMigratorOptionsBuilder options,
+        string[] args,
+        CancellationToken cancellationToken = default);
 }

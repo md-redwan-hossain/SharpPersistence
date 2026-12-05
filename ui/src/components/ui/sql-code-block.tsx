@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Highlight, themes } from "prism-react-renderer";
 import { Check, Copy, WrapText } from "lucide-react";
 import { Button } from "./button";
@@ -24,6 +24,7 @@ interface SqlCodeBlockProps {
   code: string;
   showToolbar?: boolean;
   maxHeightClass?: string;
+  headerLeft?: ReactNode;
 }
 
 const MAX_HIGHLIGHT_LINES = 2000;
@@ -32,6 +33,7 @@ export function SqlCodeBlock({
   code,
   showToolbar = true,
   maxHeightClass,
+  headerLeft,
 }: SqlCodeBlockProps) {
   const isDark = useIsDarkMode();
   const [wrap, setWrap] = useState(false);
@@ -55,10 +57,13 @@ export function SqlCodeBlock({
   return (
     <div className="flex flex-col bg-muted/30 dark:bg-zinc-950">
       {showToolbar && (
-        <div className="px-3 sm:px-4 py-1.5 border-b border-border flex items-center justify-between gap-2 bg-muted/40">
-          <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
-            SQL · {lineCount} {lineCount === 1 ? "line" : "lines"}
-          </span>
+        <div className="px-3 sm:px-4 py-1.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-muted/40">
+          <div className="flex items-center gap-2.5">
+            {headerLeft}
+            <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
+              SQL · {lineCount} {lineCount === 1 ? "line" : "lines"}
+            </span>
+          </div>
           <div className="flex items-center gap-1.5">
             <Button
               variant={wrap ? "secondary" : "ghost"}

@@ -42,8 +42,10 @@ internal sealed class MigrationDoctor
     public async Task<DoctorReport> DiagnoseAsync(
         string? registryFilter,
         bool checkDatabase,
-        CancellationToken ct)
+        CancellationToken ct,
+        IProgress<string>? progress = null)
     {
+        progress?.Report("Validating DI wiring and scanning entity registries...");
         var wiringChecks = _wiringValidator.Validate(registryFilter);
         var registryReports = new List<DoctorRegistryReport>();
         var crossRegistryChecks = new List<DoctorCheckItem>();
@@ -62,12 +64,16 @@ internal sealed class MigrationDoctor
             .Select(r => r.GetType().Name)
             .ToHashSet(StringComparer.Ordinal);
 
+        var validatedRegistryIndex = 0;
         foreach (var (_, regName, evaluated, items) in evaluatedRegistries)
         {
             if (!targetRegistryNames.Contains(regName))
             {
                 continue;
             }
+
+            validatedRegistryIndex++;
+            progress?.Report($"Validating registry {validatedRegistryIndex}/{targetRegistryNames.Count}: {regName}...");
 
             var entityCount = 0;
             var excludedEntityCount = 0;
@@ -99,9 +105,9 @@ internal sealed class MigrationDoctor
                 }
             }
 
-            if (items.Count == 0)
+            if (!items.Any(i => i.Severity is DoctorSeverity.Error or DoctorSeverity.Warning))
             {
-                items.Add(new DoctorCheckItem(
+                items.Insert(0, new DoctorCheckItem(
                     DoctorSeverity.Pass,
                     $"All {entityCount} entities, {columnCount} columns, {fkCount} foreign keys, and {constraintCount} constraints are valid"));
             }
@@ -150,6 +156,7 @@ internal sealed class MigrationDoctor
 
         if (!hasSchemaErrors && targetRegistries.Count > 0 && preScannedModels is not null)
         {
+            progress?.Report("Checking cross-registry constraints and migration coverage...");
             await RunMigrationCoverageChecksAsync(
                 targetRegistries,
                 preScannedModels,
@@ -168,6 +175,11 @@ internal sealed class MigrationDoctor
 
         var runlistChecks = new MigrationRunlistManager(_options, _scriptStore).Validate();
         migrationCoverageChecks.AddRange(runlistChecks);
+
+        if (checkDatabase)
+        {
+            progress?.Report("Inspecting live database connectivity and schema...");
+        }
 
         var databaseChecks = checkDatabase
             ? await _databaseValidator.ValidateAsync(registryFilter, hasSchemaErrors, ct, preScannedModels).ConfigureAwait(false)

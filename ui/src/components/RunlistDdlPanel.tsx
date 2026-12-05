@@ -19,6 +19,7 @@ interface Props {
   ddlsUrl?: string;
   checkLiveUrl?: string;
   showHistoryBadge?: boolean;
+  fullHeight?: boolean;
 }
 
 function getDdlStatusBadge(
@@ -59,6 +60,7 @@ export function RunlistDdlPanel({
   ddlsUrl,
   checkLiveUrl,
   showHistoryBadge = true,
+  fullHeight = false,
 }: Props) {
   const resolvedDdlsUrl = ddlsUrl ?? API_ROUTES.runlistDdls(scriptId);
   const resolvedCheckLiveUrl = checkLiveUrl ?? API_ROUTES.runlistCheckLive(scriptId);
@@ -205,11 +207,26 @@ export function RunlistDdlPanel({
     );
   }
 
-  if (statements.length === 0) return null;
+  if (statements.length === 0) {
+    if (!fullHeight) return null;
+    if (!hasCachedDdls) {
+      return (
+        <div className="p-6 flex items-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          Parsing DDL operations...
+        </div>
+      );
+    }
+    return (
+      <div className="p-6 text-center text-xs text-muted-foreground">
+        No DDL operations found in this script.
+      </div>
+    );
+  }
 
   return (
     <>
-      <div className="border-b border-border bg-muted/20">
+      <div className={fullHeight ? "flex flex-col flex-1 min-h-0 bg-muted/10" : "border-b border-border bg-muted/20"}>
         <div className="px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/70">
           <div className="flex items-center gap-2 text-xs font-semibold">
             <span>DDL Operations ({statements.length})</span>
@@ -234,7 +251,7 @@ export function RunlistDdlPanel({
           </div>
         )}
 
-        <div className="max-h-56 overflow-y-auto divide-y divide-border/60">
+        <div className={fullHeight ? "flex-1 overflow-y-auto divide-y divide-border/60" : "max-h-56 overflow-y-auto divide-y divide-border/60"}>
           {statements.map((stmt) => {
             const res = results[stmt.index];
             const busy = Boolean(checkingRow[stmt.index]) || checkingAll;

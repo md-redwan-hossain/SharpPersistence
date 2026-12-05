@@ -37,6 +37,7 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
     private bool _isCircular;
     private bool _isOneToOne;
     private bool _isNotValid;
+    private ForeignKeyDefinition? _current;
 
     internal ForeignKeyBuilder(
         TableDefinition dependentTable,
@@ -86,7 +87,7 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
 
     private void Commit()
     {
-        _dependentTable.SetForeignKey(
+        _current = _dependentTable.SetForeignKey(
             typeof(TPrincipal),
             _dependentProps,
             _principalProps,
@@ -94,6 +95,7 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
             _onDelete,
             _isCircular,
             _isOneToOne,
-            _isNotValid);
+            _isNotValid,
+            _current);
     }
 }

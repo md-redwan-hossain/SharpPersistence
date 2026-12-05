@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Database, FileCode2, GitCompareArrows, Wrench } from "lucide-react";
-import type { UiAdaptReport, UiDryRun, UiRepairScan } from "../schemas/apiSchemas";
+import type { UiAdaptReport, UiDryRun, UiMigrationStatus, UiRepairScan } from "../schemas/apiSchemas";
 import { Badge } from "./ui/badge";
 import { RunlistView } from "./RunlistView";
 import { DryRunView } from "./DryRunView";
@@ -12,6 +12,8 @@ type SubTab = "runlist" | "dry-run" | "repair" | "adapt";
 interface Props {
   runlistCount: number;
   registries: string[];
+  migrationStatus: UiMigrationStatus | null;
+  onMigrationStatusLoaded: (data: UiMigrationStatus) => void;
   dryRun: UiDryRun | null;
   onDryRunLoaded: (data: UiDryRun) => void;
   repairScan: UiRepairScan | null;
@@ -24,6 +26,8 @@ interface Props {
 export function MigrationsView({
   runlistCount,
   registries,
+  migrationStatus,
+  onMigrationStatusLoaded,
   dryRun,
   onDryRunLoaded,
   repairScan,
@@ -46,10 +50,10 @@ export function MigrationsView({
     <div className="flex flex-col">
       {/* Sub-navigation bar */}
       <div className="px-3 sm:px-4 py-2 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center rounded-lg bg-muted p-0.5 border border-border">
+        <div className="inline-flex max-w-full overflow-x-auto items-center rounded-lg bg-muted p-0.5 border border-border">
           <button
             onClick={() => setSubTab("runlist")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+            className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
               subTab === "runlist"
                 ? "bg-background text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
@@ -60,18 +64,28 @@ export function MigrationsView({
             <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 text-[10px]">
               {runlistCount}
             </Badge>
+            {migrationStatus && migrationStatus.checksumMismatchCount > 0 && (
+              <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+                {migrationStatus.checksumMismatchCount} mismatch
+              </Badge>
+            )}
+            {migrationStatus && migrationStatus.pendingCount > 0 && (
+              <Badge variant="warning" className="px-1.5 py-0 text-[10px]">
+                {migrationStatus.pendingCount} pending
+              </Badge>
+            )}
           </button>
 
           <button
             onClick={() => setSubTab("dry-run")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+            className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
               subTab === "dry-run"
                 ? "bg-background text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
             <GitCompareArrows className="w-3.5 h-3.5" />
-            Dry Run
+            Pending Model Changes
             {dryRun && dryRun.changedRegistryCount > 0 && (
               <Badge
                 variant={dryRun.dropCount > 0 ? "destructive" : "warning"}
@@ -84,7 +98,7 @@ export function MigrationsView({
 
           <button
             onClick={() => setSubTab("repair")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+            className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
               subTab === "repair"
                 ? "bg-background text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
@@ -101,7 +115,7 @@ export function MigrationsView({
 
           <button
             onClick={() => setSubTab("adapt")}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+            className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
               subTab === "adapt"
                 ? "bg-background text-foreground shadow-xs"
                 : "text-muted-foreground hover:text-foreground"
@@ -129,7 +143,10 @@ export function MigrationsView({
       </div>
 
       {subTab === "runlist" ? (
-        <RunlistView />
+        <RunlistView
+          migrationStatus={migrationStatus}
+          onMigrationStatusLoaded={onMigrationStatusLoaded}
+        />
       ) : subTab === "dry-run" ? (
         <DryRunView dryRun={dryRun} onLoaded={onDryRunLoaded} />
       ) : subTab === "repair" ? (

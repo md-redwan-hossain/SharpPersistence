@@ -1,5 +1,8 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Cli.Translators;
 using SharpPersistence.Migrator.Configuration;
@@ -931,6 +934,546 @@ public sealed class AuditRegressionTests
             out var unquotedIndex));
         Assert.Null(defaultSchema);
         Assert.Equal("ix_orders_id", unquotedIndex);
+    }
+
+    [Fact]
+    public void DbMigrator_FormatSqlSnippet_PreservesLinesWithNumbersAndTruncatesLongStatements()
+    {
+        var snippet = DbMigrator.FormatSqlSnippet("DECLARE\r\n    v_cnt NUMBER := 0;\nBEGIN\n    EXECUTE IMMEDIATE 'CREATE INDEX ix_test ON t (c)';\nEND;");
+        var lines = snippet.Split(Environment.NewLine);
+        Assert.Equal(5, lines.Length);
+        Assert.Equal("  1: DECLARE", lines[0]);
+        Assert.Equal("  2:     v_cnt NUMBER := 0;", lines[1]);
+        Assert.Equal("  5: END;", lines[4]);
+
+        var longSql = new string('A', 300);
+        var truncated = DbMigrator.FormatSqlSnippet(longSql, maxLength: 20);
+        Assert.Equal("  1: " + new string('A', 15) + "...", truncated);
+    }
+
+    [Fact]
+    public async Task DbMigrator_ExecuteScriptWithHistoryActionAsync_CapturesStatementNumberAndFormattedSqlOnFailure()
+    {
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddDbMigrator(opt => opt.UseOracle(() => throw new NotSupportedException()));
+        await using var sp = services.BuildServiceProvider();
+        var migrator = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+
+        await using var fakeConn = new FailingOnSecondCommandConnection();
+        const string script = "CREATE TABLE t1 (id NUMBER(19));\n/\nCREATE UNIQUE INDEX uq_t1 ON t1 (code);\n/";
+
+        var ex = await Assert.ThrowsAsync<DbMigrator.StatementExecutionException>(() =>
+            migrator.ExecuteScriptWithHistoryActionAsync(
+                fakeConn,
+                script,
+                (_, _) => Task.CompletedTask,
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(2, ex.StatementNumber);
+        Assert.Contains("  1: CREATE UNIQUE INDEX uq_t1 ON t1 (code)", ex.SqlSnippet, StringComparison.Ordinal);
+        Assert.IsType<InvalidOperationException>(ex.InnerException);
+        Assert.Contains("ORA-01408", ex.InnerException!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OracleLiveSchemaReader_TryUnwrapOracleSimpleColumn_ValidatesEscapedQuotes()
+    {
+        Assert.True(OracleLiveSchemaReader.TryUnwrapOracleSimpleColumn("\"EMAIL\"", out var col1));
+        Assert.Equal("EMAIL", col1);
+
+        Assert.True(OracleLiveSchemaReader.TryUnwrapOracleSimpleColumn("\"COL\"\"NAME\"", out var col2));
+        Assert.Equal("COL\"NAME", col2);
+
+        Assert.True(OracleLiveSchemaReader.TryUnwrapOracleSimpleColumn("email", out var col3));
+        Assert.Equal("EMAIL", col3);
+
+        Assert.False(OracleLiveSchemaReader.TryUnwrapOracleSimpleColumn("\"A\"\"B\" || \"C\"\"D\"", out _));
+        Assert.False(OracleLiveSchemaReader.TryUnwrapOracleSimpleColumn("\"A\" || \"B\"", out _));
+        Assert.False(OracleLiveSchemaReader.TryUnwrapOracleSimpleColumn("LOWER(\"EMAIL\")", out _));
+    }
+
+    [Fact]
+    public async Task UiDataService_WhenSchemaScanFails_StillStartsAndDoctorReportsErrors()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-ui-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddDbMigrator(opt => opt
+                .UseOracle(() => throw new NotSupportedException())
+                .UseRootPath(tempRoot)
+                .AddRegistry<DuplicateIndexUiTestRegistry>());
+            await using var sp = services.BuildServiceProvider();
+            var migrator = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+            var context = new SharpPersistence.Migrator.Cli.LoadedMigrationContext(
+                ServiceScopeOwner: null,
+                Manager: migrator,
+                RootPath: tempRoot,
+                HostName: "TestHost",
+                StartupProjectDisplayPath: "TestHost.csproj",
+                BootstrapSource: "Test");
+
+            var uiService = new SharpPersistence.Migrator.Cli.Ui.UiDataService(context);
+            Assert.False(string.IsNullOrWhiteSpace(uiService.ScanError));
+
+            var overview = uiService.BuildOverview();
+            Assert.Equal(uiService.ScanError, overview.ScanError);
+            Assert.Empty(overview.Registries);
+
+            var doctor = await uiService.BuildDoctorAsync(checkDatabase: false, TestContext.Current.CancellationToken);
+            Assert.True(doctor.ErrorCount >= 1);
+            Assert.Contains(
+                doctor.RegistryReports.SelectMany(r => r.Items),
+                item => item.Severity == "Error" && item.Message.Contains("UK_DUP_PK", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AsyncDesignTimeDbMigratorFactory_ConfiguresAsynchronouslyAndDisposesWithScopeOwner()
+    {
+        var factory = new AsyncDisposableTestFactory();
+        var optionsBuilder = new DbMigratorOptionsBuilder();
+        await factory.ConfigureAsync(optionsBuilder, [], TestContext.Current.CancellationToken);
+
+        Assert.True(factory.Configured);
+
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddDbMigrator(optionsBuilder);
+        var provider = services.BuildServiceProvider();
+
+        var mgr = provider.GetRequiredService<IDbMigrator>();
+        Assert.NotNull(mgr);
+
+        var owner = SharpPersistence.Migrator.Cli.TargetAssemblyLoader.WrapScopeOwner(provider, factory);
+        await SharpPersistence.Migrator.Cli.TargetAssemblyLoader.DisposeAsync(owner);
+
+        Assert.True(factory.Disposed);
+    }
+
+    [Fact]
+    public async Task DiagnoseAsync_ReportsProgressPhases()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-progress-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddDbMigrator(opt => opt
+                .UseOracle(() => throw new NotSupportedException())
+                .UseRootPath(tempRoot)
+                .AddRegistry<DuplicateIndexUiTestRegistry>());
+            await using var sp = services.BuildServiceProvider();
+            var migrator = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+
+            var phases = new List<string>();
+            var progress = new SyncTestProgress(phases.Add);
+
+            var report = await migrator.DiagnoseAsync(
+                registryFilter: null,
+                checkDatabase: false,
+                progress: progress,
+                ct: TestContext.Current.CancellationToken);
+
+            Assert.True(report.HasErrors);
+            Assert.Contains(phases, p => p.Contains("Validating DI wiring", StringComparison.Ordinal));
+            Assert.Contains(phases, p => p.Contains("Validating registry 1/1: DuplicateIndexUiTestRegistry", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MigrateAsync_DryRun_ReportsProgressPhase()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-migrate-prog-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddDbMigrator(opt => opt
+                .UsePostgreSql(() => throw new NotSupportedException())
+                .UseRootPath(tempRoot)
+                .AddRegistry<HealthyUiProgressRegistry>());
+            await using var sp = services.BuildServiceProvider();
+            var migrator = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+
+            var phases = new List<string>();
+            var pending = await migrator.MigrateAsync(
+                dryRun: true,
+                skipPermissionCheck: false,
+                progress: new SyncTestProgress(phases.Add),
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Empty(pending);
+            Assert.Contains(phases, p => p.Contains("Checking pending migrations", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task PlanUndoAsync_DefaultsStepsToOne_WhenStepsAndToScriptIdAreOmitted()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-undo-default-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddDbMigrator(opt => opt
+                .UsePostgreSql(() => new OfflineNoHistoryConnection())
+                .UseRootPath(tempRoot)
+                .AllowMigrationUndoIf(_ => true)
+                .AddRegistry<HealthyUiProgressRegistry>());
+            await using var sp = services.BuildServiceProvider();
+            var migrator = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+
+            await migrator.GenerateAsync("Initial", interactiveRenamePrompt: false, ct: TestContext.Current.CancellationToken);
+
+            var plan = await migrator.PlanUndoAsync(
+                nameof(HealthyUiProgressRegistry),
+                steps: null,
+                toScriptId: null,
+                resume: false,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            Assert.Single(plan.Items);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task UiDataService_BuildMigrationStatusAsync_MatchesRunlistIdsAndCountsPending()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-ui-status-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddDbMigrator(opt => opt
+                .UsePostgreSql(() => new OfflineNoHistoryConnection())
+                .UseRootPath(tempRoot)
+                .AddRegistry<HealthyUiProgressRegistry>());
+            await using var sp = services.BuildServiceProvider();
+            var migrator = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+
+            await migrator.GenerateAsync("Initial", interactiveRenamePrompt: false, ct: TestContext.Current.CancellationToken);
+
+            var context = new SharpPersistence.Migrator.Cli.LoadedMigrationContext(
+                ServiceScopeOwner: null,
+                Manager: migrator,
+                RootPath: tempRoot,
+                HostName: "TestHost",
+                StartupProjectDisplayPath: "TestHost.csproj",
+                BootstrapSource: "Test");
+
+            var uiService = new SharpPersistence.Migrator.Cli.Ui.UiDataService(context);
+            var runlist = uiService.BuildRunlist();
+            var status = await uiService.BuildMigrationStatusAsync(TestContext.Current.CancellationToken);
+
+            Assert.Single(runlist.Scripts);
+            Assert.Single(status.Scripts);
+            Assert.Equal(runlist.Scripts[0].Id, status.Scripts[0].Id);
+            Assert.Equal(1, status.PendingCount);
+            Assert.Equal(0, status.AppliedCount);
+            Assert.Equal(0, status.ChecksumMismatchCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task PlanUndoAsync_WhenDatabaseIsUnreachable_FallsBackToOfflinePlan()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-undo-offline-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+            services.AddDbMigrator(opt => opt
+                .UsePostgreSql(() => throw new InvalidOperationException("DB offline"))
+                .UseRootPath(tempRoot)
+                .AllowMigrationUndoIf(_ => true)
+                .AddRegistry<HealthyUiProgressRegistry>());
+            await using var sp = services.BuildServiceProvider();
+            var migrator = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+
+            await migrator.GenerateAsync("Initial", interactiveRenamePrompt: false, ct: TestContext.Current.CancellationToken);
+
+            var plan = await migrator.PlanUndoAsync(
+                nameof(HealthyUiProgressRegistry),
+                steps: null,
+                toScriptId: null,
+                resume: false,
+                cancellationToken: TestContext.Current.CancellationToken);
+
+            var item = Assert.Single(plan.Items);
+            Assert.False(item.IsAppliedInDatabase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private sealed class HealthyUiProgressRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder)
+        {
+            builder.Entity<DuplicateIndexUiTestEntity>(e =>
+            {
+                e.ToTable("healthy_progress_test");
+                e.HasKey(x => x.Id);
+            });
+        }
+    }
+
+    private sealed class SyncTestProgress(Action<string> report) : IProgress<string>
+    {
+        public void Report(string value) => report(value);
+    }
+
+    private sealed class OfflineNoHistoryConnection : System.Data.Common.DbConnection
+    {
+        [AllowNull]
+        public override string ConnectionString { get; set; } = string.Empty;
+        public override string Database => "fake";
+        public override string DataSource => "fake";
+        public override string ServerVersion => "1.0";
+        public override System.Data.ConnectionState State => System.Data.ConnectionState.Open;
+        public override void ChangeDatabase(string databaseName) { }
+        public override void Close() { }
+        public override void Open() { }
+        protected override System.Data.Common.DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) => throw new NotSupportedException();
+        protected override System.Data.Common.DbCommand CreateDbCommand() => new ScalarFalseCommand(this);
+
+        private sealed class ScalarFalseCommand(OfflineNoHistoryConnection owner) : System.Data.Common.DbCommand
+        {
+            [AllowNull]
+            public override string CommandText { get; set; } = string.Empty;
+            public override int CommandTimeout { get; set; }
+            public override System.Data.CommandType CommandType { get; set; }
+            public override bool DesignTimeVisible { get; set; }
+            public override System.Data.UpdateRowSource UpdatedRowSource { get; set; }
+            protected override System.Data.Common.DbConnection? DbConnection { get; set; } = owner;
+            protected override System.Data.Common.DbParameterCollection DbParameterCollection => throw new NotSupportedException();
+            protected override System.Data.Common.DbTransaction? DbTransaction { get; set; }
+            public override void Cancel() { }
+            public override void Prepare() { }
+            public override int ExecuteNonQuery() => 0;
+            public override object? ExecuteScalar() => false;
+            protected override System.Data.Common.DbParameter CreateDbParameter() => throw new NotSupportedException();
+            protected override System.Data.Common.DbDataReader ExecuteDbDataReader(System.Data.CommandBehavior behavior) => throw new NotSupportedException();
+        }
+    }
+
+    private sealed class AsyncDisposableTestFactory : IDesignTimeDbMigratorFactory, IAsyncDisposable
+    {
+        public bool Configured { get; private set; }
+        public bool Disposed { get; private set; }
+
+        public async ValueTask ConfigureAsync(
+            DbMigratorOptionsBuilder options,
+            string[] args,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            options.UsePostgreSql(() => throw new NotSupportedException());
+            Configured = true;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Task.Yield();
+            Disposed = true;
+        }
+    }
+
+    private sealed class DuplicateIndexUiTestEntity
+    {
+        public long Id { get; set; }
+        public string Code { get; set; } = string.Empty;
+    }
+
+    private sealed class DuplicateIndexUiTestRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder)
+        {
+            builder.Entity<DuplicateIndexUiTestEntity>(e =>
+            {
+                e.ToTable("DUP_UI_TEST");
+                e.HasKey(x => x.Id);
+                e.HasIndex(x => x.Id).HasDatabaseName("UK_DUP_PK").IsUnique();
+            });
+        }
+    }
+
+    private sealed class FailingOnSecondCommandConnection : System.Data.Common.DbConnection
+    {
+        private int _execCount;
+        [AllowNull]
+        public override string ConnectionString { get; set; } = string.Empty;
+        public override string Database => "fake";
+        public override string DataSource => "fake";
+        public override string ServerVersion => "1.0";
+        public override System.Data.ConnectionState State => System.Data.ConnectionState.Open;
+        public override void ChangeDatabase(string databaseName) { }
+        public override void Close() { }
+        public override void Open() { }
+        protected override System.Data.Common.DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) => throw new NotSupportedException();
+        protected override System.Data.Common.DbCommand CreateDbCommand() => new FailingCommand(this);
+
+        private sealed class FailingCommand(FailingOnSecondCommandConnection owner) : System.Data.Common.DbCommand
+        {
+            [AllowNull]
+            public override string CommandText { get; set; } = string.Empty;
+            public override int CommandTimeout { get; set; }
+            public override System.Data.CommandType CommandType { get; set; }
+            public override bool DesignTimeVisible { get; set; }
+            public override System.Data.UpdateRowSource UpdatedRowSource { get; set; }
+            protected override System.Data.Common.DbConnection? DbConnection { get; set; } = owner;
+            protected override System.Data.Common.DbParameterCollection DbParameterCollection => throw new NotSupportedException();
+            protected override System.Data.Common.DbTransaction? DbTransaction { get; set; }
+            public override void Cancel() { }
+            public override void Prepare() { }
+            public override int ExecuteNonQuery()
+            {
+                if (++owner._execCount == 2)
+                {
+                    throw new InvalidOperationException("ORA-01408: such column list already indexed");
+                }
+
+                return 0;
+            }
+            public override object? ExecuteScalar() => null;
+            protected override System.Data.Common.DbParameter CreateDbParameter() => throw new NotSupportedException();
+            protected override System.Data.Common.DbDataReader ExecuteDbDataReader(System.Data.CommandBehavior behavior) => throw new NotSupportedException();
+        }
+    }
+
+    [Fact]
+    public async Task OracleLiveSchemaReader_ReadLiveColumnsAsync_ExpandsLowercaseSchemaToUppercase()
+    {
+        await using var conn = new CapturingOracleConnection();
+        var table = new TableSchema
+        {
+            TableName = "bookings",
+            Schema = "sales"
+        };
+
+        var result = await OracleLiveSchemaReader.ReadLiveColumnsAsync(
+            conn,
+            [("SalesRegistry", table)],
+            CancellationToken.None);
+
+        Assert.Empty(result);
+        Assert.NotEmpty(conn.ExecutedCommands);
+        Assert.Contains(conn.ExecutedCommands, sql => sql.Contains("OWNER IN ('sales', 'SALES')", StringComparison.Ordinal));
+    }
+
+    private sealed class CapturingOracleConnection : System.Data.Common.DbConnection
+    {
+        public List<string> ExecutedCommands { get; } = [];
+        [AllowNull]
+        public override string ConnectionString { get; set; } = string.Empty;
+        public override string Database => "oracle";
+        public override string DataSource => "oracle";
+        public override string ServerVersion => "19.0";
+        public override System.Data.ConnectionState State => System.Data.ConnectionState.Open;
+        public override void ChangeDatabase(string databaseName) { }
+        public override void Close() { }
+        public override void Open() { }
+        protected override System.Data.Common.DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) => throw new NotSupportedException();
+        protected override System.Data.Common.DbCommand CreateDbCommand() => new CapturingCommand(this);
+
+        private sealed class CapturingCommand(CapturingOracleConnection owner) : System.Data.Common.DbCommand
+        {
+            [AllowNull]
+            public override string CommandText { get; set; } = string.Empty;
+            public override int CommandTimeout { get; set; }
+            public override System.Data.CommandType CommandType { get; set; }
+            public override bool DesignTimeVisible { get; set; }
+            public override System.Data.UpdateRowSource UpdatedRowSource { get; set; }
+            protected override System.Data.Common.DbConnection? DbConnection { get; set; } = owner;
+            protected override System.Data.Common.DbParameterCollection DbParameterCollection => throw new NotSupportedException();
+            protected override System.Data.Common.DbTransaction? DbTransaction { get; set; }
+            public override void Cancel() { }
+            public override void Prepare() { }
+            public override int ExecuteNonQuery() => 0;
+            public override object? ExecuteScalar() => null;
+            protected override System.Data.Common.DbParameter CreateDbParameter() => throw new NotSupportedException();
+            protected override System.Data.Common.DbDataReader ExecuteDbDataReader(System.Data.CommandBehavior behavior)
+            {
+                owner.ExecutedCommands.Add(CommandText);
+                return new EmptyDataReader();
+            }
+        }
+
+        private sealed class EmptyDataReader : System.Data.Common.DbDataReader
+        {
+            public override int FieldCount => 0;
+            public override bool HasRows => false;
+            public override bool IsClosed => false;
+            public override int RecordsAffected => 0;
+            public override int Depth => 0;
+            public override object this[int ordinal] => throw new NotSupportedException();
+            public override object this[string name] => throw new NotSupportedException();
+            public override bool GetBoolean(int ordinal) => throw new NotSupportedException();
+            public override byte GetByte(int ordinal) => throw new NotSupportedException();
+            public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+            public override char GetChar(int ordinal) => throw new NotSupportedException();
+            public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+            public override string GetDataTypeName(int ordinal) => throw new NotSupportedException();
+            public override DateTime GetDateTime(int ordinal) => throw new NotSupportedException();
+            public override decimal GetDecimal(int ordinal) => throw new NotSupportedException();
+            public override double GetDouble(int ordinal) => throw new NotSupportedException();
+            public override System.Collections.IEnumerator GetEnumerator() => throw new NotSupportedException();
+            public override Type GetFieldType(int ordinal) => throw new NotSupportedException();
+            public override float GetFloat(int ordinal) => throw new NotSupportedException();
+            public override Guid GetGuid(int ordinal) => throw new NotSupportedException();
+            public override short GetInt16(int ordinal) => throw new NotSupportedException();
+            public override int GetInt32(int ordinal) => throw new NotSupportedException();
+            public override long GetInt64(int ordinal) => throw new NotSupportedException();
+            public override string GetName(int ordinal) => throw new NotSupportedException();
+            public override int GetOrdinal(string name) => throw new NotSupportedException();
+            public override string GetString(int ordinal) => throw new NotSupportedException();
+            public override object GetValue(int ordinal) => throw new NotSupportedException();
+            public override int GetValues(object[] values) => throw new NotSupportedException();
+            public override bool IsDBNull(int ordinal) => throw new NotSupportedException();
+            public override bool NextResult() => false;
+            public override bool Read() => false;
+        }
     }
 
     private enum TestRole { Admin, User }

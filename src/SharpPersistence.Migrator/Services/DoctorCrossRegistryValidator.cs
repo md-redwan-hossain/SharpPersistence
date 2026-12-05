@@ -82,6 +82,12 @@ internal sealed class DoctorCrossRegistryValidator(
                 }
             }
 
+            if (tb.PkProperties.Count > 0)
+            {
+                var pkPrefix = NamingFormatter.FormatPrefix("pk", tb.IdentifierCase);
+                TrackConstraint(NamingFormatter.TruncateIdentifier(tb.PkName ?? $"{pkPrefix}_{tb.TableName}", tb.Dialect));
+            }
+
             foreach (var fk in tb.ForeignKeys)
             {
                 if (!string.IsNullOrWhiteSpace(fk.ConstraintName))

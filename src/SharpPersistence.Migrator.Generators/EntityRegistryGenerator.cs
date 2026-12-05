@@ -516,63 +516,16 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         bool includeAggregators,
         CancellationToken cancellationToken)
     {
-        var manifestEntries = ImmutableArray.CreateBuilder<EquatableArray<LocalDiscoveredEntity>>();
-        var aggRegistries = ImmutableArray.CreateBuilder<EquatableArray<string>>();
-
-        var manifestEntryAttr = includeManifests
-            ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityIndexAttributeMetadataName)
-            : null;
-        var aggEntryAttr = includeAggregators
-            ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryIndexAttributeMetadataName)
-            : null;
-
-        if (manifestEntryAttr is null && aggEntryAttr is null)
-        {
-            return ReferencedDiscoveryData.Empty;
-        }
-
-        var defaultEntityAttr = includeManifests
-            ? compilation.GetTypeByMetadataName(GeneratorConstants.DefaultEntityAttributeMetadataName)
-            : null;
-        var genericEntityAttr = includeManifests
-            ? compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityAttributeMetadataName)
-            : null;
-
-        foreach (var refAsm in compilation.SourceModule.ReferencedAssemblySymbols)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (GeneratorConstants.IsFrameworkAssemblyName(refAsm.Name))
-            {
-                continue;
-            }
-
-            if (manifestEntryAttr is not null)
-            {
-                var cachedEntries = ManifestDiscoveryCache.GetEntityEntries(
-                    refAsm,
-                    manifestEntryAttr,
-                    defaultEntityAttr,
-                    genericEntityAttr);
-                if (cachedEntries.Length > 0)
-                {
-                    manifestEntries.Add(cachedEntries);
-                }
-            }
-
-            if (aggEntryAttr is not null)
-            {
-                var cachedRegs = ManifestDiscoveryCache.GetAggregatorRegistries(refAsm, aggEntryAttr);
-                if (cachedRegs.Length > 0)
-                {
-                    aggRegistries.Add(cachedRegs);
-                }
-            }
-        }
+        var (manifestEntries, aggRegistries) = ManifestDiscoveryCache.GetReferencedDiscovery(
+            compilation,
+            includeManifests,
+            includeAggregators,
+            cancellationToken);
 
         return new ReferencedDiscoveryData
         {
-            ManifestEntries = new EquatableArray<EquatableArray<LocalDiscoveredEntity>>(manifestEntries.ToImmutable()),
-            AggregatorRegistries = new EquatableArray<EquatableArray<string>>(aggRegistries.ToImmutable())
+            ManifestEntries = manifestEntries,
+            AggregatorRegistries = aggRegistries
         };
     }
 
