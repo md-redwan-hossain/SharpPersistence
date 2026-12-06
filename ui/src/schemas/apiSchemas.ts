@@ -13,9 +13,15 @@ export const UiTableSummarySchema = z.object({
   indexCount: z.number(),
 });
 
+export const UiTableSummaryArraySchema = z.array(UiTableSummarySchema);
+
 export const UiRegistrySummarySchema = z.object({
   name: z.string(),
   tables: z.array(UiTableSummarySchema),
+  totalTableCount: z.number().optional(),
+  regularTableCount: z.number().optional(),
+  readOnlyTableCount: z.number().optional(),
+  tablesLoaded: z.boolean().optional(),
 });
 
 export const UiPostgresEnumSchema = z.object({

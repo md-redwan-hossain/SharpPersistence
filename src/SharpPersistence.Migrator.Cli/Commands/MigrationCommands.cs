@@ -211,15 +211,24 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
                 }
             }
 
+            Guid? toScriptId = string.IsNullOrWhiteSpace(settings.ToScriptId)
+                ? null
+                : Guid.Parse(settings.ToScriptId.Trim());
+
             var applied = await CliStatus.RunAsync(
                 settings.DryRun ? "Checking pending migrations..." : "Preparing migrations...",
                 progress => manager.MigrateAsync(
                     dryRun: settings.DryRun,
                     skipPermissionCheck: settings.SkipPermissionCheck,
-                    progress: progress)).ConfigureAwait(false);
+                    progress: progress,
+                    steps: settings.Steps,
+                    toScriptId: toScriptId)).ConfigureAwait(false);
             if (applied.Count == 0)
             {
-                AnsiConsole.MarkupLine("[grey]No pending migrations.[/]");
+                var emptyMsg = toScriptId.HasValue
+                    ? $"[grey]No pending migrations up to '{toScriptId.Value:N}'.[/]"
+                    : "[grey]No pending migrations.[/]";
+                AnsiConsole.MarkupLine(emptyMsg);
                 return 0;
             }
 
@@ -227,6 +236,17 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
             foreach (var script in applied)
             {
                 AnsiConsole.MarkupLine($"{prefix}: {Markup.Escape(script)}");
+            }
+
+            if ((settings.Steps.HasValue || toScriptId.HasValue) && !settings.DryRun)
+            {
+                var remaining = await manager.GetPendingMigrationsAsync().ConfigureAwait(false);
+                if (remaining.Count > 0)
+                {
+                    AnsiConsole.MarkupLine(
+                        $"[cyan]Paused after {applied.Count} migration(s).[/] " +
+                        $"[grey]{remaining.Count} pending migration(s) remaining — run 'db-migrator migrate' to resume.[/]");
+                }
             }
 
             return 0;

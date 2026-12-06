@@ -131,6 +131,14 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             app.MapGet("/api/overview", () =>
                 Results.Json(dataService.BuildOverview(), UiDataService.JsonOptions));
 
+            app.MapGet("/api/registries/{registry}/tables", (string registry) =>
+            {
+                var tables = dataService.GetRegistryTables(registry);
+                return tables is null
+                    ? Results.NotFound(new { error = "Registry not found." })
+                    : Results.Json(tables, UiDataService.JsonOptions);
+            });
+
             app.MapGet("/api/tables/{registry}/{entity}", (string registry, string entity) =>
             {
                 var detail = dataService.GetTableDetail(registry, entity);

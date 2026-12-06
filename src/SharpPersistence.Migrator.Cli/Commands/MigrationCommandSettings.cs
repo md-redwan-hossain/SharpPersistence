@@ -47,6 +47,14 @@ internal sealed class DiffSettings : SharedSettings
 
 internal sealed class MigrateSettings : SharedSettings
 {
+    [CommandOption("--steps <COUNT>")]
+    [Description("Apply at most COUNT pending migration scripts in runlist order, then stop.")]
+    public int? Steps { get; init; }
+
+    [CommandOption("--to <SCRIPT_ID>")]
+    [Description("Apply pending migration scripts up to and including this 32-char script ID, then stop.")]
+    public string? ToScriptId { get; init; }
+
     [CommandOption("--dry-run")]
     [Description("Preview pending scripts without executing against the database.")]
     public bool DryRun { get; init; }
@@ -58,6 +66,26 @@ internal sealed class MigrateSettings : SharedSettings
     [CommandOption("--skip-permission-check")]
     [Description("Skip pre-migration database permission verification (useful for ephemeral integration-test databases).")]
     public bool SkipPermissionCheck { get; init; }
+
+    public override ValidationResult Validate()
+    {
+        if (Steps.HasValue && !string.IsNullOrWhiteSpace(ToScriptId))
+        {
+            return ValidationResult.Error("Cannot specify both --steps and --to. Choose one.");
+        }
+
+        if (Steps is <= 0)
+        {
+            return ValidationResult.Error("--steps must be greater than zero.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(ToScriptId) && !Guid.TryParse(ToScriptId.Trim(), out _))
+        {
+            return ValidationResult.Error($"Invalid --to script ID '{ToScriptId}'. Expected a 32-char hex or standard GUID.");
+        }
+
+        return ValidationResult.Success();
+    }
 }
 
 internal sealed class TranslateEfSettings : SharedSettings

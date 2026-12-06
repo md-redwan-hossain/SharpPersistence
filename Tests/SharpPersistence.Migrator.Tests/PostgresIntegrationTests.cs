@@ -930,6 +930,88 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             }
         }
     }
+
+    [Fact]
+    public async Task Migrate_StepsAndToScriptId_AppliesPartialAndResumes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connStr = await fixture.CreateIsolatedDatabaseAsync(ct);
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp_pg_steps_{Guid.NewGuid():N}");
+        var scriptsDir = Path.Combine(tempRoot, DbMigratorConsts.ScriptsDirectory, "StepRegistry");
+        Directory.CreateDirectory(scriptsDir);
+
+        try
+        {
+            var id1 = Guid.CreateVersion7();
+            var id2 = Guid.CreateVersion7();
+            var id3 = Guid.CreateVersion7();
+
+            await File.WriteAllTextAsync(
+                Path.Combine(scriptsDir, $"{id1:N}_20260101000001_step1.sql"),
+                "CREATE TABLE IF NOT EXISTS public.step_test_1 (id int PRIMARY KEY);",
+                ct);
+            await File.WriteAllTextAsync(
+                Path.Combine(scriptsDir, $"{id2:N}_20260101000002_step2.sql"),
+                "CREATE TABLE IF NOT EXISTS public.step_test_2 (id int PRIMARY KEY);",
+                ct);
+            await File.WriteAllTextAsync(
+                Path.Combine(scriptsDir, $"{id3:N}_20260101000003_step3.sql"),
+                "CREATE TABLE IF NOT EXISTS public.step_test_3 (id int PRIMARY KEY);",
+                ct);
+
+            var options = new DbMigratorOptionsBuilder()
+                .UsePostgreSql(() => new NpgsqlConnection(connStr))
+                .UseRootPath(tempRoot)
+                .UseHistorySchema("public")
+                .Build();
+
+            var migrator = new DbMigrator(options, new EmptyServiceProvider());
+            await migrator.CreateRunlistManager().SyncAsync(prune: false, dryRun: false, ct: ct);
+
+            // Validation edge cases
+            await Should.ThrowAsync<ArgumentException>(() =>
+                migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: 1, toScriptId: id1, cancellationToken: ct));
+            await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
+                migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: 0, toScriptId: null, cancellationToken: ct));
+            await Should.ThrowAsync<InvalidOperationException>(() =>
+                migrator.MigrateAsync(dryRun: true, skipPermissionCheck: true, steps: null, toScriptId: Guid.CreateVersion7(), cancellationToken: ct));
+
+            // Dry-run with --steps 1 previews only script 1
+            var dryStep1 = await migrator.MigrateAsync(dryRun: true, skipPermissionCheck: true, steps: 1, toScriptId: null, cancellationToken: ct);
+            dryStep1.Count.ShouldBe(1);
+            dryStep1[0].ShouldContain("step1.sql");
+
+            // Apply --steps 1
+            var applied1 = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: 1, toScriptId: null, cancellationToken: ct);
+            applied1.Count.ShouldBe(1);
+            applied1[0].ShouldContain("step1.sql");
+            (await migrator.GetPendingMigrationsAsync(ct)).Count.ShouldBe(2);
+
+            // Apply --to id1 (already applied) -> no-op
+            var alreadyApplied = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: null, toScriptId: id1, cancellationToken: ct);
+            alreadyApplied.ShouldBeEmpty();
+
+            // Apply --to id2 -> applies only script 2, leaves script 3 pending
+            var applied2 = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: null, toScriptId: id2, cancellationToken: ct);
+            applied2.Count.ShouldBe(1);
+            applied2[0].ShouldContain("step2.sql");
+            (await migrator.GetPendingMigrationsAsync(ct)).Count.ShouldBe(1);
+
+            // Resume without limit -> applies remaining script 3
+            var applied3 = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, cancellationToken: ct);
+            applied3.Count.ShouldBe(1);
+            applied3[0].ShouldContain("step3.sql");
+            (await migrator.GetPendingMigrationsAsync(ct)).ShouldBeEmpty();
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     private sealed class EmptyServiceProvider : IServiceProvider
     {
         public object? GetService(Type serviceType) => null;

@@ -298,17 +298,23 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     let readOnly = 0;
 
     for (const reg of overview.registries) {
-      let matchingInReg = 0;
-      const inActiveScope = activeRegistry === reg.name;
-      for (const t of reg.tables) {
-        if (matchesEntityMode(t.excludeFromMigrations, entityMode)) {
-          matchingInReg++;
-        }
-        if (inActiveScope) {
-          if (t.excludeFromMigrations) readOnly++;
-          else regular++;
-        }
+      const regReadOnly =
+        reg.readOnlyTableCount ?? reg.tables.filter((t) => t.excludeFromMigrations).length;
+      const regTotal = reg.totalTableCount ?? reg.tables.length;
+      const regRegular = reg.regularTableCount ?? (regTotal - regReadOnly);
+
+      const matchingInReg =
+        entityMode === "regular"
+          ? regRegular
+          : entityMode === "readonly"
+            ? regReadOnly
+            : regTotal;
+
+      if (activeRegistry === reg.name) {
+        regular = regRegular;
+        readOnly = regReadOnly;
       }
+
       regCounts.set(reg.name, matchingInReg);
     }
 

@@ -92,10 +92,13 @@ internal sealed class UiDataService
         var registrySummaries = new List<UiRegistrySummaryDto>(_scannedRegistries.Count);
         var sequences = new List<UiSequenceDto>();
         var seenSequences = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var totalEntities = 0;
+        var totalEntities = _scannedRegistries.Sum(static r => r.Model.Tables.Count);
+        const int eagerTableThreshold = 1_000;
+        var lazyRegistries = totalEntities > eagerTableThreshold;
 
-        foreach (var (registryName, model) in _scannedRegistries)
+        for (var i = 0; i < _scannedRegistries.Count; i++)
         {
+            var (registryName, model) = _scannedRegistries[i];
             if (model.Sequences is { Count: > 0 })
             {
                 foreach (var seq in model.Sequences)
@@ -116,23 +119,20 @@ internal sealed class UiDataService
                 }
             }
 
-            var tableSummaries = model.Tables
-                .OrderBy(static t => GetShortName(t.EntityName), StringComparer.Ordinal)
-                .Select(t => new UiTableSummaryDto(
-                    RegistryName: registryName,
-                    EntityName: t.EntityName,
-                    ShortEntityName: GetShortName(t.EntityName),
-                    TableName: t.TableName,
-                    Schema: t.Schema,
-                    QualifiedName: t.QualifiedName,
-                    ExcludeFromMigrations: t.ExcludeFromMigrations,
-                    ColumnCount: t.Columns.Count,
-                    ForeignKeyCount: t.ForeignKeys.Count,
-                    IndexCount: t.Indexes.Count))
-                .ToList();
+            var readOnlyCount = model.Tables.Count(static t => t.ExcludeFromMigrations);
+            var regularCount = model.Tables.Count - readOnlyCount;
+            var includeTables = !lazyRegistries || i == 0;
+            IReadOnlyList<UiTableSummaryDto> tableSummaries = includeTables
+                ? MapTableSummaries(registryName, model.Tables)
+                : [];
 
-            totalEntities += tableSummaries.Count;
-            registrySummaries.Add(new UiRegistrySummaryDto(registryName, tableSummaries));
+            registrySummaries.Add(new UiRegistrySummaryDto(
+                Name: registryName,
+                Tables: tableSummaries,
+                TotalTableCount: model.Tables.Count,
+                RegularTableCount: regularCount,
+                ReadOnlyTableCount: readOnlyCount,
+                TablesLoaded: includeTables));
         }
 
         var enums = options.PostgreSql.Enums
@@ -152,6 +152,31 @@ internal sealed class UiDataService
             Sequences: sequences.OrderBy(static s => s.Name, StringComparer.Ordinal).ToList(),
             ScanError: _scanError);
     }
+
+    public IReadOnlyList<UiTableSummaryDto>? GetRegistryTables(string registryName)
+    {
+        var match = _scannedRegistries.FirstOrDefault(r =>
+            string.Equals(r.RegistryName, registryName, StringComparison.OrdinalIgnoreCase));
+        return match.Model is null
+            ? null
+            : MapTableSummaries(match.RegistryName, match.Model.Tables);
+    }
+
+    private static List<UiTableSummaryDto> MapTableSummaries(string registryName, IReadOnlyList<TableSchema> tables) =>
+        tables
+            .OrderBy(static t => GetShortName(t.EntityName), StringComparer.Ordinal)
+            .Select(t => new UiTableSummaryDto(
+                RegistryName: registryName,
+                EntityName: t.EntityName,
+                ShortEntityName: GetShortName(t.EntityName),
+                TableName: t.TableName,
+                Schema: t.Schema,
+                QualifiedName: t.QualifiedName,
+                ExcludeFromMigrations: t.ExcludeFromMigrations,
+                ColumnCount: t.Columns.Count,
+                ForeignKeyCount: t.ForeignKeys.Count,
+                IndexCount: t.Indexes.Count))
+            .ToList();
 
     public UiTableDetailDto? GetTableDetail(string registryName, string entityName)
     {

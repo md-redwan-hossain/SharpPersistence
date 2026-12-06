@@ -322,4 +322,5 @@ Options: `-u|--user <USER>` (required), `-p|--password <PASSWORD>` (optional), `
 - **`repair`** scans applied migration scripts against the live database and generates an idempotent repair `.sql` script for missing objects (`--name`, `--registry`, `--dry-run`).
 - **`adapt`** compares the live database against compiled C# entity registries (DB as source of truth) and reports alignment suggestions, including same-column / different-name index clashes (`--registry`, `--only-issues`, `--json`).
 - **`ui`** launches the interactive browser UI for exploring entities, DB metadata, single-registry ERD, runlist, and Doctor checks (`--port`, `--no-open`).
+- **`migrate --steps <COUNT>` / `--to <SCRIPT_ID>`** applies at most `COUNT` pending scripts (or all pending scripts up to and including `<SCRIPT_ID>`) and pauses so you can run manual backfilling before resuming with `db-migrator migrate`.
 - **`migrate --skip-permission-check`** bypasses the automatic pre-migration database permission preflight (useful for ephemeral integration-test databases).

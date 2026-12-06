@@ -21,6 +21,13 @@ public interface IDbMigrator
         bool skipPermissionCheck = false,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<string>> MigrateAsync(
+        bool dryRun,
+        bool skipPermissionCheck,
+        int? steps,
+        Guid? toScriptId,
+        CancellationToken cancellationToken = default);
+
     Task<UndoMigrationResult> UndoAsync(
         string? registryName,
         int? steps = null,
