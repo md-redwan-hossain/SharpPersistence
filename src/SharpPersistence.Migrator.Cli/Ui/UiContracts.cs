@@ -14,7 +14,11 @@ internal sealed record UiOverviewDto(
 
 internal sealed record UiRegistrySummaryDto(
     string Name,
-    IReadOnlyList<UiTableSummaryDto> Tables);
+    IReadOnlyList<UiTableSummaryDto> Tables,
+    int TotalTableCount = 0,
+    int RegularTableCount = 0,
+    int ReadOnlyTableCount = 0,
+    bool TablesLoaded = true);
 
 internal sealed record UiTableSummaryDto(
     string RegistryName,

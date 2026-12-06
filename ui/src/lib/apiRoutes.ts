@@ -1,5 +1,7 @@
 export const API_ROUTES = {
   overview: "/api/overview",
+  registryTables: (registryName: string) =>
+    `/api/registries/${encodeURIComponent(registryName)}/tables`,
   dependencies: "/api/dependencies",
   search: (query: string) => `/api/search?q=${encodeURIComponent(query)}&limit=40`,
   doctor: (checkDb: boolean) => `/api/doctor?checkDb=${checkDb}`,

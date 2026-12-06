@@ -30,8 +30,10 @@ internal static class CliAppFactory
                 .WithExample("generate", "--name", "Initial", "--project", "DbMigrator/DbMigrator.csproj");
 
             config.AddCommand<MigrateCommand>("migrate")
-                .WithDescription("Apply all pending SQL migration scripts to the target database.")
-                .WithExample("migrate", "--project", "DbMigrator/DbMigrator.csproj");
+                .WithDescription("Apply all pending SQL migration scripts to the target database (or stop after --steps / --to).")
+                .WithExample("migrate", "--project", "DbMigrator/DbMigrator.csproj")
+                .WithExample("migrate", "--steps", "1")
+                .WithExample("migrate", "--to", "019ac0e8b3a27f1d9c4e5b2a1f8d3c01");
 
             config.AddCommand<UndoCommand>("undo")
                 .WithDescription("Undo recent dev-time migrations for a target registry (DB, snapshot, files, and runlist).")

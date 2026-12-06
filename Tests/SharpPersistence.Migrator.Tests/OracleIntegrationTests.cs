@@ -419,4 +419,91 @@ public sealed class OracleIntegrationTests
             }
         }
     }
+
+    [Fact]
+    public async Task Oracle_AllTabPrivsGrantReferencesGuardAndPermissionChecker_WorkOnLiveOracle()
+    {
+        var connStr = RequireOracleConnectionString();
+        var ct = TestContext.Current.CancellationToken;
+        const string parentTable = "SP_TEST_REF_GRANT_PARENT";
+
+        await using var conn = new OracleConnection(connStr);
+        await conn.OpenAsync(ct);
+
+        string currentUser;
+        await using (var userCmd = conn.CreateCommand())
+        {
+            userCmd.CommandText = "SELECT USER FROM DUAL";
+            currentUser = ((string)(await userCmd.ExecuteScalarAsync(ct))!).Trim().ToUpperInvariant();
+        }
+
+        try
+        {
+            await using (var createCmd = conn.CreateCommand())
+            {
+                createCmd.CommandText = $"""
+                    BEGIN
+                        EXECUTE IMMEDIATE 'DROP TABLE "{currentUser}"."{parentTable}" CASCADE CONSTRAINTS';
+                    EXCEPTION
+                        WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF;
+                    END;
+                    """;
+                await createCmd.ExecuteNonQueryAsync(ct);
+
+                createCmd.CommandText = $"""CREATE TABLE "{currentUser}"."{parentTable}" ("ID" NUMBER(19) PRIMARY KEY)""";
+                await createCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            var dialect = new SharpPersistence.Migrator.Dialects.OracleMigrationDialect();
+            var sql = new SharpPersistence.Migrator.Dialects.OracleDialectGenerator().GenerateSql(
+            [
+                new SharpPersistence.Migrator.Diffing.AddForeignKeyOp(
+                    "PUBLIC",
+                    "DUMMY_CHILD",
+                    new SharpPersistence.Migrator.Models.ForeignKeySchema
+                    {
+                        Name = "FK_DUMMY_REF_TEST",
+                        DependentColumns = ["PARENT_ID"],
+                        PrincipalSchema = currentUser,
+                        PrincipalTable = parentTable,
+                        PrincipalColumns = ["ID"]
+                    })
+            ]);
+
+            var statements = dialect.SplitScriptStatements(sql).ToList();
+            Assert.Equal(2, statements.Count);
+            var grantBlock = statements[0];
+            Assert.Contains("ALL_TAB_PRIVS", grantBlock, StringComparison.Ordinal);
+            Assert.Contains("GRANT REFERENCES ON", grantBlock, StringComparison.Ordinal);
+
+            // Execute the generated ALL_TAB_PRIVS + GRANT REFERENCES PL/SQL block twice (grant + idempotent no-op)
+            await using (var execCmd = conn.CreateCommand())
+            {
+                execCmd.CommandText = grantBlock;
+                await execCmd.ExecuteNonQueryAsync(ct);
+                await execCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            // Verify OraclePermissionChecker's ALL_TAB_PRIVS / DBA_TAB_PRIVS SQL executes cleanly on live Oracle
+            var req = SqlPermissionRequirementExtractor.Extract(
+                [sql],
+                new DbMigratorOptions { Dialect = SqlDialect.Oracle },
+                dialect,
+                historyTableExists: true);
+            var checks = await SharpPersistence.Migrator.Dialects.OraclePermissionChecker.CheckAsync(conn, req, ct);
+            Assert.DoesNotContain(checks, c => c.Message.Contains("ORA-", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            await using var dropCmd = conn.CreateCommand();
+            dropCmd.CommandText = $"""
+                BEGIN
+                    EXECUTE IMMEDIATE 'DROP TABLE "{currentUser}"."{parentTable}" CASCADE CONSTRAINTS';
+                EXCEPTION
+                    WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF;
+                END;
+                """;
+            await dropCmd.ExecuteNonQueryAsync(ct);
+        }
+    }
 }

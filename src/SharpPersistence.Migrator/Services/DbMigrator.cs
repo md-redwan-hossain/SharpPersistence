@@ -84,26 +84,40 @@ internal sealed class DbMigrator : IDbMigrator
     public async Task<bool> HasPendingMigrationAsync(CancellationToken cancellationToken = default) =>
         (await GetPendingMigrationsAsync(cancellationToken).ConfigureAwait(false)).Count > 0;
 
-    public async Task<IReadOnlyList<string>> GetPendingMigrationsAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<string>> GetPendingMigrationsAsync(CancellationToken cancellationToken = default) =>
+        GetPendingMigrationsAsync(steps: null, toScriptId: null, cancellationToken);
+
+    private async Task<IReadOnlyList<string>> GetPendingMigrationsAsync(
+        int? steps,
+        Guid? toScriptId,
+        CancellationToken cancellationToken)
     {
+        ValidateMigrationTarget(steps, toScriptId);
+
         var discovered = _scriptStore.DiscoverScripts();
+        var targetIndex = ResolveTargetScriptIndex(discovered, toScriptId);
         if (discovered.Count == 0)
         {
             return [];
         }
 
-        await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
-        if (!await _historyStore.HistoryTableExistsAsync(conn, cancellationToken).ConfigureAwait(false))
+        HashSet<Guid> appliedIds;
+        await using (var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false))
         {
-            return discovered.Select(s => $"{s.RegistryName}/{s.ScriptName}").ToList();
+            if (!await _historyStore.HistoryTableExistsAsync(conn, cancellationToken).ConfigureAwait(false))
+            {
+                appliedIds = [];
+            }
+            else
+            {
+                var applied = await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false);
+                appliedIds = applied.Select(static a => a.ScriptId).ToHashSet();
+            }
         }
 
-        var applied = await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false);
-        var appliedIds = applied.Select(static a => a.ScriptId).ToHashSet();
-        return discovered
-            .Where(s => !appliedIds.Contains(s.ScriptId))
-            .Select(s => $"{s.RegistryName}/{s.ScriptName}")
-            .ToList();
+        var pending = discovered.Where(s => !appliedIds.Contains(s.ScriptId)).ToList();
+        var selected = SelectTargetPendingScripts(discovered, pending, static s => s.ScriptId, steps, targetIndex);
+        return selected.Select(static s => $"{s.RegistryName}/{s.ScriptName}").ToList();
     }
 
     public async Task<IReadOnlyList<MigrationStatusItem>> GetStatusAsync(CancellationToken cancellationToken = default)
@@ -116,23 +130,36 @@ internal sealed class DbMigrator : IDbMigrator
         bool dryRun = false,
         bool skipPermissionCheck = false,
         CancellationToken cancellationToken = default) =>
-        MigrateAsync(dryRun, skipPermissionCheck, progress: null, cancellationToken);
+        MigrateAsync(dryRun, skipPermissionCheck, progress: null, cancellationToken, steps: null, toScriptId: null);
+
+    public Task<IReadOnlyList<string>> MigrateAsync(
+        bool dryRun,
+        bool skipPermissionCheck,
+        int? steps,
+        Guid? toScriptId,
+        CancellationToken cancellationToken = default) =>
+        MigrateAsync(dryRun, skipPermissionCheck, progress: null, cancellationToken, steps, toScriptId);
 
     public async Task<IReadOnlyList<string>> MigrateAsync(
         bool dryRun,
         bool skipPermissionCheck,
         IProgress<string>? progress,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? steps = null,
+        Guid? toScriptId = null)
     {
+        ValidateMigrationTarget(steps, toScriptId);
+
         if (dryRun)
         {
             progress?.Report("Checking pending migrations...");
-            return await GetPendingMigrationsAsync(cancellationToken).ConfigureAwait(false);
+            return await GetPendingMigrationsAsync(steps, toScriptId, cancellationToken).ConfigureAwait(false);
         }
 
         MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
 
         var scripts = _scriptStore.DiscoverScripts();
+        var targetIndex = ResolveTargetScriptIndex(scripts, toScriptId);
         string[]? precomputedChecksums = null;
         if (scripts.Count > 0)
         {
@@ -193,6 +220,8 @@ internal sealed class DbMigrator : IDbMigrator
                     $"Refusing to apply migrations because {checksumMismatches.Count} already-applied migration script(s) were modified on disk: " +
                     $"{string.Join(", ", checksumMismatches)}. Create a new migration script instead of editing applied ones.");
             }
+
+            pendingScripts = SelectTargetPendingScripts(scripts, pendingScripts, static p => p.ScriptId, steps, targetIndex);
 
             Dictionary<Guid, string>? cachedPendingSql = null;
             if (!skipPermissionCheck && (pendingScripts.Count > 0 || !historyExists))
@@ -298,6 +327,66 @@ internal sealed class DbMigrator : IDbMigrator
         {
             await SafeDisposeAsync(migrationLock, unwindError).ConfigureAwait(false);
         }
+    }
+
+    private static void ValidateMigrationTarget(int? steps, Guid? toScriptId)
+    {
+        if (steps.HasValue && toScriptId.HasValue)
+        {
+            throw new ArgumentException("Cannot specify both 'steps' and 'toScriptId'. Choose one.");
+        }
+
+        if (steps is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(steps), steps, "'steps' must be greater than zero.");
+        }
+    }
+
+    private static int? ResolveTargetScriptIndex(
+        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)> discoveredScripts,
+        Guid? toScriptId)
+    {
+        if (!toScriptId.HasValue)
+        {
+            return null;
+        }
+
+        for (var i = 0; i < discoveredScripts.Count; i++)
+        {
+            if (discoveredScripts[i].ScriptId == toScriptId.Value)
+            {
+                return i;
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Target script ID '{toScriptId.Value:N}' was not found in the runlist.");
+    }
+
+    private static List<T> SelectTargetPendingScripts<T>(
+        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)> discoveredScripts,
+        List<T> pendingScripts,
+        Func<T, Guid> getId,
+        int? steps,
+        int? targetIndex)
+    {
+        if (targetIndex.HasValue)
+        {
+            var allowedIds = new HashSet<Guid>(targetIndex.Value + 1);
+            for (var i = 0; i <= targetIndex.Value; i++)
+            {
+                allowedIds.Add(discoveredScripts[i].ScriptId);
+            }
+
+            return pendingScripts.Where(p => allowedIds.Contains(getId(p))).ToList();
+        }
+
+        if (steps.HasValue && steps.Value < pendingScripts.Count)
+        {
+            return pendingScripts.GetRange(0, steps.Value);
+        }
+
+        return pendingScripts;
     }
 
     private static async ValueTask SafeDisposeAsync(IAsyncDisposable? disposable, bool suppressExceptions)

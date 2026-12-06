@@ -23,6 +23,7 @@ import {
   UiEntityProvenanceSchema,
   UiTableDetailSchema,
   UiTableLiveDiffSchema,
+  UiTableSummaryArraySchema,
   type UiEntityProvenance,
   type UiOverview,
   type UiTableDetail,
@@ -75,28 +76,96 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
   const [provenanceTarget, setProvenanceTarget] = useState<ProvenanceTarget | null>(null);
   const [loadingProvenance, setLoadingProvenance] = useState(false);
   const [provenanceError, setProvenanceError] = useState<string | null>(null);
+  const [loadedTablesByRegistry, setLoadedTablesByRegistry] = useState<Record<string, UiTableSummary[]>>({});
+  const [loadingRegistries, setLoadingRegistries] = useState<Record<string, boolean>>({});
+  const loadingRegistriesRef = useRef<Set<string>>(new Set());
+
+  const ensureRegistryLoaded = (regName: string) => {
+    const reg = overview.registries.find((r) => r.name === regName);
+    if (!reg || (reg.tablesLoaded ?? true) || loadedTablesByRegistry[regName] || loadingRegistriesRef.current.has(regName)) {
+      return;
+    }
+
+    loadingRegistriesRef.current.add(regName);
+    setLoadingRegistries((prev) => ({ ...prev, [regName]: true }));
+    fetchValidatedJson(API_ROUTES.registryTables(regName), UiTableSummaryArraySchema)
+      .then((tables) => {
+        setLoadedTablesByRegistry((prev) => ({ ...prev, [regName]: tables }));
+      })
+      .catch(() => {
+        // Keep unloaded on transient error so user can retry on next expand
+      })
+      .finally(() => {
+        loadingRegistriesRef.current.delete(regName);
+        setLoadingRegistries((prev) => ({ ...prev, [regName]: false }));
+      });
+  };
+
+  useEffect(() => {
+    if (!selectedKey) return;
+    const sep = selectedKey.indexOf("::");
+    if (sep > 0) {
+      ensureRegistryLoaded(selectedKey.slice(0, sep));
+    }
+  }, [selectedKey, overview.registries]);
+
+  const effectiveRegistries = useMemo(
+    () =>
+      overview.registries.map((r) => {
+        const cached = loadedTablesByRegistry[r.name];
+        const tablesLoaded = (r.tablesLoaded ?? true) || Boolean(cached);
+        const tables = cached ?? r.tables;
+        const readOnlyCount = r.readOnlyTableCount ?? tables.filter((t) => t.excludeFromMigrations).length;
+        const totalCount = r.totalTableCount ?? tables.length;
+        const regularCount = r.regularTableCount ?? (totalCount - readOnlyCount);
+        return {
+          ...r,
+          tables,
+          tablesLoaded,
+          totalCount,
+          regularCount,
+          readOnlyCount,
+        };
+      }),
+    [overview.registries, loadedTablesByRegistry]
+  );
 
   const allSummaries = useMemo(
-    () => overview.registries.flatMap((r) => r.tables),
-    [overview.registries]
+    () => effectiveRegistries.flatMap((r) => r.tables),
+    [effectiveRegistries]
   );
 
   const modeCounts = useMemo(() => {
     let regular = 0;
     let readOnly = 0;
-    for (const t of allSummaries) {
-      if (t.excludeFromMigrations) readOnly++;
-      else regular++;
+    for (const r of effectiveRegistries) {
+      regular += r.regularCount;
+      readOnly += r.readOnlyCount;
     }
     return { regular, readOnly, all: regular + readOnly };
-  }, [allSummaries]);
+  }, [effectiveRegistries]);
 
   const filteredRegistries = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return overview.registries
-      .map((r) => ({
-        ...r,
-        tables: r.tables.filter((t) => {
+    return effectiveRegistries
+      .map((r) => {
+        const modeCount =
+          entityMode === "regular"
+            ? r.regularCount
+            : entityMode === "readonly"
+              ? r.readOnlyCount
+              : r.totalCount;
+
+        if (!r.tablesLoaded) {
+          const nameMatches = !q || r.name.toLowerCase().includes(q);
+          return {
+            ...r,
+            tables: [] as UiTableSummary[],
+            badgeCount: nameMatches ? modeCount : 0,
+          };
+        }
+
+        const matchedTables = r.tables.filter((t) => {
           if (entityMode === "regular" && t.excludeFromMigrations) return false;
           if (entityMode === "readonly" && !t.excludeFromMigrations) return false;
           if (!q) return true;
@@ -107,10 +176,27 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
             t.qualifiedName.toLowerCase().includes(q) ||
             r.name.toLowerCase().includes(q)
           );
-        }),
-      }))
-      .filter((r) => r.tables.length > 0);
-  }, [overview.registries, search, entityMode]);
+        });
+
+        return {
+          ...r,
+          tables: matchedTables,
+          badgeCount: matchedTables.length,
+        };
+      })
+      .filter((r) => r.badgeCount > 0);
+  }, [effectiveRegistries, search, entityMode]);
+
+  useEffect(() => {
+    if (!search.trim()) return;
+    let triggered = 0;
+    for (const reg of filteredRegistries) {
+      if (!reg.tablesLoaded && triggered < 5) {
+        ensureRegistryLoaded(reg.name);
+        triggered++;
+      }
+    }
+  }, [search, filteredRegistries]);
 
   const activeSummary = useMemo(() => {
     if (selectedKey) {
@@ -346,7 +432,13 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
           return (
             <div key={reg.name} className="mb-1">
               <button
-                onClick={() => setCollapsed((prev) => ({ ...prev, [reg.name]: !isCollapsed }))}
+                onClick={() => {
+                  const nextCollapsed = !isCollapsed;
+                  setCollapsed((prev) => ({ ...prev, [reg.name]: nextCollapsed }));
+                  if (!nextCollapsed && !reg.tablesLoaded) {
+                    ensureRegistryLoaded(reg.name);
+                  }
+                }}
                 className="w-full flex items-center justify-between px-2 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground rounded-md cursor-pointer"
               >
                 <span className="flex items-center gap-1.5 min-w-0">
@@ -354,12 +446,28 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                   <span className="truncate">{reg.name}</span>
                 </span>
                 <span className="px-1.5 py-0.5 text-[10px] font-mono tabular-nums rounded bg-muted text-muted-foreground">
-                  {reg.tables.length}
+                  {reg.badgeCount}
                 </span>
               </button>
 
               {!isCollapsed && (
                 <div className="mt-0.5 space-y-0.5 pl-2">
+                  {!reg.tablesLoaded && (
+                    loadingRegistries[reg.name] ? (
+                      <div className="px-2.5 py-2 text-xs text-muted-foreground flex items-center gap-2">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span>Loading entities...</span>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => ensureRegistryLoaded(reg.name)}
+                        className="w-full text-left px-2.5 py-2 text-xs text-primary hover:underline cursor-pointer"
+                      >
+                        Load entities
+                      </button>
+                    )
+                  )}
                   {visibleTables.map((t) => {
                     const key = tableKey(t);
                     const isActive = activeKey === key;
