@@ -62,6 +62,10 @@ internal static class TargetAssemblyLoader
         }
 
         var (assemblyPath, projectDir) = LocateStartupAssembly(csprojPath);
+        var rawAssemblyDir = Path.GetDirectoryName(assemblyPath) ?? projectDir;
+        var assemblyDir = Path.EndsInDirectorySeparator(rawAssemblyDir)
+            ? rawAssemblyDir
+            : rawAssemblyDir + Path.DirectorySeparatorChar;
         var outputRoot = projectDir;
 
         var hostName = Path.GetFileNameWithoutExtension(assemblyPath);
@@ -86,11 +90,14 @@ internal static class TargetAssemblyLoader
                 $"Bootstrapping IDbMigrator via {factoryType.Name}...",
                 async () =>
                 {
-                    using var _ = alc.EnterContextualReflection();
-                    var designFactory = (IDesignTimeDbMigratorFactory)Activator.CreateInstance(factoryType)!;
+                    var prevBaseDir = AppContext.GetData("APP_CONTEXT_BASE_DIRECTORY") as string;
+                    AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", assemblyDir);
+                    IDesignTimeDbMigratorFactory? designFactory = null;
                     ServiceProvider? sp = null;
                     try
                     {
+                        using var _ = alc.EnterContextualReflection();
+                        designFactory = (IDesignTimeDbMigratorFactory)Activator.CreateInstance(factoryType)!;
                         var optionsBuilder = new DbMigratorOptionsBuilder();
                         optionsBuilder.UseRootPath(outputRoot);
                         await designFactory
@@ -111,8 +118,15 @@ internal static class TargetAssemblyLoader
                             await DisposeAsync(sp).ConfigureAwait(false);
                         }
 
-                        await DisposeAsync(designFactory).ConfigureAwait(false);
+                        if (designFactory is not null)
+                        {
+                            await DisposeAsync(designFactory).ConfigureAwait(false);
+                        }
                         throw;
+                    }
+                    finally
+                    {
+                        AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", prevBaseDir);
                     }
                 }).ConfigureAwait(false);
 
@@ -126,7 +140,7 @@ internal static class TargetAssemblyLoader
         var host = CliStatus.Run($"Bootstrapping IDbMigrator via {hostName} (Program.cs)...", () =>
         {
             using var _ = alc.EnterContextualReflection();
-            return ResolveHostFromEntryPoint(primaryAssembly, projectDir);
+            return ResolveHostFromEntryPoint(primaryAssembly, projectDir, assemblyDir);
         });
         hostSw.Stop();
 
@@ -209,7 +223,7 @@ internal static class TargetAssemblyLoader
         }
     }
 
-    private static IHost ResolveHostFromEntryPoint(Assembly primaryAssembly, string startupDir)
+    private static IHost ResolveHostFromEntryPoint(Assembly primaryAssembly, string startupDir, string assemblyDir)
     {
         var entryPoint = primaryAssembly.EntryPoint
             ?? throw new InvalidOperationException(
@@ -224,9 +238,11 @@ internal static class TargetAssemblyLoader
         using var subscription = DiagnosticListener.AllListeners.Subscribe(observer);
 
         var prevCwd = Directory.GetCurrentDirectory();
+        var prevBaseDir = AppContext.GetData("APP_CONTEXT_BASE_DIRECTORY") as string;
         try
         {
             Directory.SetCurrentDirectory(startupDir);
+            AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", assemblyDir);
             var parameters = entryPoint.GetParameters();
             var invokeArgs = parameters.Length == 0 ? null : new object?[] { Array.Empty<string>() };
             var result = entryPoint.Invoke(null, invokeArgs);
@@ -249,6 +265,7 @@ internal static class TargetAssemblyLoader
         }
         finally
         {
+            AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", prevBaseDir);
             Directory.SetCurrentDirectory(prevCwd);
         }
 

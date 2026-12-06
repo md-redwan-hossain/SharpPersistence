@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Highlight, themes } from "prism-react-renderer";
 import { Check, Copy, WrapText } from "lucide-react";
 import { Button } from "./button";
@@ -24,7 +24,6 @@ interface SqlCodeBlockProps {
   code: string;
   showToolbar?: boolean;
   maxHeightClass?: string;
-  headerLeft?: ReactNode;
 }
 
 const MAX_HIGHLIGHT_LINES = 2000;
@@ -33,11 +32,25 @@ export function SqlCodeBlock({
   code,
   showToolbar = true,
   maxHeightClass,
-  headerLeft,
 }: SqlCodeBlockProps) {
   const isDark = useIsDarkMode();
   const [wrap, setWrap] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+  }, [code]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+  }, []);
 
   const trimmed = code.replace(/\r\n/g, "\n").trimEnd();
   const lines = trimmed ? trimmed.split("\n") : [];
@@ -47,8 +60,14 @@ export function SqlCodeBlock({
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(code);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1600);
     } catch {
       // Clipboard unavailable
     }
@@ -57,13 +76,10 @@ export function SqlCodeBlock({
   return (
     <div className="flex flex-col bg-muted/30 dark:bg-zinc-950">
       {showToolbar && (
-        <div className="px-3 sm:px-4 py-1.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-muted/40">
-          <div className="flex items-center gap-2.5">
-            {headerLeft}
-            <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
-              SQL · {lineCount} {lineCount === 1 ? "line" : "lines"}
-            </span>
-          </div>
+        <div className="px-3 sm:px-4 py-1.5 border-b border-border flex items-center justify-between gap-2 bg-muted/40">
+          <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
+            SQL · {lineCount} {lineCount === 1 ? "line" : "lines"}
+          </span>
           <div className="flex items-center gap-1.5">
             <Button
               variant={wrap ? "secondary" : "ghost"}

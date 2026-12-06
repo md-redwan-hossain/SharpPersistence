@@ -154,7 +154,9 @@ internal static class RegistryDependencyResolver
         }
 
         var dialectMeta = MigrationDialectRegistry.Get(dialect);
-        var ownerByQualifiedTable = new Dictionary<(string Schema, string Table), string>();
+        var tableKeyComparer = new QualifiedTableComparer(
+            dialect == SqlDialect.Oracle ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var ownerByQualifiedTable = new Dictionary<(string Schema, string Table), string>(tableKeyComparer);
         foreach (var (_, (regName, table)) in allTables)
         {
             if (table.ExcludeFromMigrations)
@@ -207,7 +209,9 @@ internal static class RegistryDependencyResolver
     {
         var dialectMeta = MigrationDialectRegistry.Get(dialect);
         var ownerByEntityName = new Dictionary<string, string>(StringComparer.Ordinal);
-        var ownerByQualifiedTable = new Dictionary<(string Schema, string Table), string>();
+        var tableKeyComparer = new QualifiedTableComparer(
+            dialect == SqlDialect.Oracle ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var ownerByQualifiedTable = new Dictionary<(string Schema, string Table), string>(tableKeyComparer);
         var excludedEntities = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var (registry, schema) in scannedAll)
@@ -319,5 +323,14 @@ internal static class RegistryDependencyResolver
         }
 
         return ordered;
+    }
+
+    private sealed class QualifiedTableComparer(StringComparer comparer) : IEqualityComparer<(string Schema, string Table)>
+    {
+        public bool Equals((string Schema, string Table) x, (string Schema, string Table) y) =>
+            comparer.Equals(x.Schema, y.Schema) && comparer.Equals(x.Table, y.Table);
+
+        public int GetHashCode((string Schema, string Table) obj) =>
+            HashCode.Combine(comparer.GetHashCode(obj.Schema), comparer.GetHashCode(obj.Table));
     }
 }

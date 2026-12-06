@@ -186,7 +186,7 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
 
             app.MapGet("/api/runlist/{id}/undo-sql", (string id) =>
             {
-                var sql = dataService.ReadRunlistScriptUndoSql(id);
+                var sql = dataService.ReadRunlistScriptSql(id, undo: true);
                 return sql is null
                     ? Results.NotFound(new { error = $"Undo script for '{id}' not found." })
                     : Results.Content(sql, "text/plain; charset=utf-8");

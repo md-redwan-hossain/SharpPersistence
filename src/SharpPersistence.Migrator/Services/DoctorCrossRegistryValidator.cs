@@ -1,3 +1,4 @@
+using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
@@ -14,9 +15,11 @@ internal sealed class DoctorCrossRegistryValidator(
         List<DoctorCheckItem> checks,
         bool hasRegistryErrors)
     {
-        var seenTables = new Dictionary<string, (string RegistryName, TableDefinition Table)>(StringComparer.Ordinal);
-        var seenIndexes = new Dictionary<(string Schema, string IndexName), (string RegistryName, string TableName)>();
-        var seenConstraints = new Dictionary<(string Schema, string ConstraintName), (string RegistryName, string TableName)>();
+        var isPostgres = options.Dialect == SqlDialect.PostgreSql;
+        var idComparer = isPostgres ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var seenTables = new Dictionary<string, (string RegistryName, TableDefinition Table)>(idComparer);
+        var seenIndexes = new Dictionary<(string Schema, string IndexName), (string RegistryName, string TableName)>(new PairComparer(idComparer));
+        var seenConstraints = new Dictionary<(string Schema, string TableScope, string ConstraintName), (string RegistryName, string TableName)>(new TripleComparer(idComparer));
         var excludedTables = new List<(string RegistryName, TableDefinition Table, string NormalizedSchema, string QualifiedName)>();
 
         foreach (var (_, (regName, tb)) in allTables)
@@ -68,7 +71,8 @@ internal sealed class DoctorCrossRegistryValidator(
 
             void TrackConstraint(string constraintName)
             {
-                var key = (normalizedSchema, constraintName);
+                // PostgreSQL scopes constraint names per table; Oracle scopes them per schema.
+                var key = (normalizedSchema, isPostgres ? tb.TableName : string.Empty, constraintName);
                 if (seenConstraints.TryGetValue(key, out var existingConstraint))
                 {
                     checks.Add(new DoctorCheckItem(
@@ -114,6 +118,7 @@ internal sealed class DoctorCrossRegistryValidator(
         }
 
         var enumLookup = options.PostgreSql.Enums.ToDictionary(e => e.ClrTypeName, StringComparer.Ordinal);
+        var ownerColsCache = new Dictionary<TableDefinition, Dictionary<string, ColumnDefinition>>();
         foreach (var (regName, excludedTb, _, qualifiedName) in excludedTables)
         {
             if (!seenTables.TryGetValue(qualifiedName, out var owner))
@@ -121,8 +126,16 @@ internal sealed class DoctorCrossRegistryValidator(
                 continue;
             }
 
-            var ownerCols = owner.Table.ColumnsByProp.Values
-                .ToDictionary(c => c.ColumnName, c => c, StringComparer.Ordinal);
+            if (!ownerColsCache.TryGetValue(owner.Table, out var ownerCols))
+            {
+                ownerCols = new Dictionary<string, ColumnDefinition>(owner.Table.ColumnsByProp.Count, idComparer);
+                foreach (var col in owner.Table.ColumnsByProp.Values)
+                {
+                    ownerCols.TryAdd(col.ColumnName, col);
+                }
+
+                ownerColsCache[owner.Table] = ownerCols;
+            }
 
             foreach (var stubCol in excludedTb.ColumnsByProp.Values)
             {
@@ -201,5 +214,23 @@ internal sealed class DoctorCrossRegistryValidator(
                     Hint: "Mark one side of the cycle with .IsCircular() on its foreign key configuration."));
             }
         }
+    }
+
+    private sealed class PairComparer(StringComparer comparer) : IEqualityComparer<(string A, string B)>
+    {
+        public bool Equals((string A, string B) x, (string A, string B) y) =>
+            comparer.Equals(x.A, y.A) && comparer.Equals(x.B, y.B);
+
+        public int GetHashCode((string A, string B) obj) =>
+            HashCode.Combine(comparer.GetHashCode(obj.A), comparer.GetHashCode(obj.B));
+    }
+
+    private sealed class TripleComparer(StringComparer comparer) : IEqualityComparer<(string A, string B, string C)>
+    {
+        public bool Equals((string A, string B, string C) x, (string A, string B, string C) y) =>
+            comparer.Equals(x.A, y.A) && comparer.Equals(x.B, y.B) && comparer.Equals(x.C, y.C);
+
+        public int GetHashCode((string A, string B, string C) obj) =>
+            HashCode.Combine(comparer.GetHashCode(obj.A), comparer.GetHashCode(obj.B), comparer.GetHashCode(obj.C));
     }
 }

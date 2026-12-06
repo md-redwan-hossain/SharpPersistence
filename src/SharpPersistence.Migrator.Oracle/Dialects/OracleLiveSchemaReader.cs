@@ -115,9 +115,15 @@ internal static class OracleLiveSchemaReader
             return !string.IsNullOrWhiteSpace(columnName);
         }
 
-        foreach (var ch in trimmed)
+        if (!char.IsLetter(trimmed[0]))
         {
-            if (!char.IsLetterOrDigit(ch) && ch is not ('_' or '$'))
+            return false;
+        }
+
+        for (var i = 1; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (!char.IsLetterOrDigit(ch) && ch is not ('_' or '$' or '#'))
             {
                 return false;
             }

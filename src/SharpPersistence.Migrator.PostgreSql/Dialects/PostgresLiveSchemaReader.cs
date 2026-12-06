@@ -11,6 +11,14 @@ internal static class PostgresLiveSchemaReader
     private const int TableBatchSize = 2000;
     private const int CatalogCommandTimeoutSeconds = 120;
 
+    private static void ApplyCatalogCommandTimeout(DbCommand cmd)
+    {
+        if (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
+        {
+            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
+        }
+    }
+
     public static async Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
         DbConnection conn,
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
@@ -60,12 +68,18 @@ internal static class PostgresLiveSchemaReader
             return objs;
         }
 
+        var expectedTableSet = expectedTables.Count > 0
+            ? expectedTables
+                .Select(t => (NormalizeSchemaName(t.Table.Schema), t.Table.TableName))
+                .ToHashSet(SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+            : null;
+
         foreach (var tableBatch in tableBatches)
         {
             // 1. Primary keys
             await using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandTimeout = Math.Max(cmd.CommandTimeout, CatalogCommandTimeoutSeconds);
+                ApplyCatalogCommandTimeout(cmd);
                 AddTablesParam(cmd, tableBatch);
                 cmd.CommandText = $"""
                     SELECT n.nspname, c.relname, con.conname,
@@ -82,7 +96,14 @@ internal static class PostgresLiveSchemaReader
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    var objs = GetOrAdd(result, reader.GetString(0), reader.GetString(1));
+                    var schemaName = reader.GetString(0);
+                    var tableName = reader.GetString(1);
+                    if (expectedTableSet is not null && !expectedTableSet.Contains((schemaName, tableName)))
+                    {
+                        continue;
+                    }
+
+                    var objs = GetOrAdd(result, schemaName, tableName);
                     var cols = reader.IsDBNull(3) ? [] : SplitAggregatedColumnNames(reader.GetString(3));
                     objs.PrimaryKey = new LivePrimaryKeyInfo(reader.GetString(2), cols);
                 }
@@ -91,7 +112,7 @@ internal static class PostgresLiveSchemaReader
             // 2. Foreign keys
             await using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandTimeout = Math.Max(cmd.CommandTimeout, CatalogCommandTimeoutSeconds);
+                ApplyCatalogCommandTimeout(cmd);
                 AddTablesParam(cmd, tableBatch);
                 cmd.CommandText = $"""
                     SELECT n.nspname, c.relname, con.conname,
@@ -116,7 +137,14 @@ internal static class PostgresLiveSchemaReader
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    var objs = GetOrAdd(result, reader.GetString(0), reader.GetString(1));
+                    var schemaName = reader.GetString(0);
+                    var tableName = reader.GetString(1);
+                    if (expectedTableSet is not null && !expectedTableSet.Contains((schemaName, tableName)))
+                    {
+                        continue;
+                    }
+
+                    var objs = GetOrAdd(result, schemaName, tableName);
                     var fkName = reader.GetString(2);
                     var depCols = reader.IsDBNull(3) ? [] : SplitAggregatedColumnNames(reader.GetString(3));
                     var prinSchema = reader.GetString(4);
@@ -140,7 +168,7 @@ internal static class PostgresLiveSchemaReader
             // 3. Indexes (excluding primary-key, invalid concurrent, and exclusion-constraint backing indexes)
             await using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandTimeout = Math.Max(cmd.CommandTimeout, CatalogCommandTimeoutSeconds);
+                ApplyCatalogCommandTimeout(cmd);
                 AddTablesParam(cmd, tableBatch);
                 cmd.CommandText = $"""
                     SELECT n.nspname, t.relname, ic.relname, i.indisunique,
@@ -165,7 +193,14 @@ internal static class PostgresLiveSchemaReader
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    var objs = GetOrAdd(result, reader.GetString(0), reader.GetString(1));
+                    var schemaName = reader.GetString(0);
+                    var tableName = reader.GetString(1);
+                    if (expectedTableSet is not null && !expectedTableSet.Contains((schemaName, tableName)))
+                    {
+                        continue;
+                    }
+
+                    var objs = GetOrAdd(result, schemaName, tableName);
                     var idxName = reader.GetString(2);
                     var isUnique = reader.GetBoolean(3);
                     var rawCols = reader.IsDBNull(4) ? string.Empty : reader.GetString(4);
@@ -179,7 +214,7 @@ internal static class PostgresLiveSchemaReader
             // 4. Check constraints
             await using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandTimeout = Math.Max(cmd.CommandTimeout, CatalogCommandTimeoutSeconds);
+                ApplyCatalogCommandTimeout(cmd);
                 AddTablesParam(cmd, tableBatch);
                 cmd.CommandText = $"""
                     SELECT n.nspname, c.relname, con.conname, con.convalidated
@@ -193,7 +228,14 @@ internal static class PostgresLiveSchemaReader
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    var objs = GetOrAdd(result, reader.GetString(0), reader.GetString(1));
+                    var schemaName = reader.GetString(0);
+                    var tableName = reader.GetString(1);
+                    if (expectedTableSet is not null && !expectedTableSet.Contains((schemaName, tableName)))
+                    {
+                        continue;
+                    }
+
+                    var objs = GetOrAdd(result, schemaName, tableName);
                     var ckName = reader.GetString(2);
                     var isValidated = !reader.IsDBNull(3) && reader.GetBoolean(3);
                     objs.CheckConstraints[ckName] = new LiveCheckConstraintInfo(ckName, isValidated);
@@ -272,7 +314,7 @@ internal static class PostgresLiveSchemaReader
         foreach (var tableBatch in tableBatches)
         {
             await using var cmd = conn.CreateCommand();
-            cmd.CommandTimeout = Math.Max(cmd.CommandTimeout, CatalogCommandTimeoutSeconds);
+            ApplyCatalogCommandTimeout(cmd);
             if (tableBatch.Length > 0)
             {
                 var p = cmd.CreateParameter();
@@ -331,7 +373,7 @@ internal static class PostgresLiveSchemaReader
         var inClause = string.Join(", ", normalized.Select(s => $"'{EscapeLiteral(s)}'"));
         var result = new List<(string Schema, string Table)>();
         await using var cmd = conn.CreateCommand();
-        cmd.CommandTimeout = Math.Max(cmd.CommandTimeout, CatalogCommandTimeoutSeconds);
+        ApplyCatalogCommandTimeout(cmd);
         cmd.CommandText = $"""
             SELECT n.nspname, c.relname
             FROM pg_catalog.pg_class c

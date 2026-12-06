@@ -4,10 +4,22 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 
 internal static class PostgresDdlCatalogReader
 {
+    private const int BatchSize = 2000;
+    private const int CatalogCommandTimeoutSeconds = 120;
+
+    private static void ApplyCatalogCommandTimeout(DbCommand cmd)
+    {
+        if (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
+        {
+            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
+        }
+    }
+
     public static async Task<bool> CheckExistsAsync(DbConnection conn, UiDdlCheckRequestDto req, CancellationToken ct)
     {
         var schema = string.IsNullOrWhiteSpace(req.Schema) ? "public" : req.Schema;
         await using var cmd = conn.CreateCommand();
+        ApplyCatalogCommandTimeout(cmd);
 
         switch (req.ObjectType)
         {
@@ -64,11 +76,6 @@ internal static class PostgresDdlCatalogReader
         IReadOnlyList<UiDdlStatementDto> statements,
         CancellationToken ct)
     {
-        var schemaArr = statements
-            .Select(s => string.IsNullOrWhiteSpace(s.Schema) ? "public" : s.Schema)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-
         var existingSchemas = new HashSet<string>(StringComparer.Ordinal);
         var existingRelations = new HashSet<(string Schema, string Name, string Kind)>();
         var existingColumns = new HashSet<(string Schema, string Table, string Col)>();
@@ -76,67 +83,117 @@ internal static class PostgresDdlCatalogReader
         var existingExtensions = new HashSet<string>(StringComparer.Ordinal);
         var existingTypes = new HashSet<(string Schema, string Name)>();
 
+        static string SchemaOf(UiDdlStatementDto s) =>
+            string.IsNullOrWhiteSpace(s.Schema) ? "public" : s.Schema;
+
         var schemaNames = statements.Where(s => s.ObjectType == "Schema").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
-        if (schemaNames.Length > 0)
+        foreach (var chunk in schemaNames.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            UiDdlCatalogChecker.AddParam(cmd, "@sn", schemaNames);
+            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.AddParam(cmd, "@sn", chunk);
             cmd.CommandText = "SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = ANY(@sn)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingSchemas.Add(r.GetString(0));
         }
 
-        var relNames = statements.Where(s => s.ObjectType is "Table" or "Index" or "Sequence").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
-        if (relNames.Length > 0)
+        var relPairs = statements
+            .Where(s => s.ObjectType is "Table" or "Index" or "Sequence")
+            .Select(s => (Schema: SchemaOf(s), Name: s.ObjectName))
+            .Distinct()
+            .ToArray();
+        foreach (var chunk in relPairs.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            UiDdlCatalogChecker.AddParam(cmd, "@sc", schemaArr);
-            UiDdlCatalogChecker.AddParam(cmd, "@rl", relNames);
-            cmd.CommandText = "SELECT n.nspname, c.relname, c.relkind::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(@sc) AND c.relname = ANY(@rl) AND c.relkind IN ('r','p','i','I','S')";
+            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
+            UiDdlCatalogChecker.AddParam(cmd, "@rl", chunk.Select(p => p.Name).ToArray());
+            cmd.CommandText = """
+                SELECT n.nspname, c.relname, c.relkind::text
+                FROM unnest(@sc::text[], @rl::text[]) AS q(nspname, relname)
+                JOIN pg_catalog.pg_namespace n ON n.nspname = q.nspname
+                JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = q.relname
+                WHERE c.relkind IN ('r','p','i','I','S')
+                """;
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingRelations.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
         }
 
-        var colStmts = statements.Where(s => s.ObjectType == "Column").ToList();
-        if (colStmts.Count > 0)
+        var colTriples = statements
+            .Where(s => s.ObjectType == "Column")
+            .Select(s => (Schema: SchemaOf(s), Table: s.TableName ?? string.Empty, Col: s.ObjectName))
+            .Distinct()
+            .ToArray();
+        foreach (var chunk in colTriples.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            UiDdlCatalogChecker.AddParam(cmd, "@sc", schemaArr);
-            UiDdlCatalogChecker.AddParam(cmd, "@tb", colStmts.Select(s => s.TableName ?? string.Empty).Distinct(StringComparer.Ordinal).ToArray());
-            UiDdlCatalogChecker.AddParam(cmd, "@cl", colStmts.Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray());
-            cmd.CommandText = "SELECT n.nspname, c.relname, a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(@sc) AND c.relname = ANY(@tb) AND a.attname = ANY(@cl) AND a.attnum > 0 AND NOT a.attisdropped";
+            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
+            UiDdlCatalogChecker.AddParam(cmd, "@tb", chunk.Select(p => p.Table).ToArray());
+            UiDdlCatalogChecker.AddParam(cmd, "@cl", chunk.Select(p => p.Col).ToArray());
+            cmd.CommandText = """
+                SELECT n.nspname, c.relname, a.attname
+                FROM unnest(@sc::text[], @tb::text[], @cl::text[]) AS q(nspname, relname, attname)
+                JOIN pg_catalog.pg_namespace n ON n.nspname = q.nspname
+                JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = q.relname
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attname = q.attname
+                WHERE a.attnum > 0 AND NOT a.attisdropped
+                """;
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingColumns.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
         }
 
-        var conNames = statements.Where(s => s.ObjectType == "Constraint").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
-        if (conNames.Length > 0)
+        var conTriples = statements
+            .Where(s => s.ObjectType == "Constraint")
+            .Select(s => (Schema: SchemaOf(s), Table: s.TableName ?? string.Empty, Name: s.ObjectName))
+            .Distinct()
+            .ToArray();
+        foreach (var chunk in conTriples.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            UiDdlCatalogChecker.AddParam(cmd, "@sc", schemaArr);
-            UiDdlCatalogChecker.AddParam(cmd, "@cn", conNames);
-            cmd.CommandText = "SELECT n.nspname, c.relname, con.conname FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class c ON c.oid = con.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ANY(@sc) AND con.conname = ANY(@cn)";
+            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
+            UiDdlCatalogChecker.AddParam(cmd, "@tb", chunk.Select(p => p.Table).ToArray());
+            UiDdlCatalogChecker.AddParam(cmd, "@cn", chunk.Select(p => p.Name).ToArray());
+            cmd.CommandText = """
+                SELECT n.nspname, c.relname, con.conname
+                FROM unnest(@sc::text[], @tb::text[], @cn::text[]) AS q(nspname, relname, conname)
+                JOIN pg_catalog.pg_namespace n ON n.nspname = q.nspname
+                JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = q.relname
+                JOIN pg_catalog.pg_constraint con ON con.conrelid = c.oid AND con.conname = q.conname
+                """;
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingConstraints.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
         }
 
         var extNames = statements.Where(s => s.ObjectType == "Extension").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
-        if (extNames.Length > 0)
+        foreach (var chunk in extNames.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            UiDdlCatalogChecker.AddParam(cmd, "@ex", extNames);
+            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.AddParam(cmd, "@ex", chunk);
             cmd.CommandText = "SELECT extname FROM pg_catalog.pg_extension WHERE extname = ANY(@ex)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingExtensions.Add(r.GetString(0));
         }
 
-        var typeNames = statements.Where(s => s.ObjectType == "Type").Select(s => s.ObjectName).Distinct(StringComparer.Ordinal).ToArray();
-        if (typeNames.Length > 0)
+        var typePairs = statements
+            .Where(s => s.ObjectType == "Type")
+            .Select(s => (Schema: SchemaOf(s), Name: s.ObjectName))
+            .Distinct()
+            .ToArray();
+        foreach (var chunk in typePairs.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            UiDdlCatalogChecker.AddParam(cmd, "@sc", schemaArr);
-            UiDdlCatalogChecker.AddParam(cmd, "@ty", typeNames);
-            cmd.CommandText = "SELECT n.nspname, t.typname FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = ANY(@sc) AND t.typname = ANY(@ty)";
+            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
+            UiDdlCatalogChecker.AddParam(cmd, "@ty", chunk.Select(p => p.Name).ToArray());
+            cmd.CommandText = """
+                SELECT n.nspname, t.typname
+                FROM unnest(@sc::text[], @ty::text[]) AS q(nspname, typname)
+                JOIN pg_catalog.pg_namespace n ON n.nspname = q.nspname
+                JOIN pg_catalog.pg_type t ON t.typnamespace = n.oid AND t.typname = q.typname
+                """;
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingTypes.Add((r.GetString(0), r.GetString(1)));
         }

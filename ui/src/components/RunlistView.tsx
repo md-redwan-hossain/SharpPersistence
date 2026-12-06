@@ -141,6 +141,11 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
     return map;
   }, [migrationStatus]);
 
+  const effectiveStatusFilter: StatusFilter =
+    statusFilter === "mismatch" && (migrationStatus?.checksumMismatchCount ?? 0) === 0
+      ? "all"
+      : statusFilter;
+
   const filtered = useMemo(() => {
     if (!runlist) return [];
     const q = search.trim().toLowerCase();
@@ -148,11 +153,11 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
       if (registryFilter !== "__all__" && s.registryName !== registryFilter) {
         return false;
       }
-      if (migrationStatus && statusFilter !== "all") {
+      if (migrationStatus && effectiveStatusFilter !== "all") {
         const st = statusById.get(s.id.toLowerCase());
-        if (statusFilter === "pending" && st?.isApplied) return false;
-        if (statusFilter === "applied" && (!st?.isApplied || st.hasChecksumMismatch)) return false;
-        if (statusFilter === "mismatch" && !st?.hasChecksumMismatch) return false;
+        if (effectiveStatusFilter === "pending" && st?.isApplied) return false;
+        if (effectiveStatusFilter === "applied" && (!st?.isApplied || st.hasChecksumMismatch)) return false;
+        if (effectiveStatusFilter === "mismatch" && !st?.hasChecksumMismatch) return false;
       }
       if (!q) return true;
       return (
@@ -161,20 +166,20 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
         s.id.toLowerCase().includes(q)
       );
     });
-  }, [runlist, search, registryFilter, migrationStatus, statusFilter, statusById]);
+  }, [runlist, search, registryFilter, migrationStatus, effectiveStatusFilter, statusById]);
 
   const activeScript: UiRunlistScript | null = useMemo(() => {
     if (!runlist) return null;
     if (selectedId) {
       const matchInFiltered = filtered.find((s) => s.id === selectedId);
       if (matchInFiltered) return matchInFiltered;
-      if (registryFilter === "__all__" && !search.trim()) {
+      if (registryFilter === "__all__" && !search.trim() && effectiveStatusFilter === "all") {
         const match = runlist.scripts.find((s) => s.id === selectedId);
         if (match) return match;
       }
     }
-    return filtered[0] ?? runlist.scripts[0] ?? null;
-  }, [runlist, filtered, selectedId, registryFilter, search]);
+    return filtered[0] ?? null;
+  }, [runlist, filtered, selectedId, registryFilter, search, effectiveStatusFilter]);
 
   useEffect(() => {
     setSqlError(null);
@@ -273,7 +278,7 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
   return (
     <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-6.75rem)] lg:overflow-hidden">
       {/* Left Script List */}
-      <aside className="w-full lg:w-96 shrink-0 border-b lg:border-b-0 lg:border-r border-border bg-muted/20 flex flex-col max-h-72 lg:max-h-none">
+      <aside className="w-full lg:w-96 shrink-0 border-b lg:border-b-0 lg:border-r border-border bg-muted/20 flex flex-col">
         <div className="p-3 border-b border-border space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-semibold">Execution Order</span>
@@ -324,7 +329,7 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
                   key={pill.id}
                   onClick={() => setStatusFilter(pill.id)}
                   className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition cursor-pointer ${
-                    statusFilter === pill.id
+                    effectiveStatusFilter === pill.id
                       ? "bg-primary text-primary-foreground border-primary"
                       : "bg-background text-muted-foreground border-border hover:text-foreground"
                   }`}
@@ -363,7 +368,7 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-border/70">
+        <div className="flex-1 max-h-64 lg:max-h-none overflow-y-auto divide-y divide-border/70">
           {filtered.length === 0 ? (
             <div className="p-6 text-center text-xs text-muted-foreground">No migration scripts found.</div>
           ) : (

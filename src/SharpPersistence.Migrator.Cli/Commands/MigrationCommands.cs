@@ -259,19 +259,12 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
                 return 0;
             }
 
-            var localOffset = TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.UtcNow);
-            var offsetSign = localOffset < TimeSpan.Zero ? "-" : "+";
-            var absOffset = localOffset.Duration();
-            var tzLabel = absOffset == TimeSpan.Zero
-                ? "UTC"
-                : $"UTC{offsetSign}{absOffset:hh\\:mm}";
-
             var table = new Table()
                 .Border(TableBorder.Rounded)
                 .AddColumn("Registry")
                 .AddColumn("Script")
                 .AddColumn("Status")
-                .AddColumn($"Applied At ({tzLabel})");
+                .AddColumn("Applied At (Local)");
 
             foreach (var item in statuses)
             {
@@ -283,7 +276,7 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
                     Markup.Escape(item.RegistryName),
                     Markup.Escape(item.ScriptName),
                     stateMarkup,
-                    item.AppliedAt?.ToLocalTime().ToString("yyyy-MM-dd hh:mm:ss tt", System.Globalization.CultureInfo.InvariantCulture) ?? "-");
+                    item.AppliedAt?.ToLocalTime().ToString("yyyy-MM-dd hh:mm:ss tt (zzz)", System.Globalization.CultureInfo.InvariantCulture) ?? "-");
             }
 
             AnsiConsole.Write(table);

@@ -303,21 +303,7 @@ internal sealed class UiDataService
         }
     }
 
-    public string? ReadRunlistScriptSql(string scriptId)
-    {
-        if (!Guid.TryParse(scriptId, out var targetId))
-        {
-            return null;
-        }
-
-        var entries = _loaded.Manager.CreateRunlistManager().ResolveEffectiveOrder();
-        var match = entries.FirstOrDefault(e => e.Id == targetId);
-        return match is not null && File.Exists(match.FullPath)
-            ? File.ReadAllText(match.FullPath)
-            : null;
-    }
-
-    public string? ReadRunlistScriptUndoSql(string scriptId)
+    public string? ReadRunlistScriptSql(string scriptId, bool undo = false)
     {
         if (!Guid.TryParse(scriptId, out var targetId))
         {
@@ -331,21 +317,21 @@ internal sealed class UiDataService
             return null;
         }
 
-        var undoPath = ResolveUndoSqlPath(match.FullPath);
-        return undoPath is not null && File.Exists(undoPath)
-            ? File.ReadAllText(undoPath)
+        var path = undo ? ResolveUndoSqlPath(match.FullPath) : match.FullPath;
+        return path is not null && File.Exists(path)
+            ? File.ReadAllText(path)
             : null;
     }
 
     private static string? ResolveUndoSqlPath(string fullPath)
     {
         if (!fullPath.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) ||
-            fullPath.EndsWith(".undo.sql", StringComparison.OrdinalIgnoreCase))
+            fullPath.EndsWith(DbMigratorConsts.UndoScriptSuffix, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
-        return string.Concat(fullPath.AsSpan(0, fullPath.Length - 4), ".undo.sql");
+        return MigrationScriptGenerator.GetUndoSqlPath(fullPath);
     }
 
     public async Task<UiDoctorDto> BuildDoctorAsync(bool checkDatabase, CancellationToken ct)
