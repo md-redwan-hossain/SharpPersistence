@@ -112,29 +112,34 @@ internal interface IMigrationDialect : ISqlDialectMetadata
 
 internal static class MigrationDialectRegistry
 {
-    private static readonly ConcurrentDictionary<SqlDialect, Func<OracleDbCompatibility, IMigrationDialect>> Providers = new();
+    private static readonly ConcurrentDictionary<SqlDialect, Func<OracleMigratorOptions, IMigrationDialect>> Providers = new();
 
-    public static void Register(SqlDialect dialect, Func<OracleDbCompatibility, IMigrationDialect> factory)
+    public static void Register(SqlDialect dialect, Func<OracleMigratorOptions, IMigrationDialect> factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
         Providers[dialect] = factory;
     }
 
     public static IMigrationDialect Get(DbMigratorOptions options) =>
-        Get(options.Dialect, options.Oracle.Compatibility);
+        Get(options.Dialect, options.Oracle);
 
     public static IMigrationDialect Get(
         SqlDialect dialect,
-        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19)
+        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19) =>
+        Get(dialect, new OracleMigratorOptions { Compatibility = oracleCompatibility });
+
+    public static IMigrationDialect Get(
+        SqlDialect dialect,
+        OracleMigratorOptions oracleOptions)
     {
         if (Providers.TryGetValue(dialect, out var factory))
         {
-            return factory(oracleCompatibility);
+            return factory(oracleOptions);
         }
 
         if (TryLoadProviderAssembly(dialect) && Providers.TryGetValue(dialect, out factory))
         {
-            return factory(oracleCompatibility);
+            return factory(oracleOptions);
         }
 
         var packageHint = dialect switch

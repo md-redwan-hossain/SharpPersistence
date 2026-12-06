@@ -8,6 +8,12 @@ internal readonly record struct ForeignKeyReferenceRequirement(
     string PrincipalTable,
     string? ConstraintName);
 
+internal readonly record struct ObjectGrantRequirement(
+    string? ObjectSchema,
+    string ObjectName,
+    string Grantee,
+    string Privilege);
+
 internal sealed class DatabasePermissionRequirements
 {
     public HashSet<string> SchemasToCreate { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -27,6 +33,7 @@ internal sealed class DatabasePermissionRequirements
     public HashSet<string> TypeSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public HashSet<ForeignKeyReferenceRequirement> ForeignKeyReferences { get; } = [];
+    public HashSet<ObjectGrantRequirement> ObjectGrants { get; } = [];
     public HashSet<string> Extensions { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Tablespaces { get; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -48,6 +55,7 @@ internal sealed class DatabasePermissionRequirements
         IndexDropSchemas.Count > 0 ||
         TypeSchemas.Count > 0 ||
         ForeignKeyReferences.Count > 0 ||
+        ObjectGrants.Count > 0 ||
         Extensions.Count > 0 ||
         Tablespaces.Count > 0;
 }

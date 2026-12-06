@@ -393,4 +393,81 @@ public sealed class SchemaAdaptationAnalyzerTests
             "Code", "code", "code", "varchar(40)", SqlDialect.PostgreSql);
         Assert.Equal("builder.Property(x => x.Code).HasMaxLength(40);", unmappedPgVarchar);
     }
+
+    [Fact]
+    public void AnalyzeCore_ReportsIndexNameMismatch_WhenLiveIndexCoversSameColumnsUnderDifferentName()
+    {
+        var table = new TableSchema
+        {
+            EntityName = "Kpi.EmployeePerformancePlan",
+            Schema = "KPI",
+            TableName = "EMPL_PM_PLAN",
+            PrimaryKey = new PrimaryKeySchema { Name = "PK_EMPL_PM_PLAN", ColumnNames = ["EMPL_PM_PLAN_ID"] },
+            Columns =
+            [
+                new ColumnSchema { PropertyName = "Id", ColumnName = "EMPL_PM_PLAN_ID", SqlType = "NUMBER(19)", IsNullable = false },
+                new ColumnSchema { PropertyName = "FiscalYearId", ColumnName = "RF_FISCAL_YEAR_ID", SqlType = "NUMBER(19)", IsNullable = false },
+                new ColumnSchema { PropertyName = "EmployeeId", ColumnName = "HR_EMPLOYEE_ID", SqlType = "NUMBER(19)", IsNullable = false }
+            ],
+            Indexes =
+            [
+                new IndexSchema
+                {
+                    Name = "UQ_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID",
+                    IsUnique = true,
+                    Keys =
+                    [
+                        new IndexKeySchema { ColumnName = "RF_FISCAL_YEAR_ID" },
+                        new IndexKeySchema { ColumnName = "HR_EMPLOYEE_ID" }
+                    ]
+                }
+            ]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("KPI", "EMPL_PM_PLAN")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["EMPL_PM_PLAN_ID"] = new LiveColumnInfo(false, "NUMBER(19)"),
+                ["RF_FISCAL_YEAR_ID"] = new LiveColumnInfo(false, "NUMBER(19)"),
+                ["HR_EMPLOYEE_ID"] = new LiveColumnInfo(false, "NUMBER(19)")
+            }
+        };
+
+        var liveObjects = new LiveTableObjects
+        {
+            PrimaryKey = new LivePrimaryKeyInfo("PK_EMPL_PM_PLAN", ["EMPL_PM_PLAN_ID"])
+        };
+        liveObjects.Indexes["IX_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID"] = new LiveIndexInfo(
+            "IX_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID",
+            ["RF_FISCAL_YEAR_ID", "HR_EMPLOYEE_ID"],
+            IsUnique: true,
+            HasExpressionKey: false);
+
+        var liveObjs = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("KPI", "EMPL_PM_PLAN")] = liveObjects
+        };
+
+        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        {
+            Dialect = SqlDialect.Oracle,
+            IdentifierCase = SqlIdentifierCase.UpperSnakeCase
+        });
+
+        var report = analyzer.AnalyzeCore(
+            [("KpiRegistry", table)],
+            [("KpiRegistry", table)],
+            liveCols,
+            liveObjs,
+            []);
+
+        var tbl = Assert.Single(report.Tables);
+        var idxSuggestion = Assert.Single(tbl.ConstraintSuggestions, c => c.Kind == "Index");
+        Assert.Equal("IX_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID", idxSuggestion.Name);
+        Assert.Contains("UQ_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID", idxSuggestion.Summary, StringComparison.Ordinal);
+        Assert.Contains(".HasDatabaseName(\"IX_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID\")", idxSuggestion.ConfigSnippet, StringComparison.Ordinal);
+    }
 }

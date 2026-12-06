@@ -178,6 +178,31 @@ internal static class SqlPermissionRequirementExtractor
             }
         }
 
+        foreach (Match m in SqlDdlPatterns.GrantObjectPrivilege().Matches(stmt))
+        {
+            var rawPrivs = m.Groups[1].Value;
+            var (objSchema, objName) = SqlDdlPatterns.ParseQualified(m, 2, defaultSchema);
+            var grantee = SqlDdlPatterns.FirstNonEmpty(m, 6, 7);
+            if (string.IsNullOrWhiteSpace(objName) || string.IsNullOrWhiteSpace(grantee))
+            {
+                continue;
+            }
+
+            foreach (var rawPriv in rawPrivs.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!string.IsNullOrWhiteSpace(rawPriv))
+                {
+                    req.ObjectGrants.Add(new ObjectGrantRequirement(
+                        objSchema,
+                        objName,
+                        grantee,
+                        rawPriv.ToUpperInvariant()));
+                }
+            }
+
+            AddSchema(req.SchemasTouched, objSchema);
+        }
+
         foreach (Match m in SqlDdlPatterns.Tablespace().Matches(stmt))
         {
             var ts = SqlDdlPatterns.FirstNonEmpty(m, 1, 2);

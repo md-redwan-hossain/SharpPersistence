@@ -789,4 +789,166 @@ public sealed class MigrationDoctorTests
                 SqlIdentifierCase.LowerSnakeCase,
                 registries: new DuplicateExclusionRegistry()));
     }
+
+    private sealed class LobIndexEntity
+    {
+        public Guid Id { get; set; }
+        public string Code { get; set; } = string.Empty;
+        public byte[] Payload { get; set; } = [];
+        public string JsonText { get; set; } = "{}";
+        public string XmlText { get; set; } = "<a/>";
+        public string JsonbText { get; set; } = "{}";
+    }
+
+    private sealed class OracleClobIndexConfig : IEntityConfiguration<LobIndexEntity>
+    {
+        public void Configure(Builders.EntityBuilder<LobIndexEntity> e)
+        {
+            e.ToTable("WORKFLOW_ACTIONS");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Code).HasDatabaseName("unique_workflow_action").IsUnique();
+        }
+    }
+
+    private sealed class OracleClobIndexRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry) =>
+            registry.Map<LobIndexEntity, OracleClobIndexConfig>();
+    }
+
+    private sealed class OracleBlobPkAndIndexConfig : IEntityConfiguration<LobIndexEntity>
+    {
+        public void Configure(Builders.EntityBuilder<LobIndexEntity> e)
+        {
+            e.ToTable("BLOB_ENTITY");
+            e.HasKey(x => x.Payload);
+            e.HasIndex(x => x.Payload).HasDatabaseName("ix_blob_payload");
+        }
+    }
+
+    private sealed class OracleBlobPkAndIndexRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry) =>
+            registry.Map<LobIndexEntity, OracleBlobPkAndIndexConfig>();
+    }
+
+    private sealed class PgTextAndByteaIndexConfig : IEntityConfiguration<LobIndexEntity>
+    {
+        public void Configure(Builders.EntityBuilder<LobIndexEntity> e)
+        {
+            e.ToTable("pg_text_bytea");
+            e.HasKey(x => x.Id);
+            e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => x.Payload);
+            e.Property(x => x.JsonbText).HasColumnType("jsonb");
+            e.HasIndex(x => x.JsonbText);
+        }
+    }
+
+    private sealed class PgTextAndByteaIndexRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry) =>
+            registry.Map<LobIndexEntity, PgTextAndByteaIndexConfig>();
+    }
+
+    private sealed class PgJsonAndXmlBtreeConfig : IEntityConfiguration<LobIndexEntity>
+    {
+        public void Configure(Builders.EntityBuilder<LobIndexEntity> e)
+        {
+            e.ToTable("pg_json_xml");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.JsonText).HasColumnType("json");
+            e.Property(x => x.XmlText).HasColumnType("xml");
+            e.HasIndex(x => x.JsonText).HasDatabaseName("ix_pg_json");
+            e.HasIndex(x => x.XmlText).HasDatabaseName("ix_pg_xml");
+        }
+    }
+
+    private sealed class PgJsonAndXmlBtreeRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry) =>
+            registry.Map<LobIndexEntity, PgJsonAndXmlBtreeConfig>();
+    }
+
+    [Fact]
+    public async Task Oracle_IndexedUnboundedString_BlockedInDoctorAndFinalizer()
+    {
+        var manager = BuildManager(opt => opt
+            .UseOracle(ThrowOnCall)
+            .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
+            .AddRegistry<OracleClobIndexRegistry>());
+
+        var report = await manager.DiagnoseAsync(checkDatabase: false, ct: TestContext.Current.CancellationToken);
+
+        report.HasErrors.ShouldBeTrue();
+        report.RegistryReports.ShouldHaveSingleItem().Items.ShouldContain(c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("unique_workflow_action", StringComparison.Ordinal) &&
+            c.Message.Contains("NCLOB", StringComparison.Ordinal));
+
+        Should.Throw<InvalidOperationException>(() =>
+            SchemaScanner.ScanRegistries(
+                SqlDialect.Oracle,
+                SqlIdentifierCase.UpperSnakeCase,
+                registries: new OracleClobIndexRegistry()));
+    }
+
+    [Fact]
+    public async Task Oracle_BlobPrimaryKeyAndIndex_BlockedInDoctorAndFinalizer()
+    {
+        var manager = BuildManager(opt => opt
+            .UseOracle(ThrowOnCall)
+            .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
+            .AddRegistry<OracleBlobPkAndIndexRegistry>());
+
+        var report = await manager.DiagnoseAsync(checkDatabase: false, ct: TestContext.Current.CancellationToken);
+
+        report.HasErrors.ShouldBeTrue();
+        var items = report.RegistryReports.ShouldHaveSingleItem().Items;
+        items.ShouldContain(c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("Primary key", StringComparison.Ordinal) &&
+            c.Message.Contains("BLOB", StringComparison.Ordinal));
+        items.ShouldContain(c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("ix_blob_payload", StringComparison.Ordinal) &&
+            c.Message.Contains("BLOB", StringComparison.Ordinal));
+
+        Should.Throw<InvalidOperationException>(() =>
+            SchemaScanner.ScanRegistries(
+                SqlDialect.Oracle,
+                SqlIdentifierCase.UpperSnakeCase,
+                registries: new OracleBlobPkAndIndexRegistry()));
+    }
+
+    [Fact]
+    public async Task PostgreSql_UnboundedStringByteaAndJsonb_Allowed_WhileJsonAndXmlBtreeBlocked()
+    {
+        var allowedManager = BuildManager(opt => opt
+            .UsePostgreSql(ThrowOnCall)
+            .AddRegistry<PgTextAndByteaIndexRegistry>());
+
+        var allowedReport = await allowedManager.DiagnoseAsync(checkDatabase: false, ct: TestContext.Current.CancellationToken);
+        allowedReport.HasErrors.ShouldBeFalse();
+
+        var blockedManager = BuildManager(opt => opt
+            .UsePostgreSql(ThrowOnCall)
+            .AddRegistry<PgJsonAndXmlBtreeRegistry>());
+
+        var blockedReport = await blockedManager.DiagnoseAsync(checkDatabase: false, ct: TestContext.Current.CancellationToken);
+        blockedReport.HasErrors.ShouldBeTrue();
+        var items = blockedReport.RegistryReports.ShouldHaveSingleItem().Items;
+        items.ShouldContain(c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("ix_pg_json", StringComparison.Ordinal));
+        items.ShouldContain(c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("ix_pg_xml", StringComparison.Ordinal));
+
+        Should.Throw<InvalidOperationException>(() =>
+            SchemaScanner.ScanRegistries(
+                SqlDialect.PostgreSql,
+                SqlIdentifierCase.LowerSnakeCase,
+                registries: new PgJsonAndXmlBtreeRegistry()));
+    }
 }

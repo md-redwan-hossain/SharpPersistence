@@ -16,7 +16,8 @@ internal static class SchemaFinalizer
 
     internal static void ValidateNoDuplicateTables(
         IReadOnlyDictionary<Type, TableDefinition> builders,
-        SqlDialect dialect)
+        SqlDialect dialect,
+        ICollection<string>? validationErrors = null)
     {
         var dialectMeta = MigrationDialectRegistry.Get(dialect);
         var tableComparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
@@ -35,8 +36,14 @@ internal static class SchemaFinalizer
 
             if (seenQualifiedNames.TryGetValue(qualifiedName, out var existingType))
             {
-                throw new InvalidOperationException(
-                    $"Duplicate table '{qualifiedName}' mapped by both '{existingType.Name}' and '{clrType.Name}'.");
+                var msg = $"Duplicate table '{qualifiedName}' mapped by both '{existingType.Name}' and '{clrType.Name}'.";
+                if (validationErrors is null)
+                {
+                    throw new InvalidOperationException(msg);
+                }
+
+                validationErrors.Add(msg);
+                continue;
             }
 
             seenQualifiedNames[qualifiedName] = clrType;
@@ -50,7 +57,8 @@ internal static class SchemaFinalizer
         IReadOnlyList<PostgresEnumSchema>? pgEnums = null,
         IReadOnlyDictionary<Type, Type>? entityReplacements = null,
         bool skipDuplicateCheck = false,
-        IReadOnlyDictionary<string, PostgresEnumSchema>? precomputedEnumLookup = null)
+        IReadOnlyDictionary<string, PostgresEnumSchema>? precomputedEnumLookup = null,
+        ICollection<string>? validationErrors = null)
     {
         var enumLookup = precomputedEnumLookup ?? BuildEnumLookup(pgEnums);
         var schema = new DatabaseModel
@@ -71,7 +79,25 @@ internal static class SchemaFinalizer
         if (!skipDuplicateCheck && builders.Count > 0)
         {
             var firstDialect = builders.Values.First().Dialect;
-            ValidateNoDuplicateTables(builders, firstDialect);
+            ValidateNoDuplicateTables(builders, firstDialect, validationErrors);
+        }
+
+        void RunOrRecord(Action action)
+        {
+            if (validationErrors is null)
+            {
+                action();
+                return;
+            }
+
+            try
+            {
+                action();
+            }
+            catch (InvalidOperationException ex)
+            {
+                validationErrors.Add(ex.Message);
+            }
         }
 
         IEnumerable<KeyValuePair<Type, TableDefinition>> targetEntries = includedEntityTypes is not null
@@ -82,20 +108,20 @@ internal static class SchemaFinalizer
         {
             var tableSchemaName = string.IsNullOrWhiteSpace(tb.Schema) ? null : tb.Schema;
             var table = CreateBaseTableSchema(clrType, tb, tableSchemaName);
-            BuildColumns(table, tb, enumLookup);
-            BuildPrimaryKey(table, tb);
-            BuildIndexes(table, tb);
-            BuildCheckConstraints(table, tb);
-            BuildExclusionConstraints(table, tb);
-            BuildForeignKeys(table, tb, builders, entityReplacements);
+            RunOrRecord(() => BuildColumns(table, tb, enumLookup));
+            RunOrRecord(() => BuildPrimaryKey(table, tb));
+            RunOrRecord(() => BuildIndexes(table, tb));
+            RunOrRecord(() => BuildCheckConstraints(table, tb));
+            RunOrRecord(() => BuildExclusionConstraints(table, tb));
+            RunOrRecord(() => BuildForeignKeys(table, tb, builders, entityReplacements));
 
             if (!table.ExcludeFromMigrations)
             {
-                ValidateTableColumns(table, tb.Dialect);
-                ValidateTableIndexes(table);
-                ValidateTableCheckConstraints(table, tb.Dialect);
-                ValidateTableExclusionConstraints(table, tb.Dialect);
-                ValidateTableForeignKeys(table, tb.Dialect);
+                RunOrRecord(() => ValidateTableColumns(table, tb.Dialect));
+                RunOrRecord(() => ValidateTableIndexes(table, tb.Dialect));
+                RunOrRecord(() => ValidateTableCheckConstraints(table, tb.Dialect));
+                RunOrRecord(() => ValidateTableExclusionConstraints(table, tb.Dialect));
+                RunOrRecord(() => ValidateTableForeignKeys(table, tb.Dialect));
             }
 
             table.Indexes.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
@@ -525,8 +551,25 @@ internal static class SchemaFinalizer
         string KeyDisplay,
         bool IsPrimaryKeyOverlap);
 
-    internal static void ValidateTableIndexes(TableSchema table)
+    internal readonly record struct NonIndexableColumnViolation(
+        string? IndexName,
+        bool IsPrimaryKey,
+        bool IsIncludedColumn,
+        string PropertyName,
+        string ColumnName,
+        string SqlType,
+        string Hint);
+
+    internal static void ValidateTableIndexes(TableSchema table, SqlDialect dialect)
     {
+        var nonIndexable = FindNonIndexableColumnViolations(table, dialect);
+        if (nonIndexable.Count > 0)
+        {
+            var v = nonIndexable[0];
+            throw new InvalidOperationException(
+                $"{FormatNonIndexableColumnMessage(table.QualifiedName, v, dialect)} {v.Hint}");
+        }
+
         var collisions = FindIndexCollisions(
             table.PrimaryKey?.Name,
             table.PrimaryKey?.ColumnNames,
@@ -537,6 +580,176 @@ internal static class SchemaFinalizer
             throw new InvalidOperationException(
                 FormatIndexCollisionMessage(table.QualifiedName, collisions[0]));
         }
+    }
+
+    internal static string FormatNonIndexableColumnMessage(
+        string qualifiedTableName,
+        NonIndexableColumnViolation v,
+        SqlDialect dialect)
+    {
+        var target = v.IsPrimaryKey
+            ? $"Primary key '{v.IndexName ?? "PK"}'"
+            : v.IsIncludedColumn
+                ? $"Index '{v.IndexName}' INCLUDE"
+                : $"Index '{v.IndexName}'";
+        return $"{target} on table '{qualifiedTableName}' references column '{v.ColumnName}' (property '{v.PropertyName}') with SQL type '{v.SqlType}', which cannot be indexed in {dialect}.";
+    }
+
+    internal static List<NonIndexableColumnViolation> FindNonIndexableColumnViolations(
+        TableSchema table,
+        SqlDialect dialect)
+    {
+        if (table.Columns.Count == 0)
+        {
+            return [];
+        }
+
+        var colsByName = new Dictionary<string, ColumnSchema>(table.Columns.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var col in table.Columns)
+        {
+            colsByName.TryAdd(col.ColumnName, col);
+        }
+
+        return FindNonIndexableColumnViolations(
+            table.PrimaryKey?.Name,
+            table.PrimaryKey?.ColumnNames,
+            table.Indexes,
+            dialect,
+            colName => colsByName.TryGetValue(colName, out var c) ? (c.PropertyName, c.ColumnName, c.SqlType) : null);
+    }
+
+    internal static List<NonIndexableColumnViolation> FindNonIndexableColumnViolations(
+        string? primaryKeyName,
+        IReadOnlyList<string>? primaryKeyColumns,
+        IReadOnlyList<IndexSchema> indexes,
+        SqlDialect dialect,
+        Func<string, (string PropertyName, string ColumnName, string SqlType)?> resolveColumn)
+    {
+        var violations = new List<NonIndexableColumnViolation>();
+
+        if (primaryKeyColumns is { Count: > 0 })
+        {
+            foreach (var pkCol in primaryKeyColumns)
+            {
+                if (resolveColumn(pkCol) is { } col
+                    && IsNonIndexableSqlType(dialect, col.SqlType, indexMethod: null, hasExplicitOperatorClass: false, isIncludedColumn: false, out var hint))
+                {
+                    violations.Add(new NonIndexableColumnViolation(
+                        primaryKeyName,
+                        IsPrimaryKey: true,
+                        IsIncludedColumn: false,
+                        col.PropertyName,
+                        col.ColumnName,
+                        col.SqlType,
+                        hint));
+                }
+            }
+        }
+
+        foreach (var ix in indexes)
+        {
+            for (var i = 0; i < ix.Keys.Count; i++)
+            {
+                var colName = ix.Keys[i].ColumnName;
+                if (string.IsNullOrWhiteSpace(colName) || resolveColumn(colName) is not { } col)
+                {
+                    continue;
+                }
+
+                var propName = i < ix.PropertyNames.Count ? ix.PropertyNames[i] : col.PropertyName;
+                var hasExplicitOp = ix.OperatorsByProperty is not null
+                    && ix.OperatorsByProperty.TryGetValue(propName, out var op)
+                    && !string.IsNullOrWhiteSpace(op);
+
+                if (IsNonIndexableSqlType(dialect, col.SqlType, ix.Method, hasExplicitOp, isIncludedColumn: false, out var hint))
+                {
+                    violations.Add(new NonIndexableColumnViolation(
+                        ix.Name,
+                        IsPrimaryKey: false,
+                        IsIncludedColumn: false,
+                        propName,
+                        col.ColumnName,
+                        col.SqlType,
+                        hint));
+                }
+            }
+
+            if (dialect == SqlDialect.Oracle && ix.IncludedColumnNames is { Count: > 0 })
+            {
+                foreach (var incCol in ix.IncludedColumnNames)
+                {
+                    if (resolveColumn(incCol) is { } col
+                        && IsNonIndexableSqlType(dialect, col.SqlType, ix.Method, hasExplicitOperatorClass: false, isIncludedColumn: true, out var hint))
+                    {
+                        violations.Add(new NonIndexableColumnViolation(
+                            ix.Name,
+                            IsPrimaryKey: false,
+                            IsIncludedColumn: true,
+                            col.PropertyName,
+                            col.ColumnName,
+                            col.SqlType,
+                            hint));
+                    }
+                }
+            }
+        }
+
+        return violations;
+    }
+
+    internal static bool IsNonIndexableSqlType(
+        SqlDialect dialect,
+        string? sqlType,
+        string? indexMethod,
+        bool hasExplicitOperatorClass,
+        bool isIncludedColumn,
+        out string hint)
+    {
+        hint = string.Empty;
+        if (string.IsNullOrWhiteSpace(sqlType))
+        {
+            return false;
+        }
+
+        var trimmed = sqlType.Trim();
+        var parenIdx = trimmed.IndexOf('(');
+        var baseType = (parenIdx >= 0 ? trimmed[..parenIdx] : trimmed).Trim().Trim('"');
+
+        if (dialect == SqlDialect.Oracle)
+        {
+            if (baseType.Equals("CLOB", StringComparison.OrdinalIgnoreCase)
+                || baseType.Equals("NCLOB", StringComparison.OrdinalIgnoreCase)
+                || baseType.Equals("BLOB", StringComparison.OrdinalIgnoreCase)
+                || baseType.Equals("BFILE", StringComparison.OrdinalIgnoreCase)
+                || baseType.Equals("LONG", StringComparison.OrdinalIgnoreCase)
+                || baseType.Equals("LONG RAW", StringComparison.OrdinalIgnoreCase)
+                || baseType.Equals("XMLTYPE", StringComparison.OrdinalIgnoreCase)
+                || baseType.EndsWith(".XMLTYPE", StringComparison.OrdinalIgnoreCase))
+            {
+                hint = "Oracle cannot index LOB/LONG columns (ORA-02327 / ORA-00997). Add .HasMaxLength(...) on string properties to use NVARCHAR2/VARCHAR2, use .HasColumnType(...) with an indexable type, or remove the column from the index.";
+                return true;
+            }
+
+            return false;
+        }
+
+        if (dialect == SqlDialect.PostgreSql && !isIncludedColumn)
+        {
+            var isDefaultBtree = string.IsNullOrWhiteSpace(indexMethod)
+                || indexMethod.Equals("btree", StringComparison.OrdinalIgnoreCase);
+
+            if (isDefaultBtree && !hasExplicitOperatorClass
+                && (baseType.Equals("xml", StringComparison.OrdinalIgnoreCase)
+                    || baseType.Equals("json", StringComparison.OrdinalIgnoreCase)
+                    || baseType.Equals("pg_catalog.xml", StringComparison.OrdinalIgnoreCase)
+                    || baseType.Equals("pg_catalog.json", StringComparison.OrdinalIgnoreCase)))
+            {
+                hint = $"PostgreSQL type '{baseType}' has no default B-tree operator class. Use 'jsonb' (for JSON), specify a non-btree index method/operator class, or remove the column from the index.";
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal static List<IndexCollision> FindIndexCollisions(

@@ -13,14 +13,29 @@ builder.Services.AddDbMigrator(opt =>
 {
     // Requires package: SharpPersistence.Migrator.Oracle
     opt.UseOracle(() => new OracleConnection(connectionString))
-        .WithCompatibility(OracleDbCompatibility.Oracle23); // Oracle19 (default), Oracle21, or Oracle23
+        .WithCompatibility(OracleDbCompatibility.Oracle23) // Oracle19 (default), Oracle21, or Oracle23
+        .WithReferenceGrants(true); // Default: true — emits guarded GRANT REFERENCES before cross-schema FKs
 
     opt.AddGeneratedEntityRegistries();
 });
 ```
 
-* **`OracleDbCompatibility.Oracle19`** *(default)* — Wraps DDL in `BEGIN EXECUTE IMMEDIATE '...'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 ... END; /` PL/SQL blocks for safe re-runs.
+* **`OracleDbCompatibility.Oracle19`** *(default)* — Wraps DDL in catalog-guarded `DECLARE ... BEGIN ... END; /` PL/SQL blocks for safe re-runs.
 * **`OracleDbCompatibility.Oracle23`** — Uses native `IF NOT EXISTS` / `IF EXISTS` syntax supported in Oracle 23ai.
+* **`WithReferenceGrants(bool enabled = true)`** *(default: `true`)* — Automatically emits an idempotent `ALL_TAB_PRIVS`-guarded `GRANT REFERENCES ON "<principal_schema>"."<principal_table>" TO "<dependent_schema>"` PL/SQL block immediately before cross-schema foreign keys (including `_deferred.sql`), preventing `ORA-00942` in multi-schema modular monoliths. Pass `.WithReferenceGrants(false)` if your DBA manages `REFERENCES` grants externally.
+
+## Dedicated Migrator User Bootstrap (`sql init-user`)
+
+Generate the one-time DBA setup SQL (including cross-schema DDL privileges, `GRANT ANY OBJECT PRIVILEGE`, `SYS.DBMS_LOCK`, and `SYS.V_$PARAMETER`):
+
+```powershell
+db-migrator sql init-user --user DB_MIGRATOR --password "StrongPass123"
+```
+
+## Validation Guards (`ORA-02327` & `ORA-01408`)
+
+* **Unindexable LOB/LONG Columns (`ORA-02327` / `ORA-00997`):** `string` without `.HasMaxLength(...)` maps to `NCLOB`/`CLOB`, and `byte[]` maps to `BLOB`. Both `db-migrator doctor` and `generate` fail fast if a primary key or index references a `CLOB`, `NCLOB`, `BLOB`, `BFILE`, `LONG`, `LONG RAW`, or `XMLTYPE` column—add `.HasMaxLength(...)` on indexed `string` properties so Oracle emits `NVARCHAR2`/`VARCHAR2`.
+* **Same-Column Index Name Clashes (`ORA-01408`):** `db-migrator doctor --check-db` (`IndexNameMismatch`, `Error`) and `db-migrator adapt` detect when the live database already indexes the exact same columns under a different name (e.g., legacy EF Core `IX_*` vs migrator `UQ_*`) and suggest `.HasDatabaseName("<live_name>")`.
 
 ## Identifier Casing & 30/128-Byte Truncation
 

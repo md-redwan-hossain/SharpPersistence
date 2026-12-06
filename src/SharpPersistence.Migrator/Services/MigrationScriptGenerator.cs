@@ -95,7 +95,8 @@ internal sealed class MigrationScriptGenerator(
                 options.Dialect,
                 interactiveRenamePrompt,
                 options.Oracle.Compatibility,
-                confirmRename);
+                confirmRename,
+                oracleOptions: options.Oracle);
 
             planned.Add((registryName, snapshotPath, renamedFromPath, previousJson, result));
         }

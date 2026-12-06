@@ -360,6 +360,9 @@ internal sealed class SchemaDriftVerifier
         List<SchemaDriftItem> drift)
     {
         var matchedLiveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var expectedIndexNames = table.Indexes
+            .Select(static i => i.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         foreach (var idx in table.Indexes)
         {
@@ -369,6 +372,41 @@ internal sealed class SchemaDriftVerifier
 
             if (!liveObjects.Indexes.TryGetValue(idx.Name, out var liveIdx))
             {
+                LiveIndexInfo? sameColumnsLiveIdx = null;
+                if (!idx.HasExpressionKeys)
+                {
+                    foreach (var candidate in liveObjects.Indexes.Values)
+                    {
+                        if (!candidate.HasExpressionKey &&
+                            !matchedLiveNames.Contains(candidate.Name) &&
+                            !expectedIndexNames.Contains(candidate.Name) &&
+                            expectedKeyDisplay.SequenceEqual(candidate.KeyColumns, StringComparer.OrdinalIgnoreCase))
+                        {
+                            sameColumnsLiveIdx = candidate;
+                            break;
+                        }
+                    }
+                }
+
+                if (sameColumnsLiveIdx is not null)
+                {
+                    matchedLiveNames.Add(sameColumnsLiveIdx.Name);
+                    var liveDesc = FormatIndexDescription(sameColumnsLiveIdx.IsUnique, sameColumnsLiveIdx.KeyColumns);
+                    var msg = sameColumnsLiveIdx.IsUnique == idx.IsUnique
+                        ? $"Index '{idx.Name}' does not exist in database, but '{sameColumnsLiveIdx.Name}' already indexes the same column(s). Add .HasDatabaseName(\"{sameColumnsLiveIdx.Name}\") to match the database and avoid duplicate-index creation errors."
+                        : $"Index '{idx.Name}' does not exist in database, and '{sameColumnsLiveIdx.Name}' already indexes the same column(s) with different uniqueness ({liveDesc}).";
+                    drift.Add(new SchemaDriftItem(
+                        registryName,
+                        table.QualifiedName,
+                        idxLabel,
+                        "IndexNameMismatch",
+                        msg,
+                        EntityName: shortEntityName,
+                        Expected: $"{idx.Name} ({expectedDesc})",
+                        Actual: $"{sameColumnsLiveIdx.Name} ({liveDesc})"));
+                    continue;
+                }
+
                 drift.Add(new SchemaDriftItem(
                     registryName,
                     table.QualifiedName,

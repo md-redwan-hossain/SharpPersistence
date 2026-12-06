@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
@@ -41,7 +42,8 @@ internal static partial class StandaloneSchemaDiffer
         bool interactiveRenamePrompt = true,
         OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19,
         Func<string, bool>? confirmRename = null,
-        bool serializeUpdatedSnapshot = true)
+        bool serializeUpdatedSnapshot = true,
+        OracleMigratorOptions? oracleOptions = null)
     {
         var migratableCurrent = FilterMigratableSchema(currentSchema);
         var previousSchema = DeserializeSnapshot(existingSnapshotJson, sqlDialect);
@@ -68,7 +70,8 @@ internal static partial class StandaloneSchemaDiffer
             }
         }
 
-        var generator = MigrationDialectRegistry.Get(sqlDialect, oracleCompatibility).CreateDdlGenerator();
+        var effectiveOracleOptions = oracleOptions ?? new OracleMigratorOptions { Compatibility = oracleCompatibility };
+        var generator = MigrationDialectRegistry.Get(sqlDialect, effectiveOracleOptions).CreateDdlGenerator();
 
         var sql = mainOps.Count > 0 ? generator.GenerateSql(mainOps) : string.Empty;
         var deferredSql = deferredOps.Count > 0 ? generator.GenerateSql(deferredOps) : string.Empty;

@@ -58,7 +58,8 @@ internal static class UiDryRunBuilder
                 prevJson,
                 options.Dialect,
                 interactiveRenamePrompt: false,
-                options.Oracle.Compatibility);
+                options.Oracle.Compatibility,
+                oracleOptions: options.Oracle);
 
             var regItem = MapRegistry(registryName, diff);
             items.Add(regItem);

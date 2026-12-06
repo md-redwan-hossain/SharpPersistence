@@ -50,6 +50,9 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""(?:\bCONSTRAINT\s+{Ident}\s+)?FOREIGN\s+KEY\s*\([^)]+\)\s*REFERENCES\s+{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex ForeignKeyReference();
 
+    [GeneratedRegex($"""\bGRANT\s+([A-Za-z_,\s]+?)\s+ON\s+{Qualified}\s+TO\s+{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex GrantObjectPrivilege();
+
     [GeneratedRegex($"""\bTABLESPACE\s+{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex Tablespace();
 

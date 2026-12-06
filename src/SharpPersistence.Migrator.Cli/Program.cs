@@ -89,6 +89,15 @@ internal static class CliAppFactory
                     .WithExample("runlist", "sync", "--project", "DbMigrator/DbMigrator.csproj");
             });
 
+            config.AddBranch("sql", sql =>
+            {
+                sql.SetDescription("Print boilerplate SQL snippets to the console.");
+                sql.AddCommand<SqlInitUserCommand>("init-user")
+                    .WithDescription("Print one-time bootstrap SQL to create or grant a dedicated global migrator user.")
+                    .WithExample("sql", "init-user", "--user", "DB_MIGRATOR", "--password", "StrongPass123")
+                    .WithExample("sql", "init-user", "--user", "DB_MIGRATOR");
+            });
+
             config.AddCommand<DoctorCommand>("doctor")
                 .WithDescription("Validate DI wiring, entity registries, configurations, migration script coverage, and optionally live database connectivity.")
                 .WithExample("doctor", "--project", "DbMigrator/DbMigrator.csproj")

@@ -1021,7 +1021,10 @@ public sealed class AuditRegressionTests
 
             var overview = uiService.BuildOverview();
             Assert.Equal(uiService.ScanError, overview.ScanError);
-            Assert.Empty(overview.Registries);
+            Assert.Equal(1, overview.TotalEntities);
+            var reg = Assert.Single(overview.Registries);
+            var table = Assert.Single(reg.Tables);
+            Assert.Equal("DUP_UI_TEST", table.TableName);
 
             var doctor = await uiService.BuildDoctorAsync(checkDatabase: false, TestContext.Current.CancellationToken);
             Assert.True(doctor.ErrorCount >= 1);

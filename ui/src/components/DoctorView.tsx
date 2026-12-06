@@ -40,6 +40,7 @@ interface RegistryTabData {
 
 type DoctorIssueType = DoctorObjectKind;
 type DoctorIssueLocation = "db" | "model" | "mismatch";
+type DoctorSeverityFilter = "all" | "Error" | "Warning" | "Info";
 
 function getDoctorIssueLocation(item: UiDoctorItem): DoctorIssueLocation | null {
   const actual = item.actual?.trim().toLowerCase() ?? "";
@@ -70,6 +71,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   const [activeRegistryTab, setActiveRegistryTab] = useState<string>("");
   const [selectedIssueType, setSelectedIssueType] = useState<DoctorIssueType | "all">("all");
   const [missingSourceFilter, setMissingSourceFilter] = useState<DoctorIssueLocation | "all">("all");
+  const [severityFilter, setSeverityFilter] = useState<DoctorSeverityFilter>("all");
   const [search, setSearch] = useState("");
   const [copiedTarget, setCopiedTarget] = useState<"live-md" | "live-text" | "reg-md" | "reg-text" | null>(null);
   const manualAbortRef = useRef<AbortController | null>(null);
@@ -98,6 +100,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
       setActiveRegistryTab("");
       setSelectedIssueType("all");
       setMissingSourceFilter("all");
+      setSeverityFilter("all");
       setSearch("");
       onDoctorLoaded(data);
     } catch (err: unknown) {
@@ -170,7 +173,8 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
 
   const activeTab = registryTabs.find((t) => t.registryName === activeRegistryTab) ?? registryTabs[0] ?? null;
 
-  const { issueTypeCounts, missingSourceCounts } = useMemo(() => {
+  const { activeSeverityCounts, issueTypeCounts, missingSourceCounts } = useMemo(() => {
+    const sevCounts = { total: 0, Error: 0, Warning: 0, Info: 0 };
     const counts: Record<DoctorIssueType, number> = {
       table: 0,
       column: 0,
@@ -185,8 +189,17 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
       model: 0,
       mismatch: 0,
     };
-    if (!activeTab) return { issueTypeCounts: counts, missingSourceCounts: missingCounts };
+    if (!activeTab) {
+      return { activeSeverityCounts: sevCounts, issueTypeCounts: counts, missingSourceCounts: missingCounts };
+    }
     const record = (item: UiDoctorItem) => {
+      sevCounts.total += 1;
+      if (item.severity === "Error" || item.severity === "Warning" || item.severity === "Info") {
+        sevCounts[item.severity] += 1;
+      }
+      if (severityFilter !== "all" && item.severity !== severityFilter) {
+        return;
+      }
       counts[getDoctorIssueType(item)] += 1;
       const missing = getDoctorIssueLocation(item);
       if (missing) missingCounts[missing] += 1;
@@ -204,16 +217,17 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
         }
       }
     }
-    return { issueTypeCounts: counts, missingSourceCounts: missingCounts };
-  }, [activeTab]);
+    return { activeSeverityCounts: sevCounts, issueTypeCounts: counts, missingSourceCounts: missingCounts };
+  }, [activeTab, severityFilter]);
 
   const searchQuery = search.trim().toLowerCase();
 
   const filteredActiveTab = useMemo(() => {
     if (!activeTab) return activeTab;
-    if (selectedIssueType === "all" && missingSourceFilter === "all" && !searchQuery) return activeTab;
+    if (severityFilter === "all" && selectedIssueType === "all" && missingSourceFilter === "all" && !searchQuery) return activeTab;
 
     const matchesItem = (item: UiDoctorItem) =>
+      (severityFilter === "all" || item.severity === severityFilter) &&
       (selectedIssueType === "all" || getDoctorIssueType(item) === selectedIssueType) &&
       (missingSourceFilter === "all" || getDoctorIssueLocation(item) === missingSourceFilter);
 
@@ -274,7 +288,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
       ungroupedItems,
       entityGroups,
     };
-  }, [activeTab, selectedIssueType, missingSourceFilter, searchQuery]);
+  }, [activeTab, severityFilter, selectedIssueType, missingSourceFilter, searchQuery]);
 
   if (loading && !doctor) {
     return (
@@ -520,18 +534,35 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                 )}
               </div>
               <div className="w-full flex flex-wrap items-center justify-between gap-2">
-                <Combobox
-                  value={activeTab?.registryName ?? ""}
-                  onValueChange={setActiveRegistryTab}
-                  options={registryTabs.map((tab) => ({
-                    value: tab.registryName,
-                    label: `${tab.registryName} (${tab.totalCount})`,
-                  }))}
-                  searchPlaceholder="Search registries..."
-                  emptyText="No matching registry."
-                  ariaLabel="Select registry"
-                  className="font-mono min-w-56"
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Combobox
+                    value={activeTab?.registryName ?? ""}
+                    onValueChange={setActiveRegistryTab}
+                    options={registryTabs.map((tab) => ({
+                      value: tab.registryName,
+                      label: `${tab.registryName} (${tab.totalCount})`,
+                    }))}
+                    searchPlaceholder="Search registries..."
+                    emptyText="No matching registry."
+                    ariaLabel="Select registry"
+                    className="font-mono min-w-56"
+                  />
+
+                  <Combobox
+                    value={severityFilter}
+                    onValueChange={(v) => setSeverityFilter(v as DoctorSeverityFilter)}
+                    options={[
+                      { value: "all", label: `All Severities (${activeSeverityCounts.total})` },
+                      { value: "Error", label: `Error (${activeSeverityCounts.Error})` },
+                      { value: "Warning", label: `Warning (${activeSeverityCounts.Warning})` },
+                      { value: "Info", label: `Info (${activeSeverityCounts.Info})` },
+                    ]}
+                    searchPlaceholder="Search severity..."
+                    emptyText="No matching severity."
+                    ariaLabel="Filter by severity"
+                    className="min-w-44"
+                  />
+                </div>
 
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -640,7 +671,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                     {filteredActiveTab.ungroupedItems.length === 0 &&
                     filteredActiveTab.entityGroups.length === 0 ? (
                       <div className="rounded-lg border border-border/70 p-6 text-center text-xs text-muted-foreground">
-                        No issues match the selected type in {activeTab.registryName}.
+                        No issues match the selected filters in {activeTab.registryName}.
                       </div>
                     ) : (
                       <>

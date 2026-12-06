@@ -14,10 +14,14 @@ namespace SharpPersistence.Migrator.Dialects;
 internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 {
     private readonly OracleDbCompatibility _compatibility;
+    private readonly bool _emitReferenceGrants;
 
-    public OracleDialectGenerator(OracleDbCompatibility compatibility = OracleDbCompatibility.Oracle19)
+    public OracleDialectGenerator(
+        OracleDbCompatibility compatibility = OracleDbCompatibility.Oracle19,
+        bool emitReferenceGrants = true)
     {
         _compatibility = compatibility;
+        _emitReferenceGrants = emitReferenceGrants;
     }
 
     private bool SupportsIfExists => _compatibility >= OracleDbCompatibility.Oracle23;
@@ -30,6 +34,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         }
 
         var sb = new StringBuilder();
+        HashSet<(string PrincipalSchema, string PrincipalTable, string Grantee)>? emittedReferenceGrants = null;
 
         foreach (var op in ops)
         {
@@ -191,7 +196,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case AddForeignKeyOp afk:
-                    AppendAddForeignKey(sb, afk);
+                    AppendAddForeignKey(sb, afk, ref emittedReferenceGrants);
                     sb.AppendLine();
                     break;
 
@@ -548,8 +553,36 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         }
     }
 
-    private void AppendAddForeignKey(StringBuilder sb, AddForeignKeyOp afk)
+    private void AppendAddForeignKey(
+        StringBuilder sb,
+        AddForeignKeyOp afk,
+        ref HashSet<(string PrincipalSchema, string PrincipalTable, string Grantee)>? emittedReferenceGrants)
     {
+        if (_emitReferenceGrants
+            && !string.IsNullOrWhiteSpace(afk.Schema)
+            && !string.IsNullOrWhiteSpace(afk.ForeignKey.PrincipalSchema)
+            && !string.Equals(afk.Schema, afk.ForeignKey.PrincipalSchema, StringComparison.OrdinalIgnoreCase))
+        {
+            var depSchema = afk.Schema.Trim();
+            var prinSchema = afk.ForeignKey.PrincipalSchema.Trim();
+            var prinTable = afk.ForeignKey.PrincipalTable.Trim();
+            var grantKey = (
+                prinSchema.ToUpperInvariant(),
+                prinTable.ToUpperInvariant(),
+                depSchema.ToUpperInvariant());
+
+            emittedReferenceGrants ??= [];
+            if (emittedReferenceGrants.Add(grantKey))
+            {
+                AppendCatalogGuardedDdl(
+                    sb,
+                    BuildReferencePrivilegeExistsQuery(depSchema, prinSchema, prinTable),
+                    executeWhenExists: false,
+                    $"GRANT REFERENCES ON {Qualify(prinSchema, prinTable)} TO {Quote(depSchema)}");
+                sb.AppendLine();
+            }
+        }
+
         var clause = FormatForeignKeyClause(afk.ForeignKey);
         AppendCatalogGuardedDdl(
             sb,
@@ -557,6 +590,9 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
             executeWhenExists: false,
             $"ALTER TABLE {Qualify(afk.Schema, afk.TableName)} ADD {clause}");
     }
+
+    private static string BuildReferencePrivilegeExistsQuery(string grantee, string principalSchema, string principalTable) =>
+        $"SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_PRIVS WHERE GRANTEE = '{EscapeLiteral(grantee)}' AND TABLE_SCHEMA = '{EscapeLiteral(principalSchema)}' AND TABLE_NAME = '{EscapeLiteral(principalTable)}' AND PRIVILEGE = 'REFERENCES';";
 
     private void AppendCreateIndex(StringBuilder sb, CreateIndexOp ci)
     {

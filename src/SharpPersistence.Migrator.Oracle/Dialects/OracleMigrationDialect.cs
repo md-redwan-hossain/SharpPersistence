@@ -13,7 +13,9 @@ using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Dialects;
 
-internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility = OracleDbCompatibility.Oracle19)
+internal sealed class OracleMigrationDialect(
+    OracleDbCompatibility compatibility = OracleDbCompatibility.Oracle19,
+    bool emitReferenceGrants = true)
     : IMigrationDialect
 {
     public SqlDialect Dialect => SqlDialect.Oracle;
@@ -22,7 +24,7 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
     public bool SupportsComputedStorageMode => false;
     public bool SupportsTransactionalDdl => false;
 
-    public ISqlDialectGenerator CreateDdlGenerator() => new OracleDialectGenerator(compatibility);
+    public ISqlDialectGenerator CreateDdlGenerator() => new OracleDialectGenerator(compatibility, emitReferenceGrants);
 
     public string NormalizeSchemaName(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? string.Empty : schema.Trim();
@@ -550,8 +552,9 @@ internal sealed class OracleMigrationDialect(OracleDbCompatibility compatibility
             switch (res)
             {
                 case 0:
-                case 4:
                     return new MigrationDialectRegistry.AsyncDisposableLock(() => ReleaseLockAsync(conn, lockId));
+                case 4:
+                    return null;
                 case 1:
                     if (DateTimeOffset.UtcNow >= deadline)
                     {

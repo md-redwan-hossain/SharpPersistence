@@ -166,9 +166,8 @@ function matchesEntityMode(excludeFromMigrations: boolean, mode: EntityFilterMod
 export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const defaultFilter =
     initialRegistry ??
-    (overview.totalEntities > 40 && overview.registries.length > 1
-      ? overview.registries[0].name
-      : "ALL");
+    overview.registries[0]?.name ??
+    "";
 
   const [activeRegistry, setActiveRegistry] = useState<string>(defaultFilter);
   const [entityMode, setEntityMode] = useState<EntityFilterMode>("regular");
@@ -178,6 +177,12 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       setActiveRegistry(initialRegistry);
     }
   }, [initialRegistry]);
+
+  useEffect(() => {
+    if (overview.registries.length > 0) {
+      setActiveRegistry((prev) => prev || overview.registries[0].name);
+    }
+  }, [overview.registries]);
   const [erdCache, setErdCache] = useState<Record<string, UiErd>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -256,6 +261,11 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const hasCachedErd = Boolean(erd);
 
   useEffect(() => {
+    if (!activeRegistry) {
+      setError(null);
+      return;
+    }
+
     if (hasCachedErd) {
       setError(null);
       return;
@@ -282,15 +292,14 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     return () => controller.abort();
   }, [activeRegistry, hasCachedErd]);
 
-  const { modeCounts, filteredTotalCount, registryFilteredCounts } = useMemo(() => {
+  const { modeCounts, registryFilteredCounts } = useMemo(() => {
     const regCounts = new Map<string, number>();
-    let totalMatching = 0;
     let regular = 0;
     let readOnly = 0;
 
     for (const reg of overview.registries) {
       let matchingInReg = 0;
-      const inActiveScope = activeRegistry === "ALL" || activeRegistry === reg.name;
+      const inActiveScope = activeRegistry === reg.name;
       for (const t of reg.tables) {
         if (matchesEntityMode(t.excludeFromMigrations, entityMode)) {
           matchingInReg++;
@@ -301,12 +310,10 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
         }
       }
       regCounts.set(reg.name, matchingInReg);
-      totalMatching += matchingInReg;
     }
 
     return {
       modeCounts: { regular, readOnly, all: regular + readOnly },
-      filteredTotalCount: totalMatching,
       registryFilteredCounts: regCounts,
     };
   }, [overview.registries, activeRegistry, entityMode]);
@@ -422,13 +429,10 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
           <Combobox
             value={activeRegistry}
             onValueChange={setActiveRegistry}
-            options={[
-              { value: "ALL", label: `All registries (${filteredTotalCount})` },
-              ...overview.registries.map((r) => ({
-                value: r.name,
-                label: `${r.name} (${registryFilteredCounts.get(r.name) ?? 0})`,
-              })),
-            ]}
+            options={overview.registries.map((r) => ({
+              value: r.name,
+              label: `${r.name} (${registryFilteredCounts.get(r.name) ?? 0})`,
+            }))}
             icon={<Filter className="w-3.5 h-3.5" />}
             searchPlaceholder="Search registries..."
             emptyText="No matching registry."
