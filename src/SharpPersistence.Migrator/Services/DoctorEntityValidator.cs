@@ -25,7 +25,7 @@ internal sealed class DoctorEntityValidator(
 
         ValidatePrimaryKey(tb, entityName, items);
         var resolvedSqlTypes = ValidateColumns(tb, entityName, enumLookup, items);
-        var resolvedIndexes = ValidateIndexes(tb, entityName, items);
+        var resolvedIndexes = ValidateIndexes(tb, entityName, resolvedSqlTypes, items);
         ValidateCheckConstraints(tb, entityName, items);
         ValidateExclusionConstraints(tb, entityName, items);
         ValidateForeignKeys(tb, entityName, allTables, resolvedSqlTypes, resolvedIndexes, enumLookup, items);
@@ -160,7 +160,11 @@ internal sealed class DoctorEntityValidator(
         return resolvedSqlTypes;
     }
 
-    private static List<IndexSchema>? ValidateIndexes(TableDefinition tb, string entityName, List<DoctorCheckItem> items)
+    private static List<IndexSchema>? ValidateIndexes(
+        TableDefinition tb,
+        string entityName,
+        IReadOnlyDictionary<string, string> resolvedSqlTypes,
+        List<DoctorCheckItem> items)
     {
         var resolvedIndexes = tb.ExcludeFromMigrations ? null : new List<IndexSchema>(tb.Indexes.Count);
 
@@ -280,6 +284,32 @@ internal sealed class DoctorEntityValidator(
                     ? "Remove this redundant index; the primary key already creates an index on these columns."
                     : "Remove one of the duplicate HasIndex(...) calls, or add a distinct .HasFilter(...) if a partial index was intended.",
                 EntityName: entityName));
+        }
+
+        var colsByName = new Dictionary<string, (string PropertyName, string ColumnName, string SqlType)>(
+            tb.ColumnsByProp.Count,
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var col in tb.ColumnsByProp.Values)
+        {
+            if (resolvedSqlTypes.TryGetValue(col.PropertyName, out var sqlType))
+            {
+                colsByName.TryAdd(col.ColumnName, (col.PropertyName, col.ColumnName, sqlType));
+            }
+        }
+
+        foreach (var v in SchemaFinalizer.FindNonIndexableColumnViolations(
+            pkName,
+            pkCols,
+            resolvedIndexes,
+            tb.Dialect,
+            colName => colsByName.TryGetValue(colName, out var c) ? c : null))
+        {
+            items.Add(new DoctorCheckItem(
+                DoctorSeverity.Error,
+                SchemaFinalizer.FormatNonIndexableColumnMessage(fullTableName, v, tb.Dialect),
+                Hint: v.Hint,
+                EntityName: entityName,
+                ColumnName: v.ColumnName));
         }
 
         return resolvedIndexes;

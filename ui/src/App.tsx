@@ -411,9 +411,9 @@ export function App() {
       </CommandDialog>
 
       {overview.scanError && tab !== "doctor" && (
-        <div className="border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+        <div className="border-b border-amber-500/35 bg-amber-500/10 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
           <div className="min-w-0 truncate">
-            <span className="font-semibold">Schema scan failed:</span> {overview.scanError}
+            <span className="font-semibold">Model scan discovered critical problem(s):</span> {overview.scanError}
           </div>
           <Button size="sm" variant="outline" onClick={() => switchTab("doctor")}>
             <Stethoscope className="w-3.5 h-3.5" />

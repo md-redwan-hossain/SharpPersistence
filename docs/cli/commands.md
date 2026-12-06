@@ -299,3 +299,27 @@ Options: `--directory <DIR>` (required), `--entity-group-name <NAME>` and `--ent
 db-migrator translate-ef-migrations --source-path WebApi/Migrations --project DbMigrator/DbMigrator.csproj
 db-migrator sync-ef-history --project DbMigrator/DbMigrator.csproj --dry-run
 ```
+
+### `sql init-user`
+
+Prints one-time DBA bootstrap SQL to stdout to create or grant a dedicated global migrator user (no database connection or `--project` required).
+
+```powershell
+# Oracle (default): create user + cross-schema DDL, GRANT ANY OBJECT PRIVILEGE, DBMS_LOCK, V_$PARAMETER
+db-migrator sql init-user --user DB_MIGRATOR --password "StrongPass123"
+
+# Oracle: grants only for an existing user
+db-migrator sql init-user --user DB_MIGRATOR
+
+# PostgreSQL
+db-migrator sql init-user --user db_migrator --password "StrongPass123" --dialect postgres
+```
+
+Options: `-u|--user <USER>` (required), `-p|--password <PASSWORD>` (optional), `-t|--tablespace <TABLESPACE>` (Oracle default: `USERS`), `-d|--dialect <oracle|postgres>` (default: `oracle`).
+
+### `repair`, `adapt`, & `ui`
+
+- **`repair`** scans applied migration scripts against the live database and generates an idempotent repair `.sql` script for missing objects (`--name`, `--registry`, `--dry-run`).
+- **`adapt`** compares the live database against compiled C# entity registries (DB as source of truth) and reports alignment suggestions, including same-column / different-name index clashes (`--registry`, `--only-issues`, `--json`).
+- **`ui`** launches the interactive browser UI for exploring entities, DB metadata, single-registry ERD, runlist, and Doctor checks (`--port`, `--no-open`).
+- **`migrate --skip-permission-check`** bypasses the automatic pre-migration database permission preflight (useful for ephemeral integration-test databases).

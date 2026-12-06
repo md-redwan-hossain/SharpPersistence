@@ -547,29 +547,22 @@ internal sealed partial class MigrationUndoService
                 }
             }
 
-            // Detect tables created in first-ever migration (snapshotExistedBefore == false)
+            // Detect tables/objects created in first-ever migration (snapshotExistedBefore == false)
             if (!patch.SnapshotExistedBefore && File.Exists(entry.FullPath))
             {
                 var upSql = File.ReadAllText(entry.FullPath);
-                foreach (var sanitized in SqlDdlPatterns.EnumerateSanitizedStatements([upSql]))
+                var upProfile = SqlScriptDependencyAnalyzer.AnalyzeScript(upSql);
+                foreach (var t in upProfile.ProvidesTables)
                 {
-                    foreach (Match m in CreateTableRegex().Matches(sanitized))
-                    {
-                        var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
-                        undoneProvidedTables.TryAdd(name, label);
-                    }
+                    undoneProvidedTables.TryAdd(t, label);
+                }
 
-                    foreach (Match m in CreateTypeRegex().Matches(sanitized))
-                    {
-                        var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
-                        undoneProvidedObjects.TryAdd(name, label);
-                    }
-
-                    foreach (Match m in CreateSequenceRegex().Matches(sanitized))
-                    {
-                        var name = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
-                        undoneProvidedObjects.TryAdd(name, label);
-                    }
+                foreach (var obj in upProfile.ProvidesObjects)
+                {
+                    var bareObj = obj.StartsWith("seq:", StringComparison.Ordinal) ? obj[4..]
+                        : obj.StartsWith("type:", StringComparison.Ordinal) ? obj[5..]
+                        : obj;
+                    undoneProvidedObjects.TryAdd(bareObj, label);
                 }
             }
 
@@ -596,47 +589,121 @@ internal sealed partial class MigrationUndoService
                 continue;
             }
 
-            var sanitizedSql = SqlDdlPatterns.StripCommentsAndLiterals(
-                File.ReadAllText(script.FullPath),
-                stripDollarQuoted: false);
+            var rawLaterSql = File.ReadAllText(script.FullPath);
             var scriptLabel = $"{script.RegistryName}/{script.ScriptName}";
+            var laterProfile = SqlScriptDependencyAnalyzer.AnalyzeScript(rawLaterSql, out var sanitizedSql);
 
-            if (undoneProvidedTables.Count > 0 || undoneProvidedObjects.Count > 0)
+            if (undoneProvidedTables.Count > 0)
             {
-                var referencedIds = ExtractReferencedIdentifiers(sanitizedSql);
+                var dmlAndQualifiedRefs = ExtractDmlAndQualifiedTableReferences(sanitizedSql);
                 foreach (var (table, undoneBy) in undoneProvidedTables)
                 {
-                    if (ContainsIdentifierReference(referencedIds, table))
+                    if (ContainsIdentifierReference(laterProfile.RequiresTables, table) ||
+                        ContainsIdentifierReference(dmlAndQualifiedRefs, table))
                     {
                         throw new InvalidOperationException(
                             $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on table '{table}'. " +
                             $"Undo '{script.RegistryName}' first.");
                     }
                 }
-
-                foreach (var (obj, undoneBy) in undoneProvidedObjects)
-                {
-                    if (ContainsIdentifierReference(referencedIds, obj))
-                    {
-                        throw new InvalidOperationException(
-                            $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on object '{obj}'. " +
-                            $"Undo '{script.RegistryName}' first.");
-                    }
-                }
             }
 
-            foreach (Match m in DropTypeRegex().Matches(sanitizedSql))
+            if (undoneProvidedObjects.Count > 0 || undoRequiredObjects.Count > 0)
             {
-                var droppedType = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
-                if (undoRequiredObjects.TryGetValue(droppedType, out var undoneBy))
+                if (undoneProvidedObjects.Count > 0)
                 {
-                    throw new InvalidOperationException(
-                        $"Cannot undo '{undoneBy}': its undo script requires type '{droppedType}', which was dropped by '{scriptLabel}'. " +
-                        $"Undo '{script.RegistryName}' first.");
+                    var referencedIds = ExtractReferencedIdentifiers(sanitizedSql);
+                    foreach (var (obj, undoneBy) in undoneProvidedObjects)
+                    {
+                        if (ContainsIdentifierReference(referencedIds, obj))
+                        {
+                            throw new InvalidOperationException(
+                                $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on object '{obj}'. " +
+                                $"Undo '{script.RegistryName}' first.");
+                        }
+                    }
+                }
+
+                if (undoRequiredObjects.Count > 0)
+                {
+                    foreach (Match m in SqlDdlPatterns.TypeDdl().Matches(sanitizedSql))
+                    {
+                        if (!string.Equals(m.Groups[1].Value, "DROP", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        var (schema, name) = SqlDdlPatterns.ParseQualified(m, 2, null);
+                        var droppedType = NormalizeMatchName(schema ?? string.Empty, name);
+                        if (undoRequiredObjects.TryGetValue(droppedType, out var undoneBy))
+                        {
+                            throw new InvalidOperationException(
+                                $"Cannot undo '{undoneBy}': its undo script requires type '{droppedType}', which was dropped by '{scriptLabel}'. " +
+                                $"Undo '{script.RegistryName}' first.");
+                        }
+                    }
                 }
             }
         }
     }
+
+    private static HashSet<string> ExtractDmlAndQualifiedTableReferences(string sanitizedSql)
+    {
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (Match m in DmlTableReferenceRegex().Matches(sanitizedSql))
+        {
+            var (schema, name) = SqlDdlPatterns.ParseQualified(m, 1, null);
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                var normalized = NormalizeMatchName(schema ?? string.Empty, name);
+                refs.Add(normalized);
+                if (string.Equals(schema, "public", StringComparison.OrdinalIgnoreCase))
+                {
+                    refs.Add(name.Trim().Trim('"'));
+                }
+            }
+        }
+
+        // Capture qualified table.column references (e.g. WHERE orders.id > 0) and schema.table references
+        var i = 0;
+        var len = sanitizedSql.Length;
+        while (i < len)
+        {
+            if (!TryReadIdentifierToken(sanitizedSql, ref i, out var first))
+            {
+                i++;
+                continue;
+            }
+
+            var j = i;
+            while (j < len && char.IsWhiteSpace(sanitizedSql[j]))
+            {
+                j++;
+            }
+
+            if (j < len && sanitizedSql[j] == '.')
+            {
+                j++;
+                while (j < len && char.IsWhiteSpace(sanitizedSql[j]))
+                {
+                    j++;
+                }
+
+                if (TryReadIdentifierToken(sanitizedSql, ref j, out var second))
+                {
+                    refs.Add(first);
+                    refs.Add($"{first}.{second}");
+                    i = j;
+                }
+            }
+        }
+
+        return refs;
+    }
+
+    [GeneratedRegex($"""\b(?:FROM|JOIN|INTO|UPDATE|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?{SqlDdlPatterns.Qualified}""", RegexOptions.IgnoreCase)]
+    private static partial Regex DmlTableReferenceRegex();
 
     private static HashSet<string> ExtractReferencedIdentifiers(string sanitizedSql)
     {
@@ -810,18 +877,6 @@ internal sealed partial class MigrationUndoService
         referencedIds.Contains(qualifiedOrBareName) ||
         (qualifiedOrBareName.StartsWith("public.", StringComparison.OrdinalIgnoreCase) &&
          referencedIds.Contains(qualifiedOrBareName["public.".Length..]));
-
-    [GeneratedRegex(@"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(]+)""?", RegexOptions.IgnoreCase)]
-    private static partial Regex CreateTableRegex();
-
-    [GeneratedRegex(@"CREATE\s+TYPE\s+(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(]+)""?", RegexOptions.IgnoreCase)]
-    private static partial Regex CreateTypeRegex();
-
-    [GeneratedRegex(@"CREATE\s+SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(]+)""?", RegexOptions.IgnoreCase)]
-    private static partial Regex CreateSequenceRegex();
-
-    [GeneratedRegex(@"DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?(?:""?([^""\s.(;]+)""?\s*\.\s*)?""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase)]
-    private static partial Regex DropTypeRegex();
 
     [GeneratedRegex(@"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?""?[^""\s]+""?\s+""?([^""\s.(]+)""?\s*\.\s*""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase)]
     private static partial Regex AddColumnTypeRegex();

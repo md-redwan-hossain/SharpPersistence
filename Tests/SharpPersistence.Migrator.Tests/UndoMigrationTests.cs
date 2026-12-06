@@ -837,4 +837,87 @@ public sealed class UndoMigrationTests : IDisposable
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.PlanUndoAsync("PublicOrdersRegistry", steps: 1, cancellationToken: ct));
         Assert.Contains("orders", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public async Task Undo_BlocksWhenLaterOracleScriptReferencesTableInsideExecuteImmediate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager(opt =>
+        {
+            opt.AddRegistry<PublicOrdersRegistry>();
+            opt.AllowMigrationUndoIf(() => true);
+        });
+        await manager.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
+
+        var runlist = manager.CreateRunlistManager();
+        var laterId = Guid.CreateVersion7();
+        var laterDir = Path.Combine(_tempDir, DbMigratorConsts.ScriptsDirectory, "DependentOracleRegistry");
+        Directory.CreateDirectory(laterDir);
+        var laterPath = Path.Combine(laterDir, $"{laterId:N}_20260102000000_AddFk.sql");
+        await File.WriteAllTextAsync(
+            laterPath,
+            """
+            DECLARE
+                v_cnt NUMBER;
+            BEGIN
+                SELECT COUNT(*) INTO v_cnt FROM ALL_CONSTRAINTS WHERE CONSTRAINT_NAME = 'FK_CHILD_ORDERS';
+                IF v_cnt = 0 THEN
+                    EXECUTE IMMEDIATE 'ALTER TABLE "CHILD_ITEMS" ADD CONSTRAINT "FK_CHILD_ORDERS" FOREIGN KEY ("ORDER_ID") REFERENCES "ORDERS" ("ID")';
+                END IF;
+            END;
+            /
+            """,
+            ct);
+        await runlist.SyncAsync(prune: false, dryRun: false, ct: ct);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.PlanUndoAsync("PublicOrdersRegistry", steps: 1, cancellationToken: ct));
+        Assert.Contains("DependentOracleRegistry", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("Undo 'DependentOracleRegistry' first", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Undo_DoesNotFalsePositiveWhenLaterScriptOnlyHasMatchingColumnName()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager(opt =>
+        {
+            opt.AddRegistry<PublicOrdersRegistry>();
+            opt.AllowMigrationUndoIf(() => true);
+        });
+        await manager.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
+
+        var runlist = manager.CreateRunlistManager();
+        var laterId = Guid.CreateVersion7();
+        var laterDir = Path.Combine(_tempDir, DbMigratorConsts.ScriptsDirectory, "UnrelatedRegistry");
+        Directory.CreateDirectory(laterDir);
+        var laterPath = Path.Combine(laterDir, $"{laterId:N}_20260102000000_Unrelated.sql");
+        await File.WriteAllTextAsync(
+            laterPath,
+            """CREATE TABLE "audit_logs" ("id" uuid NOT NULL, "orders" text);""",
+            ct);
+        await runlist.SyncAsync(prune: false, dryRun: false, ct: ct);
+
+        var plan = await manager.PlanUndoAsync("PublicOrdersRegistry", steps: 1, cancellationToken: ct);
+        Assert.Single(plan.Items);
+    }
+
+    [Fact]
+    public void SqlScriptDependencyAnalyzer_GrantReferencesOn_DoesNotAddPhantomOnTable()
+    {
+        var profile = SqlScriptDependencyAnalyzer.AnalyzeScript(
+            """
+            DECLARE
+                v_cnt NUMBER := 0;
+            BEGIN
+                SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_PRIVS WHERE GRANTEE = 'FAM' AND TABLE_SCHEMA = 'CNFG' AND TABLE_NAME = 'WORKFLOW_ACTIONS' AND PRIVILEGE = 'REFERENCES';
+                IF v_cnt = 0 THEN
+                    EXECUTE IMMEDIATE 'GRANT REFERENCES ON "CNFG"."WORKFLOW_ACTIONS" TO "FAM"';
+                END IF;
+            END;
+            /
+            """);
+
+        Assert.DoesNotContain("ON", profile.RequiresTables, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("CNFG.WORKFLOW_ACTIONS", profile.RequiresTables, StringComparer.OrdinalIgnoreCase);
+    }
 }

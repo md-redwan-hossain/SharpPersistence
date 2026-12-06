@@ -15,7 +15,7 @@ internal static class OracleDialectModuleInitializer
     {
         MigrationDialectRegistry.Register(
             SqlDialect.Oracle,
-            static compatibility => new OracleMigrationDialect(compatibility));
+            static oracleOptions => new OracleMigrationDialect(oracleOptions.Compatibility, oracleOptions.EmitReferenceGrants));
     }
 }
 
@@ -28,6 +28,12 @@ public sealed class OracleOptionsBuilder : DbMigratorOptionsBuilder
     public OracleOptionsBuilder WithCompatibility(OracleDbCompatibility compatibility)
     {
         State.Options.Oracle.Compatibility = compatibility;
+        return this;
+    }
+
+    public OracleOptionsBuilder WithReferenceGrants(bool enabled = true)
+    {
+        State.Options.Oracle.EmitReferenceGrants = enabled;
         return this;
     }
 }

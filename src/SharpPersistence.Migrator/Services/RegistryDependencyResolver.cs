@@ -9,7 +9,9 @@ namespace SharpPersistence.Migrator.Services;
 
 internal static class RegistryDependencyResolver
 {
-    public static IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> SortAndScanTopologically(DbMigratorOptions options) =>
+    public static IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> SortAndScanTopologically(
+        DbMigratorOptions options,
+        ICollection<string>? validationErrors = null) =>
         SortAndScanTopologically(
             options.Registries,
             options.Dialect,
@@ -20,7 +22,8 @@ internal static class RegistryDependencyResolver
             options.TableNameConventions,
             options.EntityReplacements,
             options.PostgreSql.Enums,
-            options.SqlExpressionOptions);
+            options.SqlExpressionOptions,
+            validationErrors);
 
     public static IReadOnlyList<IEntityRegistry> SortTopologically(DbMigratorOptions options) =>
         SortTopologically(
@@ -77,7 +80,8 @@ internal static class RegistryDependencyResolver
         IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null,
         IReadOnlyDictionary<Type, Type>? entityReplacements = null,
         IReadOnlyList<PostgresEnumSchema>? pgEnums = null,
-        SqlExpressionBuilderOptions? sqlExpressionOptions = null)
+        SqlExpressionBuilderOptions? sqlExpressionOptions = null,
+        ICollection<string>? validationErrors = null)
     {
         if (registries.Count == 0)
         {
@@ -109,16 +113,26 @@ internal static class RegistryDependencyResolver
             pluralizeTableNames: pluralizeTableNames,
             entityConventions: entityConventions,
             tableNameConventions: tableNameConventions,
-            entityReplacements: entityReplacements);
+            entityReplacements: entityReplacements,
+            validationErrors: validationErrors);
 
         if (registries.Count == 1)
         {
             return scannedAll;
         }
 
-        var orderedNames = SortNamesByGraph(
-            registryByName.Keys.ToList(),
-            BuildEdgesFromScannedModels(scannedAll, dialect));
+        List<string> orderedNames;
+        try
+        {
+            orderedNames = SortNamesByGraph(
+                registryByName.Keys.ToList(),
+                BuildEdgesFromScannedModels(scannedAll, dialect));
+        }
+        catch (InvalidOperationException ex) when (validationErrors is not null)
+        {
+            validationErrors.Add(ex.Message);
+            return scannedAll;
+        }
 
         var scannedSchemas = scannedAll.ToDictionary(
             static x => x.Registry.GetType().Name,

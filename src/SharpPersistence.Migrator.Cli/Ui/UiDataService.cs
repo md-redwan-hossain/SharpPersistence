@@ -38,7 +38,10 @@ internal sealed class UiDataService
 
         try
         {
-            var scannedByRegistry = RegistryDependencyResolver.SortAndScanTopologically(options);
+            var scanWarnings = new List<string>();
+            var scannedByRegistry = RegistryDependencyResolver.SortAndScanTopologically(
+                options,
+                validationErrors: scanWarnings);
             scanned.Capacity = scannedByRegistry.Count;
 
             foreach (var (registry, model) in scannedByRegistry)
@@ -50,6 +53,13 @@ internal sealed class UiDataService
                 {
                     lookup[(registryName, table.EntityName)] = table;
                 }
+            }
+
+            if (scanWarnings.Count > 0)
+            {
+                _scanError = scanWarnings.Count == 1
+                    ? scanWarnings[0]
+                    : $"{scanWarnings.Count} critical problem(s) found — {scanWarnings[0]}";
             }
         }
         catch (InvalidOperationException ex)
@@ -186,12 +196,24 @@ internal sealed class UiDataService
 
     public UiErdDto BuildErd(string? registryFilter)
     {
-        var selectedRegistries = string.IsNullOrWhiteSpace(registryFilter) ||
-                                 string.Equals(registryFilter, "ALL", StringComparison.OrdinalIgnoreCase)
-            ? _scannedRegistries
-            : _scannedRegistries
-                .Where(r => string.Equals(r.RegistryName, registryFilter, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+        if (_scannedRegistries.Count == 0)
+        {
+            return new UiErdDto(null, [], []);
+        }
+
+        var selectedRegistry = string.IsNullOrWhiteSpace(registryFilter) ||
+                               string.Equals(registryFilter, "ALL", StringComparison.OrdinalIgnoreCase)
+            ? _scannedRegistries[0]
+            : _scannedRegistries.FirstOrDefault(r =>
+                string.Equals(r.RegistryName, registryFilter, StringComparison.OrdinalIgnoreCase));
+
+        if (selectedRegistry.Model is null)
+        {
+            return new UiErdDto(registryFilter, [], []);
+        }
+
+        IReadOnlyList<(string RegistryName, DatabaseModel Model)> selectedRegistries = [selectedRegistry];
+        var effectiveRegistryName = selectedRegistry.RegistryName;
 
         var nodes = new List<UiErdNodeDto>();
         var nodeKeyByTable = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -272,7 +294,7 @@ internal sealed class UiDataService
             }
         }
 
-        return new UiErdDto(registryFilter, nodes, edges);
+        return new UiErdDto(effectiveRegistryName, nodes, edges);
     }
 
     public UiRunlistDto BuildRunlist()

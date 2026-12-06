@@ -14,7 +14,7 @@ internal sealed record RunlistScriptEntry(
 
 internal static partial class SqlScriptDependencyAnalyzer
 {
-    private sealed record ScriptDdlProfile(
+    internal sealed record ScriptDdlProfile(
         HashSet<string> ProvidesTables,
         HashSet<string> RequiresTables,
         HashSet<string> DropsTables,
@@ -339,6 +339,15 @@ internal static partial class SqlScriptDependencyAnalyzer
         return "99999999999999";
     }
 
+    internal static ScriptDdlProfile AnalyzeScript(string sql) =>
+        AnalyzeScript(sql, out _);
+
+    internal static ScriptDdlProfile AnalyzeScript(string sql, out string sanitizedSql)
+    {
+        sanitizedSql = SanitizeForDdlAnalysis(sql, out var nextValDeps);
+        return AnalyzeStripped(sanitizedSql, nextValDeps);
+    }
+
     private static string SanitizeForDdlAnalysis(string sql, out List<string> nextValSequences)
     {
         var commentStripped = SqlDdlPatterns.StripComments(sql);
@@ -357,7 +366,7 @@ internal static partial class SqlScriptDependencyAnalyzer
         return SqlDdlPatterns.StripCommentsAndLiterals(expanded, stripDollarQuoted: false);
     }
 
-    private static string ExpandExecuteImmediate(string sql)
+    internal static string ExpandExecuteImmediate(string sql)
     {
         if (!sql.Contains("EXECUTE", StringComparison.OrdinalIgnoreCase))
         {
@@ -400,6 +409,15 @@ internal static partial class SqlScriptDependencyAnalyzer
         foreach (Match m in ReferencesRegex().Matches(sanitizedSql))
         {
             requiresTables.Add(NormalizeIdent(m.Groups[1].Value));
+        }
+
+        foreach (Match m in SqlDdlPatterns.GrantObjectPrivilege().Matches(sanitizedSql))
+        {
+            var qualified = SqlDdlPatterns.ParseQualified(m, 2, null);
+            if (!string.IsNullOrWhiteSpace(qualified.Name))
+            {
+                requiresTables.Add(NormalizeQualified(qualified));
+            }
         }
 
         foreach (Match m in SqlDdlPatterns.CreateIndex().Matches(sanitizedSql))
@@ -544,7 +562,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             ? pair.Name
             : $"{pair.Schema}.{pair.Name}";
 
-    [GeneratedRegex("""\bREFERENCES\s+((?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?)""", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\bREFERENCES\s+(?!ON\b)((?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex ReferencesRegex();
 
     [GeneratedRegex("""nextval\s*\(\s*'([^']+)'""", RegexOptions.IgnoreCase)]

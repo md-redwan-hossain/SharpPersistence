@@ -172,4 +172,66 @@ public sealed class SchemaDriftVerifierTests
         var items = verifier.VerifyCore([("SalesRegistry", orders)], liveCols, liveObjs);
         Assert.Empty(items);
     }
+
+    [Fact]
+    public void VerifyCore_DetectsIndexNameMismatch_WhenLiveIndexCoversSameColumnsUnderDifferentName()
+    {
+        var verifier = new SchemaDriftVerifier(CreatePostgresOptions());
+        var plans = new TableSchema
+        {
+            EntityName = "Kpi.EmployeePerformancePlan",
+            Schema = "kpi",
+            TableName = "empl_pm_plan",
+            PrimaryKey = new PrimaryKeySchema { Name = "pk_empl_pm_plan", ColumnNames = ["id"] },
+            Columns =
+            [
+                new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false },
+                new ColumnSchema { PropertyName = "FiscalYearId", ColumnName = "rf_fiscal_year_id", SqlType = "bigint", IsNullable = false },
+                new ColumnSchema { PropertyName = "EmployeeId", ColumnName = "hr_employee_id", SqlType = "bigint", IsNullable = false }
+            ],
+            Indexes =
+            [
+                new IndexSchema
+                {
+                    Name = "uq_empl_pm_plan_rf_fiscal_year_id_hr_employee_id",
+                    IsUnique = true,
+                    Keys =
+                    [
+                        new IndexKeySchema { ColumnName = "rf_fiscal_year_id" },
+                        new IndexKeySchema { ColumnName = "hr_employee_id" }
+                    ]
+                }
+            ]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>>
+        {
+            [("kpi", "empl_pm_plan")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["id"] = new LiveColumnInfo(false, "bigint"),
+                ["rf_fiscal_year_id"] = new LiveColumnInfo(false, "bigint"),
+                ["hr_employee_id"] = new LiveColumnInfo(false, "bigint")
+            }
+        };
+
+        var liveObj = new LiveTableObjects
+        {
+            PrimaryKey = new LivePrimaryKeyInfo("pk_empl_pm_plan", ["id"])
+        };
+        liveObj.Indexes["ix_empl_pm_plan_rf_fiscal_year_id_hr_employee_id"] = new LiveIndexInfo(
+            "ix_empl_pm_plan_rf_fiscal_year_id_hr_employee_id",
+            ["rf_fiscal_year_id", "hr_employee_id"],
+            IsUnique: true,
+            HasExpressionKey: false);
+
+        var items = verifier.VerifyCore(
+            [("KpiRegistry", plans)],
+            liveCols,
+            new Dictionary<(string, string), LiveTableObjects> { [("kpi", "empl_pm_plan")] = liveObj });
+
+        var mismatch = Assert.Single(items);
+        Assert.Equal("IndexNameMismatch", mismatch.Kind);
+        Assert.Contains(".HasDatabaseName(\"ix_empl_pm_plan_rf_fiscal_year_id_hr_employee_id\")", mismatch.Details, StringComparison.Ordinal);
+        Assert.DoesNotContain(items, i => i.Kind is "MissingIndex" or "ExtraIndex");
+    }
 }

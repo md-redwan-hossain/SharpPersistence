@@ -69,7 +69,7 @@ internal static class OraclePermissionChecker
                 .ConfigureAwait(false);
         }
 
-        if (!privs.Contains("REFERENCES ANY TABLE") && req.ForeignKeyReferences.Count > 0)
+        if (req.ForeignKeyReferences.Count > 0)
         {
             await CheckForeignKeyReferencesAsync(conn, currentUser, existingOtherSchemas, req, ResolveSchema, checks, ct)
                 .ConfigureAwait(false);
@@ -158,6 +158,11 @@ internal static class OraclePermissionChecker
         if (req.IndexDropSchemas.Any(s => !IsOwn(s)))
         {
             Require("DROP ANY INDEX", "required to drop indexes in another schema");
+        }
+
+        if (req.ObjectGrants.Any(g => !IsOwn(g.ObjectSchema)))
+        {
+            Require("GRANT ANY OBJECT PRIVILEGE", "required to grant object privileges on tables in another schema");
         }
     }
 
@@ -287,14 +292,33 @@ internal static class OraclePermissionChecker
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {
+        var scriptGrantedRefs = new HashSet<(string Grantee, string Owner, string Table)>();
+        foreach (var grant in req.ObjectGrants)
+        {
+            if (string.Equals(grant.Privilege, "REFERENCES", StringComparison.OrdinalIgnoreCase))
+            {
+                scriptGrantedRefs.Add((
+                    resolveSchema(grant.Grantee),
+                    resolveSchema(grant.ObjectSchema),
+                    grant.ObjectName.ToUpperInvariant()));
+            }
+        }
+
         var crossRefs = req.ForeignKeyReferences
-            .Select(f => (Schema: resolveSchema(f.PrincipalSchema), Table: f.PrincipalTable.ToUpperInvariant(), f.ConstraintName))
-            .Where(x => !string.Equals(x.Schema, currentUser, StringComparison.OrdinalIgnoreCase) &&
-                        existingOtherSchemas.Contains(x.Schema))
+            .Select(f => (
+                DependentSchema: resolveSchema(f.DependentSchema),
+                PrincipalSchema: resolveSchema(f.PrincipalSchema),
+                PrincipalTable: f.PrincipalTable.ToUpperInvariant(),
+                f.ConstraintName))
+            .Where(x =>
+                !string.Equals(x.PrincipalSchema, x.DependentSchema, StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(x.PrincipalSchema, currentUser, StringComparison.OrdinalIgnoreCase) ||
+                 existingOtherSchemas.Contains(x.PrincipalSchema)) &&
+                !scriptGrantedRefs.Contains((x.DependentSchema, x.PrincipalSchema, x.PrincipalTable)))
             .ToList();
         if (crossRefs.Count == 0) return;
 
-        var targetSchemas = crossRefs.Select(x => x.Schema).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var targetSchemas = crossRefs.Select(x => x.PrincipalSchema).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var existingTables = new HashSet<(string Owner, string Table)>();
         await using (var cmd = conn.CreateCommand())
         {
@@ -308,35 +332,87 @@ internal static class OraclePermissionChecker
             }
         }
 
-        var grantedRefs = new HashSet<(string Owner, string Table)>();
-        await using (var cmd = conn.CreateCommand())
+        var hasThirdPartyCrossRef = crossRefs.Any(x =>
+            !string.Equals(x.DependentSchema, currentUser, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(x.PrincipalSchema, currentUser, StringComparison.OrdinalIgnoreCase));
+
+        var grantedRefs = new HashSet<(string Grantee, string Owner, string Table)>();
+        var usedDbaTabPrivs = false;
+        if (hasThirdPartyCrossRef)
         {
+            try
+            {
+                await using var cmd = conn.CreateCommand();
+                OracleCommandHelper.EnableBindByName(cmd);
+                var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "d", targetSchemas);
+                cmd.CommandText = $"""
+                    SELECT GRANTEE, OWNER, TABLE_NAME
+                    FROM DBA_TAB_PRIVS
+                    WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
+                    """;
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    grantedRefs.Add((
+                        reader.GetString(0).ToUpperInvariant(),
+                        reader.GetString(1).ToUpperInvariant(),
+                        reader.GetString(2).ToUpperInvariant()));
+                }
+
+                usedDbaTabPrivs = true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && IsPrivilegeOrMissingViewError(ex))
+            {
+                grantedRefs.Clear();
+            }
+        }
+
+        if (!usedDbaTabPrivs)
+        {
+            await using var cmd = conn.CreateCommand();
             OracleCommandHelper.EnableBindByName(cmd);
-            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "g", targetSchemas);
+            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "TABLE_SCHEMA", "g", targetSchemas);
             cmd.CommandText = $"""
-                SELECT OWNER, TABLE_NAME
-                FROM USER_TAB_PRIVS_RECD
+                SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME
+                FROM ALL_TAB_PRIVS
                 WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
                 """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
-                grantedRefs.Add((reader.GetString(0).ToUpperInvariant(), reader.GetString(1).ToUpperInvariant()));
+                grantedRefs.Add((
+                    reader.GetString(0).ToUpperInvariant(),
+                    reader.GetString(1).ToUpperInvariant(),
+                    reader.GetString(2).ToUpperInvariant()));
             }
         }
 
-        var reported = new HashSet<(string Owner, string Table)>();
-        foreach (var (schema, table, constraintName) in crossRefs)
+        var reported = new HashSet<(string Grantee, string Owner, string Table)>();
+        foreach (var (depSchema, prinSchema, prinTable, constraintName) in crossRefs)
         {
-            if (existingTables.Contains((schema, table)) &&
-                !grantedRefs.Contains((schema, table)) &&
-                reported.Add((schema, table)))
+            if (existingTables.Contains((prinSchema, prinTable)) &&
+                !grantedRefs.Contains((depSchema, prinSchema, prinTable)) &&
+                reported.Add((depSchema, prinSchema, prinTable)))
             {
                 var fkLabel = string.IsNullOrWhiteSpace(constraintName) ? string.Empty : $" (required by '{constraintName}')";
-                checks.Add(new DoctorCheckItem(
-                    DoctorSeverity.Error,
-                    $"Oracle user '{currentUser}' lacks direct REFERENCES privilege on '{schema}.{table}'{fkLabel}.",
-                    Hint: $"""GRANT REFERENCES ON "{schema}"."{table}" TO "{currentUser}";"""));
+                var isThirdPartyUnverifiable = !usedDbaTabPrivs &&
+                    !string.Equals(depSchema, currentUser, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(prinSchema, currentUser, StringComparison.OrdinalIgnoreCase);
+
+                if (isThirdPartyUnverifiable)
+                {
+                    checks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Warning,
+                        $"Could not confirm via ALL_TAB_PRIVS whether Oracle schema '{depSchema}' has direct REFERENCES privilege on '{prinSchema}.{prinTable}'{fkLabel} (grants made by other users are hidden from '{currentUser}').",
+                        Hint: $"""Ensure this grant exists or enable WithReferenceGrants(): GRANT REFERENCES ON "{prinSchema}"."{prinTable}" TO "{depSchema}";"""));
+                }
+                else
+                {
+                    checks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Oracle schema '{depSchema}' lacks direct REFERENCES privilege on '{prinSchema}.{prinTable}'{fkLabel}.",
+                        Hint: $"""GRANT REFERENCES ON "{prinSchema}"."{prinTable}" TO "{depSchema}";"""));
+                }
             }
         }
     }

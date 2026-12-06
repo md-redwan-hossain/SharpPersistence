@@ -136,7 +136,8 @@ internal static class SchemaScanner
         bool pluralizeTableNames = false,
         IReadOnlyList<EntityConventionRule>? entityConventions = null,
         IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null,
-        IReadOnlyDictionary<Type, Type>? entityReplacements = null)
+        IReadOnlyDictionary<Type, Type>? entityReplacements = null,
+        ICollection<string>? validationErrors = null)
     {
         var targets = targetRegistries ?? allRegistries;
         if (targets.Count == 0)
@@ -152,7 +153,8 @@ internal static class SchemaScanner
             sqlExpressionOptions,
             pluralizeTableNames,
             entityConventions,
-            tableNameConventions);
+            tableNameConventions,
+            validationErrors);
 
         return FinalizeByRegistry(
             targets,
@@ -160,7 +162,8 @@ internal static class SchemaScanner
             evaluatedByRegistry,
             dialect,
             pgEnums,
-            entityReplacements);
+            entityReplacements,
+            validationErrors);
     }
 
     internal static IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> FinalizeByRegistry(
@@ -169,9 +172,10 @@ internal static class SchemaScanner
         IReadOnlyDictionary<IEntityRegistry, EntityRegistryBuilder> evaluatedByRegistry,
         SqlDialect dialect,
         IReadOnlyList<PostgresEnumSchema>? pgEnums = null,
-        IReadOnlyDictionary<Type, Type>? entityReplacements = null)
+        IReadOnlyDictionary<Type, Type>? entityReplacements = null,
+        ICollection<string>? validationErrors = null)
     {
-        SchemaFinalizer.ValidateNoDuplicateTables(buildersByType, dialect);
+        SchemaFinalizer.ValidateNoDuplicateTables(buildersByType, dialect, validationErrors);
         var enumLookup = SchemaFinalizer.BuildEnumLookup(pgEnums);
 
         var results = new List<(IEntityRegistry, DatabaseModel)>(targetRegistries.Count);
@@ -189,7 +193,8 @@ internal static class SchemaScanner
                 pgEnums,
                 entityReplacements,
                 skipDuplicateCheck: true,
-                precomputedEnumLookup: enumLookup);
+                precomputedEnumLookup: enumLookup,
+                validationErrors: validationErrors);
             results.Add((registry, model));
         }
 
@@ -204,7 +209,8 @@ internal static class SchemaScanner
         SqlExpressionBuilderOptions? sqlExpressionOptions,
         bool pluralizeTableNames,
         IReadOnlyList<EntityConventionRule>? entityConventions,
-        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions)
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions,
+        ICollection<string>? validationErrors = null)
     {
         var buildersByType = new Dictionary<Type, TableDefinition>();
         var evaluatedByRegistry = new Dictionary<IEntityRegistry, EntityRegistryBuilder>(registries.Count);
@@ -224,8 +230,14 @@ internal static class SchemaScanner
             {
                 if (buildersByType.ContainsKey(entityType))
                 {
-                    throw new InvalidOperationException(
-                        $"Entity '{entityType.FullName ?? entityType.Name}' is mapped in multiple registries.");
+                    var msg = $"Entity '{entityType.FullName ?? entityType.Name}' is mapped in multiple registries.";
+                    if (validationErrors is null)
+                    {
+                        throw new InvalidOperationException(msg);
+                    }
+
+                    validationErrors.Add(msg);
+                    continue;
                 }
 
                 var tableBuilder = BuildSingleTableDefinition(

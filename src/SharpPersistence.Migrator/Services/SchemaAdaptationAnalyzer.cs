@@ -330,16 +330,27 @@ internal sealed class SchemaAdaptationAnalyzer
         List<AdaptedConstraintSuggestion> suggestions)
     {
         var colToProp = BuildColumnToPropertyMap(table);
+        var fkByName = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, StringComparer.OrdinalIgnoreCase);
+        var fkBySignature = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var fk in table.ForeignKeys)
+        {
+            fkByName.TryAdd(fk.Name, fk);
+            var sig = BuildFkSignature(
+                fk.DependentColumns,
+                _dialect.NormalizeSchemaName(fk.PrincipalSchema),
+                fk.PrincipalTable,
+                fk.PrincipalColumns);
+            fkBySignature.TryAdd(sig, fk);
+        }
 
         foreach (var liveFk in liveObj.ForeignKeys.Values.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
         {
             var livePrinSchema = ResolveEffectiveSchema(liveFk.PrincipalSchema, defaultSchema);
-            var matched = table.ForeignKeys.FirstOrDefault(fk =>
-                string.Equals(fk.Name, liveFk.Name, StringComparison.OrdinalIgnoreCase) ||
-                (fk.DependentColumns.SequenceEqual(liveFk.DependentColumns, StringComparer.OrdinalIgnoreCase) &&
-                 string.Equals(_dialect.NormalizeSchemaName(fk.PrincipalSchema), livePrinSchema, StringComparison.OrdinalIgnoreCase) &&
-                 string.Equals(fk.PrincipalTable, liveFk.PrincipalTable, StringComparison.OrdinalIgnoreCase) &&
-                 fk.PrincipalColumns.SequenceEqual(liveFk.PrincipalColumns, StringComparer.OrdinalIgnoreCase)));
+            if (!fkByName.TryGetValue(liveFk.Name, out var matched))
+            {
+                var liveSig = BuildFkSignature(liveFk.DependentColumns, livePrinSchema, liveFk.PrincipalTable, liveFk.PrincipalColumns);
+                fkBySignature.TryGetValue(liveSig, out matched);
+            }
 
             var onDeleteMatches = matched is not null && matched.OnDelete == liveFk.OnDelete;
             var validatedMatches = matched is not null && (!liveFk.IsValidated) == matched.IsNotValid;
@@ -402,19 +413,38 @@ internal sealed class SchemaAdaptationAnalyzer
         List<AdaptedConstraintSuggestion> suggestions)
     {
         var colToProp = BuildColumnToPropertyMap(table);
+        var idxByName = new Dictionary<string, IndexSchema>(table.Indexes.Count, StringComparer.OrdinalIgnoreCase);
+        var idxByCols = new Dictionary<string, IndexSchema>(table.Indexes.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var idx in table.Indexes)
+        {
+            idxByName.TryAdd(idx.Name, idx);
+            if (!idx.HasExpressionKeys)
+            {
+                var colsKey = string.Join(
+                    '\u001F',
+                    idx.Keys
+                        .Where(static k => !k.IsExpression && !string.IsNullOrWhiteSpace(k.ColumnName))
+                        .Select(static k => k.ColumnName!));
+                if (colsKey.Length > 0)
+                {
+                    idxByCols.TryAdd(colsKey, idx);
+                }
+            }
+        }
 
         foreach (var liveIdx in liveObj.Indexes.Values.OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase))
         {
-            var matched = table.Indexes.FirstOrDefault(idx =>
-                string.Equals(idx.Name, liveIdx.Name, StringComparison.OrdinalIgnoreCase) ||
-                (!liveIdx.HasExpressionKey &&
-                 !idx.HasExpressionKeys &&
-                 idx.IsUnique == liveIdx.IsUnique &&
-                 idx.Keys.Where(k => !k.IsExpression && !string.IsNullOrWhiteSpace(k.ColumnName)).Select(k => k.ColumnName!).SequenceEqual(liveIdx.KeyColumns, StringComparer.OrdinalIgnoreCase)));
+            idxByName.TryGetValue(liveIdx.Name, out var matchedByName);
 
-            if (matched is not null && matched.IsUnique == liveIdx.IsUnique)
+            if (matchedByName is not null && matchedByName.IsUnique == liveIdx.IsUnique)
             {
                 continue;
+            }
+
+            IndexSchema? matchedByColumns = null;
+            if (matchedByName is null && !liveIdx.HasExpressionKey && liveIdx.KeyColumns.Count > 0)
+            {
+                idxByCols.TryGetValue(string.Join('\u001F', liveIdx.KeyColumns), out matchedByColumns);
             }
 
             string? snippet = null;
@@ -441,9 +471,13 @@ internal sealed class SchemaAdaptationAnalyzer
                 ? "expression"
                 : string.Join(", ", liveIdx.KeyColumns);
             var uniqueLabel = liveIdx.IsUnique ? "UNIQUE INDEX" : "INDEX";
-            var summary = matched is null
-                ? $"{uniqueLabel} ({colsLabel}) exists in DB but is not mapped in C#."
-                : $"{uniqueLabel} ({colsLabel}) uniqueness differs from C#.";
+            var summary = matchedByName is not null
+                ? $"{uniqueLabel} ({colsLabel}) uniqueness differs from C#."
+                : matchedByColumns is not null
+                    ? matchedByColumns.IsUnique == liveIdx.IsUnique
+                        ? $"{uniqueLabel} ({colsLabel}) exists in DB as '{liveIdx.Name}', but C# expects '{matchedByColumns.Name}' (add .HasDatabaseName(\"{liveIdx.Name}\"))."
+                        : $"{uniqueLabel} ({colsLabel}) exists in DB as '{liveIdx.Name}', but C# expects '{matchedByColumns.Name}' with different uniqueness."
+                    : $"{uniqueLabel} ({colsLabel}) exists in DB but is not mapped in C#.";
 
             suggestions.Add(new AdaptedConstraintSuggestion("Index", liveIdx.Name, summary, snippet, note));
         }
@@ -454,11 +488,15 @@ internal sealed class SchemaAdaptationAnalyzer
         LiveTableObjects liveObj,
         List<AdaptedConstraintSuggestion> suggestions)
     {
+        var ckNames = new HashSet<string>(table.CheckConstraints.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var ck in table.CheckConstraints)
+        {
+            ckNames.Add(ck.Name);
+        }
+
         foreach (var liveCk in liveObj.CheckConstraints.Values.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
         {
-            var matched = table.CheckConstraints.Any(c =>
-                string.Equals(c.Name, liveCk.Name, StringComparison.OrdinalIgnoreCase));
-            if (matched)
+            if (ckNames.Contains(liveCk.Name))
             {
                 continue;
             }
@@ -471,6 +509,13 @@ internal sealed class SchemaAdaptationAnalyzer
                 Note: "Add via builder.HasCheckConstraint(...) if you want this check managed in C#."));
         }
     }
+
+    private static string BuildFkSignature(
+        IReadOnlyList<string> dependentColumns,
+        string? principalSchema,
+        string principalTable,
+        IReadOnlyList<string> principalColumns) =>
+        $"{string.Join('\u001F', dependentColumns)}\u001E{principalSchema ?? string.Empty}\u001E{principalTable}\u001E{string.Join('\u001F', principalColumns)}";
 
     private static Dictionary<string, string> BuildColumnToPropertyMap(TableSchema table)
     {

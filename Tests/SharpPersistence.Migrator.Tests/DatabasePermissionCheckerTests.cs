@@ -391,6 +391,213 @@ public sealed class DatabasePermissionCheckerTests
         Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("Sequence") && c.Message.Contains("30-byte"));
     }
 
+    [Fact]
+    public void OracleDialectGenerator_CrossSchemaFk_EmitsGuardedReferenceGrantByDefault_Deduplicates_AndCanBeDisabled()
+    {
+        var ops = new List<SharpPersistence.Migrator.Diffing.SchemaOperation>
+        {
+            new SharpPersistence.Migrator.Diffing.AddForeignKeyOp(
+                "FAM",
+                "FIXED_ASSET_ITEM",
+                new ForeignKeySchema
+                {
+                    Name = "FK_FAI_ACTION_STATUS",
+                    DependentColumns = ["ACTION_STATUS_ID"],
+                    PrincipalSchema = "CNFG",
+                    PrincipalTable = "WORKFLOW_ACTIONS",
+                    PrincipalColumns = ["ID"]
+                }),
+            new SharpPersistence.Migrator.Diffing.AddForeignKeyOp(
+                "FAM",
+                "FIXED_ASSET_LOG",
+                new ForeignKeySchema
+                {
+                    Name = "FK_FAL_ACTION_STATUS",
+                    DependentColumns = ["ACTION_STATUS_ID"],
+                    PrincipalSchema = "CNFG",
+                    PrincipalTable = "WORKFLOW_ACTIONS",
+                    PrincipalColumns = ["ID"]
+                }),
+            new SharpPersistence.Migrator.Diffing.AddForeignKeyOp(
+                "FAM",
+                "FIXED_ASSET_ITEM",
+                new ForeignKeySchema
+                {
+                    Name = "FK_FAI_SAME_SCHEMA",
+                    DependentColumns = ["PARENT_ID"],
+                    PrincipalSchema = "FAM",
+                    PrincipalTable = "FIXED_ASSET_GROUP",
+                    PrincipalColumns = ["ID"]
+                })
+        };
+
+        var defaultSql = new OracleDialectGenerator().GenerateSql(ops);
+        var grantToken = """GRANT REFERENCES ON "CNFG"."WORKFLOW_ACTIONS" TO "FAM" """.TrimEnd();
+        var grantCount = defaultSql.Split(grantToken, StringSplitOptions.None).Length - 1;
+        Assert.Equal(1, grantCount);
+        Assert.True(
+            defaultSql.IndexOf(grantToken, StringComparison.Ordinal) <
+            defaultSql.IndexOf("FK_FAI_ACTION_STATUS", StringComparison.Ordinal));
+        Assert.DoesNotContain("FIXED_ASSET_GROUP\" TO \"FAM\"", defaultSql, StringComparison.Ordinal);
+
+        var disabledSql = new OracleDialectGenerator(emitReferenceGrants: false).GenerateSql(ops);
+        Assert.DoesNotContain("GRANT REFERENCES", disabledSql, StringComparison.Ordinal);
+
+        var model = new DatabaseModel
+        {
+            Dialect = SqlDialect.Oracle,
+            Tables =
+            [
+                new TableSchema
+                {
+                    Schema = "FAM",
+                    TableName = "FIXED_ASSET_ITEM",
+                    Columns =
+                    [
+                        new ColumnSchema { ColumnName = "ID", SqlType = "RAW(16)" },
+                        new ColumnSchema { ColumnName = "ACTION_STATUS_ID", SqlType = "RAW(16)" }
+                    ],
+                    ForeignKeys =
+                    [
+                        new ForeignKeySchema
+                        {
+                            Name = "FK_FAI_ACTION_STATUS",
+                            DependentColumns = ["ACTION_STATUS_ID"],
+                            PrincipalSchema = "CNFG",
+                            PrincipalTable = "WORKFLOW_ACTIONS",
+                            PrincipalColumns = ["ID"]
+                        }
+                    ]
+                }
+            ]
+        };
+
+        var diffWithGrantsDisabled = SharpPersistence.Migrator.Diffing.StandaloneSchemaDiffer.GenerateDiff(
+            model,
+            existingSnapshotJson: null,
+            sqlDialect: SqlDialect.Oracle,
+            interactiveRenamePrompt: false,
+            oracleOptions: new OracleMigratorOptions { EmitReferenceGrants = false });
+        Assert.DoesNotContain("GRANT REFERENCES", diffWithGrantsDisabled.SqlScript, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task OraclePermissionChecker_InlineReferenceGrant_RequiresGrantAnyObjectPrivilege()
+    {
+        var dialect = new OracleMigrationDialect();
+        var sql = new OracleDialectGenerator().GenerateSql(
+        [
+            new SharpPersistence.Migrator.Diffing.AddForeignKeyOp(
+                "FAM",
+                "FIXED_ASSET_ITEM",
+                new ForeignKeySchema
+                {
+                    Name = "FK_FAI_ACTION_STATUS",
+                    DependentColumns = ["ACTION_STATUS_ID"],
+                    PrincipalSchema = "CNFG",
+                    PrincipalTable = "WORKFLOW_ACTIONS",
+                    PrincipalColumns = ["ID"]
+                })
+        ]);
+
+        var opts = new DbMigratorOptions { Dialect = SqlDialect.Oracle };
+        var req = SqlPermissionRequirementExtractor.Extract([sql], opts, dialect, historyTableExists: true);
+        Assert.Contains(req.ObjectGrants, g =>
+            g.ObjectSchema == "CNFG" &&
+            g.ObjectName == "WORKFLOW_ACTIONS" &&
+            g.Grantee == "FAM" &&
+            g.Privilege == "REFERENCES");
+
+        await using var missingGrantPrivConn = new FakeOracleConnection(query =>
+        {
+            if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["DB_MIGRATOR", "USERS"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return [["ALTER ANY TABLE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]];
+            if (query.Contains("FROM ALL_USERS", StringComparison.OrdinalIgnoreCase)) return [["FAM"], ["CNFG"]];
+            if (query.Contains("FROM ALL_TABLES", StringComparison.OrdinalIgnoreCase)) return [["CNFG", "WORKFLOW_ACTIONS"]];
+            return [];
+        });
+
+        var missingChecks = await OraclePermissionChecker.CheckAsync(missingGrantPrivConn, req, TestContext.Current.CancellationToken);
+        Assert.Contains(missingChecks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("GRANT ANY OBJECT PRIVILEGE", StringComparison.Ordinal));
+        Assert.DoesNotContain(missingChecks, c =>
+            c.Message.Contains("lacks direct REFERENCES privilege", StringComparison.Ordinal));
+
+        await using var fullPrivConn = new FakeOracleConnection(query =>
+        {
+            if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["DB_MIGRATOR", "USERS"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return [["ALTER ANY TABLE"], ["GRANT ANY OBJECT PRIVILEGE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]];
+            if (query.Contains("FROM ALL_USERS", StringComparison.OrdinalIgnoreCase)) return [["FAM"], ["CNFG"]];
+            if (query.Contains("FROM ALL_TABLES", StringComparison.OrdinalIgnoreCase)) return [["CNFG", "WORKFLOW_ACTIONS"]];
+            return [];
+        });
+
+        var passChecks = await OraclePermissionChecker.CheckAsync(fullPrivConn, req, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(passChecks, c => c.Severity == DoctorSeverity.Error);
+    }
+
+    [Fact]
+    public async Task OraclePermissionChecker_CrossSchemaFkWithoutInlineGrant_ChecksAllTabPrivsForDependentSchema()
+    {
+        var dialect = new OracleMigrationDialect();
+        var sql = new OracleDialectGenerator(emitReferenceGrants: false).GenerateSql(
+        [
+            new SharpPersistence.Migrator.Diffing.AddForeignKeyOp(
+                "FAM",
+                "FIXED_ASSET_ITEM",
+                new ForeignKeySchema
+                {
+                    Name = "FK_FAI_ACTION_STATUS",
+                    DependentColumns = ["ACTION_STATUS_ID"],
+                    PrincipalSchema = "CNFG",
+                    PrincipalTable = "WORKFLOW_ACTIONS",
+                    PrincipalColumns = ["ID"]
+                })
+        ]);
+
+        var opts = new DbMigratorOptions { Dialect = SqlDialect.Oracle };
+        var req = SqlPermissionRequirementExtractor.Extract(
+            [sql, """GRANT SELECT ON "CNFG"."WORKFLOW_ACTIONS" TO PUBLIC;"""],
+            opts,
+            dialect,
+            historyTableExists: true);
+        Assert.DoesNotContain("PUBLIC", req.SchemasTouched);
+
+        await using var dbaVisibleConn = new FakeOracleConnection(query =>
+        {
+            if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["DB_MIGRATOR", "USERS"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return [["ALTER ANY TABLE"], ["REFERENCES ANY TABLE"], ["GRANT ANY OBJECT PRIVILEGE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]];
+            if (query.Contains("FROM ALL_USERS", StringComparison.OrdinalIgnoreCase)) return [["FAM"], ["CNFG"]];
+            if (query.Contains("FROM ALL_TABLES", StringComparison.OrdinalIgnoreCase)) return [["CNFG", "WORKFLOW_ACTIONS"]];
+            if (query.Contains("FROM DBA_TAB_PRIVS", StringComparison.OrdinalIgnoreCase)) return [];
+            return [];
+        });
+
+        var dbaChecks = await OraclePermissionChecker.CheckAsync(dbaVisibleConn, req, TestContext.Current.CancellationToken);
+        Assert.Contains(dbaChecks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("Oracle schema 'FAM' lacks direct REFERENCES privilege on 'CNFG.WORKFLOW_ACTIONS'", StringComparison.Ordinal) &&
+            c.Hint == """GRANT REFERENCES ON "CNFG"."WORKFLOW_ACTIONS" TO "FAM";""");
+
+        await using var noDbaViewConn = new FakeOracleConnection(query =>
+        {
+            if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["DB_MIGRATOR", "USERS"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return [["ALTER ANY TABLE"], ["REFERENCES ANY TABLE"], ["GRANT ANY OBJECT PRIVILEGE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]];
+            if (query.Contains("FROM ALL_USERS", StringComparison.OrdinalIgnoreCase)) return [["FAM"], ["CNFG"]];
+            if (query.Contains("FROM ALL_TABLES", StringComparison.OrdinalIgnoreCase)) return [["CNFG", "WORKFLOW_ACTIONS"]];
+            if (query.Contains("FROM DBA_TAB_PRIVS", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("ORA-00942: table or view does not exist");
+            if (query.Contains("FROM ALL_TAB_PRIVS", StringComparison.OrdinalIgnoreCase)) return [];
+            return [];
+        });
+
+        var fallbackChecks = await OraclePermissionChecker.CheckAsync(noDbaViewConn, req, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(fallbackChecks, c => c.Severity == DoctorSeverity.Error);
+        Assert.Contains(fallbackChecks, c =>
+            c.Severity == DoctorSeverity.Warning &&
+            c.Message.Contains("Could not confirm via ALL_TAB_PRIVS", StringComparison.Ordinal));
+    }
+
     private sealed class DummyRegistry : SharpPersistence.Migrator.Abstractions.IEntityRegistry
     {
         public string Name => "Dummy";

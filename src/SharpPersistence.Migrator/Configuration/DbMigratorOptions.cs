@@ -47,4 +47,5 @@ internal sealed class PostgresMigratorOptions
 internal sealed class OracleMigratorOptions
 {
     public OracleDbCompatibility Compatibility { get; internal set; } = OracleDbCompatibility.Oracle19;
+    public bool EmitReferenceGrants { get; internal set; } = true;
 }
