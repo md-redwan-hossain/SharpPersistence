@@ -112,18 +112,48 @@ internal sealed class DbMigrator : IDbMigrator
         return await _scriptStore.BuildStatusItemsAsync(applied, cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<IReadOnlyList<string>> MigrateAsync(
+    public Task<IReadOnlyList<string>> MigrateAsync(
         bool dryRun = false,
         bool skipPermissionCheck = false,
+        CancellationToken cancellationToken = default) =>
+        MigrateAsync(dryRun, skipPermissionCheck, progress: null, cancellationToken);
+
+    public async Task<IReadOnlyList<string>> MigrateAsync(
+        bool dryRun,
+        bool skipPermissionCheck,
+        IProgress<string>? progress,
         CancellationToken cancellationToken = default)
     {
         if (dryRun)
         {
+            progress?.Report("Checking pending migrations...");
             return await GetPendingMigrationsAsync(cancellationToken).ConfigureAwait(false);
         }
 
         MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
 
+        var scripts = _scriptStore.DiscoverScripts();
+        string[]? precomputedChecksums = null;
+        if (scripts.Count > 0)
+        {
+            progress?.Report($"Verifying checksums for {scripts.Count} migration script(s)...");
+            precomputedChecksums = new string[scripts.Count];
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, scripts.Count),
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
+                    CancellationToken = cancellationToken
+                },
+                async (idx, ct) =>
+                {
+                    precomputedChecksums[idx] = await MigrationScriptStore
+                        .ComputeFileSha256Async(scripts[idx].FullPath, ct)
+                        .ConfigureAwait(false);
+                }).ConfigureAwait(false);
+        }
+
+        progress?.Report("Connecting to database and acquiring migration lock...");
         await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
         IAsyncDisposable? migrationLock = null;
         var unwindError = false;
@@ -137,15 +167,15 @@ internal sealed class DbMigrator : IDbMigrator
                 : [];
             var appliedMap = applied.ToDictionary(a => a.ScriptId);
 
-            var scripts = _scriptStore.DiscoverScripts();
             var checksumMismatches = new List<string>();
-            var pendingScripts = new List<(Guid ScriptId, string RelativeScriptName, string Sql, string Checksum)>();
+            var pendingScripts = new List<(Guid ScriptId, string RelativeScriptName, string FullPath, string Checksum)>();
 
-            foreach (var (scriptId, registryName, scriptName, fullPath) in scripts)
+            for (var idx = 0; idx < scripts.Count; idx++)
             {
+                var (scriptId, registryName, scriptName, fullPath) = scripts[idx];
+                var currentChecksum = precomputedChecksums![idx];
                 if (appliedMap.TryGetValue(scriptId, out var record))
                 {
-                    var currentChecksum = await MigrationScriptStore.ComputeFileSha256Async(fullPath, cancellationToken).ConfigureAwait(false);
                     if (!string.Equals(record.ChecksumSha256, currentChecksum, StringComparison.OrdinalIgnoreCase))
                     {
                         checksumMismatches.Add($"{registryName}/{scriptName}");
@@ -153,9 +183,7 @@ internal sealed class DbMigrator : IDbMigrator
                 }
                 else
                 {
-                    var sql = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
-                    var currentChecksum = MigrationScriptStore.ComputeSha256(sql);
-                    pendingScripts.Add((scriptId, $"{registryName}/{scriptName}", sql, currentChecksum));
+                    pendingScripts.Add((scriptId, $"{registryName}/{scriptName}", fullPath, currentChecksum));
                 }
             }
 
@@ -166,13 +194,27 @@ internal sealed class DbMigrator : IDbMigrator
                     $"{string.Join(", ", checksumMismatches)}. Create a new migration script instead of editing applied ones.");
             }
 
+            Dictionary<Guid, string>? cachedPendingSql = null;
             if (!skipPermissionCheck && (pendingScripts.Count > 0 || !historyExists))
             {
-                var requirements = SqlPermissionRequirementExtractor.Extract(
-                    pendingScripts.Select(static p => p.Sql),
-                    _options,
-                    _dialect,
-                    historyExists);
+                progress?.Report(pendingScripts.Count > 0
+                    ? $"Checking database permissions for {pendingScripts.Count} pending script(s)..."
+                    : "Checking database permissions for migration history table...");
+                var requirements = SqlPermissionRequirementExtractor.Create(_options, _dialect, historyExists);
+                var cachedChars = 0;
+                const int maxCachedChars = 2_000_000;
+                foreach (var (scriptId, _, fullPath, _) in pendingScripts)
+                {
+                    var sql = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
+                    SqlPermissionRequirementExtractor.AddScript(requirements, sql, _dialect);
+                    if (cachedChars + sql.Length <= maxCachedChars)
+                    {
+                        cachedPendingSql ??= new Dictionary<Guid, string>();
+                        cachedPendingSql[scriptId] = sql;
+                        cachedChars += sql.Length;
+                    }
+                }
+
                 var permissionChecks = await _dialect.CheckPermissionsAsync(conn, requirements, cancellationToken).ConfigureAwait(false);
                 var permissionErrors = permissionChecks.Where(static c => c.Severity == DoctorSeverity.Error).ToList();
                 if (permissionErrors.Count > 0)
@@ -190,36 +232,57 @@ internal sealed class DbMigrator : IDbMigrator
 
             if (!historyExists)
             {
+                progress?.Report("Creating migration history table...");
                 await _historyStore.EnsureHistoryTableAsync(conn, cancellationToken).ConfigureAwait(false);
             }
 
             var executed = new List<string>(pendingScripts.Count);
 
-            foreach (var (scriptId, relativeScriptName, sql, checksum) in pendingScripts)
+            for (var i = 0; i < pendingScripts.Count; i++)
             {
-                await ExecuteScriptWithHistoryActionAsync(
-                    conn,
-                    sql,
-                    async (tx, token) =>
-                    {
-                        if (tx is not null)
+                var (scriptId, relativeScriptName, fullPath, checksum) = pendingScripts[i];
+                progress?.Report($"Applying migration {i + 1}/{pendingScripts.Count}: {relativeScriptName}...");
+                var sql = cachedPendingSql is not null && cachedPendingSql.Remove(scriptId, out var cached)
+                    ? cached
+                    : await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await ExecuteScriptWithHistoryActionAsync(
+                        conn,
+                        sql,
+                        async (tx, token) =>
                         {
-                            await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, token, tx).ConfigureAwait(false);
-                            return;
-                        }
+                            if (tx is not null)
+                            {
+                                await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, token, tx).ConfigureAwait(false);
+                                return;
+                            }
 
-                        try
-                        {
-                            await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, token).ConfigureAwait(false);
-                        }
-                        catch (Exception ex)
-                        {
-                            throw new InvalidOperationException(
-                                $"Migration '{relativeScriptName}' executed on the database, but recording it in the migration history table failed: {ex.Message}",
-                                ex);
-                        }
-                    },
-                    cancellationToken).ConfigureAwait(false);
+                            try
+                            {
+                                await _historyStore.RecordAppliedAsync(conn, scriptId, relativeScriptName, checksum, token).ConfigureAwait(false);
+                            }
+                            catch (Exception ex)
+                            {
+                                throw new InvalidOperationException(
+                                    $"Migration '{relativeScriptName}' executed on the database, but recording it in the migration history table failed: {ex.Message}",
+                                    ex);
+                            }
+                        },
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (StatementExecutionException ex)
+                {
+                    throw new InvalidOperationException(
+                        $"Migration '{relativeScriptName}' failed at statement #{ex.StatementNumber}: {ex.InnerException!.Message}{Environment.NewLine}SQL:{Environment.NewLine}{ex.SqlSnippet}",
+                        ex.InnerException);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && !ex.Message.Contains(relativeScriptName, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Migration '{relativeScriptName}' failed: {ex.Message}",
+                        ex);
+                }
 
                 executed.Add(relativeScriptName);
             }
@@ -291,6 +354,7 @@ internal sealed class DbMigrator : IDbMigrator
         {
             await _dialect.ApplyTransactionTimeoutsAsync(conn, tx, _options.Execution, cancellationToken).ConfigureAwait(false);
 
+            var statementNumber = 0;
             foreach (var stmt in _dialect.SplitScriptStatements(sqlToExecute))
             {
                 if (string.IsNullOrWhiteSpace(stmt))
@@ -298,11 +362,19 @@ internal sealed class DbMigrator : IDbMigrator
                     continue;
                 }
 
-                await using var execCmd = conn.CreateCommand();
-                execCmd.Transaction = tx;
-                execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: false);
-                execCmd.CommandText = stmt;
-                await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                statementNumber++;
+                try
+                {
+                    await using var execCmd = conn.CreateCommand();
+                    execCmd.Transaction = tx;
+                    execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: false);
+                    execCmd.CommandText = stmt;
+                    await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new StatementExecutionException(statementNumber, FormatSqlSnippet(stmt), ex);
+                }
             }
 
             await historyAction(tx, cancellationToken).ConfigureAwait(false);
@@ -387,8 +459,9 @@ internal sealed class DbMigrator : IDbMigrator
                         var batch = statements.GetRange(i + 1, commitIdx - i - 1);
                         if (batch.Count > 0)
                         {
+                            var batchOffset = i + 1;
                             await ExecuteWithLockRetryAsync(
-                                ct => ExecuteStatementBatchInTransactionAsync(conn, batch, ct),
+                                ct => ExecuteStatementBatchInTransactionAsync(conn, batch, batchOffset, ct),
                                 cancellationToken).ConfigureAwait(false);
                         }
 
@@ -417,18 +490,25 @@ internal sealed class DbMigrator : IDbMigrator
                 }
 
                 var retryAttempt = 0;
-                await ExecuteWithLockRetryAsync(async ct =>
+                try
                 {
-                    if (retryAttempt++ > 0 && isConcurrent && _options.Dialect == SharpPersistence.Enums.SqlDialect.PostgreSql)
+                    await ExecuteWithLockRetryAsync(async ct =>
                     {
-                        await TryDropInvalidPostgresConcurrentIndexAsync(conn, stmt, ct).ConfigureAwait(false);
-                    }
+                        if (retryAttempt++ > 0 && isConcurrent && _options.Dialect == SharpPersistence.Enums.SqlDialect.PostgreSql)
+                        {
+                            await TryDropInvalidPostgresConcurrentIndexAsync(conn, stmt, ct).ConfigureAwait(false);
+                        }
 
-                    await using var execCmd = conn.CreateCommand();
-                    execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrent);
-                    execCmd.CommandText = stmt;
-                    await execCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }, cancellationToken).ConfigureAwait(false);
+                        await using var execCmd = conn.CreateCommand();
+                        execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrent);
+                        execCmd.CommandText = stmt;
+                        await execCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new StatementExecutionException(i + 1, FormatSqlSnippet(stmt), ex);
+                }
                 i++;
             }
         }
@@ -532,6 +612,7 @@ internal sealed class DbMigrator : IDbMigrator
     private async Task ExecuteStatementBatchInTransactionAsync(
         DbConnection conn,
         IReadOnlyList<string> statements,
+        int statementOffset,
         CancellationToken cancellationToken)
     {
         await using var tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
@@ -539,13 +620,22 @@ internal sealed class DbMigrator : IDbMigrator
         {
             await _dialect.ApplyTransactionTimeoutsAsync(conn, tx, _options.Execution, cancellationToken).ConfigureAwait(false);
 
+            var batchIndex = 0;
             foreach (var stmt in statements)
             {
-                await using var execCmd = conn.CreateCommand();
-                execCmd.Transaction = tx;
-                execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: false);
-                execCmd.CommandText = stmt;
-                await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                batchIndex++;
+                try
+                {
+                    await using var execCmd = conn.CreateCommand();
+                    execCmd.Transaction = tx;
+                    execCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: false);
+                    execCmd.CommandText = stmt;
+                    await execCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new StatementExecutionException(statementOffset + batchIndex, FormatSqlSnippet(stmt), ex);
+                }
             }
 
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -777,6 +867,13 @@ internal sealed class DbMigrator : IDbMigrator
     public Task<DoctorReport> DiagnoseAsync(
         string? registryFilter = null,
         bool checkDatabase = false,
+        CancellationToken ct = default) =>
+        DiagnoseAsync(registryFilter, checkDatabase, progress: null, ct);
+
+    public Task<DoctorReport> DiagnoseAsync(
+        string? registryFilter,
+        bool checkDatabase,
+        IProgress<string>? progress,
         CancellationToken ct = default)
     {
         var doctor = new MigrationDoctor(
@@ -786,7 +883,7 @@ internal sealed class DbMigrator : IDbMigrator
             _scriptStore,
             _historyStore,
             _driftVerifier);
-        return doctor.DiagnoseAsync(registryFilter, checkDatabase, ct);
+        return doctor.DiagnoseAsync(registryFilter, checkDatabase, ct, progress);
     }
 
     internal string ResolveMigrationsDirectory() => _scriptStore.ResolveMigrationsDirectory();
@@ -798,13 +895,15 @@ internal sealed class DbMigrator : IDbMigrator
         int? steps = null,
         Guid? toScriptId = null,
         bool resume = false,
-        CancellationToken cancellationToken = default) =>
-        CreateUndoService().PlanUndoAsync(registryName, steps, toScriptId, resume, cancellationToken);
+        CancellationToken cancellationToken = default,
+        IProgress<string>? progress = null) =>
+        CreateUndoService().PlanUndoAsync(registryName, steps, toScriptId, resume, cancellationToken, progress);
 
     internal Task<UndoMigrationResult> ExecuteUndoAsync(
         UndoMigrationPlan plan,
-        CancellationToken cancellationToken = default) =>
-        CreateUndoService().ExecuteUndoAsync(plan, cancellationToken);
+        CancellationToken cancellationToken = default,
+        IProgress<string>? progress = null) =>
+        CreateUndoService().ExecuteUndoAsync(plan, cancellationToken, progress);
 
     public async Task<UndoMigrationResult> UndoAsync(
         string? registryName,
@@ -832,6 +931,64 @@ internal sealed class DbMigrator : IDbMigrator
 
     internal static IEnumerable<string> SplitOracleStatements(string sql) =>
         MigrationDialectRegistry.Get(SharpPersistence.Enums.SqlDialect.Oracle).SplitScriptStatements(sql);
+
+    internal static string FormatSqlSnippet(string sql, int maxLength = 4000)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            return string.Empty;
+        }
+
+        var normalized = sql.Trim().Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var lines = normalized.Split('\n');
+        var width = lines.Length >= 100 ? 4 : 3;
+        var sb = new System.Text.StringBuilder(Math.Min(normalized.Length + lines.Length * 6, maxLength + 16));
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var linePrefix = $"{(i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(width)}: ";
+            var line = lines[i];
+
+            if (i > 0)
+            {
+                if (sb.Length + Environment.NewLine.Length >= maxLength)
+                {
+                    sb.Append("...");
+                    break;
+                }
+
+                sb.Append(Environment.NewLine);
+            }
+
+            if (sb.Length + linePrefix.Length + line.Length > maxLength)
+            {
+                var remaining = Math.Max(0, maxLength - sb.Length);
+                if (remaining > linePrefix.Length)
+                {
+                    sb.Append(linePrefix);
+                    sb.Append(line.AsSpan(0, remaining - linePrefix.Length));
+                }
+
+                sb.Append("...");
+                break;
+            }
+
+            sb.Append(linePrefix);
+            sb.Append(line);
+        }
+
+        return sb.ToString();
+    }
+
+    internal sealed class StatementExecutionException(
+        int statementNumber,
+        string sqlSnippet,
+        Exception innerException)
+        : Exception(innerException.Message, innerException)
+    {
+        public int StatementNumber { get; } = statementNumber;
+        public string SqlSnippet { get; } = sqlSnippet;
+    }
 }
 
 internal sealed record EfCoreHistorySyncResult(IReadOnlyList<string> SyncedScripts, int TranslatedScriptCount, IReadOnlyList<string> DiscoveredTables, int TotalEfCoreMigrationIds, int AlreadySyncedCount);

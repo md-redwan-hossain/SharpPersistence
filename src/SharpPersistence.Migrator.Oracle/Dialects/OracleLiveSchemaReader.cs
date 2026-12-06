@@ -98,18 +98,32 @@ internal static class OracleLiveSchemaReader
         if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
         {
             var inner = trimmed[1..^1];
-            if (inner.IndexOf('"') >= 0 && !inner.Contains("\"\"", StringComparison.Ordinal))
+            for (var i = 0; i < inner.Length; i++)
             {
-                return false;
+                if (inner[i] == '"')
+                {
+                    if (i + 1 >= inner.Length || inner[i + 1] != '"')
+                    {
+                        return false;
+                    }
+
+                    i++;
+                }
             }
 
             columnName = inner.Replace("\"\"", "\"", StringComparison.Ordinal);
             return !string.IsNullOrWhiteSpace(columnName);
         }
 
-        foreach (var ch in trimmed)
+        if (!char.IsLetter(trimmed[0]))
         {
-            if (!char.IsLetterOrDigit(ch) && ch is not ('_' or '$'))
+            return false;
+        }
+
+        for (var i = 1; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (!char.IsLetterOrDigit(ch) && ch is not ('_' or '$' or '#'))
             {
                 return false;
             }
@@ -430,7 +444,14 @@ internal static class OracleLiveSchemaReader
             ORDER BY t.OWNER, t.TABLE_NAME
             """;
 
-        return ReadEfCoreMigrationIdsCoreAsync(conn, discoverSql, schemaFilter, tableFilter, string.Empty, ct);
+        return ReadEfCoreMigrationIdsCoreAsync(
+            conn,
+            discoverSql,
+            schemaFilter,
+            tableFilter,
+            string.Empty,
+            ct,
+            OracleCommandHelper.EnableBindByName);
     }
 
     public static async Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
@@ -486,7 +507,7 @@ internal static class OracleLiveSchemaReader
                     .Select(t => t.Table.TableName)
                     .Distinct(StringComparer.Ordinal)
                     .ToList();
-                var ownerPredicate = $"OWNER = '{EscapeLiteral(owner)}'";
+                var ownerPredicate = BuildSingleBatchInPredicate([owner], "OWNER");
 
                 foreach (var tableFilter in BuildIndexedInClauses(ownerTables, "TABLE_NAME"))
                 {

@@ -545,7 +545,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence.Abstractions": "[2.1.4, )"
+          "SharpPersistence.Abstractions": "[2.1.5, )"
         }
       },
       "sharppersistence.abstractions": {
@@ -556,7 +556,7 @@
         "dependencies": {
           "Humanizer": "[3.0.10, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.0, )",
-          "SharpPersistence": "[2.1.4, )"
+          "SharpPersistence": "[2.1.5, )"
         }
       },
       "sharppersistence.migrator.efcore": {
@@ -564,13 +564,13 @@
         "dependencies": {
           "Microsoft.EntityFrameworkCore": "[10.0.15, )",
           "Microsoft.EntityFrameworkCore.Relational": "[10.0.15, )",
-          "SharpPersistence.Migrator": "[1.2.1, )"
+          "SharpPersistence.Migrator": "[1.2.2, )"
         }
       },
       "sharppersistence.migrator.oracle": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.2.1, )"
+          "SharpPersistence.Migrator": "[1.2.2, )"
         }
       },
       "Humanizer": {

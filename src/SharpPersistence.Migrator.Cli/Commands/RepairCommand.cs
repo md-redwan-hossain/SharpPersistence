@@ -7,29 +7,15 @@ internal sealed class RepairCommand : AsyncCommand<RepairSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RepairSettings settings)
     {
-        var loaded = TargetAssemblyLoader.CreateManagerContext(settings);
+        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
         try
         {
-            ScriptRepairScanResult scan = null!;
-            if (Console.IsOutputRedirected)
-            {
-                scan = await ScriptRepairService.ScanLiveAsync(
+            var scan = await CliStatus.RunAsync(
+                "Scanning applied migration scripts against live database...",
+                () => ScriptRepairService.ScanLiveAsync(
                     loaded.Manager,
                     settings.RegistryFilter,
-                    CancellationToken.None).ConfigureAwait(false);
-            }
-            else
-            {
-                await AnsiConsole.Status()
-                    .Spinner(Spinner.Known.Dots)
-                    .StartAsync("Scanning applied migration scripts against live database...", async _ =>
-                    {
-                        scan = await ScriptRepairService.ScanLiveAsync(
-                            loaded.Manager,
-                            settings.RegistryFilter,
-                            CancellationToken.None).ConfigureAwait(false);
-                    }).ConfigureAwait(false);
-            }
+                    CancellationToken.None)).ConfigureAwait(false);
 
             if (!scan.Connected || !string.IsNullOrEmpty(scan.Error))
             {

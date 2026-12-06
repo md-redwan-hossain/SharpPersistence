@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Highlight, themes } from "prism-react-renderer";
 import { Check, Copy, WrapText } from "lucide-react";
 import { Button } from "./button";
@@ -36,6 +36,21 @@ export function SqlCodeBlock({
   const isDark = useIsDarkMode();
   const [wrap, setWrap] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
+  }, [code]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+  }, []);
 
   const trimmed = code.replace(/\r\n/g, "\n").trimEnd();
   const lines = trimmed ? trimmed.split("\n") : [];
@@ -45,8 +60,14 @@ export function SqlCodeBlock({
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(code);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1600);
     } catch {
       // Clipboard unavailable
     }

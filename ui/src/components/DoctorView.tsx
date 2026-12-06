@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Lightbulb, Loader2, RefreshCw, Search, X, XCircle } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Check, CheckCircle2, Copy, Database, FileCode2, Info, Loader2, RefreshCw, Search, X, XCircle } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import { classifyDoctorObjectTarget, type DoctorObjectKind } from "../lib/objectTarget";
 import {
@@ -26,6 +26,7 @@ interface EntityIssueGroup {
   columns: { columnName: string; propertyName: string | null; items: UiDoctorItem[] }[];
   totalCount: number;
   hasError: boolean;
+  hasWarning: boolean;
 }
 
 interface RegistryTabData {
@@ -63,12 +64,14 @@ function getDoctorIssueType(item: UiDoctorItem): DoctorIssueType {
 }
 
 export function DoctorView({ doctor, onDoctorLoaded }: Props) {
-  const [loading, setLoading] = useState(doctor === null);
+  const [loadingMode, setLoadingMode] = useState<"offline" | "live" | null>(doctor === null ? "offline" : null);
+  const loading = loadingMode !== null;
   const [error, setError] = useState<string | null>(null);
   const [activeRegistryTab, setActiveRegistryTab] = useState<string>("");
   const [selectedIssueType, setSelectedIssueType] = useState<DoctorIssueType | "all">("all");
   const [missingSourceFilter, setMissingSourceFilter] = useState<DoctorIssueLocation | "all">("all");
   const [search, setSearch] = useState("");
+  const [copiedTarget, setCopiedTarget] = useState<"live-md" | "live-text" | "reg-md" | "reg-text" | null>(null);
   const manualAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -83,7 +86,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
     manualAbortRef.current = controller;
     const { signal } = controller;
 
-    setLoading(true);
+    setLoadingMode(checkDb ? "live" : "offline");
     setError(null);
     try {
       const data = await fetchValidatedJson(
@@ -101,7 +104,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
       if (signal.aborted) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (manualAbortRef.current === controller) setLoading(false);
+      if (manualAbortRef.current === controller) setLoadingMode(null);
     }
   };
 
@@ -252,12 +255,16 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
         const hasError =
           tableItems.some((item) => item.severity === "Error") ||
           columns.some((col) => col.items.some((item) => item.severity === "Error"));
+        const hasWarning =
+          tableItems.some((item) => item.severity === "Warning") ||
+          columns.some((col) => col.items.some((item) => item.severity === "Warning"));
         return {
           ...group,
           tableItems,
           columns,
           totalCount,
           hasError,
+          hasWarning,
         };
       })
       .filter((group) => group.totalCount > 0);
@@ -290,24 +297,65 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
 
   if (!doctor) return null;
 
+  const diWiringItems: UiDoctorItem[] = [
+    ...(doctor.registryReports.length > 0
+      ? doctor.wiringChecks.filter(
+          (i) => !(i.severity === "Pass" && /^\d+\s+registr(?:y|ies)\s+wired:/i.test(i.message))
+        )
+      : doctor.wiringChecks),
+    ...doctor.migrationCoverageChecks,
+  ];
+
+  const copyTextWithFeedback = (
+    target: "live-md" | "live-text" | "reg-md" | "reg-text",
+    content: string,
+  ) => {
+    if (!navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(content).then(
+      () => {
+        setCopiedTarget(target);
+        setTimeout(() => setCopiedTarget(null), 1800);
+      },
+      () => {},
+    );
+  };
+
+  const handleCopyLiveDb = (items: UiDoctorItem[], mode: "markdown" | "text") => {
+    const content = formatLiveDatabaseExport(items, mode === "markdown");
+    copyTextWithFeedback(mode === "markdown" ? "live-md" : "live-text", content);
+  };
+
+  const handleCopyRegistryDiagnostics = (mode: "markdown" | "text") => {
+    if (!filteredActiveTab) return;
+    const content = formatRegistryDiagnosticsExport(filteredActiveTab, mode === "markdown");
+    copyTextWithFeedback(mode === "markdown" ? "reg-md" : "reg-text", content);
+  };
+
   return (
     <div className="lg:h-[calc(100vh-3.5rem)] overflow-y-auto p-3 sm:p-6">
       <div className="max-w-5xl mx-auto space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="grid grid-cols-3 gap-2 sm:gap-3 w-full sm:w-auto">
+          <div className={`grid ${doctor.infoCount > 0 ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"} gap-2 sm:gap-3 w-full sm:w-auto`}>
             <SummaryCard label="Passed" value={doctor.passedCount} tone="emerald" />
+            {doctor.infoCount > 0 && (
+              <SummaryCard label="Info" value={doctor.infoCount} tone="sky" />
+            )}
             <SummaryCard label="Warnings" value={doctor.warningCount} tone="amber" />
             <SummaryCard label="Errors" value={doctor.errorCount} tone="rose" />
           </div>
 
           <div className="flex items-center gap-2">
             <Button variant="outline" disabled={loading} onClick={() => void runCheck(false)}>
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              Run Offline Check
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingMode === "offline" ? "animate-spin" : ""}`} />
+              {loadingMode === "offline" ? "Checking..." : "Run Offline Check"}
             </Button>
             <Button disabled={loading} onClick={() => void runCheck(true)}>
-              <Database className="w-3.5 h-3.5" />
-              {loading ? "Checking..." : "Run Live DB Check"}
+              {loadingMode === "live" ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Database className="w-3.5 h-3.5" />
+              )}
+              {loadingMode === "live" ? "Checking..." : "Run Live DB Check"}
             </Button>
           </div>
         </div>
@@ -318,29 +366,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
           </Card>
         )}
 
-        <div
-          className={
-            generalDbChecks.length > 0
-              ? "grid grid-cols-1 lg:grid-cols-2 gap-4 items-start"
-              : ""
-          }
-        >
-          <CheckSection
-            title="DI & Wiring"
-            items={[
-              ...(doctor.registryReports.length > 0
-                ? doctor.wiringChecks.filter(
-                    (i) => !(i.severity === "Pass" && /^\d+\s+registr(?:y|ies)\s+wired:/i.test(i.message))
-                  )
-                : doctor.wiringChecks),
-              ...doctor.migrationCoverageChecks,
-            ]}
-          />
-
-          {generalDbChecks.length > 0 && (
-            <CheckSection title="Live Database" items={generalDbChecks} />
-          )}
-        </div>
+        <DiWiringStrip items={diWiringItems} />
 
         {/* Registries Summary Table */}
         <Card className="overflow-hidden">
@@ -434,6 +460,34 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
           </Table>
         </Card>
 
+        {generalDbChecks.length > 0 && (
+          <CheckSection
+            title="Live Database"
+            items={generalDbChecks}
+            filterable
+            renderHeaderActions={(visibleItems) => (
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleCopyLiveDb(visibleItems, "markdown")}
+                >
+                  {copiedTarget === "live-md" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedTarget === "live-md" ? "Copied Markdown" : "Copy Markdown"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleCopyLiveDb(visibleItems, "text")}
+                >
+                  {copiedTarget === "live-text" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedTarget === "live-text" ? "Copied Text" : "Copy Text"}
+                </Button>
+              </div>
+            )}
+          />
+        )}
+
         {doctor.crossRegistryChecks.length > 0 && (
           <CheckSection title="Cross-Registry Checks" items={doctor.crossRegistryChecks} />
         )}
@@ -442,8 +496,28 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
         {registryTabs.length > 0 && totalRegistryIssues > 0 && (
           <Card className="overflow-hidden">
             <CardHeader className="flex-col items-stretch gap-3 pb-3 border-b border-border/70">
-              <div className="w-full">
+              <div className="w-full flex flex-wrap items-center justify-between gap-2">
                 <CardTitle>Diagnostics by Registry ({totalRegistryIssues})</CardTitle>
+                {filteredActiveTab && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleCopyRegistryDiagnostics("markdown")}
+                    >
+                      {copiedTarget === "reg-md" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedTarget === "reg-md" ? "Copied Markdown" : "Copy Markdown"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleCopyRegistryDiagnostics("text")}
+                    >
+                      {copiedTarget === "reg-text" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedTarget === "reg-text" ? "Copied Text" : "Copy Text"}
+                    </Button>
+                  </div>
+                )}
               </div>
               <div className="w-full flex flex-wrap items-center justify-between gap-2">
                 <Combobox
@@ -592,7 +666,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                               </span>
                             )}
                           </div>
-                          <Badge variant={group.hasError ? "destructive" : "warning"}>
+                          <Badge variant={group.hasError ? "destructive" : group.hasWarning ? "warning" : "secondary"}>
                             {group.totalCount} {group.totalCount === 1 ? "issue" : "issues"}
                           </Badge>
                         </div>
@@ -646,6 +720,7 @@ function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): Regi
       tableItems: UiDoctorItem[];
       columnMap: Map<string, UiDoctorItem[]>;
       hasError: boolean;
+      hasWarning: boolean;
     }
   >();
 
@@ -669,6 +744,7 @@ function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): Regi
         tableItems: [],
         columnMap: new Map(),
         hasError: false,
+        hasWarning: false,
       };
       entityMap.set(entityKey, entry);
     }
@@ -679,6 +755,8 @@ function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): Regi
 
     if (item.severity === "Error") {
       entry.hasError = true;
+    } else if (item.severity === "Warning") {
+      entry.hasWarning = true;
     }
 
     if (item.columnName) {
@@ -708,6 +786,7 @@ function buildRegistryTabData(registryName: string, items: UiDoctorItem[]): Regi
         columns,
         totalCount: data.tableItems.length + colCount,
         hasError: data.hasError,
+        hasWarning: data.hasWarning,
       };
     });
 
@@ -728,7 +807,11 @@ function DiagnosticDetailRow({ item }: { item: UiDoctorItem }) {
     <div className="flex items-start gap-2 text-xs">
       <span
         className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
-          item.severity === "Error" ? "bg-rose-500" : "bg-amber-500"
+          item.severity === "Error"
+            ? "bg-rose-500"
+            : item.severity === "Warning"
+              ? "bg-amber-500"
+              : "bg-sky-500"
         }`}
       />
       <div className="min-w-0 flex-1 space-y-1">
@@ -784,10 +867,11 @@ function SummaryCard({
 }: {
   label: string;
   value: number;
-  tone: "emerald" | "amber" | "rose";
+  tone: "emerald" | "sky" | "amber" | "rose";
 }) {
   const colors = {
     emerald: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    sky: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400",
     amber: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
     rose: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-400",
   }[tone];
@@ -937,21 +1021,12 @@ function ScriptIssueCard({ group }: { group: ScriptIssueGroup }) {
       </div>
 
       {group.hints.length > 0 && (
-        <div className="px-4 py-2.5 bg-amber-500/5 border-t border-border/60 space-y-1">
-          <div className="flex items-start gap-2 text-xs text-muted-foreground">
-            <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
-            <div className="space-y-0.5 min-w-0">
-              <span className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground mr-1.5">
-                Hints:
-              </span>
-              {group.hints.map((h, i) => (
-                <span key={i} className="break-words">
-                  {i > 0 ? " · " : ""}
-                  {h}
-                </span>
-              ))}
-            </div>
-          </div>
+        <div className="px-4 py-2.5 bg-muted/20 border-t border-border/60">
+          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-muted-foreground">
+            {group.hints.map((h, i) => (
+              <li key={i} className="break-words">{h}</li>
+            ))}
+          </ul>
         </div>
       )}
     </div>
@@ -971,7 +1046,7 @@ interface DuplicateIssueGroup {
   kind: string;
   name: string;
   schema: string;
-  severity: "Error" | "Warning" | "Pass";
+  severity: UiDoctorItem["severity"];
   tables: DuplicateTableRef[];
   registries: string[];
   hint: string | null;
@@ -1048,10 +1123,9 @@ function DuplicateIssueCard({ group }: { group: DuplicateIssueGroup }) {
       </div>
 
       {group.hint && (
-        <div className="flex items-center gap-1.5 pl-6 text-[11px] text-muted-foreground">
-          <Lightbulb className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-          <span>{group.hint}</span>
-        </div>
+        <ul className="list-disc pl-10 text-[11px] text-muted-foreground">
+          <li>{group.hint}</li>
+        </ul>
       )}
     </div>
   );
@@ -1060,22 +1134,60 @@ function DuplicateIssueCard({ group }: { group: DuplicateIssueGroup }) {
 function CheckSection({
   title,
   items,
+  filterable = false,
+  headerActions,
+  renderHeaderActions,
 }: {
   title: string;
   items: UiDoctorItem[];
+  filterable?: boolean;
+  headerActions?: ReactNode;
+  renderHeaderActions?: (visibleItems: UiDoctorItem[]) => ReactNode;
 }) {
   const [schemaFilter, setSchemaFilter] = useState<string>("ALL");
+  const [severityFilter, setSeverityFilter] = useState<"all" | "Pass" | "Warning" | "Error">("all");
+  const [search, setSearch] = useState("");
 
-  const { plainItems, scriptGroups, duplicateGroups, duplicateSchemas, errorCount, warningCount } = useMemo(() => {
+  const { passCount, errorCount, warningCount } = useMemo(() => {
+    let pass = 0;
+    let errs = 0;
+    let warns = 0;
+    for (const item of items) {
+      if (item.severity === "Pass" || item.severity === "Info") pass++;
+      else if (item.severity === "Warning") warns++;
+      else if (item.severity === "Error") errs++;
+    }
+    return { passCount: pass, errorCount: errs, warningCount: warns };
+  }, [items]);
+
+  const filteredItems = useMemo(() => {
+    if (!filterable) return items;
+    const q = search.trim().toLowerCase();
+    return items.filter((item) => {
+      if (severityFilter === "Pass") {
+        if (item.severity !== "Pass" && item.severity !== "Info") return false;
+      } else if (severityFilter !== "all" && item.severity !== severityFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.message.toLowerCase().includes(q) ||
+        (item.hint?.toLowerCase().includes(q) ?? false) ||
+        (item.entityName?.toLowerCase().includes(q) ?? false) ||
+        (item.tableName?.toLowerCase().includes(q) ?? false) ||
+        (item.columnName?.toLowerCase().includes(q) ?? false) ||
+        (item.expected?.toLowerCase().includes(q) ?? false) ||
+        (item.actual?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [items, filterable, severityFilter, search]);
+
+  const { plainItems, scriptGroups, duplicateGroups, duplicateSchemas } = useMemo(() => {
     const plain: UiDoctorItem[] = [];
     const groupsMap = new Map<string, ScriptIssueGroup>();
     const dupMap = new Map<string, { group: DuplicateIssueGroup; tableKeys: Set<string>; regSet: Set<string> }>();
-    let errs = 0;
-    let warns = 0;
 
-    for (const item of items) {
-      if (item.severity === "Error") errs++;
-      else if (item.severity === "Warning") warns++;
+    for (const item of filteredItems) {
 
       const dupMatch = DUPLICATE_OBJ_RE.exec(item.message);
       if (dupMatch) {
@@ -1172,15 +1284,15 @@ function CheckSection({
       scriptGroups: Array.from(groupsMap.values()),
       duplicateGroups: dups,
       duplicateSchemas: schemas,
-      errorCount: errs,
-      warningCount: warns,
     };
-  }, [items]);
+  }, [filteredItems]);
 
   const visibleDuplicateGroups = useMemo(
     () => (schemaFilter === "ALL" ? duplicateGroups : duplicateGroups.filter((g) => g.schema === schemaFilter)),
     [duplicateGroups, schemaFilter]
   );
+
+  const resolvedHeaderActions = renderHeaderActions ? renderHeaderActions(filteredItems) : headerActions;
 
   return (
     <Card className="overflow-hidden">
@@ -1198,42 +1310,94 @@ function CheckSection({
             </Badge>
           )}
         </div>
-        {duplicateSchemas.length > 1 && (
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setSchemaFilter("ALL")}
-              className={`px-2 py-0.5 rounded-full text-[11px] font-mono transition cursor-pointer ${
-                schemaFilter === "ALL"
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              All ({duplicateGroups.length})
-            </button>
-            {duplicateSchemas.map((s) => {
-              const count = duplicateGroups.filter((g) => g.schema === s).length;
-              const active = schemaFilter === s;
-              return (
+        {(duplicateSchemas.length > 1 || resolvedHeaderActions) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {duplicateSchemas.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1">
                 <button
-                  key={s}
                   type="button"
-                  onClick={() => setSchemaFilter(s)}
+                  onClick={() => setSchemaFilter("ALL")}
                   className={`px-2 py-0.5 rounded-full text-[11px] font-mono transition cursor-pointer ${
-                    active
+                    schemaFilter === "ALL"
                       ? "bg-primary text-primary-foreground"
                       : "bg-muted text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  {s} ({count})
+                  All ({duplicateGroups.length})
+                </button>
+                {duplicateSchemas.map((s) => {
+                  const count = duplicateGroups.filter((g) => g.schema === s).length;
+                  const active = schemaFilter === s;
+                  return (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setSchemaFilter(s)}
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-mono transition cursor-pointer ${
+                        active
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {s} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {resolvedHeaderActions}
+          </div>
+        )}
+      </CardHeader>
+      {filterable && items.length > 0 && (
+        <div className="px-4 sm:px-5 py-2.5 border-t border-b border-border/70 flex flex-wrap items-center justify-between gap-2 bg-muted/15">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: "all", label: "All", count: items.length },
+                { id: "Pass", label: "Info", count: passCount },
+                { id: "Warning", label: "Warning", count: warningCount },
+                { id: "Error", label: "Error", count: errorCount },
+              ] as const
+            ).map((pill) => {
+              const active = severityFilter === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => setSeverityFilter(pill.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition cursor-pointer ${
+                    active
+                      ? "bg-foreground text-background border-foreground"
+                      : "bg-muted/50 text-muted-foreground border-border hover:text-foreground hover:bg-muted"
+                  }`}
+                >
+                  <span>{pill.label}</span>
+                  <span className={`text-[10px] ${active ? "opacity-80" : "text-muted-foreground"}`}>
+                    {pill.count}
+                  </span>
                 </button>
               );
             })}
           </div>
-        )}
-      </CardHeader>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter checks..."
+              className="h-8 w-56 sm:w-64 rounded-md border border-border bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+          </div>
+        </div>
+      )}
       {items.length === 0 ? (
         <div className="px-4 sm:px-5 py-3 text-xs text-muted-foreground">No issues reported.</div>
+      ) : filteredItems.length === 0 ? (
+        <div className="px-4 sm:px-5 py-6 text-center text-xs text-muted-foreground">
+          No checks match the current filter.
+        </div>
       ) : (
         <div className="divide-y divide-border/70">
           {visibleDuplicateGroups.length > 0 && (
@@ -1247,6 +1411,7 @@ function CheckSection({
           {plainItems.map((item, idx) => (
             <div key={`plain-${idx}`} className="px-4 sm:px-5 py-3 flex items-start gap-3 text-xs">
               {item.severity === "Pass" && <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />}
+              {item.severity === "Info" && <Info className="w-4 h-4 text-sky-500 shrink-0 mt-0.5" />}
               {item.severity === "Warning" && <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />}
               {item.severity === "Error" && <XCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />}
               <div className="min-w-0 flex-1">
@@ -1263,10 +1428,9 @@ function CheckSection({
                   </span>
                 </div>
                 {item.hint && (
-                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground break-words">
-                    <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span>{item.hint}</span>
-                  </div>
+                  <ul className="mt-1.5 list-disc pl-4 text-[11px] text-muted-foreground break-words">
+                    <li>{item.hint}</li>
+                  </ul>
                 )}
               </div>
             </div>
@@ -1283,4 +1447,214 @@ function CheckSection({
       )}
     </Card>
   );
+}
+
+function summarizeConnectionMode(message: string): string | null {
+  const m = message.match(/configured via\s+(.+)$/i);
+  if (!m) return null;
+  return m[1]
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function summarizeWiringGist(message: string): string {
+  const coverageMatch = message.match(/All entity changes are covered by migration scripts/i);
+  if (coverageMatch) return "Scripts Up to Date";
+
+  const runlistMatch = message.match(/Migration runlist verified\s*\(([^)]+)\)/i);
+  if (runlistMatch) return `Runlist · ${runlistMatch[1]}`;
+
+  const regMatch = message.match(/^(\d+\s+registr(?:y|ies)\s+wired)/i);
+  if (regMatch) return regMatch[1];
+
+  return message;
+}
+
+function DiWiringStrip({ items }: { items: UiDoctorItem[] }) {
+  const pills: { label: string; title: string }[] = [];
+  const alerts: UiDoctorItem[] = [];
+
+  let dbName: string | null = null;
+  let naming: string | null = null;
+  let dbConfigTitle: string | null = null;
+  let connMode: string | null = null;
+  let connTitle: string | null = null;
+
+  for (const item of items) {
+    if (item.severity !== "Pass") {
+      alerts.push(item);
+      continue;
+    }
+
+    const cfgMatch = item.message.match(/Migrator configured\s*\(Database:\s*([^,]+),\s*Naming:\s*([^)]+)\)/i);
+    if (cfgMatch) {
+      dbName = cfgMatch[1].trim();
+      naming = cfgMatch[2].trim();
+      dbConfigTitle = item.message;
+      continue;
+    }
+
+    const mode = summarizeConnectionMode(item.message);
+    if (mode) {
+      connMode = mode;
+      connTitle = item.message;
+      continue;
+    }
+
+    pills.push({
+      label: summarizeWiringGist(item.message),
+      title: item.message,
+    });
+  }
+
+  if (dbName) {
+    const connPart = connMode ? ` (${connMode})` : "";
+    const namingPart = naming ? ` · ${naming}` : "";
+    pills.unshift({
+      label: `${dbName}${connPart}${namingPart}`,
+      title: [dbConfigTitle, connTitle].filter(Boolean).join(" | "),
+    });
+  } else if (connMode) {
+    pills.unshift({
+      label: connMode,
+      title: connTitle ?? connMode,
+    });
+  }
+
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader className="py-3 flex flex-row flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <CardTitle className="mr-1">DI &amp; Wiring</CardTitle>
+          {pills.map((pill, idx) => (
+            <span
+              key={idx}
+              title={pill.title}
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>{pill.label}</span>
+            </span>
+          ))}
+        </div>
+      </CardHeader>
+      {alerts.length > 0 && (
+        <div className="divide-y divide-border/70 border-t border-border/70">
+          {alerts.map((item, idx) => (
+            <div key={`wiring-alert-${idx}`} className="px-4 sm:px-5 py-3 flex items-start gap-3 text-xs">
+              {item.severity === "Warning" && (
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              )}
+              {item.severity === "Error" && (
+                <XCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0 flex-1">
+                <span className="text-foreground break-words leading-relaxed">
+                  {renderMessageWithCode(item.message)}
+                </span>
+                {item.hint && (
+                  <ul className="mt-1.5 list-disc pl-4 text-[11px] text-muted-foreground break-words">
+                    <li>{item.hint}</li>
+                  </ul>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function pushExportItem(lines: string[], item: UiDoctorItem, markdown: boolean, indent = "") {
+  const sev = item.severity.toUpperCase();
+  const bullet = markdown ? `${indent}- ` : `${indent}  `;
+  const subIndent = markdown ? `${indent}  ` : `${indent}    `;
+  lines.push(`${bullet}[${sev}] ${item.message}`);
+  if (item.expected || item.actual) {
+    lines.push(`${subIndent}${markdown ? "- " : ""}Expected: ${item.expected ?? "-"} | Actual: ${item.actual ?? "-"}`);
+  }
+  if (item.hint) {
+    lines.push(`${subIndent}${markdown ? "- " : ""}Hint: ${item.hint}`);
+  }
+}
+
+function formatLiveDatabaseExport(items: UiDoctorItem[], markdown: boolean): string {
+  const lines: string[] = [];
+  lines.push(markdown ? `## Live Database (${items.length})` : `LIVE DATABASE (${items.length})`);
+  lines.push("");
+
+  for (const item of items) {
+    const scope = [
+      item.entityName,
+      item.tableName && item.tableName !== item.entityName ? `(${item.tableName})` : null,
+      item.columnName ? `[${item.columnName}]` : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const sev = item.severity.toUpperCase();
+    const head = scope ? `[${sev}] ${scope}: ${item.message}` : `[${sev}] ${item.message}`;
+    lines.push(markdown ? `- ${head}` : `  ${head}`);
+    if (item.expected || item.actual) {
+      lines.push(`${markdown ? "  - " : "    "}Expected: ${item.expected ?? "-"} | Actual: ${item.actual ?? "-"}`);
+    }
+    if (item.hint) {
+      lines.push(`${markdown ? "  - " : "    "}Hint: ${item.hint}`);
+    }
+  }
+
+  return lines.join("\n").trimEnd();
+}
+
+function formatRegistryDiagnosticsExport(tab: RegistryTabData, markdown: boolean): string {
+  const count =
+    tab.ungroupedItems.length +
+    tab.entityGroups.reduce((sum, g) => sum + g.totalCount, 0);
+  const lines: string[] = [];
+  lines.push(
+    markdown
+      ? `## Diagnostics by Registry - ${tab.registryName} (${count})`
+      : `DIAGNOSTICS BY REGISTRY - ${tab.registryName} (${count})`
+  );
+  lines.push("");
+
+  if (count === 0) {
+    lines.push("No issues match the current filter.");
+    return lines.join("\n");
+  }
+
+  for (const item of tab.ungroupedItems) {
+    pushExportItem(lines, item, markdown);
+  }
+
+  if (tab.ungroupedItems.length > 0 && tab.entityGroups.length > 0) {
+    lines.push("");
+  }
+
+  for (const group of tab.entityGroups) {
+    const tableSuffix =
+      group.tableName && group.tableName !== group.entityKey ? ` (${group.tableName})` : "";
+    lines.push(
+      markdown
+        ? `### ${group.entityKey}${tableSuffix} (${group.totalCount})`
+        : `${group.entityKey}${tableSuffix} (${group.totalCount})`
+    );
+
+    for (const item of group.tableItems) {
+      pushExportItem(lines, item, markdown);
+    }
+
+    for (const col of group.columns) {
+      const propSuffix =
+        col.propertyName && col.propertyName !== col.columnName ? ` (${col.propertyName})` : "";
+      lines.push(markdown ? `- **${col.columnName}**${propSuffix}` : `  ${col.columnName}${propSuffix}`);
+      for (const item of col.items) {
+        pushExportItem(lines, item, markdown, "  ");
+      }
+    }
+
+    lines.push("");
+  }
+
+  return lines.join("\n").trimEnd();
 }

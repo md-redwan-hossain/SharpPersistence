@@ -1,0 +1,177 @@
+{
+  "dialect": "PostgreSql",
+  "snapshotVersion": 1,
+  "tables": [
+    {
+      "checkConstraints": [],
+      "columns": [
+        {
+          "columnName": "created_at",
+          "isNullable": false,
+          "propertyName": "CreatedAt",
+          "sqlType": "timestamp with time zone"
+        },
+        {
+          "columnName": "description",
+          "isNullable": true,
+          "maxLength": 500,
+          "propertyName": "Description",
+          "sqlType": "character varying(500)"
+        },
+        {
+          "columnName": "id",
+          "identityStrategy": "Always",
+          "isIdentity": true,
+          "isNullable": false,
+          "propertyName": "Id",
+          "sqlType": "bigint"
+        },
+        {
+          "columnName": "name",
+          "comment": "Unique category display name",
+          "isNullable": false,
+          "maxLength": 120,
+          "propertyName": "Name",
+          "sqlType": "character varying(120)"
+        }
+      ],
+      "comment": "Product catalog categories",
+      "entityName": "WebApiExample.Entities.Category",
+      "foreignKeys": [],
+      "indexes": [
+        {
+          "isUnique": true,
+          "keys": [
+            {
+              "columnName": "name"
+            }
+          ],
+          "name": "ux_categories_name"
+        }
+      ],
+      "primaryKey": {
+        "columnNames": [
+          "id"
+        ],
+        "name": "pk_categories",
+        "propertyNames": [
+          "Id"
+        ]
+      },
+      "tableName": "categories"
+    },
+    {
+      "checkConstraints": [
+        {
+          "name": "ck_products_price_non_negative",
+          "sql": "\"price\" >= 0"
+        },
+        {
+          "name": "ck_products_stock_non_negative",
+          "sql": "\"stock_quantity\" >= 0"
+        }
+      ],
+      "columns": [
+        {
+          "columnName": "category_id",
+          "isNullable": false,
+          "propertyName": "CategoryId",
+          "sqlType": "bigint"
+        },
+        {
+          "columnName": "created_at",
+          "isNullable": false,
+          "propertyName": "CreatedAt",
+          "sqlType": "timestamp with time zone"
+        },
+        {
+          "columnName": "id",
+          "identityStrategy": "Always",
+          "isIdentity": true,
+          "isNullable": false,
+          "propertyName": "Id",
+          "sqlType": "bigint"
+        },
+        {
+          "columnName": "is_active",
+          "isNullable": false,
+          "propertyName": "IsActive",
+          "sqlType": "boolean"
+        },
+        {
+          "columnName": "name",
+          "isNullable": false,
+          "maxLength": 200,
+          "propertyName": "Name",
+          "sqlType": "character varying(200)"
+        },
+        {
+          "columnName": "price",
+          "isNullable": false,
+          "precision": 18,
+          "propertyName": "Price",
+          "scale": 2,
+          "sqlType": "numeric(18,2)"
+        },
+        {
+          "columnName": "sku",
+          "comment": "Unique stock keeping unit",
+          "isNullable": false,
+          "maxLength": 64,
+          "propertyName": "Sku",
+          "sqlType": "character varying(64)"
+        },
+        {
+          "columnName": "stock_quantity",
+          "isNullable": false,
+          "propertyName": "StockQuantity",
+          "sqlType": "integer"
+        }
+      ],
+      "comment": "Catalog products linked to categories",
+      "entityName": "WebApiExample.Entities.Product",
+      "foreignKeys": [
+        {
+          "dependentColumns": [
+            "category_id"
+          ],
+          "name": "fk_products_categories_category_id",
+          "onDelete": "Restrict",
+          "principalColumns": [
+            "id"
+          ],
+          "principalTable": "categories"
+        }
+      ],
+      "indexes": [
+        {
+          "keys": [
+            {
+              "columnName": "category_id"
+            }
+          ],
+          "name": "ix_products_category_id"
+        },
+        {
+          "isUnique": true,
+          "keys": [
+            {
+              "columnName": "sku"
+            }
+          ],
+          "name": "ux_products_sku"
+        }
+      ],
+      "primaryKey": {
+        "columnNames": [
+          "id"
+        ],
+        "name": "pk_products",
+        "propertyNames": [
+          "Id"
+        ]
+      },
+      "tableName": "products"
+    }
+  ]
+}

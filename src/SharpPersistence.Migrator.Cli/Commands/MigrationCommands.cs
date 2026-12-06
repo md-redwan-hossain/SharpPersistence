@@ -10,20 +10,36 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, DiffSettings settings)
     {
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
             Func<string, bool>? confirmRename = settings.NonInteractive
                 ? null
                 : prompt => AnsiConsole.Confirm($"[yellow]{Markup.Escape(prompt)}[/]", defaultValue: false);
 
-            var generated = await manager.GenerateAsync(
-                settings.MigrationName,
-                settings.RegistryFilter,
-                settings.AllowEmpty,
-                interactiveRenamePrompt: !settings.NonInteractive,
-                dryRun: settings.DryRun,
-                confirmRename: confirmRename);
+            var generated = settings.NonInteractive
+                ? await CliStatus.RunAsync(
+                    "Scanning registries and computing schema diff...",
+                    () => manager.GenerateAsync(
+                        settings.MigrationName,
+                        settings.RegistryFilter,
+                        settings.AllowEmpty,
+                        interactiveRenamePrompt: false,
+                        dryRun: settings.DryRun,
+                        confirmRename: null)).ConfigureAwait(false)
+                : await RunInteractiveGenerateAsync().ConfigureAwait(false);
+
+            Task<IReadOnlyList<GeneratedMigrationItem>> RunInteractiveGenerateAsync()
+            {
+                CliStatus.WritePhase("Scanning registries and computing schema diff...");
+                return manager.GenerateAsync(
+                    settings.MigrationName,
+                    settings.RegistryFilter,
+                    settings.AllowEmpty,
+                    interactiveRenamePrompt: true,
+                    dryRun: settings.DryRun,
+                    confirmRename: confirmRename);
+            }
 
             if (generated.Count == 0)
             {
@@ -93,12 +109,14 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
     {
         var inputDir = Path.GetFullPath(settings.SourcePath);
         var outputDir = EfCoreConfigTranslator.ResolveOutputDirectory(inputDir, settings.OutputPath);
-        var translated = EfCoreConfigTranslator.TranslateDirectory(
-            inputDir,
-            settings.OutputPath,
-            dryRun: settings.DryRun,
-            addEntityConfigurationAttribute: !settings.NoAttribute,
-            targetNamespace: settings.Namespace);
+        var translated = CliStatus.Run(
+            "Translating EF Core entity configurations...",
+            () => EfCoreConfigTranslator.TranslateDirectory(
+                inputDir,
+                settings.OutputPath,
+                dryRun: settings.DryRun,
+                addEntityConfigurationAttribute: !settings.NoAttribute,
+                targetNamespace: settings.Namespace));
 
         if (translated.Count == 0)
         {
@@ -178,12 +196,14 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, MigrateSettings settings)
     {
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
             if (settings.SyncEfHistory)
             {
-                var synced = await manager.SyncEfCoreHistoryAsync(dryRun: settings.DryRun);
+                var synced = await CliStatus.RunAsync(
+                    "Syncing EF Core migration history...",
+                    () => manager.SyncEfCoreHistoryAsync(dryRun: settings.DryRun)).ConfigureAwait(false);
                 var syncPrefix = settings.DryRun ? "[yellow][[DRY-RUN]] Would sync[/]" : "[blue]Synced[/]";
                 foreach (var entry in synced)
                 {
@@ -191,9 +211,12 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
                 }
             }
 
-            var applied = await manager.MigrateAsync(
-                dryRun: settings.DryRun,
-                skipPermissionCheck: settings.SkipPermissionCheck);
+            var applied = await CliStatus.RunAsync(
+                settings.DryRun ? "Checking pending migrations..." : "Preparing migrations...",
+                progress => manager.MigrateAsync(
+                    dryRun: settings.DryRun,
+                    skipPermissionCheck: settings.SkipPermissionCheck,
+                    progress: progress)).ConfigureAwait(false);
             if (applied.Count == 0)
             {
                 AnsiConsole.MarkupLine("[grey]No pending migrations.[/]");
@@ -208,6 +231,11 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
 
             return 0;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            AnsiConsole.MarkupLine($"[red]Migration failed:[/] {Markup.Escape(ex.Message)}");
+            return 1;
+        }
         finally
         {
             await TargetAssemblyLoader.DisposeAsync(owner);
@@ -219,10 +247,12 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, SharedSettings settings)
     {
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
-            var statuses = await manager.GetStatusAsync();
+            var statuses = await CliStatus.RunAsync(
+                "Checking migration status...",
+                () => manager.GetStatusAsync()).ConfigureAwait(false);
             if (statuses.Count == 0)
             {
                 AnsiConsole.MarkupLine("[grey]No migration scripts found.[/]");
@@ -234,7 +264,7 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
                 .AddColumn("Registry")
                 .AddColumn("Script")
                 .AddColumn("Status")
-                .AddColumn("Applied At (UTC)");
+                .AddColumn("Applied At (Local)");
 
             foreach (var item in statuses)
             {
@@ -246,7 +276,7 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
                     Markup.Escape(item.RegistryName),
                     Markup.Escape(item.ScriptName),
                     stateMarkup,
-                    item.AppliedAt?.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") ?? "-");
+                    item.AppliedAt?.ToLocalTime().ToString("yyyy-MM-dd hh:mm:ss tt (zzz)", System.Globalization.CultureInfo.InvariantCulture) ?? "-");
             }
 
             AnsiConsole.Write(table);
@@ -263,10 +293,12 @@ internal sealed class PendingScriptsCommand : AsyncCommand<PendingScriptsSetting
 {
     public override async Task<int> ExecuteAsync(CommandContext context, PendingScriptsSettings settings)
     {
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
-            var pending = await manager.GetPendingMigrationsAsync();
+            var pending = await CliStatus.RunAsync(
+                "Checking pending migration scripts...",
+                () => manager.GetPendingMigrationsAsync()).ConfigureAwait(false);
             if (pending.Count == 0)
             {
                 AnsiConsole.MarkupLine("[green]No pending SQL migration scripts.[/]");
@@ -293,15 +325,17 @@ internal sealed class PendingModelChangesCommand : AsyncCommand<PendingModelChan
 
     public override async Task<int> ExecuteAsync(CommandContext context, PendingModelChangesSettings settings)
     {
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
-            var items = await manager.GenerateAsync(
-                migrationName: PendingCheckMigrationName,
-                registryFilter: settings.RegistryFilter,
-                allowEmpty: false,
-                interactiveRenamePrompt: false,
-                dryRun: true);
+            var items = await CliStatus.RunAsync(
+                "Checking for pending model changes...",
+                () => manager.GenerateAsync(
+                    migrationName: PendingCheckMigrationName,
+                    registryFilter: settings.RegistryFilter,
+                    allowEmpty: false,
+                    interactiveRenamePrompt: false,
+                    dryRun: true)).ConfigureAwait(false);
 
             var changed = items
                 .Where(static i =>
@@ -360,10 +394,12 @@ internal sealed class TranslateEfMigrationCommand : AsyncCommand<TranslateEfSett
     public override async Task<int> ExecuteAsync(CommandContext context, TranslateEfSettings settings)
     {
         var dir = PathGuard.EnsureReadableDirectory(settings.SourcePath, "--source-path");
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
-            var translated = await manager.TranslateEfCoreMigrationsAsync(dir, dryRun: settings.DryRun);
+            var translated = await CliStatus.RunAsync(
+                "Translating EF Core migrations...",
+                () => manager.TranslateEfCoreMigrationsAsync(dir, dryRun: settings.DryRun)).ConfigureAwait(false);
             if (translated.Count == 0)
             {
                 AnsiConsole.MarkupLine($"[grey]No EF Core migrations found in: {Markup.Escape(dir)}[/]");
@@ -398,13 +434,15 @@ internal sealed class SyncEfCoreHistoryCommand : AsyncCommand<SyncEfCoreHistoryS
 {
     public override async Task<int> ExecuteAsync(CommandContext context, SyncEfCoreHistorySettings settings)
     {
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
-            var result = await manager.SyncEfCoreHistoryDetailedAsync(
-                dryRun: settings.DryRun,
-                schema: settings.Schema,
-                efHistoryTable: settings.EfHistoryTable);
+            var result = await CliStatus.RunAsync(
+                "Scanning and syncing EF Core migration history...",
+                () => manager.SyncEfCoreHistoryDetailedAsync(
+                    dryRun: settings.DryRun,
+                    schema: settings.Schema,
+                    efHistoryTable: settings.EfHistoryTable)).ConfigureAwait(false);
 
             if (result.SyncedScripts.Count == 0)
             {

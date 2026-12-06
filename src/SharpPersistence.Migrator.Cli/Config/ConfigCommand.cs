@@ -51,7 +51,9 @@ internal sealed class ConfigCommand : Command<ConfigSettings>
             existing = MigratorCliConfig.Load(configPath);
         }
 
-        var result = SolutionProjectScanner.GenerateOrRefresh(solutionRoot, existing);
+        var result = CliStatus.Run(
+            "Scanning solution for migrator projects...",
+            () => SolutionProjectScanner.GenerateOrRefresh(solutionRoot, existing));
 
         foreach (var warning in result.Warnings)
         {

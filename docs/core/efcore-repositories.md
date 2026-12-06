@@ -9,13 +9,16 @@ public interface IOrderRepository : IRepositoryCore<Order>;
 
 public sealed class OrderRepository(AppDbContext dbContext)
     : RepositoryCore<Order, AppDbContext>(dbContext), IOrderRepository;
+
+public sealed class AppUnitOfWork(AppDbContext dbContext)
+    : UnitOfWork<AppDbContext>(dbContext);
 ```
 
 Register in DI:
 
 ```csharp
 services.AddScoped<IOrderRepository, OrderRepository>();
-services.AddScoped<IUnitOfWork, UnitOfWork<AppDbContext>>();
+services.AddScoped<IUnitOfWork, AppUnitOfWork>();
 ```
 
 ## Composable Queries (`Query()`)

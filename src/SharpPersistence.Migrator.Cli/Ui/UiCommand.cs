@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -33,15 +34,17 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, UiSettings settings)
     {
-        var loaded = TargetAssemblyLoader.CreateManagerContext(settings);
+        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
         try
         {
             var htmlTemplate = LoadEmbeddedHtml();
-            var dataService = new UiDataService(loaded);
-            var overview = TargetAssemblyLoader.RunWithStatus(
-                TargetAssemblyLoader.CreateStderrConsole(),
+            var (dataService, overview) = CliStatus.Run(
                 "Scanning registries & building UI overview...",
-                () => dataService.BuildOverview());
+                () =>
+                {
+                    var svc = new UiDataService(loaded);
+                    return (svc, svc.BuildOverview());
+                });
 
             var url = $"http://127.0.0.1:{settings.Port}";
             var builder = WebApplication.CreateSlimBuilder();
@@ -74,7 +77,8 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     return;
                 }
 
-                if (ctx.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+                var isApiRequest = ctx.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
+                if (isApiRequest)
                 {
                     if (ctx.Request.Headers.TryGetValue("Origin", out var originValues))
                     {
@@ -105,7 +109,21 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     }
                 }
 
-                await next(ctx).ConfigureAwait(false);
+                try
+                {
+                    await next(ctx).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (isApiRequest && !ctx.Response.HasStarted)
+                {
+                    ctx.Response.StatusCode = ex is JsonException or BadHttpRequestException
+                        ? StatusCodes.Status400BadRequest
+                        : StatusCodes.Status500InternalServerError;
+                    await ctx.Response.WriteAsJsonAsync(new { error = ex.Message }, UiDataService.JsonOptions, ctx.RequestAborted).ConfigureAwait(false);
+                }
             });
 
             app.MapGet("/", () => Results.Content(htmlTemplate, "text/html; charset=utf-8"));
@@ -149,6 +167,9 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             app.MapGet("/api/migrations/dry-run", () =>
                 Results.Json(dataService.BuildDryRun(), UiDataService.JsonOptions));
 
+            app.MapGet("/api/migrations/status", async (CancellationToken ct) =>
+                Results.Json(await dataService.BuildMigrationStatusAsync(ct).ConfigureAwait(false), UiDataService.JsonOptions));
+
             app.MapGet("/api/search", (string? q, int? limit) =>
                 Results.Json(dataService.SearchSchema(q, limit ?? 40), UiDataService.JsonOptions));
 
@@ -160,6 +181,14 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 var sql = dataService.ReadRunlistScriptSql(id);
                 return sql is null
                     ? Results.NotFound(new { error = $"Migration script '{id}' not found." })
+                    : Results.Content(sql, "text/plain; charset=utf-8");
+            });
+
+            app.MapGet("/api/runlist/{id}/undo-sql", (string id) =>
+            {
+                var sql = dataService.ReadRunlistScriptSql(id, undo: true);
+                return sql is null
+                    ? Results.NotFound(new { error = $"Undo script for '{id}' not found." })
                     : Results.Content(sql, "text/plain; charset=utf-8");
             });
 

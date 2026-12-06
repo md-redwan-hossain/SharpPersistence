@@ -16,32 +16,21 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, AdaptSettings settings)
     {
-        var loaded = TargetAssemblyLoader.CreateManagerContext(settings);
+        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
         try
         {
-            AdaptationReport report = null!;
-            async Task RunAnalyzeAsync()
-            {
-                await using var conn = await loaded.Manager.ConnectionOpener
-                    .OpenAsync(CancellationToken.None)
-                    .ConfigureAwait(false);
-                var analyzer = new SchemaAdaptationAnalyzer(loaded.Manager.Options);
-                report = await analyzer
-                    .AnalyzeAsync(conn, settings.RegistryFilter, CancellationToken.None)
-                    .ConfigureAwait(false);
-            }
-
-            if (settings.Json || Console.IsOutputRedirected)
-            {
-                await RunAnalyzeAsync().ConfigureAwait(false);
-            }
-            else
-            {
-                await AnsiConsole.Status()
-                    .Spinner(Spinner.Known.Dots)
-                    .StartAsync("Inspecting live database schema for adaptation...", _ => RunAnalyzeAsync())
-                    .ConfigureAwait(false);
-            }
+            var report = await CliStatus.RunAsync(
+                "Inspecting live database schema for adaptation...",
+                async () =>
+                {
+                    await using var conn = await loaded.Manager.ConnectionOpener
+                        .OpenAsync(CancellationToken.None)
+                        .ConfigureAwait(false);
+                    var analyzer = new SchemaAdaptationAnalyzer(loaded.Manager.Options);
+                    return await analyzer
+                        .AnalyzeAsync(conn, settings.RegistryFilter, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }).ConfigureAwait(false);
 
             if (settings.Json)
             {

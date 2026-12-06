@@ -34,21 +34,33 @@ internal sealed class MigrationScriptStore
         var appliedMap = applied.ToDictionary(a => a.ScriptId, a => a);
 
         var discovered = DiscoverScripts();
-        var items = new List<MigrationStatusItem>(discovered.Count);
-
-        foreach (var (scriptId, registryName, scriptName, fullPath) in discovered)
+        if (discovered.Count == 0)
         {
-            if (appliedMap.TryGetValue(scriptId, out var record))
-            {
-                var checksum = await ComputeFileSha256Async(fullPath, ct).ConfigureAwait(false);
-                var mismatch = !string.Equals(record.ChecksumSha256, checksum, StringComparison.OrdinalIgnoreCase);
-                items.Add(new MigrationStatusItem(scriptId, registryName, scriptName, fullPath, true, mismatch, record.AppliedAt));
-            }
-            else
-            {
-                items.Add(new MigrationStatusItem(scriptId, registryName, scriptName, fullPath, false, false, null));
-            }
+            return [];
         }
+
+        var items = new MigrationStatusItem[discovered.Count];
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, discovered.Count),
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
+                CancellationToken = ct
+            },
+            async (idx, token) =>
+            {
+                var (scriptId, registryName, scriptName, fullPath) = discovered[idx];
+                if (appliedMap.TryGetValue(scriptId, out var record))
+                {
+                    var checksum = await ComputeFileSha256Async(fullPath, token).ConfigureAwait(false);
+                    var mismatch = !string.Equals(record.ChecksumSha256, checksum, StringComparison.OrdinalIgnoreCase);
+                    items[idx] = new MigrationStatusItem(scriptId, registryName, scriptName, fullPath, true, mismatch, record.AppliedAt);
+                }
+                else
+                {
+                    items[idx] = new MigrationStatusItem(scriptId, registryName, scriptName, fullPath, false, false, null);
+                }
+            }).ConfigureAwait(false);
 
         return items;
     }

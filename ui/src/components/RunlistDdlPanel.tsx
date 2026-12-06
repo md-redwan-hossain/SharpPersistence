@@ -19,6 +19,7 @@ interface Props {
   ddlsUrl?: string;
   checkLiveUrl?: string;
   showHistoryBadge?: boolean;
+  fullHeight?: boolean;
 }
 
 function getDdlStatusBadge(
@@ -59,6 +60,7 @@ export function RunlistDdlPanel({
   ddlsUrl,
   checkLiveUrl,
   showHistoryBadge = true,
+  fullHeight = false,
 }: Props) {
   const resolvedDdlsUrl = ddlsUrl ?? API_ROUTES.runlistDdls(scriptId);
   const resolvedCheckLiveUrl = checkLiveUrl ?? API_ROUTES.runlistCheckLive(scriptId);
@@ -72,14 +74,15 @@ export function RunlistDdlPanel({
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const [modalStmt, setModalStmt] = useState<UiDdlStatement | null>(null);
   const activeScriptRef = useRef(scriptId);
-  const checkOneAbortRef = useRef<AbortController | null>(null);
+  const checkOneAbortsRef = useRef<Map<number, AbortController>>(new Map());
   const checkAllAbortRef = useRef<AbortController | null>(null);
 
   const statements = ddlCache[scriptId] ?? [];
 
   useEffect(() => {
     activeScriptRef.current = scriptId;
-    checkOneAbortRef.current?.abort();
+    for (const c of checkOneAbortsRef.current.values()) c.abort();
+    checkOneAbortsRef.current.clear();
     checkAllAbortRef.current?.abort();
     setResults({});
     setCheckingRow({});
@@ -90,7 +93,8 @@ export function RunlistDdlPanel({
     setElapsedMs(null);
     setModalStmt(null);
     return () => {
-      checkOneAbortRef.current?.abort();
+      for (const c of checkOneAbortsRef.current.values()) c.abort();
+      checkOneAbortsRef.current.clear();
       checkAllAbortRef.current?.abort();
     };
   }, [scriptId]);
@@ -125,9 +129,9 @@ export function RunlistDdlPanel({
 
   const handleCheckOne = async (stmt: UiDdlStatement) => {
     const targetScriptId = scriptId;
-    checkOneAbortRef.current?.abort();
+    checkOneAbortsRef.current.get(stmt.index)?.abort();
     const controller = new AbortController();
-    checkOneAbortRef.current = controller;
+    checkOneAbortsRef.current.set(stmt.index, controller);
 
     setCheckingRow((prev) => ({ ...prev, [stmt.index]: true }));
     setAllError(null);
@@ -155,6 +159,9 @@ export function RunlistDdlPanel({
         [stmt.index]: { index: stmt.index, target: stmt.target, passed: false, existsInDb: false, detail: msg, error: msg },
       }));
     } finally {
+      if (checkOneAbortsRef.current.get(stmt.index) === controller) {
+        checkOneAbortsRef.current.delete(stmt.index);
+      }
       if (activeScriptRef.current === targetScriptId) {
         setCheckingRow((prev) => ({ ...prev, [stmt.index]: false }));
       }
@@ -163,6 +170,8 @@ export function RunlistDdlPanel({
 
   const handleCheckAll = async () => {
     const targetScriptId = scriptId;
+    for (const c of checkOneAbortsRef.current.values()) c.abort();
+    checkOneAbortsRef.current.clear();
     checkAllAbortRef.current?.abort();
     const controller = new AbortController();
     checkAllAbortRef.current = controller;
@@ -205,11 +214,26 @@ export function RunlistDdlPanel({
     );
   }
 
-  if (statements.length === 0) return null;
+  if (statements.length === 0) {
+    if (!fullHeight) return null;
+    if (!hasCachedDdls) {
+      return (
+        <div className="p-6 flex items-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          Parsing DDL operations...
+        </div>
+      );
+    }
+    return (
+      <div className="p-6 text-center text-xs text-muted-foreground">
+        No DDL operations found in this script.
+      </div>
+    );
+  }
 
   return (
     <>
-      <div className="border-b border-border bg-muted/20">
+      <div className={fullHeight ? "flex flex-col flex-1 min-h-0 bg-muted/10" : "border-b border-border bg-muted/20"}>
         <div className="px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/70">
           <div className="flex items-center gap-2 text-xs font-semibold">
             <span>DDL Operations ({statements.length})</span>
@@ -234,12 +258,12 @@ export function RunlistDdlPanel({
           </div>
         )}
 
-        <div className="max-h-56 overflow-y-auto divide-y divide-border/60">
+        <div className={fullHeight ? "flex-1 overflow-y-auto divide-y divide-border/60" : "max-h-56 overflow-y-auto divide-y divide-border/60"}>
           {statements.map((stmt) => {
             const res = results[stmt.index];
             const busy = Boolean(checkingRow[stmt.index]) || checkingAll;
             return (
-              <div key={stmt.index} className="px-4 sm:px-5 py-2 flex items-center justify-between gap-3 text-xs">
+              <div key={stmt.index} className="px-4 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <Badge variant={stmt.action === "DROP" ? "destructive" : "success"} className="w-16 justify-center shrink-0">
                     {stmt.action}

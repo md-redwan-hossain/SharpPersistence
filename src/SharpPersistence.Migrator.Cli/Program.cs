@@ -46,7 +46,7 @@ internal static class CliAppFactory
                 .WithExample("repair", "--dry-run");
 
             config.AddCommand<AdaptCommand>("adapt")
-                .WithDescription("Compare the live database against compiled entity registries (DB as source of truth) and report alignment suggestions and unmapped schema tables.")
+                .WithDescription("Compare the live database against compiled entity registries (DB as source of truth) and report alignment suggestions.")
                 .WithExample("adapt")
                 .WithExample("adapt", "--registry", "SalesRegistry", "--only-issues")
                 .WithExample("adapt", "--json");
@@ -67,12 +67,12 @@ internal static class CliAppFactory
                 .WithExample("translate-ef-migrations", "--source-path", "WebApi/Migrations", "--project", "DbMigrator/DbMigrator.csproj");
 
             config.AddCommand<TranslateEfConfigsCommand>("translate-ef-configs")
-                .WithDescription("Translate EF Core IEntityTypeConfiguration<T> C# files into SharpPersistence.Migrator IEntityConfiguration<T> files.")
+                .WithDescription("Translate EF Core IEntityTypeConfiguration<T> C# files into IEntityConfiguration<T> files.")
                 .WithExample("translate-ef-configs", "--source-path", "Infrastructure/Configurations", "--dry-run")
                 .WithExample("translate-ef-configs", "--source-path", "Infrastructure/Configurations", "--output-path", "Infrastructure/MigratorConfigs");
 
             config.AddCommand<AnnotateEntitiesCommand>("annotate-entities")
-                .WithDescription("Annotate entity classes in a directory with a SharpPersistence entity marker attribute.")
+                .WithDescription("Annotate entity classes in a directory with a entity marker attribute.")
                 .WithExample("annotate-entities", "--directory", "Domain/Entities", "--dry-run");
 
             config.AddCommand<SyncEfCoreHistoryCommand>("sync-ef-history")

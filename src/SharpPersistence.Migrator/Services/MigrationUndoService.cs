@@ -68,12 +68,14 @@ internal sealed partial class MigrationUndoService
         int? steps,
         Guid? toScriptId,
         bool resume,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IProgress<string>? progress = null)
     {
         EnsureUndoAllowed();
 
         if (resume)
         {
+            progress?.Report("Loading interrupted undo lock...");
             return await PlanResumeAsync(ct).ConfigureAwait(false);
         }
 
@@ -84,9 +86,14 @@ internal sealed partial class MigrationUndoService
             throw new ArgumentException("A target registry name (--registry) is required for undo.", nameof(registryName));
         }
 
-        if ((steps.HasValue && toScriptId.HasValue) || (!steps.HasValue && !toScriptId.HasValue))
+        if (steps.HasValue && toScriptId.HasValue)
         {
-            throw new ArgumentException("Specify exactly one of --steps or --to.");
+            throw new ArgumentException("Cannot specify both --steps and --to.");
+        }
+
+        if (!steps.HasValue && !toScriptId.HasValue)
+        {
+            steps = 1;
         }
 
         if (steps.HasValue && steps.Value <= 0)
@@ -252,8 +259,10 @@ internal sealed partial class MigrationUndoService
         }
 
         // Cross-module and _global/_deferred dependency check before touching DB
+        progress?.Report($"Validating undo dependencies for {canonicalRegistry}...");
         ValidateCrossScriptDependencies(effectiveOrder, targetIds, loadedPatches);
 
+        progress?.Report("Checking applied migration status in database...");
         var appliedIds = await ReadAppliedIdsIfReachableAsync(ct).ConfigureAwait(false);
 
         foreach (var (entry, patch, undoSql, undoSqlPath, patchPath, warnings) in loadedPatches)
@@ -321,7 +330,8 @@ internal sealed partial class MigrationUndoService
 
     public async Task<UndoMigrationResult> ExecuteUndoAsync(
         UndoMigrationPlan plan,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IProgress<string>? progress = null)
     {
         EnsureUndoAllowed();
 
@@ -341,6 +351,7 @@ internal sealed partial class MigrationUndoService
         {
             if (needsDb)
             {
+                progress?.Report("Connecting to database and acquiring migration lock...");
                 conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
                 dbLock = await _dialect.AcquireLockAsync(conn, _options, ct).ConfigureAwait(false);
                 if (await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
@@ -350,8 +361,10 @@ internal sealed partial class MigrationUndoService
                 }
             }
 
-            foreach (var item in plan.Items)
+            for (var i = 0; i < plan.Items.Count; i++)
             {
+                var item = plan.Items[i];
+                progress?.Report($"Undoing migration {i + 1}/{plan.Items.Count}: {item.ScriptName}...");
                 warnings.AddRange(item.Warnings);
 
                 UndoLockState lockState;
@@ -380,7 +393,17 @@ internal sealed partial class MigrationUndoService
                 {
                     if (conn is not null && appliedIds.Contains(item.ScriptId))
                     {
-                        await ExecuteUndoSqlOnDbAsync(conn, item.ScriptId, item.UndoSql, ct).ConfigureAwait(false);
+                        try
+                        {
+                            await ExecuteUndoSqlOnDbAsync(conn, item.ScriptId, item.UndoSql, ct).ConfigureAwait(false);
+                        }
+                        catch (DbMigrator.StatementExecutionException ex)
+                        {
+                            throw new InvalidOperationException(
+                                $"Undo of '{plan.RegistryName}/{item.ScriptName}' failed at statement #{ex.StatementNumber}: {ex.InnerException!.Message}{Environment.NewLine}SQL:{Environment.NewLine}{ex.SqlSnippet}",
+                                ex.InnerException);
+                        }
+
                         appliedIds.Remove(item.ScriptId);
                     }
 
@@ -714,14 +737,21 @@ internal sealed partial class MigrationUndoService
             return [];
         }
 
-        await using var conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
-        if (!await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
+        try
+        {
+            await using var conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
+            if (!await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
+            {
+                return [];
+            }
+
+            var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
+            return applied.Select(a => a.ScriptId).ToHashSet();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return [];
         }
-
-        var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
-        return applied.Select(a => a.ScriptId).ToHashSet();
     }
 
     private static void CreateLockExclusive(string lockPath, UndoLockState state)

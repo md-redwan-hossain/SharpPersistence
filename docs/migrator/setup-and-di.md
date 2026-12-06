@@ -171,13 +171,19 @@ using SharpPersistence.Migrator.Configuration;
 
 public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory
 {
-    public void Configure(DbMigratorOptionsBuilder options, string[] args)
+    public ValueTask ConfigureAsync(
+        DbMigratorOptionsBuilder options,
+        string[] args,
+        CancellationToken cancellationToken = default)
     {
         options.UsePostgreSql(() => new NpgsqlConnection("Host=localhost;Database=app_dev;Username=postgres;Password=postgres"))
             .AddRegistry<AppEntityRegistry>();
+        return ValueTask.CompletedTask;
     }
 }
 ```
+
+Optionally implement `IAsyncDisposable` or `IDisposable` on `IDesignTimeDbMigratorFactory` if you allocate async resources during `ConfigureAsync` (such as disposable Testcontainers); the CLI disposes the factory automatically after the command completes.
 
 ## Convention Constants (`DbMigratorConsts`)
 

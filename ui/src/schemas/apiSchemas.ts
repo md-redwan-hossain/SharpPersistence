@@ -45,6 +45,7 @@ export const UiOverviewSchema = z.object({
   registries: z.array(UiRegistrySummarySchema),
   postgresEnums: z.array(UiPostgresEnumSchema),
   sequences: z.array(UiSequenceSchema),
+  scanError: z.string().nullable().optional(),
 });
 
 export const UiPrimaryKeySchema = z.object({
@@ -175,6 +176,7 @@ export const UiRunlistScriptSchema = z.object({
   registryName: z.string(),
   scriptName: z.string(),
   isOverridden: z.boolean(),
+  hasUndoSql: z.boolean().default(false),
 });
 
 export const UiRunlistSchema = z.object({
@@ -182,8 +184,24 @@ export const UiRunlistSchema = z.object({
   scripts: z.array(UiRunlistScriptSchema),
 });
 
+export const UiMigrationScriptStatusSchema = z.object({
+  id: z.string(),
+  registryName: z.string(),
+  scriptName: z.string(),
+  isApplied: z.boolean(),
+  hasChecksumMismatch: z.boolean(),
+  appliedAt: z.string().nullable(),
+});
+
+export const UiMigrationStatusSchema = z.object({
+  appliedCount: z.number(),
+  pendingCount: z.number(),
+  checksumMismatchCount: z.number(),
+  scripts: z.array(UiMigrationScriptStatusSchema),
+});
+
 export const UiDoctorItemSchema = z.object({
-  severity: z.enum(["Pass", "Warning", "Error"]),
+  severity: z.enum(["Pass", "Info", "Warning", "Error"]),
   message: z.string(),
   hint: z.string().nullable(),
   entityName: z.string().nullable(),
@@ -210,6 +228,7 @@ export const UiDoctorRegistrySchema = z.object({
 export const UiDoctorSchema = z.object({
   checkedDatabase: z.boolean(),
   passedCount: z.number(),
+  infoCount: z.number().default(0),
   warningCount: z.number(),
   errorCount: z.number(),
   wiringChecks: z.array(UiDoctorItemSchema),
@@ -316,6 +335,8 @@ export type UiErdNode = z.infer<typeof UiErdNodeSchema>;
 export type UiErdEdge = z.infer<typeof UiErdEdgeSchema>;
 export type UiRunlist = z.infer<typeof UiRunlistSchema>;
 export type UiRunlistScript = z.infer<typeof UiRunlistScriptSchema>;
+export type UiMigrationStatus = z.infer<typeof UiMigrationStatusSchema>;
+export type UiMigrationScriptStatus = z.infer<typeof UiMigrationScriptStatusSchema>;
 export type UiDoctor = z.infer<typeof UiDoctorSchema>;
 export type UiDoctorItem = z.infer<typeof UiDoctorItemSchema>;
 export type UiDependencies = z.infer<typeof UiDependenciesSchema>;

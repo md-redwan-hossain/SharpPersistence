@@ -899,36 +899,12 @@ internal static class DbContextBindingAnalyzer
         Compilation compilation,
         CancellationToken cancellationToken)
     {
-        var manifestEntryAttr = compilation.GetTypeByMetadataName(GeneratorConstants.EntityIndexAttributeMetadataName);
-        if (manifestEntryAttr is null)
-        {
-            return EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty;
-        }
-
-        var defaultEntityAttr = compilation.GetTypeByMetadataName(GeneratorConstants.DefaultEntityAttributeMetadataName);
-        var genericEntityAttr = compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityAttributeMetadataName);
-        var perAssembly = ImmutableArray.CreateBuilder<EquatableArray<LocalDiscoveredEntity>>();
-
-        foreach (var refAsm in compilation.SourceModule.ReferencedAssemblySymbols)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (GeneratorConstants.IsFrameworkAssemblyName(refAsm.Name))
-            {
-                continue;
-            }
-
-            var cached = ManifestDiscoveryCache.GetEntityEntries(
-                refAsm,
-                manifestEntryAttr,
-                defaultEntityAttr,
-                genericEntityAttr);
-            if (cached.Length > 0)
-            {
-                perAssembly.Add(cached);
-            }
-        }
-
-        return new EquatableArray<EquatableArray<LocalDiscoveredEntity>>(perAssembly.ToImmutable());
+        var (manifestEntries, _) = ManifestDiscoveryCache.GetReferencedDiscovery(
+            compilation,
+            includeManifests: true,
+            includeAggregators: false,
+            cancellationToken);
+        return manifestEntries;
     }
 
     private static string? ResolveRegistryGroupFullName(

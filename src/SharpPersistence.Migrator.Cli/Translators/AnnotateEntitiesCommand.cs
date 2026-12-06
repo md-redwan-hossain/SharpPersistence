@@ -48,12 +48,14 @@ internal sealed class AnnotateEntitiesCommand : Command<AnnotateEntitiesSettings
 {
     public override int Execute(CommandContext context, AnnotateEntitiesSettings settings)
     {
-        var result = EntityAnnotator.AnnotateDirectory(
-            settings.Directory,
-            settings.EntityGroupName,
-            settings.EntityGroupNamespace,
-            settings.ReadOnly,
-            settings.DryRun);
+        var result = CliStatus.Run(
+            "Scanning and annotating entity classes...",
+            () => EntityAnnotator.AnnotateDirectory(
+                settings.Directory,
+                settings.EntityGroupName,
+                settings.EntityGroupNamespace,
+                settings.ReadOnly,
+                settings.DryRun));
 
         var attrDisplay = settings.ReadOnly
             ? $"[{result.MarkerAttribute.AttributeShortName}(ReadOnly = true)]"

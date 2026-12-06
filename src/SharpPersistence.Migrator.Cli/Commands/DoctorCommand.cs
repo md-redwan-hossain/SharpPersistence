@@ -18,7 +18,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
         LoadedMigrationContext loaded;
         try
         {
-            loaded = TargetAssemblyLoader.CreateManagerContext(settings);
+            loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -37,15 +37,20 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
             if (settings.RunlistOnly)
             {
                 var concreteManager = loaded.Manager;
-                IReadOnlyList<AppliedMigrationRecord>? applied = null;
-                if (settings.CheckDb)
-                {
-                    applied = await concreteManager.GetAppliedMigrationsAsync();
-                }
+                var runlistChecks = await CliStatus.RunAsync(
+                    settings.CheckDb ? "Checking migration runlist against live database..." : "Validating migration runlist...",
+                    async progress =>
+                    {
+                        IReadOnlyList<AppliedMigrationRecord>? applied = null;
+                        if (settings.CheckDb)
+                        {
+                            progress.Report("Reading applied migrations from database...");
+                            applied = await concreteManager.GetAppliedMigrationsAsync().ConfigureAwait(false);
+                        }
 
-                var runlistChecks = concreteManager
-                    .CreateRunlistManager()
-                    .Validate(applied);
+                        progress.Report("Validating migration runlist and script dependencies...");
+                        return concreteManager.CreateRunlistManager().Validate(applied);
+                    }).ConfigureAwait(false);
 
                 var mode = settings.CheckDb ? "Live DB" : "Offline";
                 AnsiConsole.MarkupLine("[bold]db-migrator doctor --runlist[/]");
@@ -73,9 +78,12 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
                 return exit;
             }
 
-            var report = await loaded.Manager.DiagnoseAsync(
-                settings.RegistryFilter,
-                checkDatabase: settings.CheckDb);
+            var report = await CliStatus.RunAsync(
+                settings.CheckDb ? "Running doctor checks (including live database)..." : "Running doctor checks...",
+                progress => loaded.Manager.DiagnoseAsync(
+                    settings.RegistryFilter,
+                    checkDatabase: settings.CheckDb,
+                    progress: progress)).ConfigureAwait(false);
 
             var modeLabel = settings.CheckDb ? "Live DB" : "Offline";
             AnsiConsole.MarkupLine("[bold]db-migrator doctor[/]");
@@ -130,8 +138,9 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
 
             AnsiConsole.WriteLine();
             AnsiConsole.Write(new Rule().RuleStyle("grey"));
+            var infoPart = report.InfoCount > 0 ? $", [cyan]{report.InfoCount} info[/]" : string.Empty;
             AnsiConsole.MarkupLine(
-                $"Summary: [green]{totalPassed} passed[/], [yellow]{report.WarningCount} {(report.WarningCount == 1 ? "warning" : "warnings")}[/], [red]{report.ErrorCount} {(report.ErrorCount == 1 ? "error" : "errors")}[/]  (exit code {exitCode})");
+                $"Summary: [green]{totalPassed} passed[/]{infoPart}, [yellow]{report.WarningCount} {(report.WarningCount == 1 ? "warning" : "warnings")}[/], [red]{report.ErrorCount} {(report.ErrorCount == 1 ? "error" : "errors")}[/]  (exit code {exitCode})");
 
             if (!settings.CheckDb)
             {
@@ -183,7 +192,13 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
         foreach (var group in groupedByEntity)
         {
             var worst = group.Max(i => i.Severity);
-            var badge = worst == DoctorSeverity.Error ? $"[red]{FailIcon}[/]" : "[yellow]![/]";
+            var badge = worst switch
+            {
+                DoctorSeverity.Error => $"[red]{FailIcon}[/]",
+                DoctorSeverity.Warning => "[yellow]![/]",
+                DoctorSeverity.Info => "[cyan]i[/]",
+                _ => $"[green]{PassIcon}[/]"
+            };
             var tableName = group.Select(i => i.TableName).FirstOrDefault(t => !string.IsNullOrWhiteSpace(t));
             var tableSuffix = !string.IsNullOrWhiteSpace(tableName) && !string.Equals(tableName, group.Key, StringComparison.Ordinal)
                 ? $" [grey]({Markup.Escape(tableName)})[/]"
@@ -213,7 +228,13 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
 
     private static void RenderEntityDetailItem(DoctorCheckItem item, string indent)
     {
-        var itemBadge = item.Severity == DoctorSeverity.Error ? $"[red]{FailIcon}[/]" : "[yellow]![/]";
+        var itemBadge = item.Severity switch
+        {
+            DoctorSeverity.Error => $"[red]{FailIcon}[/]",
+            DoctorSeverity.Warning => "[yellow]![/]",
+            DoctorSeverity.Info => "[cyan]i[/]",
+            _ => $"[green]{PassIcon}[/]"
+        };
         if (!string.IsNullOrWhiteSpace(item.Expected) && !string.IsNullOrWhiteSpace(item.Actual))
         {
             AnsiConsole.MarkupLine(
@@ -235,6 +256,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
         var badge = item.Severity switch
         {
             DoctorSeverity.Pass => $"[green]{PassIcon}[/]",
+            DoctorSeverity.Info => "[cyan]i[/]",
             DoctorSeverity.Warning => "[yellow]![/]",
             _ => $"[red]{FailIcon}[/]"
         };

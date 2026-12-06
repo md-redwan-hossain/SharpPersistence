@@ -20,13 +20,16 @@ public interface IOrderRepository : IRepositoryCore<Order>;
 // Infrastructure layer (SharpPersistence.EfCore)
 public sealed class OrderRepository(AppDbContext dbContext)
     : RepositoryCore<Order, AppDbContext>(dbContext), IOrderRepository;
+
+public sealed class AppUnitOfWork(AppDbContext dbContext)
+    : UnitOfWork<AppDbContext>(dbContext);
 ```
 
 ## 3. Register in DI
 
 ```csharp
 builder.Services.AddScoped<IOrderRepository, OrderRepository>();
-builder.Services.AddScoped<IUnitOfWork, UnitOfWork<AppDbContext>>();
+builder.Services.AddScoped<IUnitOfWork, AppUnitOfWork>();
 ```
 
 ## 4. Query, Update & Save

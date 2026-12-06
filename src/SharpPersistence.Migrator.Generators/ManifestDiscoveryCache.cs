@@ -19,7 +19,172 @@ internal static class ManifestDiscoveryCache
         public int HasAggregatorRegistries;
     }
 
+    private sealed class ReferencedSetCacheEntry
+    {
+        public required string? AssemblyName { get; init; }
+        public required int RefHashCode { get; init; }
+        public required WeakReference<IAssemblySymbol>[] Refs { get; init; }
+        public required bool IncludeManifests { get; init; }
+        public required bool IncludeAggregators { get; init; }
+        public required EquatableArray<EquatableArray<LocalDiscoveredEntity>> ManifestEntries { get; init; }
+        public required EquatableArray<EquatableArray<string>> AggregatorRegistries { get; init; }
+    }
+
     private static readonly ConditionalWeakTable<IAssemblySymbol, AssemblyManifestSnapshot> Cache = new();
+    private static readonly ReferencedSetCacheEntry?[] SetCache = new ReferencedSetCacheEntry?[32];
+    private static int _nextSlot;
+
+    public static (
+        EquatableArray<EquatableArray<LocalDiscoveredEntity>> ManifestEntries,
+        EquatableArray<EquatableArray<string>> AggregatorRegistries)
+        GetReferencedDiscovery(
+            Compilation compilation,
+            bool includeManifests,
+            bool includeAggregators,
+            CancellationToken cancellationToken)
+    {
+        if (!includeManifests && !includeAggregators)
+        {
+            return (
+                EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty,
+                EquatableArray<EquatableArray<string>>.Empty);
+        }
+
+        var refAsms = compilation.SourceModule.ReferencedAssemblySymbols;
+        var refHashCode = ComputeReferenceHashCode(refAsms);
+        var assemblyName = compilation.Assembly.Name;
+
+        for (var i = 0; i < SetCache.Length; i++)
+        {
+            var entry = Volatile.Read(ref SetCache[i]);
+            if (entry is not null &&
+                entry.RefHashCode == refHashCode &&
+                entry.Refs.Length == refAsms.Length &&
+                (!includeManifests || entry.IncludeManifests) &&
+                (!includeAggregators || entry.IncludeAggregators) &&
+                string.Equals(entry.AssemblyName, assemblyName, StringComparison.Ordinal) &&
+                RefsMatch(entry.Refs, refAsms))
+            {
+                return (
+                    includeManifests ? entry.ManifestEntries : EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty,
+                    includeAggregators ? entry.AggregatorRegistries : EquatableArray<EquatableArray<string>>.Empty);
+            }
+        }
+
+        var manifestEntryAttr = includeManifests
+            ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityIndexAttributeMetadataName)
+            : null;
+        var aggEntryAttr = includeAggregators
+            ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryIndexAttributeMetadataName)
+            : null;
+
+        var manifestEntries = EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty;
+        var aggRegistries = EquatableArray<EquatableArray<string>>.Empty;
+
+        if (manifestEntryAttr is not null || aggEntryAttr is not null)
+        {
+            var defaultEntityAttr = includeManifests
+                ? compilation.GetTypeByMetadataName(GeneratorConstants.DefaultEntityAttributeMetadataName)
+                : null;
+            var genericEntityAttr = includeManifests
+                ? compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityAttributeMetadataName)
+                : null;
+
+            var manifestBuilder = manifestEntryAttr is not null
+                ? ImmutableArray.CreateBuilder<EquatableArray<LocalDiscoveredEntity>>()
+                : null;
+            var aggBuilder = aggEntryAttr is not null
+                ? ImmutableArray.CreateBuilder<EquatableArray<string>>()
+                : null;
+
+            foreach (var refAsm in refAsms)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (GeneratorConstants.IsFrameworkAssemblyName(refAsm.Name))
+                {
+                    continue;
+                }
+
+                if (manifestBuilder is not null && manifestEntryAttr is not null)
+                {
+                    var cachedEntries = GetEntityEntries(
+                        refAsm,
+                        manifestEntryAttr,
+                        defaultEntityAttr,
+                        genericEntityAttr);
+                    if (cachedEntries.Length > 0)
+                    {
+                        manifestBuilder.Add(cachedEntries);
+                    }
+                }
+
+                if (aggBuilder is not null && aggEntryAttr is not null)
+                {
+                    var cachedRegs = GetAggregatorRegistries(refAsm, aggEntryAttr);
+                    if (cachedRegs.Length > 0)
+                    {
+                        aggBuilder.Add(cachedRegs);
+                    }
+                }
+            }
+
+            if (manifestBuilder is not null)
+            {
+                manifestEntries = new EquatableArray<EquatableArray<LocalDiscoveredEntity>>(manifestBuilder.ToImmutable());
+            }
+
+            if (aggBuilder is not null)
+            {
+                aggRegistries = new EquatableArray<EquatableArray<string>>(aggBuilder.ToImmutable());
+            }
+        }
+
+        var weakRefs = new WeakReference<IAssemblySymbol>[refAsms.Length];
+        for (var i = 0; i < refAsms.Length; i++)
+        {
+            weakRefs[i] = new WeakReference<IAssemblySymbol>(refAsms[i]);
+        }
+
+        var newEntry = new ReferencedSetCacheEntry
+        {
+            AssemblyName = assemblyName,
+            RefHashCode = refHashCode,
+            Refs = weakRefs,
+            IncludeManifests = includeManifests,
+            IncludeAggregators = includeAggregators,
+            ManifestEntries = manifestEntries,
+            AggregatorRegistries = aggRegistries
+        };
+        var slot = (int)((uint)Interlocked.Increment(ref _nextSlot) % (uint)SetCache.Length);
+        Volatile.Write(ref SetCache[slot], newEntry);
+
+        return (manifestEntries, aggRegistries);
+    }
+
+    private static int ComputeReferenceHashCode(ImmutableArray<IAssemblySymbol> refAsms)
+    {
+        var hash = 17;
+        unchecked
+        {
+            for (var i = 0; i < refAsms.Length; i++)
+            {
+                hash = (hash * 31) + RuntimeHelpers.GetHashCode(refAsms[i]);
+            }
+        }
+        return hash;
+    }
+
+    private static bool RefsMatch(WeakReference<IAssemblySymbol>[] cached, ImmutableArray<IAssemblySymbol> current)
+    {
+        for (var i = 0; i < cached.Length; i++)
+        {
+            if (!cached[i].TryGetTarget(out var target) || !ReferenceEquals(target, current[i]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public static EquatableArray<LocalDiscoveredEntity> GetEntityEntries(
         IAssemblySymbol refAsm,

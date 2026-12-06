@@ -89,6 +89,15 @@ internal static class SchemaFinalizer
             BuildExclusionConstraints(table, tb);
             BuildForeignKeys(table, tb, builders, entityReplacements);
 
+            if (!table.ExcludeFromMigrations)
+            {
+                ValidateTableColumns(table, tb.Dialect);
+                ValidateTableIndexes(table);
+                ValidateTableCheckConstraints(table, tb.Dialect);
+                ValidateTableExclusionConstraints(table, tb.Dialect);
+                ValidateTableForeignKeys(table, tb.Dialect);
+            }
+
             table.Indexes.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
             table.ForeignKeys.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
 
@@ -388,7 +397,13 @@ internal static class SchemaFinalizer
     {
         foreach (var ib in tb.Indexes)
         {
-            var incCols = ib.IncludedPropertyNames?
+            table.Indexes.Add(BuildIndexSchema(tb, ib));
+        }
+    }
+
+    internal static IndexSchema BuildIndexSchema(TableDefinition tb, IndexDefinition ib)
+    {
+        var incCols = ib.IncludedPropertyNames?
                 .Select(p => ResolveColumnName(tb, p, "Index Include"))
                 .ToList();
 
@@ -475,7 +490,7 @@ internal static class SchemaFinalizer
                     tb.ResolveMappedColumnName)
                 : ib.FilterSql;
 
-            table.Indexes.Add(new IndexSchema
+            return new IndexSchema
             {
                 Name = tb.ResolveIndexName(ib, resolvedColsForNaming),
                 Keys = keys,
@@ -495,8 +510,7 @@ internal static class SchemaFinalizer
                         .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
                     : null,
                 OperatorsByProperty = operatorsByProp
-            });
-        }
+            };
     }
 
     private static bool ResolveDescendingAt(IReadOnlyList<bool>? isDescending, int idx) =>
@@ -504,6 +518,434 @@ internal static class SchemaFinalizer
         (isDescending.Count == 1
             ? isDescending[0]
             : idx < isDescending.Count && isDescending[idx]);
+
+    internal readonly record struct IndexCollision(
+        string IndexName,
+        string? ConflictingName,
+        string KeyDisplay,
+        bool IsPrimaryKeyOverlap);
+
+    internal static void ValidateTableIndexes(TableSchema table)
+    {
+        var collisions = FindIndexCollisions(
+            table.PrimaryKey?.Name,
+            table.PrimaryKey?.ColumnNames,
+            table.Indexes);
+
+        if (collisions.Count > 0)
+        {
+            throw new InvalidOperationException(
+                FormatIndexCollisionMessage(table.QualifiedName, collisions[0]));
+        }
+    }
+
+    internal static List<IndexCollision> FindIndexCollisions(
+        string? primaryKeyName,
+        IReadOnlyList<string>? primaryKeyColumns,
+        IReadOnlyList<IndexSchema> indexes)
+    {
+        var collisions = new List<IndexCollision>();
+        if (indexes.Count == 0)
+        {
+            return collisions;
+        }
+
+        string? pkKeySignature = null;
+        if (primaryKeyColumns is { Count: > 0 })
+        {
+            pkKeySignature = string.Join(
+                "|",
+                primaryKeyColumns.Select(static c => $"col:{c.Trim().ToLowerInvariant()}:asc"));
+        }
+
+        var seenBySignature = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var ix in indexes)
+        {
+            if (ix.Keys.Count == 0)
+            {
+                continue;
+            }
+
+            var method = string.IsNullOrWhiteSpace(ix.Method)
+                ? "btree"
+                : ix.Method.Trim().ToLowerInvariant();
+            var filter = NormalizeSqlFragment(ix.FilterSql);
+            var keySignature = BuildIndexKeySignature(ix.Keys);
+            var keyDisplay = string.Join(", ", ix.Keys.Select(static k =>
+                k.IsDescending ? $"{k.DisplayText} DESC" : k.DisplayText));
+
+            if (pkKeySignature is not null &&
+                method == "btree" &&
+                filter.Length == 0 &&
+                ix.IncludedColumnNames is not { Count: > 0 } &&
+                string.Equals(keySignature, pkKeySignature, StringComparison.Ordinal))
+            {
+                collisions.Add(new IndexCollision(
+                    ix.Name,
+                    primaryKeyName ?? "PRIMARY KEY",
+                    keyDisplay,
+                    IsPrimaryKeyOverlap: true));
+                continue;
+            }
+
+            var fullSignature = $"{method}||{filter}||{keySignature}";
+            if (seenBySignature.TryGetValue(fullSignature, out var existingIndexName))
+            {
+                collisions.Add(new IndexCollision(
+                    ix.Name,
+                    existingIndexName,
+                    keyDisplay,
+                    IsPrimaryKeyOverlap: false));
+            }
+            else
+            {
+                seenBySignature[fullSignature] = ix.Name;
+            }
+        }
+
+        return collisions;
+    }
+
+    internal static string FormatIndexCollisionMessage(string tableQualifiedName, IndexCollision collision)
+    {
+        if (collision.IsPrimaryKeyOverlap)
+        {
+            return $"Index '{collision.IndexName}' on table '{tableQualifiedName}' duplicates primary key '{collision.ConflictingName}' on ({collision.KeyDisplay}).";
+        }
+
+        if (string.Equals(collision.IndexName, collision.ConflictingName, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"Duplicate index '{collision.IndexName}' on table '{tableQualifiedName}' with the same key definition ({collision.KeyDisplay}).";
+        }
+
+        return $"Duplicate index definition on table '{tableQualifiedName}': '{collision.ConflictingName}' and '{collision.IndexName}' both index ({collision.KeyDisplay}).";
+    }
+
+    private static string BuildIndexKeySignature(IReadOnlyList<IndexKeySchema> keys)
+    {
+        var parts = new string[keys.Count];
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var key = keys[i];
+            var basePart = key.IsExpression
+                ? $"expr:{NormalizeSqlFragment(key.ExpressionSql)}"
+                : $"col:{(key.ColumnName ?? string.Empty).Trim().ToLowerInvariant()}";
+            var dirPart = key.IsDescending ? ":desc" : ":asc";
+            var opPart = string.IsNullOrWhiteSpace(key.OperatorClass)
+                ? string.Empty
+                : $":op={key.OperatorClass.Trim().ToLowerInvariant()}";
+            parts[i] = basePart + dirPart + opPart;
+        }
+
+        return string.Join("|", parts);
+    }
+
+    private static string NormalizeSqlFragment(string? sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = sql.Trim();
+        var sb = new System.Text.StringBuilder(trimmed.Length);
+        var prevSpace = false;
+        foreach (var ch in trimmed)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!prevSpace)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+                prevSpace = false;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    internal static void ValidateTableColumns(TableSchema table, SqlDialect dialect)
+    {
+        var colPairs = table.Columns
+            .Select(static c => (c.PropertyName, c.ColumnName))
+            .ToList();
+        var collisions = FindColumnNameCollisions(colPairs, dialect);
+        if (collisions.Count > 0)
+        {
+            var (firstProp, secondProp, colName) = collisions[0];
+            throw new InvalidOperationException(
+                $"Duplicate column name '{colName}' on table '{table.QualifiedName}' mapped by both '{firstProp}' and '{secondProp}'.");
+        }
+    }
+
+    internal static List<(string FirstProperty, string SecondProperty, string ColumnName)> FindColumnNameCollisions(
+        IReadOnlyList<(string PropertyName, string ColumnName)> columns,
+        SqlDialect dialect)
+    {
+        var comparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var seen = new Dictionary<string, string>(comparer);
+        var collisions = new List<(string, string, string)>();
+
+        foreach (var (propName, colName) in columns)
+        {
+            if (seen.TryGetValue(colName, out var existingProp))
+            {
+                collisions.Add((existingProp, propName, colName));
+            }
+            else
+            {
+                seen[colName] = propName;
+            }
+        }
+
+        return collisions;
+    }
+
+    internal static void ValidateTableCheckConstraints(TableSchema table, SqlDialect dialect)
+    {
+        var collisions = FindCheckConstraintCollisions(
+            table.CheckConstraints.Select(static c => (c.Name, c.Sql)).ToList(),
+            dialect);
+        if (collisions.Count > 0)
+        {
+            throw new InvalidOperationException(
+                FormatNamedCollisionMessage("check constraint", table.QualifiedName, collisions[0]));
+        }
+    }
+
+    internal static List<(string Name, string ConflictingName, bool IsNameCollision)> FindCheckConstraintCollisions(
+        IReadOnlyList<(string Name, string Sql)> checks,
+        SqlDialect dialect)
+    {
+        var nameComparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var seenByName = new HashSet<string>(nameComparer);
+        var seenBySql = new Dictionary<string, string>(StringComparer.Ordinal);
+        var collisions = new List<(string, string, bool)>();
+
+        foreach (var (name, sql) in checks)
+        {
+            if (!seenByName.Add(name))
+            {
+                collisions.Add((name, name, true));
+                continue;
+            }
+
+            var normSql = NormalizeSqlFragment(sql);
+            if (normSql.Length == 0)
+            {
+                continue;
+            }
+
+            if (seenBySql.TryGetValue(normSql, out var existingName))
+            {
+                collisions.Add((name, existingName, false));
+            }
+            else
+            {
+                seenBySql[normSql] = name;
+            }
+        }
+
+        return collisions;
+    }
+
+    internal static void ValidateTableExclusionConstraints(TableSchema table, SqlDialect dialect)
+    {
+        if (table.ExclusionConstraints is not { Count: > 0 })
+        {
+            return;
+        }
+
+        var collisions = FindExclusionConstraintCollisions(table.ExclusionConstraints, dialect);
+        if (collisions.Count > 0)
+        {
+            throw new InvalidOperationException(
+                FormatNamedCollisionMessage("exclusion constraint", table.QualifiedName, collisions[0]));
+        }
+    }
+
+    internal static List<(string Name, string ConflictingName, bool IsNameCollision)> FindExclusionConstraintCollisions(
+        IReadOnlyList<ExclusionConstraintSchema> exclusions,
+        SqlDialect dialect)
+    {
+        var nameComparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var seenByName = new HashSet<string>(nameComparer);
+        var seenBySig = new Dictionary<string, string>(StringComparer.Ordinal);
+        var collisions = new List<(string, string, bool)>();
+
+        foreach (var ex in exclusions)
+        {
+            if (!seenByName.Add(ex.Name))
+            {
+                collisions.Add((ex.Name, ex.Name, true));
+                continue;
+            }
+
+            var method = string.IsNullOrWhiteSpace(ex.Method) ? "gist" : ex.Method.Trim().ToLowerInvariant();
+            var filter = NormalizeSqlFragment(ex.FilterSql);
+            var elementsSig = string.Join(
+                "|",
+                ex.Elements.Select(static el =>
+                {
+                    var target = !string.IsNullOrWhiteSpace(el.ExpressionSql)
+                        ? $"expr:{NormalizeSqlFragment(el.ExpressionSql)}"
+                        : $"col:{(el.ColumnName ?? string.Empty).Trim().ToLowerInvariant()}";
+                    var opClass = string.IsNullOrWhiteSpace(el.OperatorClass) ? string.Empty : $":op={el.OperatorClass.Trim().ToLowerInvariant()}";
+                    return $"{target}{opClass}:with={el.Operator.Trim().ToLowerInvariant()}";
+                }));
+            var sig = $"{method}||{filter}||{elementsSig}";
+
+            if (seenBySig.TryGetValue(sig, out var existingName))
+            {
+                collisions.Add((ex.Name, existingName, false));
+            }
+            else
+            {
+                seenBySig[sig] = ex.Name;
+            }
+        }
+
+        return collisions;
+    }
+
+    internal static void ValidateTableForeignKeys(TableSchema table, SqlDialect dialect)
+    {
+        var collisions = FindForeignKeyCollisions(table.ForeignKeys, dialect);
+        if (collisions.Count > 0)
+        {
+            throw new InvalidOperationException(
+                FormatNamedCollisionMessage("foreign key", table.QualifiedName, collisions[0]));
+        }
+    }
+
+    internal static List<(string Name, string ConflictingName, bool IsNameCollision)> FindForeignKeyCollisions(
+        IReadOnlyList<ForeignKeySchema> foreignKeys,
+        SqlDialect dialect)
+    {
+        var nameComparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var seenByName = new HashSet<string>(nameComparer);
+        var seenBySig = new Dictionary<string, string>(StringComparer.Ordinal);
+        var collisions = new List<(string, string, bool)>();
+
+        foreach (var fk in foreignKeys)
+        {
+            if (!seenByName.Add(fk.Name))
+            {
+                collisions.Add((fk.Name, fk.Name, true));
+                continue;
+            }
+
+            var depCols = string.Join(",", fk.DependentColumns.Select(static c => c.Trim().ToLowerInvariant()));
+            var prinSchema = (fk.PrincipalSchema ?? string.Empty).Trim().ToLowerInvariant();
+            var prinTable = fk.PrincipalTable.Trim().ToLowerInvariant();
+            var prinCols = string.Join(",", fk.PrincipalColumns.Select(static c => c.Trim().ToLowerInvariant()));
+            var sig = $"{depCols}->{prinSchema}.{prinTable}({prinCols})";
+
+            if (seenBySig.TryGetValue(sig, out var existingName))
+            {
+                collisions.Add((fk.Name, existingName, false));
+            }
+            else
+            {
+                seenBySig[sig] = fk.Name;
+            }
+        }
+
+        return collisions;
+    }
+
+    internal static string FormatNamedCollisionMessage(
+        string objectKind,
+        string tableQualifiedName,
+        (string Name, string ConflictingName, bool IsNameCollision) collision)
+    {
+        if (collision.IsNameCollision)
+        {
+            return $"Duplicate {objectKind} name '{collision.Name}' on table '{tableQualifiedName}' (identifier collision after truncation).";
+        }
+
+        return $"Duplicate {objectKind} definition on table '{tableQualifiedName}': '{collision.ConflictingName}' and '{collision.Name}' define the same target/predicate.";
+    }
+
+    internal static bool IsForeignKeyCoveredByIndexOrPrimaryKey(
+        IReadOnlyList<string> dependentColumns,
+        IReadOnlyList<string>? primaryKeyColumns,
+        IReadOnlyList<IndexSchema> indexes)
+    {
+        if (dependentColumns.Count == 0)
+        {
+            return true;
+        }
+
+        if (primaryKeyColumns is { Count: > 0 } && HasLeadingColumnPrefix(primaryKeyColumns, dependentColumns))
+        {
+            return true;
+        }
+
+        foreach (var ix in indexes)
+        {
+            if (!string.IsNullOrWhiteSpace(ix.FilterSql))
+            {
+                continue;
+            }
+
+            var method = string.IsNullOrWhiteSpace(ix.Method) ? "btree" : ix.Method.Trim().ToLowerInvariant();
+            if (method != "btree")
+            {
+                continue;
+            }
+
+            if (ix.Keys.Count < dependentColumns.Count)
+            {
+                continue;
+            }
+
+            var matches = true;
+            for (var i = 0; i < dependentColumns.Count; i++)
+            {
+                var key = ix.Keys[i];
+                if (key.IsExpression ||
+                    string.IsNullOrWhiteSpace(key.ColumnName) ||
+                    !string.Equals(key.ColumnName.Trim(), dependentColumns[i].Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    matches = false;
+                    break;
+                }
+            }
+
+            if (matches)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasLeadingColumnPrefix(IReadOnlyList<string> indexColumns, IReadOnlyList<string> prefixColumns)
+    {
+        if (indexColumns.Count < prefixColumns.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < prefixColumns.Count; i++)
+        {
+            if (!string.Equals(indexColumns[i].Trim(), prefixColumns[i].Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static void BuildCheckConstraints(TableSchema table, TableDefinition tb)
     {
@@ -528,89 +970,97 @@ internal static class SchemaFinalizer
         table.ExclusionConstraints = [];
         foreach (var (exName, exDef) in tb.ExclusionConstraints.OrderBy(x => x.Key, StringComparer.Ordinal))
         {
-            if (exDef.Elements.Count == 0)
+            table.ExclusionConstraints.Add(BuildExclusionConstraintSchema(tb, exName, exDef));
+        }
+    }
+
+    internal static ExclusionConstraintSchema BuildExclusionConstraintSchema(
+        TableDefinition tb,
+        string exName,
+        ExclusionConstraintDefinition exDef)
+    {
+        if (exDef.Elements.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"Exclusion constraint '{exName}' on entity '{tb.EntityType.Name}' must define at least one element via WithElement or WithExpression.");
+        }
+
+        var elements = new List<ExclusionConstraintElementSchema>(exDef.Elements.Count);
+        foreach (var el in exDef.Elements)
+        {
+            if (el.PropertyName is not null)
             {
-                throw new InvalidOperationException(
-                    $"Exclusion constraint '{exName}' on entity '{tb.EntityType.Name}' must define at least one element via WithElement or WithExpression.");
+                var colName = ResolveColumnName(tb, el.PropertyName, "Exclusion Constraint");
+                elements.Add(new ExclusionConstraintElementSchema
+                {
+                    ColumnName = colName,
+                    PropertyName = el.PropertyName,
+                    OperatorClass = el.OperatorClass,
+                    Operator = el.Operator
+                });
             }
-
-            var elements = new List<ExclusionConstraintElementSchema>(exDef.Elements.Count);
-            foreach (var el in exDef.Elements)
+            else if (el.SqlExpressionRenderer is not null)
             {
-                if (el.PropertyName is not null)
-                {
-                    var colName = ResolveColumnName(tb, el.PropertyName, "Exclusion Constraint");
-                    elements.Add(new ExclusionConstraintElementSchema
-                    {
-                        ColumnName = colName,
-                        PropertyName = el.PropertyName,
-                        OperatorClass = el.OperatorClass,
-                        Operator = el.Operator
-                    });
-                }
-                else if (el.SqlExpressionRenderer is not null)
-                {
-                    var exprSql = el.SqlExpressionRenderer(
-                        tb.Dialect,
-                        tb.IdentifierCase,
-                        tb.SqlExpressionOptions.DelimitIdentifiers,
-                        tb.SqlExpressionOptions.NestedColumnSeparator,
-                        tb.ResolveMappedColumnName);
-                    elements.Add(new ExclusionConstraintElementSchema
-                    {
-                        ExpressionSql = exprSql,
-                        Operator = el.Operator
-                    });
-                }
-                else if (el.ExpressionRenderer is not null)
-                {
-                    var exprSql = el.ExpressionRenderer(prop =>
-                        SqlFormatHelper.Quote(ResolveColumnName(tb, prop, "Exclusion Constraint")));
-                    elements.Add(new ExclusionConstraintElementSchema
-                    {
-                        ExpressionSql = exprSql,
-                        Operator = el.Operator
-                    });
-                }
-                else
-                {
-                    elements.Add(new ExclusionConstraintElementSchema
-                    {
-                        ExpressionSql = el.ExpressionSql,
-                        Operator = el.Operator
-                    });
-                }
-            }
-
-            var incCols = exDef.IncludedPropertyNames?
-                .Select(p => ResolveColumnName(tb, p, "Exclusion Constraint Include"))
-                .ToList();
-
-            var filterSql = exDef.FilterRenderer is not null
-                ? exDef.FilterRenderer(
+                var exprSql = el.SqlExpressionRenderer(
                     tb.Dialect,
                     tb.IdentifierCase,
                     tb.SqlExpressionOptions.DelimitIdentifiers,
                     tb.SqlExpressionOptions.NestedColumnSeparator,
-                    tb.ResolveMappedColumnName)
-                : exDef.FilterSql;
-
-            table.ExclusionConstraints.Add(new ExclusionConstraintSchema
+                    tb.ResolveMappedColumnName);
+                elements.Add(new ExclusionConstraintElementSchema
+                {
+                    ExpressionSql = exprSql,
+                    Operator = el.Operator
+                });
+            }
+            else if (el.ExpressionRenderer is not null)
             {
-                Name = NamingFormatter.TruncateIdentifier(exName, tb.Dialect),
-                Method = exDef.Method,
-                Elements = elements,
-                IncludedColumnNames = incCols is { Count: > 0 } ? incCols : null,
-                IncludedPropertyNames = exDef.IncludedPropertyNames is { Count: > 0 } ? [.. exDef.IncludedPropertyNames] : null,
-                StorageParameters = exDef.StorageParameters is { Count: > 0 }
-                    ? exDef.StorageParameters
-                        .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                        .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
-                    : null,
-                Tablespace = exDef.Tablespace,
-                FilterSql = filterSql
-            });
+                var exprSql = el.ExpressionRenderer(prop =>
+                    SqlFormatHelper.Quote(ResolveColumnName(tb, prop, "Exclusion Constraint")));
+                elements.Add(new ExclusionConstraintElementSchema
+                {
+                    ExpressionSql = exprSql,
+                    Operator = el.Operator
+                });
+            }
+            else
+            {
+                elements.Add(new ExclusionConstraintElementSchema
+                {
+                    ExpressionSql = el.ExpressionSql,
+                    Operator = el.Operator
+                });
+            }
         }
+
+        var incCols = exDef.IncludedPropertyNames?
+            .Select(p => ResolveColumnName(tb, p, "Exclusion Constraint Include"))
+            .ToList();
+
+        var filterSql = exDef.FilterRenderer is not null
+            ? exDef.FilterRenderer(
+                tb.Dialect,
+                tb.IdentifierCase,
+                tb.SqlExpressionOptions.DelimitIdentifiers,
+                tb.SqlExpressionOptions.NestedColumnSeparator,
+                tb.ResolveMappedColumnName)
+            : exDef.FilterSql;
+
+        return new ExclusionConstraintSchema
+        {
+            Name = NamingFormatter.TruncateIdentifier(exName, tb.Dialect),
+            Method = exDef.Method,
+            Elements = elements,
+            IncludedColumnNames = incCols is { Count: > 0 } ? incCols : null,
+            IncludedPropertyNames = exDef.IncludedPropertyNames is { Count: > 0 } ? [.. exDef.IncludedPropertyNames] : null,
+            StorageParameters = exDef.StorageParameters is { Count: > 0 }
+                ? exDef.StorageParameters
+                    .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+                : null,
+            Tablespace = exDef.Tablespace,
+            FilterSql = filterSql
+        };
     }
 
     internal static Type ResolveEntityReplacement(

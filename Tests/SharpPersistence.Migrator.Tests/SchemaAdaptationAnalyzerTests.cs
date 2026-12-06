@@ -279,37 +279,37 @@ public sealed class SchemaAdaptationAnalyzerTests
     [Theory]
     [InlineData(SqlDialect.Oracle, "DateOnly", "NVARCHAR2(10)",
         "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(10);",
-        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new DateOnlyToStringConverter())\n//     .HasMaxLength(10);")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col)\n//     .HasConversion(new DateOnlyToStringConverter())\n//     .HasMaxLength(10);")]
     [InlineData(SqlDialect.Oracle, "DateOnly?", "NVARCHAR2(10)",
         "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(10);",
-        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new DateOnlyToStringConverter())\n//     .HasMaxLength(10);")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col)\n//     .HasConversion(new DateOnlyToStringConverter())\n//     .HasMaxLength(10);")]
     [InlineData(SqlDialect.PostgreSql, "TimeOnly", "varchar(16)",
         "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(16);",
-        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new TimeOnlyToStringConverter())\n//     .HasMaxLength(16);")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col)\n//     .HasConversion(new TimeOnlyToStringConverter())\n//     .HasMaxLength(16);")]
     [InlineData(SqlDialect.PostgreSql, "Guid", "varchar(36)",
         "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(36);",
-        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new GuidToStringConverter())\n//     .HasMaxLength(36);")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col)\n//     .HasConversion(new GuidToStringConverter())\n//     .HasMaxLength(36);")]
     [InlineData(SqlDialect.PostgreSql, "OrderStatus", "varchar(32)",
         "builder.Property(x => x.Col)\n    .HasConversion<string>()\n    .HasMaxLength(32);",
-        "// EF Core alternative:\n// builder.Property(x => x.Col)\n//     .HasConversion(new EnumToStringConverter<OrderStatus>())\n//     .HasMaxLength(32);")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col)\n//     .HasConversion(new EnumToStringConverter<OrderStatus>())\n//     .HasMaxLength(32);")]
     [InlineData(SqlDialect.PostgreSql, "TimeSpan", "bigint",
         "builder.Property(x => x.Col).HasConversion<long>();",
-        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new TimeSpanToTicksConverter());")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col).HasConversion(new TimeSpanToTicksConverter());")]
     [InlineData(SqlDialect.Oracle, "DateTime", "NUMBER(19)",
         "builder.Property(x => x.Col).HasConversion<long>();",
-        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new DateTimeToTicksConverter());")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col).HasConversion(new DateTimeToTicksConverter());")]
     [InlineData(SqlDialect.PostgreSql, "Guid", "bytea",
         "builder.Property(x => x.Col).HasConversion<byte[]>();",
-        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new GuidToBytesConverter());")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col).HasConversion(new GuidToBytesConverter());")]
     [InlineData(SqlDialect.PostgreSql, "string", "boolean",
         "builder.Property(x => x.Col).HasConversion<bool>();",
-        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new StringToBoolConverter());")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col).HasConversion(new StringToBoolConverter());")]
     [InlineData(SqlDialect.PostgreSql, "string", "uuid",
         "builder.Property(x => x.Col).HasConversion<Guid>();",
-        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new StringToGuidConverter());")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col).HasConversion(new StringToGuidConverter());")]
     [InlineData(SqlDialect.PostgreSql, "string", "integer",
         "builder.Property(x => x.Col).HasConversion<int>();",
-        "// EF Core alternative:\n// builder.Property(x => x.Col).HasConversion(new StringToNumberConverter<int>());")]
+        "// If using the EF Core Bridge:\n// builder.Property(x => x.Col).HasConversion(new StringToNumberConverter<int>());")]
     public void BuildColumnConfigSnippet_EmitsEfCorePredefinedConversions(
         SqlDialect dialect,
         string clrTypeName,

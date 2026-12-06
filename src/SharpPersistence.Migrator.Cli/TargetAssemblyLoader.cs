@@ -24,13 +24,17 @@ internal sealed record LoadedMigrationContext(
 
 internal static class TargetAssemblyLoader
 {
-    public static (object? ServiceScopeOwner, DbMigrator Manager, string RootPath) CreateManager(SharedSettings settings)
+    public static async Task<(object? ServiceScopeOwner, DbMigrator Manager, string RootPath)> CreateManagerAsync(
+        SharedSettings settings,
+        CancellationToken cancellationToken = default)
     {
-        var ctx = CreateManagerContext(settings);
+        var ctx = await CreateManagerContextAsync(settings, cancellationToken).ConfigureAwait(false);
         return (ctx.ServiceScopeOwner, ctx.Manager, ctx.RootPath);
     }
 
-    public static LoadedMigrationContext CreateManagerContext(SharedSettings settings)
+    public static async Task<LoadedMigrationContext> CreateManagerContextAsync(
+        SharedSettings settings,
+        CancellationToken cancellationToken = default)
     {
         AppContext.SetData(DbMigratorState.DesignTimeDataKey, true);
         var errConsole = CreateStderrConsole();
@@ -49,7 +53,7 @@ internal static class TargetAssemblyLoader
         if (!settings.NoBuild)
         {
             var buildSw = Stopwatch.StartNew();
-            RunWithStatus(errConsole, $"Building [cyan]{Markup.Escape(startupDisplayPath)}[/]...", () =>
+            CliStatus.Run($"Building {startupDisplayPath}...", () =>
             {
                 BuildStartupProject(csprojPath);
             });
@@ -58,16 +62,20 @@ internal static class TargetAssemblyLoader
         }
 
         var (assemblyPath, projectDir) = LocateStartupAssembly(csprojPath);
+        var rawAssemblyDir = Path.GetDirectoryName(assemblyPath) ?? projectDir;
+        var assemblyDir = Path.EndsInDirectorySeparator(rawAssemblyDir)
+            ? rawAssemblyDir
+            : rawAssemblyDir + Path.DirectorySeparatorChar;
         var outputRoot = projectDir;
 
         var hostName = Path.GetFileNameWithoutExtension(assemblyPath);
 
-        var primaryAssembly = RunWithStatus(errConsole, $"Loading assembly ([cyan]{Markup.Escape(hostName)}[/])...", () =>
+        var (alc, primaryAssembly) = CliStatus.Run($"Loading assembly ({hostName})...", () =>
         {
-            var alc = new TargetLoadContext(assemblyPath);
-            var primary = alc.LoadFromAssemblyPath(assemblyPath);
+            var loadContext = new TargetLoadContext(assemblyPath);
+            var primary = loadContext.LoadFromAssemblyPath(assemblyPath);
             hostName = primary.GetName().Name ?? hostName;
-            return primary;
+            return (loadContext, primary);
         });
 
         // Tier 1: Optional IDesignTimeDbMigratorFactory fallback (for class libraries or custom offline config)
@@ -78,41 +86,82 @@ internal static class TargetAssemblyLoader
         {
             var bootstrapSw = Stopwatch.StartNew();
 
-            var (provider, manager) = RunWithStatus(errConsole, $"Bootstrapping IDbMigrator via [cyan]{Markup.Escape(factoryType.Name)}[/]...", () =>
-            {
-                var designFactory = (IDesignTimeDbMigratorFactory)Activator.CreateInstance(factoryType)!;
-                var services = new ServiceCollection();
-                services.AddDbMigrator(options =>
+            var (owner, manager) = await CliStatus.RunAsync(
+                $"Bootstrapping IDbMigrator via {factoryType.Name}...",
+                async () =>
                 {
-                    options.UseRootPath(outputRoot);
-                    designFactory.Configure(options, Environment.GetCommandLineArgs());
-                });
+                    var prevBaseDir = AppContext.GetData("APP_CONTEXT_BASE_DIRECTORY") as string;
+                    AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", assemblyDir);
+                    IDesignTimeDbMigratorFactory? designFactory = null;
+                    ServiceProvider? sp = null;
+                    try
+                    {
+                        using var _ = alc.EnterContextualReflection();
+                        designFactory = (IDesignTimeDbMigratorFactory)Activator.CreateInstance(factoryType)!;
+                        var optionsBuilder = new DbMigratorOptionsBuilder();
+                        optionsBuilder.UseRootPath(outputRoot);
+                        await designFactory
+                            .ConfigureAsync(optionsBuilder, Environment.GetCommandLineArgs(), cancellationToken)
+                            .ConfigureAwait(false);
 
-                var sp = services.BuildServiceProvider();
-                var mgr = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
-                return (sp, mgr);
-            });
+                        var services = new ServiceCollection();
+                        services.AddDbMigrator(optionsBuilder);
+
+                        sp = services.BuildServiceProvider();
+                        var mgr = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
+                        return (WrapScopeOwner(sp, designFactory), mgr);
+                    }
+                    catch
+                    {
+                        if (sp is not null)
+                        {
+                            await DisposeAsync(sp).ConfigureAwait(false);
+                        }
+
+                        if (designFactory is not null)
+                        {
+                            await DisposeAsync(designFactory).ConfigureAwait(false);
+                        }
+                        throw;
+                    }
+                    finally
+                    {
+                        AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", prevBaseDir);
+                    }
+                }).ConfigureAwait(false);
 
             bootstrapSw.Stop();
             WriteLoadedSummary(errConsole, startupDisplayPath, factoryType.Name, buildSeconds, bootstrapSw.Elapsed.TotalSeconds, totalSw.Elapsed.TotalSeconds);
-            return new LoadedMigrationContext(provider, manager, outputRoot, hostName, startupDisplayPath, factoryType.Name);
+            return new LoadedMigrationContext(owner, manager, outputRoot, hostName, startupDisplayPath, factoryType.Name);
         }
 
         // Tier 2: Resolve IHost / IServiceProvider from Program.Main via Microsoft.Extensions.Hosting DiagnosticListener
         var hostSw = Stopwatch.StartNew();
-        var host = RunWithStatus(errConsole, $"Bootstrapping IDbMigrator via [cyan]{Markup.Escape(hostName)}[/] (Program.cs)...", () =>
-            ResolveHostFromEntryPoint(primaryAssembly, projectDir));
+        var host = CliStatus.Run($"Bootstrapping IDbMigrator via {hostName} (Program.cs)...", () =>
+        {
+            using var _ = alc.EnterContextualReflection();
+            return ResolveHostFromEntryPoint(primaryAssembly, projectDir, assemblyDir);
+        });
         hostSw.Stop();
 
-        var hostManager = host.Services.GetService<IDbMigrator>() as DbMigrator
-            ?? throw new InvalidOperationException(
-                $"'{primaryAssembly.GetName().Name}' built an IHost, but IDbMigrator is not registered in DI. " +
-                "Call builder.Services.AddDbMigrator(...) in Program.cs or add an IDesignTimeDbMigratorFactory.");
-
-        var options = host.Services.GetRequiredService<DbMigratorOptions>();
-        if (string.IsNullOrWhiteSpace(options.RootPath))
+        DbMigrator hostManager;
+        try
         {
-            options.OverrideRootPath(outputRoot);
+            hostManager = host.Services.GetService<IDbMigrator>() as DbMigrator
+                ?? throw new InvalidOperationException(
+                    $"'{primaryAssembly.GetName().Name}' built an IHost, but IDbMigrator is not registered in DI. " +
+                    "Call builder.Services.AddDbMigrator(...) in Program.cs or add an IDesignTimeDbMigratorFactory.");
+
+            var options = host.Services.GetRequiredService<DbMigratorOptions>();
+            if (string.IsNullOrWhiteSpace(options.RootPath))
+            {
+                options.OverrideRootPath(outputRoot);
+            }
+        }
+        catch
+        {
+            await DisposeAsync(host).ConfigureAwait(false);
+            throw;
         }
 
         WriteLoadedSummary(errConsole, startupDisplayPath, "Program.cs", buildSeconds, hostSw.Elapsed.TotalSeconds, totalSw.Elapsed.TotalSeconds);
@@ -124,23 +173,6 @@ internal static class TargetAssemblyLoader
         {
             Out = new AnsiConsoleOutput(Console.Error)
         });
-
-    internal static T RunWithStatus<T>(IAnsiConsole errConsole, string markupMessage, Func<T> func)
-    {
-        if (Console.IsErrorRedirected)
-        {
-            errConsole.MarkupLine($"[grey]{markupMessage}[/]");
-            return func();
-        }
-
-        return errConsole.Status()
-            .Spinner(Spinner.Known.Dots)
-            .SpinnerStyle(Style.Parse("cyan"))
-            .Start(markupMessage, _ => func());
-    }
-
-    internal static void RunWithStatus(IAnsiConsole errConsole, string markupMessage, Action action) =>
-        RunWithStatus(errConsole, markupMessage, () => { action(); return 0; });
 
     private static void WriteLoadedSummary(
         IAnsiConsole errConsole,
@@ -171,7 +203,27 @@ internal static class TargetAssemblyLoader
         }
     }
 
-    private static IHost ResolveHostFromEntryPoint(Assembly primaryAssembly, string startupDir)
+    internal static object WrapScopeOwner(ServiceProvider provider, object factory) =>
+        factory is IAsyncDisposable or IDisposable
+            ? new CompositeAsyncOwner(provider, factory)
+            : provider;
+
+    private sealed class CompositeAsyncOwner(ServiceProvider provider, object factory) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await provider.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await TargetAssemblyLoader.DisposeAsync(factory).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static IHost ResolveHostFromEntryPoint(Assembly primaryAssembly, string startupDir, string assemblyDir)
     {
         var entryPoint = primaryAssembly.EntryPoint
             ?? throw new InvalidOperationException(
@@ -186,9 +238,11 @@ internal static class TargetAssemblyLoader
         using var subscription = DiagnosticListener.AllListeners.Subscribe(observer);
 
         var prevCwd = Directory.GetCurrentDirectory();
+        var prevBaseDir = AppContext.GetData("APP_CONTEXT_BASE_DIRECTORY") as string;
         try
         {
             Directory.SetCurrentDirectory(startupDir);
+            AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", assemblyDir);
             var parameters = entryPoint.GetParameters();
             var invokeArgs = parameters.Length == 0 ? null : new object?[] { Array.Empty<string>() };
             var result = entryPoint.Invoke(null, invokeArgs);
@@ -211,6 +265,7 @@ internal static class TargetAssemblyLoader
         }
         finally
         {
+            AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", prevBaseDir);
             Directory.SetCurrentDirectory(prevCwd);
         }
 
@@ -466,7 +521,7 @@ internal static class TargetAssemblyLoader
         private readonly AssemblyDependencyResolver _resolver;
         private readonly string _targetDirectory;
 
-        public TargetLoadContext(string targetPath) : base(isCollectible: true)
+        public TargetLoadContext(string targetPath) : base(isCollectible: false)
         {
             _resolver = new AssemblyDependencyResolver(targetPath);
             _targetDirectory = Path.GetDirectoryName(targetPath) ?? string.Empty;

@@ -138,7 +138,7 @@ internal sealed class UndoSettings : SharedSettings
     public string? Registry { get; init; }
 
     [CommandOption("--steps <COUNT>")]
-    [Description("Number of most recent migrations in the target registry to undo.")]
+    [Description("Number of most recent migrations in the target registry to undo (default: 1 when --to is not specified).")]
     public int? Steps { get; init; }
 
     [CommandOption("--to <SCRIPT_ID>")]

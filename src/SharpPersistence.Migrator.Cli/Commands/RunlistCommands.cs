@@ -16,7 +16,7 @@ internal sealed class RunlistShowCommand : AsyncCommand<RunlistShowSettings>
             return 1;
         }
 
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
             var runlist = manager.CreateRunlistManager();
@@ -65,11 +65,13 @@ internal sealed class RunlistSyncCommand : AsyncCommand<RunlistSyncSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RunlistSyncSettings settings)
     {
-        var (owner, manager, _) = TargetAssemblyLoader.CreateManager(settings);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
             var runlist = manager.CreateRunlistManager();
-            var result = await runlist.SyncAsync(settings.Prune, settings.DryRun);
+            var result = await CliStatus.RunAsync(
+                "Syncing migration runlist and script IDs...",
+                () => runlist.SyncAsync(settings.Prune, settings.DryRun)).ConfigureAwait(false);
 
             var prefix = settings.DryRun ? "[yellow]DRY RUN:[/] " : string.Empty;
             if (result.StampedFiles is { Count: > 0 })

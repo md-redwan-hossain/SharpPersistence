@@ -77,11 +77,13 @@ internal static class SqlFormatHelper
         string? schemaFilter,
         string? tableFilter,
         string paramPrefix,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<DbCommand>? configureCommand = null)
     {
         var historyTables = new List<(string Schema, string Table, string Column)>();
         await using (var discoverCmd = conn.CreateCommand())
         {
+            configureCommand?.Invoke(discoverCmd);
             discoverCmd.CommandText = discoverSql;
 
             if (!string.IsNullOrWhiteSpace(schemaFilter))

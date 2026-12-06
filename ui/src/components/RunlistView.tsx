@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, FileCode2, Filter, Loader2, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, CheckCircle2, Clock, Database, FileCode2, Filter, Loader2, RefreshCw, Search } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
   fetchValidatedJson,
+  UiMigrationStatusSchema,
   UiRunlistSchema,
+  type UiMigrationScriptStatus,
+  type UiMigrationStatus,
   type UiRunlist,
   type UiRunlistScript,
 } from "../schemas/apiSchemas";
 import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
 import { Card, CardContent } from "./ui/card";
 import { Combobox } from "./ui/combobox";
 import { Input } from "./ui/input";
@@ -39,16 +43,66 @@ function registryPillClass(registryName: string): string {
   return REGISTRY_PILL_STYLES[Math.abs(hash) % REGISTRY_PILL_STYLES.length];
 }
 
-export function RunlistView() {
+type StatusFilter = "all" | "pending" | "applied" | "mismatch";
+
+function formatLocalTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+}
+
+interface Props {
+  migrationStatus: UiMigrationStatus | null;
+  onMigrationStatusLoaded: (data: UiMigrationStatus) => void;
+}
+
+export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props) {
   const [runlist, setRunlist] = useState<UiRunlist | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
   const [registryFilter, setRegistryFilter] = useState<string>("__all__");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<"up" | "undo" | "ddl">("up");
   const [sqlCache, setSqlCache] = useState<Record<string, string>>({});
   const [sqlError, setSqlError] = useState<string | null>(null);
   const [loadingSql, setLoadingSql] = useState(false);
+  const [undoSqlCache, setUndoSqlCache] = useState<Record<string, string>>({});
+  const [undoSqlError, setUndoSqlError] = useState<string | null>(null);
+  const [loadingUndoSql, setLoadingUndoSql] = useState(false);
+  const statusAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => statusAbortRef.current?.abort(), []);
+
+  const checkLiveStatus = () => {
+    statusAbortRef.current?.abort();
+    const controller = new AbortController();
+    statusAbortRef.current = controller;
+    setStatusLoading(true);
+    setStatusError(null);
+    fetchValidatedJson(API_ROUTES.migrationStatus, UiMigrationStatusSchema, controller.signal)
+      .then((data) => {
+        onMigrationStatusLoaded(data);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setStatusError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setStatusLoading(false);
+      });
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -78,12 +132,32 @@ export function RunlistView() {
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [runlist]);
 
+  const statusById = useMemo(() => {
+    const map = new Map<string, UiMigrationScriptStatus>();
+    if (!migrationStatus) return map;
+    for (const s of migrationStatus.scripts) {
+      map.set(s.id.toLowerCase(), s);
+    }
+    return map;
+  }, [migrationStatus]);
+
+  const effectiveStatusFilter: StatusFilter =
+    statusFilter === "mismatch" && (migrationStatus?.checksumMismatchCount ?? 0) === 0
+      ? "all"
+      : statusFilter;
+
   const filtered = useMemo(() => {
     if (!runlist) return [];
     const q = search.trim().toLowerCase();
     return runlist.scripts.filter((s) => {
       if (registryFilter !== "__all__" && s.registryName !== registryFilter) {
         return false;
+      }
+      if (migrationStatus && effectiveStatusFilter !== "all") {
+        const st = statusById.get(s.id.toLowerCase());
+        if (effectiveStatusFilter === "pending" && st?.isApplied) return false;
+        if (effectiveStatusFilter === "applied" && (!st?.isApplied || st.hasChecksumMismatch)) return false;
+        if (effectiveStatusFilter === "mismatch" && !st?.hasChecksumMismatch) return false;
       }
       if (!q) return true;
       return (
@@ -92,20 +166,20 @@ export function RunlistView() {
         s.id.toLowerCase().includes(q)
       );
     });
-  }, [runlist, search, registryFilter]);
+  }, [runlist, search, registryFilter, migrationStatus, effectiveStatusFilter, statusById]);
 
   const activeScript: UiRunlistScript | null = useMemo(() => {
     if (!runlist) return null;
     if (selectedId) {
       const matchInFiltered = filtered.find((s) => s.id === selectedId);
       if (matchInFiltered) return matchInFiltered;
-      if (registryFilter === "__all__" && !search.trim()) {
+      if (registryFilter === "__all__" && !search.trim() && effectiveStatusFilter === "all") {
         const match = runlist.scripts.find((s) => s.id === selectedId);
         if (match) return match;
       }
     }
-    return filtered[0] ?? runlist.scripts[0] ?? null;
-  }, [runlist, filtered, selectedId, registryFilter, search]);
+    return filtered[0] ?? null;
+  }, [runlist, filtered, selectedId, registryFilter, search, effectiveStatusFilter]);
 
   useEffect(() => {
     setSqlError(null);
@@ -136,7 +210,45 @@ export function RunlistView() {
     return () => controller.abort();
   }, [activeScript, sqlCache]);
 
+  const effectiveDetailTab: "up" | "undo" | "ddl" =
+    detailTab === "undo" && !activeScript?.hasUndoSql ? "up" : detailTab;
+
+  useEffect(() => {
+    setUndoSqlError(null);
+    if (
+      effectiveDetailTab !== "undo" ||
+      !activeScript ||
+      !activeScript.hasUndoSql ||
+      undoSqlCache[activeScript.id] !== undefined
+    ) {
+      setLoadingUndoSql(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoadingUndoSql(true);
+    fetch(API_ROUTES.runlistUndoSql(activeScript.id), { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        return res.text();
+      })
+      .then((text) => setUndoSqlCache((prev) => ({ ...prev, [activeScript.id]: text })))
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setUndoSqlError("-- Failed to load undo SQL script");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingUndoSql(false);
+      });
+
+    return () => controller.abort();
+  }, [activeScript, effectiveDetailTab, undoSqlCache]);
+
   const activeSql = activeScript ? sqlCache[activeScript.id] ?? sqlError ?? "" : "";
+  const activeUndoSql = activeScript ? undoSqlCache[activeScript.id] ?? undoSqlError ?? "" : "";
 
   if (loading) {
     return (
@@ -166,16 +278,67 @@ export function RunlistView() {
   return (
     <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-6.75rem)] lg:overflow-hidden">
       {/* Left Script List */}
-      <aside className="w-full lg:w-96 shrink-0 border-b lg:border-b-0 lg:border-r border-border bg-muted/20 flex flex-col max-h-72 lg:max-h-none">
+      <aside className="w-full lg:w-96 shrink-0 border-b lg:border-b-0 lg:border-r border-border bg-muted/20 flex flex-col">
         <div className="p-3 border-b border-border space-y-2">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-semibold">Execution Order</span>
-            <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
-              {filtered.length === (runlist?.scripts.length ?? 0)
-                ? `${runlist?.scripts.length ?? 0} scripts`
-                : `${filtered.length} / ${runlist?.scripts.length ?? 0} scripts`}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
+                {filtered.length === (runlist?.scripts.length ?? 0)
+                  ? `${runlist?.scripts.length ?? 0} scripts`
+                  : `${filtered.length} / ${runlist?.scripts.length ?? 0} scripts`}
+              </span>
+              <Button
+                size="sm"
+                variant={migrationStatus ? "outline" : "default"}
+                disabled={statusLoading}
+                onClick={checkLiveStatus}
+                className="h-7 px-2 text-[11px]"
+              >
+                {statusLoading ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : migrationStatus ? (
+                  <RefreshCw className="w-3 h-3" />
+                ) : (
+                  <Database className="w-3 h-3" />
+                )}
+                {statusLoading ? "Checking..." : migrationStatus ? "Refresh Status" : "Check Live Status"}
+              </Button>
+            </div>
           </div>
+
+          {statusError && (
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+              {statusError}
+            </div>
+          )}
+
+          {migrationStatus && (
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "all", label: `All (${migrationStatus.scripts.length})` },
+                  { id: "pending", label: `Pending (${migrationStatus.pendingCount})` },
+                  { id: "applied", label: `Applied (${migrationStatus.appliedCount})` },
+                  ...(migrationStatus.checksumMismatchCount > 0
+                    ? [{ id: "mismatch" as const, label: `Mismatched (${migrationStatus.checksumMismatchCount})` }]
+                    : []),
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  onClick={() => setStatusFilter(pill.id)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition cursor-pointer ${
+                    effectiveStatusFilter === pill.id
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-background text-muted-foreground border-border hover:text-foreground"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
+          )}
           {registryCounts.length > 1 && (
             <Combobox
               value={registryFilter}
@@ -205,12 +368,13 @@ export function RunlistView() {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-border/70">
+        <div className="flex-1 max-h-64 lg:max-h-none overflow-y-auto divide-y divide-border/70">
           {filtered.length === 0 ? (
             <div className="p-6 text-center text-xs text-muted-foreground">No migration scripts found.</div>
           ) : (
             filtered.map((s) => {
               const isActive = activeScript?.id === s.id;
+              const live = statusById.get(s.id.toLowerCase());
               return (
                 <button
                   key={s.id}
@@ -225,7 +389,25 @@ export function RunlistView() {
                     <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-semibold tabular-nums rounded-full border bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30">
                       #{s.order}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center flex-wrap justify-end gap-1.5">
+                      {live && (
+                        live.hasChecksumMismatch ? (
+                          <Badge variant="destructive" className="gap-1">
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            Checksum Mismatch
+                          </Badge>
+                        ) : live.isApplied ? (
+                          <Badge variant="success" className="gap-1">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            Applied
+                          </Badge>
+                        ) : (
+                          <Badge variant="warning" className="gap-1">
+                            <Clock className="w-2.5 h-2.5" />
+                            Pending
+                          </Badge>
+                        )
+                      )}
                       <span
                         className={`inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full border ${registryPillClass(s.registryName)}`}
                       >
@@ -269,22 +451,94 @@ export function RunlistView() {
                     {activeScript.scriptName}
                   </span>
                 </div>
-                <div className="text-[11px] font-mono text-muted-foreground mt-1">
-                  {activeScript.id}
+                <div className="flex items-center flex-wrap gap-2 text-[11px] font-mono text-muted-foreground mt-1">
+                  <span>{activeScript.id}</span>
+                  {(() => {
+                    const activeLive = statusById.get(activeScript.id.toLowerCase());
+                    if (!activeLive) return null;
+                    if (activeLive.hasChecksumMismatch) {
+                      return (
+                        <Badge variant="destructive" className="font-sans">
+                          Checksum Mismatch{activeLive.appliedAt ? ` · Applied ${formatLocalTimestamp(activeLive.appliedAt)}` : ""}
+                        </Badge>
+                      );
+                    }
+                    if (activeLive.isApplied) {
+                      return (
+                        <Badge variant="success" className="font-sans">
+                          Applied{activeLive.appliedAt ? ` ${formatLocalTimestamp(activeLive.appliedAt)}` : ""}
+                        </Badge>
+                      );
+                    }
+                    return (
+                      <Badge variant="warning" className="font-sans">
+                        Pending
+                      </Badge>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
-            <RunlistDdlPanel scriptId={activeScript.id} />
-            <div className="flex-1 overflow-auto">
-              {loadingSql ? (
-                <div className="p-4 flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Loading SQL...
-                </div>
-              ) : (
-                <SqlCodeBlock code={activeSql} />
-              )}
+            <div className="px-4 sm:px-5 py-2 border-b border-border bg-muted/20">
+              <div className="inline-flex max-w-full overflow-x-auto items-center rounded-md bg-muted p-0.5 border border-border">
+                <button
+                  type="button"
+                  onClick={() => setDetailTab("up")}
+                  className={`px-2.5 py-1 rounded text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    effectiveDetailTab === "up"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Up SQL
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeScript.hasUndoSql}
+                  onClick={() => setDetailTab("undo")}
+                  title={
+                    activeScript.hasUndoSql
+                      ? "View companion .undo.sql rollback script"
+                      : "No .undo.sql file for this script"
+                  }
+                  className={`px-2.5 py-1 rounded text-xs font-medium transition whitespace-nowrap shrink-0 ${
+                    !activeScript.hasUndoSql
+                      ? "text-muted-foreground/40 cursor-not-allowed"
+                      : effectiveDetailTab === "undo"
+                        ? "bg-background text-foreground shadow-xs cursor-pointer"
+                        : "text-muted-foreground hover:text-foreground cursor-pointer"
+                  }`}
+                >
+                  Undo SQL
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailTab("ddl")}
+                  className={`px-2.5 py-1 rounded text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    effectiveDetailTab === "ddl"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  DDL Operations
+                </button>
+              </div>
             </div>
+
+            {effectiveDetailTab === "ddl" ? (
+              <RunlistDdlPanel scriptId={activeScript.id} fullHeight />
+            ) : (
+              <div className="flex-1 overflow-auto">
+                {(effectiveDetailTab === "undo" ? loadingUndoSql : loadingSql) ? (
+                  <div className="p-4 flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    {effectiveDetailTab === "undo" ? "Loading undo SQL..." : "Loading SQL..."}
+                  </div>
+                ) : (
+                  <SqlCodeBlock code={effectiveDetailTab === "undo" ? activeUndoSql : activeSql} />
+                )}
+              </div>
+            )}
           </>
         )}
       </main>
