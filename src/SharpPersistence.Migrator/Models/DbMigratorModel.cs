@@ -35,6 +35,10 @@ public sealed class DbMigratorModel
 
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal string? LastScriptId { get; set; }
+
+    [JsonInclude]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal List<PostgresExtensionSchema>? Extensions { get; set; }
 
     [JsonInclude]

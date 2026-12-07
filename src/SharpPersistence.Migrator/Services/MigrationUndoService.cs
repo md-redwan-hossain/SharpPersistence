@@ -74,6 +74,7 @@ internal sealed partial class MigrationUndoService
         bool allowOffline = false)
     {
         EnsureUndoAllowed();
+        await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, ct).ConfigureAwait(false);
 
         if (resume)
         {
@@ -186,6 +187,8 @@ internal sealed partial class MigrationUndoService
             }
 
             var undoSql = await File.ReadAllTextAsync(undoSqlPath, ct).ConfigureAwait(false);
+            EnsureNoUnresolvedUndoNotSupportedMarkers(undoSql, $"{entry.RegistryName}/{entry.ScriptName}", undoSqlPath);
+
             var patchJson = await File.ReadAllTextAsync(patchPath, ct).ConfigureAwait(false);
             var patch = UndoSnapshotPatchBuilder.DeserializePatch(patchJson);
 
@@ -304,6 +307,14 @@ internal sealed partial class MigrationUndoService
             ? await File.ReadAllTextAsync(lockState.UndoSqlPath, ct).ConfigureAwait(false)
             : string.Empty;
 
+        if (lockState.Stage == UndoLockStage.DbPending)
+        {
+            EnsureNoUnresolvedUndoNotSupportedMarkers(
+                undoSql,
+                $"{lockState.Registry}/{Path.GetFileName(lockState.SqlPath)}",
+                lockState.UndoSqlPath);
+        }
+
         var snapshotName = lockState.Registry;
         if (File.Exists(lockState.PatchPath))
         {
@@ -330,6 +341,23 @@ internal sealed partial class MigrationUndoService
         return new UndoMigrationPlan(lockState.Registry, IsResume: true, [item]);
     }
 
+    private static void EnsureNoUnresolvedUndoNotSupportedMarkers(
+        string undoSql,
+        string scriptDisplayName,
+        string undoSqlPath)
+    {
+        var unresolvedIds = UndoSnapshotPatchBuilder.FindUnresolvedUndoNotSupportedIds(undoSql);
+        if (unresolvedIds.Count > 0)
+        {
+            var ids = unresolvedIds.Where(static id => !string.IsNullOrWhiteSpace(id)).ToList();
+            var idSuffix = ids.Count > 0 ? $": {string.Join(", ", ids)}" : string.Empty;
+            throw new InvalidOperationException(
+                $"Cannot undo '{scriptDisplayName}' because '{Path.GetFileName(undoSqlPath)}' contains unresolved " +
+                $"{DbMigratorConsts.UndoNotSupportedMarker} marker(s){idSuffix}. " +
+                $"Replace them with manual reverse SQL (or verify DB state) and remove the '{DbMigratorConsts.UndoNotSupportedMarker}' line(s) before retrying.");
+        }
+    }
+
     public async Task<UndoMigrationResult> ExecuteUndoAsync(
         UndoMigrationPlan plan,
         CancellationToken ct = default,
@@ -337,6 +365,14 @@ internal sealed partial class MigrationUndoService
         bool allowOffline = false)
     {
         EnsureUndoAllowed();
+
+        if (!plan.IsResume)
+        {
+            foreach (var item in plan.Items)
+            {
+                EnsureNoUnresolvedUndoNotSupportedMarkers(item.UndoSql, $"{item.RegistryName}/{item.ScriptName}", item.UndoSqlPath);
+            }
+        }
 
         var lockPath = ResolveLockPath(_scriptStore);
         var snapshotsDir = _scriptStore.ResolveSnapshotDirectory();

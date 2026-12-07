@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
@@ -40,6 +41,7 @@ internal static class UndoSnapshotPatchBuilder
 
         var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new DbMigratorModel();
         var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new DbMigratorModel();
+        patch.PreviousLastScriptId = prev.LastScriptId;
         var keyComparer = dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
         var modifiedTableKeys = CollectModifiedTableKeys(forwardOperations, dialect, keyComparer);
 
@@ -79,7 +81,8 @@ internal static class UndoSnapshotPatchBuilder
         string generatedUpSql,
         bool isDeferredDropScript,
         bool pairedWithOtherGlobalScript,
-        IMigrationDialect dialect)
+        IMigrationDialect dialect,
+        Guid? pairedPreGlobalScriptId = null)
     {
         var patch = new UndoSnapshotPatch
         {
@@ -94,6 +97,9 @@ internal static class UndoSnapshotPatchBuilder
 
         var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new DbMigratorModel();
         var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson) ?? new DbMigratorModel();
+        patch.PreviousLastScriptId = isDeferredDropScript && pairedPreGlobalScriptId is { } preId && preId != Guid.Empty
+            ? preId.ToString("N")
+            : prev.LastScriptId;
         var keyComparer = dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
         (patch.RemoveEnums, patch.RestoreEnums) = PopulateDelta(
@@ -118,17 +124,22 @@ internal static class UndoSnapshotPatchBuilder
         Guid scriptId,
         string snapshotName,
         string? existingSnapshotJson,
-        string generatedUpSql) =>
-        new()
+        string generatedUpSql,
+        string? updatedSnapshotJson = null)
+    {
+        var postJson = updatedSnapshotJson ?? existingSnapshotJson;
+        return new UndoSnapshotPatch
         {
             ScriptId = scriptId.ToString("N"),
             SnapshotName = snapshotName,
             SnapshotExistedBefore = existingSnapshotJson is not null,
             GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
-            PostSnapshotChecksum = existingSnapshotJson is not null
-                ? SnapshotJsonSerializer.ComputeSha256(existingSnapshotJson)
-                : null
+            PostSnapshotChecksum = postJson is not null
+                ? SnapshotJsonSerializer.ComputeSha256(postJson)
+                : null,
+            PreviousLastScriptId = SnapshotJsonSerializer.TryReadLastScriptId(existingSnapshotJson)
         };
+    }
 
     public static string SerializePatch(UndoSnapshotPatch patch) =>
         JsonSerializer.Serialize(patch, SnapshotJsonSerializer.UndoPatchOptions);
@@ -145,21 +156,281 @@ internal static class UndoSnapshotPatchBuilder
         IReadOnlyList<SchemaOperation>? forwardOperations = null,
         OracleMigratorOptions? oracleOptions = null)
     {
+        var (undoSql, _) = BuildUndoSqlWithCorrelation(
+            previousSnapshotJson,
+            updatedSnapshotJson,
+            upSql: string.Empty,
+            dialect,
+            oracleCompat,
+            forwardOperations,
+            oracleOptions);
+        return undoSql;
+    }
+
+    public static (string UndoSql, string AnnotatedUpSql) BuildUndoSqlWithCorrelation(
+        string? previousSnapshotJson,
+        string updatedSnapshotJson,
+        string upSql,
+        SqlDialect dialect,
+        OracleDbCompatibility oracleCompat,
+        IReadOnlyList<SchemaOperation>? forwardOperations = null,
+        OracleMigratorOptions? oracleOptions = null)
+    {
         var previousModel = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
             ?? new DbMigratorModel { Dialect = dialect };
 
         ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
 
-        var reverseDiff = StandaloneSchemaDiffer.GenerateDiff(
-            previousModel,
-            updatedSnapshotJson,
-            dialect,
-            interactiveRenamePrompt: false,
-            oracleCompat,
-            serializeUpdatedSnapshot: false,
-            oracleOptions: oracleOptions);
+        try
+        {
+            var reverseDiff = StandaloneSchemaDiffer.GenerateDiff(
+                previousModel,
+                updatedSnapshotJson,
+                dialect,
+                interactiveRenamePrompt: false,
+                oracleCompat,
+                serializeUpdatedSnapshot: false,
+                oracleOptions: oracleOptions);
 
-        return CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript);
+            return (CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript), upSql);
+        }
+        catch (NotSupportedException)
+        {
+            return BuildUndoSqlPerOperationFallback(
+                previousModel,
+                updatedSnapshotJson,
+                upSql,
+                dialect,
+                oracleCompat,
+                forwardOperations,
+                oracleOptions);
+        }
+    }
+
+    public static IReadOnlyList<string> FindUnresolvedUndoNotSupportedIds(string? undoSql)
+    {
+        if (string.IsNullOrWhiteSpace(undoSql))
+        {
+            return [];
+        }
+
+        List<string>? unresolved = null;
+        using var reader = new StringReader(undoSql);
+        var awaitingCorrelationId = false;
+        while (reader.ReadLine() is { } rawLine)
+        {
+            var line = rawLine.Trim();
+            if (line.StartsWith(DbMigratorConsts.UndoNotSupportedMarker, StringComparison.OrdinalIgnoreCase))
+            {
+                (unresolved ??= []).Add(string.Empty);
+                awaitingCorrelationId = true;
+                continue;
+            }
+
+            if (awaitingCorrelationId)
+            {
+                awaitingCorrelationId = false;
+                if (line.StartsWith(DbMigratorConsts.UndoCorrelationPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    var id = line[DbMigratorConsts.UndoCorrelationPrefix.Length..].Trim();
+                    if (!string.IsNullOrEmpty(id) && unresolved is { Count: > 0 })
+                    {
+                        unresolved[^1] = id;
+                    }
+                }
+            }
+        }
+
+        return unresolved is null ? [] : unresolved;
+    }
+
+    private static (string UndoSql, string AnnotatedUpSql) BuildUndoSqlPerOperationFallback(
+        DbMigratorModel previousModel,
+        string updatedSnapshotJson,
+        string upSql,
+        SqlDialect dialect,
+        OracleDbCompatibility oracleCompat,
+        IReadOnlyList<SchemaOperation>? forwardOperations,
+        OracleMigratorOptions? oracleOptions)
+    {
+        var updatedModel = StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson, dialect)
+            ?? new DbMigratorModel { Dialect = dialect };
+        var effectiveOracleOptions = oracleOptions ?? new OracleMigratorOptions { Compatibility = oracleCompat };
+        var generator = MigrationDialectRegistry.Get(dialect, effectiveOracleOptions).CreateDdlGenerator();
+
+        var reverseOps = StandaloneSchemaDiffer.ComputeOperations(updatedModel, previousModel, confirmRename: null, dialect);
+        var keyComparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var unsupportedBlocks = new List<string>();
+        var supportedReverseOps = new List<SchemaOperation>(reverseOps.Count);
+        var correlationByKey = new Dictionary<string, Queue<string>>(keyComparer);
+        var (reverseToForwardTable, reverseToForwardColumn) = BuildRenameMaps(forwardOperations, dialect, keyComparer);
+
+        foreach (var op in reverseOps)
+        {
+            try
+            {
+                _ = generator.GenerateSql([op]);
+                supportedReverseOps.Add(op);
+            }
+            catch (NotSupportedException)
+            {
+                var correlationId = Guid.CreateVersion7().ToString("N");
+                unsupportedBlocks.Add(
+                    $"{DbMigratorConsts.UndoNotSupportedMarker}{Environment.NewLine}" +
+                    $"{DbMigratorConsts.UndoCorrelationPrefix}{correlationId}");
+
+                var opKey = BuildOperationCorrelationKey(op, dialect, reverseToForwardTable, reverseToForwardColumn);
+                if (opKey is not null)
+                {
+                    if (!correlationByKey.TryGetValue(opKey, out var queue))
+                    {
+                        queue = new Queue<string>();
+                        correlationByKey[opKey] = queue;
+                    }
+
+                    queue.Enqueue(correlationId);
+                }
+            }
+        }
+
+        // Generate all reversible operations in a single batch to preserve transaction boundaries,
+        // concurrent index ordering (PostgreSQL), and GRANT REFERENCES deduplication (Oracle).
+        var supportedSql = supportedReverseOps.Count > 0
+            ? generator.GenerateSql(supportedReverseOps).Trim()
+            : string.Empty;
+
+        var undoSections = new List<string>(unsupportedBlocks.Count + 1);
+        undoSections.AddRange(unsupportedBlocks);
+        if (!string.IsNullOrEmpty(supportedSql))
+        {
+            undoSections.Add(supportedSql);
+        }
+
+        var undoSql = undoSections.Count > 0
+            ? string.Join(Environment.NewLine + Environment.NewLine, undoSections) + Environment.NewLine
+            : string.Empty;
+
+        var annotatedUpSql = AnnotateForwardUpSql(upSql, forwardOperations, correlationByKey, generator, dialect);
+        return (undoSql, annotatedUpSql);
+    }
+
+    private static string AnnotateForwardUpSql(
+        string originalUpSql,
+        IReadOnlyList<SchemaOperation>? forwardOperations,
+        Dictionary<string, Queue<string>> correlationByKey,
+        ISqlDialectGenerator generator,
+        SqlDialect dialect)
+    {
+        if (correlationByKey.Count == 0 || forwardOperations is not { Count: > 0 } || string.IsNullOrWhiteSpace(originalUpSql))
+        {
+            return originalUpSql;
+        }
+
+        var mainOps = forwardOperations
+            .Where(static op => op is not AddForeignKeyOp { ForeignKey.IsCircular: true })
+            .ToList();
+        if (mainOps.Count == 0)
+        {
+            return originalUpSql;
+        }
+
+        var opComments = new Dictionary<SchemaOperation, string>(ReferenceEqualityComparer.Instance);
+        foreach (var fwdOp in mainOps)
+        {
+            var opKey = BuildOperationCorrelationKey(fwdOp, dialect, null, null);
+            if (opKey is not null &&
+                correlationByKey.TryGetValue(opKey, out var queue) &&
+                queue.Count > 0)
+            {
+                opComments[fwdOp] = $"{DbMigratorConsts.UndoCorrelationPrefix}{queue.Dequeue()}";
+            }
+        }
+
+        if (opComments.Count == 0)
+        {
+            return originalUpSql;
+        }
+
+        return generator.GenerateSql(mainOps, opComments);
+    }
+
+    private static (Dictionary<string, string> TableMap, Dictionary<string, string> ColumnMap) BuildRenameMaps(
+        IReadOnlyList<SchemaOperation>? forwardOperations,
+        SqlDialect dialect,
+        StringComparer comparer)
+    {
+        var tableMap = new Dictionary<string, string>(comparer);
+        var columnMap = new Dictionary<string, string>(comparer);
+        if (forwardOperations is not { Count: > 0 })
+        {
+            return (tableMap, columnMap);
+        }
+
+        foreach (var op in forwardOperations)
+        {
+            if (op is RenameTableOp rt)
+            {
+                var oldKey = $"{NormSchema(rt.OldSchema, dialect)}.{NormIdent(rt.OldTableName, dialect)}";
+                var newKey = $"{NormSchema(rt.NewSchema, dialect)}.{NormIdent(rt.NewTableName, dialect)}";
+                tableMap[oldKey] = newKey;
+            }
+            else if (op is RenameColumnOp rc)
+            {
+                var tbl = $"{NormSchema(rc.Schema, dialect)}.{NormIdent(rc.TableName, dialect)}";
+                var oldColKey = $"{tbl}.{NormIdent(rc.OldName, dialect)}";
+                var newColKey = $"{tbl}.{NormIdent(rc.NewName, dialect)}";
+                columnMap[oldColKey] = newColKey;
+            }
+        }
+
+        return (tableMap, columnMap);
+    }
+
+    private static string NormSchema(string? schema, SqlDialect dialect)
+    {
+        if (dialect == SqlDialect.PostgreSql)
+        {
+            return string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
+        }
+
+        return schema?.Trim().ToUpperInvariant() ?? string.Empty;
+    }
+
+    private static string NormIdent(string? ident, SqlDialect dialect) =>
+        dialect == SqlDialect.PostgreSql ? (ident?.Trim() ?? string.Empty) : (ident?.Trim().ToUpperInvariant() ?? string.Empty);
+
+    private static string? BuildOperationCorrelationKey(
+        SchemaOperation op,
+        SqlDialect dialect,
+        Dictionary<string, string>? tableMap,
+        Dictionary<string, string>? columnMap)
+    {
+        string MapTable(string? schema, string table)
+        {
+            var raw = $"{NormSchema(schema, dialect)}.{NormIdent(table, dialect)}";
+            return tableMap is not null && tableMap.TryGetValue(raw, out var mapped) ? mapped : raw;
+        }
+
+        string MapCol(string? schema, string table, string col)
+        {
+            var tbl = MapTable(schema, table);
+            var raw = $"{tbl}.{NormIdent(col, dialect)}";
+            return columnMap is not null && columnMap.TryGetValue(raw, out var mapped) ? mapped : raw;
+        }
+
+        return op switch
+        {
+            AlterColumnOp alc => $"COL:{MapCol(alc.Schema, alc.TableName, alc.NewCol.ColumnName)}",
+            AddColumnOp add => $"COL:{MapCol(add.Schema, add.TableName, add.Column.ColumnName)}",
+            DropColumnOp drop => $"COL:{MapCol(drop.Schema, drop.TableName, drop.ColumnName)}",
+            RenameColumnOp rc => $"COL:{MapCol(rc.Schema, rc.TableName, rc.NewName)}",
+            CreateTableOp ct => $"TBL:{MapTable(ct.Table.Schema, ct.Table.TableName)}",
+            DropTableOp dt => $"TBL:{MapTable(dt.Schema, dt.TableName)}",
+            RenameTableOp rt => $"TBL:{MapTable(rt.NewSchema, rt.NewTableName)}",
+            CreateSequenceOp cs => $"SEQ:{NormSchema(cs.Sequence.Schema, dialect)}.{NormIdent(cs.Sequence.Name, dialect)}",
+            DropSequenceOp ds => $"SEQ:{NormSchema(ds.Schema, dialect)}.{NormIdent(ds.Name, dialect)}",
+            _ => null
+        };
     }
 
     private static void ApplyReverseRenameHints(
@@ -432,6 +703,8 @@ internal static class UndoSnapshotPatchBuilder
 
     private static void ApplyPatchToModel(UndoSnapshotPatch patch, DbMigratorModel model, IMigrationDialect dialect)
     {
+        model.LastScriptId = patch.PreviousLastScriptId;
+
         if (patch.RemoveTables is { Count: > 0 })
         {
             var removeSet = patch.RemoveTables.ToHashSet(StringComparer.OrdinalIgnoreCase);

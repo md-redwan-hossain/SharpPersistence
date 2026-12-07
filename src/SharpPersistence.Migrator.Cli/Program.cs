@@ -9,7 +9,7 @@ try
     var app = CliAppFactory.Create();
     return await app.RunAsync(args);
 }
-catch (CommandAppException ex)
+catch (Exception ex) when (ex is CommandAppException or InvalidOperationException or NotSupportedException or ArgumentException or FileNotFoundException or DirectoryNotFoundException)
 {
     Console.Error.WriteLine($"Error: {ex.Message}");
     return 1;

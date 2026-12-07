@@ -31,6 +31,7 @@ internal sealed class UndoSnapshotPatch
     public string GeneratedUpChecksum { get; set; } = string.Empty;
     public string? PostSnapshotChecksum { get; set; }
     public string? PairedDeferredScriptId { get; set; }
+    public string? PreviousLastScriptId { get; set; }
 
     public List<string>? RemoveTables { get; set; }
     public List<TableSchema>? RestoreTables { get; set; }

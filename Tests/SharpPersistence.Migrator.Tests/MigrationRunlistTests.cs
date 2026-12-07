@@ -515,4 +515,496 @@ public sealed class MigrationRunlistTests : IDisposable
         Assert.False(File.Exists(staleUndoPath));
         Assert.True(File.Exists(validUndoPath));
     }
+
+    [Fact]
+    public async Task SnapshotJsonSerializer_WithLastScriptId_IsByteIdenticalToCanonicalSerialize()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id1 = Guid.CreateVersion7().ToString("N");
+        var id2 = Guid.CreateVersion7().ToString("N");
+        var model = new DbMigratorModel
+        {
+            SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
+            Dialect = SharpPersistence.Enums.SqlDialect.PostgreSql,
+            Tables =
+            [
+                new TableSchema { EntityName = "Order", TableName = "orders", Schema = "public" }
+            ]
+        };
+
+        var withoutId = SnapshotJsonSerializer.SerializeSnapshot(model);
+        Assert.Null(SnapshotJsonSerializer.TryReadLastScriptId(withoutId));
+
+        // Insert from null
+        var stamped1 = SnapshotJsonSerializer.WithLastScriptId(withoutId, id1);
+        model.LastScriptId = id1;
+        Assert.Equal(SnapshotJsonSerializer.SerializeSnapshot(model), stamped1);
+        Assert.Equal(id1, SnapshotJsonSerializer.TryReadLastScriptId(stamped1));
+
+        // Update existing
+        var stamped2 = SnapshotJsonSerializer.WithLastScriptId(stamped1, id2);
+        model.LastScriptId = id2;
+        Assert.Equal(SnapshotJsonSerializer.SerializeSnapshot(model), stamped2);
+        Assert.Equal(id2, SnapshotJsonSerializer.TryReadLastScriptId(stamped2));
+
+        // Streaming file reader
+        var tempFile = Path.Combine(Path.GetTempPath(), $"sp_last_script_id_{Guid.NewGuid():N}.json");
+        try
+        {
+            await File.WriteAllTextAsync(tempFile, stamped2, ct);
+            Assert.Equal(id2, SnapshotJsonSerializer.TryReadLastScriptIdFromFile(tempFile));
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+
+        // Remove back to null
+        var cleared = SnapshotJsonSerializer.WithLastScriptId(stamped2, null);
+        model.LastScriptId = null;
+        Assert.Equal(SnapshotJsonSerializer.SerializeSnapshot(model), cleared);
+        Assert.Null(SnapshotJsonSerializer.TryReadLastScriptId(cleared));
+    }
+
+    [Fact]
+    public async Task Generate_And_Undo_MaintainLastScriptId_AndIgnoreMetadataInPendingCheck()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager();
+        await manager.GenerateAsync("Initial", ct: ct);
+
+        var runlist = manager.CreateRunlistManager();
+        var entries1 = runlist.ResolveEffectiveOrder();
+        Assert.Equal(2, entries1.Count);
+        var first = entries1.Single(e => e.RegistryName == "UsersRegistry");
+        var other = entries1.Single(e => e.RegistryName == "OrdersRegistry");
+        var snapshotsDir = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(runlist.RunlistPath)!)!, DbMigratorConsts.SnapshotsDirectoryName);
+        var snapshotPath = Path.Combine(snapshotsDir, $"{first.RegistryName}.json");
+        var otherSnapshotPath = Path.Combine(snapshotsDir, $"{other.RegistryName}.json");
+
+        Assert.Equal(first.Id.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptIdFromFile(snapshotPath));
+        Assert.Equal(other.Id.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptIdFromFile(otherSnapshotPath));
+        Assert.DoesNotContain(runlist.Validate(), c => c.Severity is DoctorSeverity.Error or DoctorSeverity.Warning);
+
+        // No-op generate (without allowEmpty) must not touch lastScriptId
+        await manager.GenerateAsync("NoOp", ct: ct);
+        Assert.Equal(first.Id.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptIdFromFile(snapshotPath));
+
+        // Empty migration updates target registry lastScriptId without touching other registry, and undo restores it cleanly
+        await manager.GenerateAsync("EmptyStep", registryFilter: "UsersRegistry", allowEmpty: true, ct: ct);
+        var entries2 = runlist.ResolveEffectiveOrder();
+        Assert.Equal(3, entries2.Count);
+        var second = entries2.Last(e => e.RegistryName == "UsersRegistry");
+        Assert.Equal(second.Id.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptIdFromFile(snapshotPath));
+        Assert.Equal(other.Id.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptIdFromFile(otherSnapshotPath));
+
+        var patchPath = Path.Combine(snapshotsDir, DbMigratorConsts.UndoSnapshotsDirectoryName, $"{second.Id:N}.undo.json");
+        var patch = UndoSnapshotPatchBuilder.DeserializePatch(await File.ReadAllTextAsync(patchPath, ct));
+        Assert.Equal(first.Id.ToString("N"), patch.PreviousLastScriptId);
+        Assert.Equal(SnapshotJsonSerializer.ComputeSha256(await File.ReadAllTextAsync(snapshotPath, ct)), patch.PostSnapshotChecksum);
+
+        var restoredJson = UndoSnapshotPatchBuilder.ApplyPatchInMemory(patch, await File.ReadAllTextAsync(snapshotPath, ct), SharpPersistence.Migrator.Dialects.MigrationDialectRegistry.Get(SharpPersistence.Enums.SqlDialect.PostgreSql));
+        Assert.Equal(first.Id.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptId(restoredJson));
+    }
+
+    [Fact]
+    public async Task Validate_And_SyncPrune_DetectDanglingBehindAndLegacyLastScriptId()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager();
+        await manager.GenerateAsync("Initial", ct: ct);
+
+        var runlist = manager.CreateRunlistManager();
+        var first = runlist.ResolveEffectiveOrder().Single(e => e.RegistryName == "UsersRegistry");
+        var snapshotsDir = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(runlist.RunlistPath)!)!, DbMigratorConsts.SnapshotsDirectoryName);
+        var snapshotPath = Path.Combine(snapshotsDir, $"{first.RegistryName}.json");
+        var originalSnapshot = await File.ReadAllTextAsync(snapshotPath, ct);
+
+        // 1. Legacy snapshot (no lastScriptId) passes cleanly
+        await File.WriteAllTextAsync(snapshotPath, SnapshotJsonSerializer.WithLastScriptId(originalSnapshot, null), ct);
+        Assert.DoesNotContain(runlist.Validate(), c => c.Message.Contains("lastScriptId", StringComparison.Ordinal));
+        await File.WriteAllTextAsync(snapshotPath, originalSnapshot, ct);
+
+        // 2. Manual script added after lastScriptId -> Warning in base order
+        var secondId = Guid.CreateVersion7();
+        var secondPath = Path.Combine(Path.GetDirectoryName(first.FullPath)!, $"{secondId:N}_20261208000001_manual.sql");
+        await File.WriteAllTextAsync(secondPath, "-- manual data fix\n", ct);
+        await runlist.SyncAsync(prune: false, dryRun: false, ct: ct);
+
+        var behindChecks = runlist.Validate();
+        Assert.Contains(behindChecks, c => c.Severity == DoctorSeverity.Warning && c.Message.Contains("is behind latest script", StringComparison.Ordinal));
+
+        // 3. Reordering via overrides.jsonc does NOT falsely warn when snapshot points to latest base script
+        await File.WriteAllTextAsync(snapshotPath, SnapshotJsonSerializer.WithLastScriptId(originalSnapshot, secondId.ToString("N")), ct);
+        var overridesPath = Path.Combine(Path.GetDirectoryName(runlist.RunlistPath)!, DbMigratorConsts.RunlistOverridesFileName);
+        await File.WriteAllTextAsync(overridesPath, $"[[\"{secondId:N}\", \"{first.Id:N}\"]]", ct);
+        Assert.DoesNotContain(runlist.Validate(), c => c.Message.Contains("is behind latest script", StringComparison.Ordinal));
+        File.Delete(overridesPath);
+
+        // 4. Manually deleting script referenced by lastScriptId -> Error in Validate() and Warning in SyncAsync(--prune) without overwriting snapshot
+        File.Delete(secondPath);
+        Assert.Contains(runlist.Validate(), c => c.Severity == DoctorSeverity.Error && c.Message.Contains("missing or untracked lastScriptId", StringComparison.Ordinal));
+
+        var pruneResult = await runlist.SyncAsync(prune: true, dryRun: false, ct: ct);
+        Assert.NotNull(pruneResult.DanglingSnapshotLastScriptIds);
+        Assert.Single(pruneResult.DanglingSnapshotLastScriptIds);
+        Assert.Equal(secondId.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptIdFromFile(snapshotPath));
+
+        // After prune, Validate() must emit Error and NOT also emit Pass
+        var postPruneChecks = runlist.Validate();
+        Assert.Contains(postPruneChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("missing or untracked lastScriptId", StringComparison.Ordinal));
+        Assert.DoesNotContain(postPruneChecks, c => c.Severity == DoctorSeverity.Pass);
+
+        // 5. Cross-registry lastScriptId mismatch -> Error (and no Pass)
+        var other = runlist.ResolveEffectiveOrder().Single(e => e.RegistryName == "OrdersRegistry");
+        await File.WriteAllTextAsync(snapshotPath, SnapshotJsonSerializer.WithLastScriptId(originalSnapshot, other.Id.ToString("N")), ct);
+        var crossRegistryChecks = runlist.Validate();
+        Assert.Contains(crossRegistryChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("owned by different registry", StringComparison.Ordinal));
+        Assert.DoesNotContain(crossRegistryChecks, c => c.Severity == DoctorSeverity.Pass);
+
+        // 6. Merge-conflicted / invalid JSON snapshot -> Error (and no Pass)
+        await File.WriteAllTextAsync(snapshotPath, "{\n<<<<<<< HEAD\n  \"lastScriptId\": \"abc\"\n=======\n}\n", ct);
+        var corruptChecks = runlist.Validate();
+        Assert.Contains(corruptChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("invalid JSON", StringComparison.Ordinal));
+        Assert.DoesNotContain(corruptChecks, c => c.Severity == DoctorSeverity.Pass);
+    }
+
+    [Fact]
+    public async Task SnapshotJsonSerializer_HandlesBomLargeHeaderCorruptAndNonCanonicalJson()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var id1 = Guid.CreateVersion7().ToString("N");
+        var id2 = Guid.CreateVersion7().ToString("N");
+
+        // >4 KB enums array before lastScriptId + UTF-8 BOM
+        var bigModel = new DbMigratorModel
+        {
+            SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
+            Dialect = SharpPersistence.Enums.SqlDialect.PostgreSql,
+            LastScriptId = id1,
+            Enums = Enumerable.Range(0, 120)
+                .Select(i => new PostgresEnumSchema { Schema = "public", Name = $"status_enum_{i:D3}", Labels = ["a", "b", "c"] })
+                .ToList(),
+            Tables = []
+        };
+        var bigJson = SnapshotJsonSerializer.SerializeSnapshot(bigModel);
+        Assert.True(bigJson.IndexOf("\"lastScriptId\"", StringComparison.Ordinal) > 4096);
+
+        var tempFile = Path.Combine(Path.GetTempPath(), $"sp_bom_large_{Guid.NewGuid():N}.json");
+        try
+        {
+            await File.WriteAllTextAsync(tempFile, bigJson, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true), ct);
+            var readId = SnapshotJsonSerializer.TryReadLastScriptIdFromFile(tempFile, out var isInvalid);
+            Assert.False(isInvalid);
+            Assert.Equal(id1, readId);
+
+            // Corrupt file fails fast with isInvalid == true
+            await File.WriteAllTextAsync(tempFile, "{\n<<<<<<< HEAD\n  \"dialect\": \"PostgreSql\"\n", ct);
+            var corruptId = SnapshotJsonSerializer.TryReadLastScriptIdFromFile(tempFile, out var corruptInvalid);
+            Assert.True(corruptInvalid);
+            Assert.Null(corruptId);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
+
+        // Out-of-order JSON (lastScriptId after tables) must not create duplicate keys
+        var outOfOrder = "{\n  \"dialect\": \"PostgreSql\",\n  \"snapshotVersion\": 1,\n  \"tables\": [],\n  \"lastScriptId\": \"" + id1 + "\"\n}";
+        var updatedOutOfOrder = SnapshotJsonSerializer.WithLastScriptId(outOfOrder, id2);
+        Assert.Equal(1, updatedOutOfOrder.Split("\"lastScriptId\"").Length - 1);
+        Assert.Equal(id2, SnapshotJsonSerializer.TryReadLastScriptId(updatedOutOfOrder));
+
+        var clearedOutOfOrder = SnapshotJsonSerializer.WithLastScriptId(outOfOrder, null);
+        Assert.DoesNotContain("\"lastScriptId\"", clearedOutOfOrder, StringComparison.Ordinal);
+
+        // Paired _global + _deferred_drop_global undo restores globalId (not older S0)
+        var s0 = Guid.CreateVersion7().ToString("N");
+        var globalId = Guid.CreateVersion7();
+        var deferredDropId = Guid.CreateVersion7();
+        var dialect = SharpPersistence.Migrator.Dialects.MigrationDialectRegistry.Get(SharpPersistence.Enums.SqlDialect.PostgreSql);
+        var prevGlobalJson = SnapshotJsonSerializer.SerializeSnapshot(new DbMigratorModel
+        {
+            SnapshotVersion = 1,
+            Dialect = SharpPersistence.Enums.SqlDialect.PostgreSql,
+            LastScriptId = s0,
+            Enums = [new PostgresEnumSchema { Schema = "public", Name = "old_enum", Labels = ["x"] }]
+        });
+        var nextGlobalJson = SnapshotJsonSerializer.SerializeSnapshot(new DbMigratorModel
+        {
+            SnapshotVersion = 1,
+            Dialect = SharpPersistence.Enums.SqlDialect.PostgreSql,
+            LastScriptId = deferredDropId.ToString("N"),
+            Enums = [new PostgresEnumSchema { Schema = "public", Name = "new_enum", Labels = ["y"] }]
+        });
+
+        var deferredPatch = UndoSnapshotPatchBuilder.BuildGlobalObjectsPatch(
+            deferredDropId, prevGlobalJson, nextGlobalJson, "DROP TYPE old_enum;",
+            isDeferredDropScript: true, pairedWithOtherGlobalScript: true, dialect,
+            pairedPreGlobalScriptId: globalId);
+        Assert.Equal(globalId.ToString("N"), deferredPatch.PreviousLastScriptId);
+
+        var afterDeferredUndo = UndoSnapshotPatchBuilder.ApplyPatchInMemory(deferredPatch, nextGlobalJson, dialect);
+        Assert.Equal(globalId.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptId(afterDeferredUndo));
+
+        // Empty patch when no prior snapshot exists
+        var noPriorEmpty = UndoSnapshotPatchBuilder.BuildEmptyPatch(Guid.CreateVersion7(), "BrandNewRegistry", null, "-- empty");
+        Assert.False(noPriorEmpty.SnapshotExistedBefore);
+        Assert.Null(noPriorEmpty.PreviousLastScriptId);
+    }
+
+    [Fact]
+    public async Task FileOperationJournal_RollsBackUncommittedChanges_AndAutoRecoversAbandonedJournal()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager();
+        var store = manager.ScriptStore;
+        var scriptsDir = store.ResolveMigrationsDirectory();
+        var baseDir = FileOperationJournal.ResolveBaseDir(store);
+        Directory.CreateDirectory(scriptsDir);
+
+        var existingFile = Path.Combine(scriptsDir, "existing.txt");
+        var moveSrc = Path.Combine(scriptsDir, "move_src.txt");
+        var moveDst = Path.Combine(scriptsDir, "move_dst.txt");
+        var deleteTarget = Path.Combine(scriptsDir, "to_delete.txt");
+        var newFile = Path.Combine(scriptsDir, "created.sql");
+
+        await File.WriteAllTextAsync(existingFile, "original-content", ct);
+        await File.WriteAllTextAsync(moveSrc, "move-content", ct);
+        await File.WriteAllTextAsync(deleteTarget, "delete-content", ct);
+
+        // 1. Uncommitted DisposeAsync automatically rolls back all 4 operations
+        await using (var trx = await FileOperationJournal.BeginAsync(store, "test-rollback", checkUndoLock: false, ct))
+        {
+            await trx.WriteFileAsync(newFile, "-- new sql", ct);
+            await trx.WriteFileAsync(existingFile, "mutated-content", ct);
+            trx.MoveFile(moveSrc, moveDst);
+            trx.DeleteFile(deleteTarget);
+
+            Assert.True(File.Exists(newFile));
+            Assert.Equal("mutated-content", await File.ReadAllTextAsync(existingFile, ct));
+            Assert.True(File.Exists(moveDst));
+            Assert.False(File.Exists(deleteTarget));
+            // intentionally no trx.Commit()
+        }
+
+        Assert.False(File.Exists(newFile));
+        Assert.Equal("original-content", await File.ReadAllTextAsync(existingFile, ct));
+        Assert.True(File.Exists(moveSrc));
+        Assert.False(File.Exists(moveDst));
+        Assert.True(File.Exists(deleteTarget));
+        Assert.False(File.Exists(Path.Combine(baseDir, DbMigratorConsts.IoTrxLockFileName)));
+        Assert.False(Directory.Exists(Path.Combine(baseDir, DbMigratorConsts.IoTrxBackupDirectoryName)));
+
+        // 2. Simulated hard crash (abandoned .io-trx.lock + .io-trx.bak/) is auto-recovered
+        var bakDir = Path.Combine(baseDir, DbMigratorConsts.IoTrxBackupDirectoryName);
+        Directory.CreateDirectory(bakDir);
+        var bakFile = Path.Combine(bakDir, "0.bak");
+        await File.WriteAllTextAsync(bakFile, "original-content", ct);
+        await File.WriteAllTextAsync(existingFile, "crashed-half-write", ct);
+        await File.WriteAllTextAsync(newFile, "-- orphaned sql", ct);
+
+        var abandonedJournal = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            operation = "generate",
+            processId = 999999,
+            entries = new object[]
+            {
+                new { kind = "Create", path = newFile },
+                new { kind = "Overwrite", path = existingFile, backupPath = bakFile }
+            }
+        });
+        await File.WriteAllTextAsync(Path.Combine(baseDir, DbMigratorConsts.IoTrxLockFileName), abandonedJournal, ct);
+
+        var recovered = await FileOperationJournal.RecoverIfNeededAsync(store, ct);
+        Assert.True(recovered);
+        Assert.False(File.Exists(newFile));
+        Assert.Equal("original-content", await File.ReadAllTextAsync(existingFile, ct));
+        Assert.False(File.Exists(Path.Combine(baseDir, DbMigratorConsts.IoTrxLockFileName)));
+        Assert.False(Directory.Exists(bakDir));
+    }
+
+    [Fact]
+    public void BuildUndoSqlWithCorrelation_OracleDropIdentity_PreservesReversibleOps_AndCorrelates32CharUuidV7()
+    {
+        var oldCol = new ColumnSchema
+        {
+            PropertyName = "SpecId",
+            ColumnName = "SPEC_ID",
+            SqlType = "NUMBER(19)",
+            IsNullable = false,
+            IsIdentity = true
+        };
+        var newCol = new ColumnSchema
+        {
+            PropertyName = "SpecId",
+            ColumnName = "SPEC_ID",
+            SqlType = "NUMBER(19)",
+            IsNullable = false,
+            IsIdentity = false
+        };
+        var notesCol = new ColumnSchema
+        {
+            PropertyName = "Notes",
+            ColumnName = "NOTES",
+            SqlType = "NVARCHAR2(200)",
+            IsNullable = true
+        };
+
+        var prevModel = new DbMigratorModel
+        {
+            SnapshotVersion = 1,
+            Dialect = SharpPersistence.Enums.SqlDialect.Oracle,
+            Tables =
+            [
+                new TableSchema { EntityName = "Spec", TableName = "SPEC_TBL", Schema = "SMM", Columns = [oldCol] }
+            ]
+        };
+        var nextModel = new DbMigratorModel
+        {
+            SnapshotVersion = 1,
+            Dialect = SharpPersistence.Enums.SqlDialect.Oracle,
+            Tables =
+            [
+                new TableSchema { EntityName = "Spec", TableName = "SPEC_TBL", Schema = "SMM", Columns = [newCol, notesCol] }
+            ]
+        };
+
+        var prevJson = SnapshotJsonSerializer.SerializeSnapshot(prevModel);
+        var forwardDiff = SharpPersistence.Migrator.Diffing.StandaloneSchemaDiffer.GenerateDiff(
+            nextModel, prevJson, SharpPersistence.Enums.SqlDialect.Oracle, interactiveRenamePrompt: false);
+
+        Assert.True(forwardDiff.HasChanges);
+        var (undoSql, annotatedUpSql) = UndoSnapshotPatchBuilder.BuildUndoSqlWithCorrelation(
+            prevJson,
+            forwardDiff.UpdatedSnapshotJson,
+            forwardDiff.SqlScript,
+            SharpPersistence.Enums.SqlDialect.Oracle,
+            SharpPersistence.Migrator.Enums.OracleDbCompatibility.Oracle19,
+            forwardDiff.Operations);
+
+        // Reversible op (DROP COLUMN "NOTES") is preserved
+        Assert.Contains("DROP COLUMN \"NOTES\"", undoSql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(DbMigratorConsts.UndoNotSupportedMarker, undoSql, StringComparison.Ordinal);
+
+        var unresolvedIds = UndoSnapshotPatchBuilder.FindUnresolvedUndoNotSupportedIds(undoSql);
+        var id = Assert.Single(unresolvedIds);
+        Assert.True(Guid.TryParseExact(id, "N", out _), $"Expected 32-char hex GUID, got '{id}'");
+        Assert.Contains($"{DbMigratorConsts.UndoCorrelationPrefix}{id}", undoSql, StringComparison.Ordinal);
+        Assert.Contains($"{DbMigratorConsts.UndoCorrelationPrefix}{id}", annotatedUpSql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MigrationUndoService_BlocksOnUnresolvedUndoNotSupportedMarker_AndAllowsOnceRemoved()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager();
+        manager.Options.AllowMigrationUndoPredicate = _ => true;
+        await manager.GenerateAsync("Initial", ct: ct);
+
+        var runlist = manager.CreateRunlistManager();
+        var first = runlist.ResolveEffectiveOrder().Single(e => e.RegistryName == "OrdersRegistry");
+        var undoSqlPath = MigrationScriptGenerator.GetUndoSqlPath(first.FullPath);
+        var originalUndoSql = await File.ReadAllTextAsync(undoSqlPath, ct);
+        var markerId = Guid.CreateVersion7().ToString("N");
+
+        await File.WriteAllTextAsync(
+            undoSqlPath,
+            $"{DbMigratorConsts.UndoNotSupportedMarker}{Environment.NewLine}{DbMigratorConsts.UndoCorrelationPrefix}{markerId}{Environment.NewLine}{originalUndoSql}",
+            ct);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => manager.PlanUndoAsync("OrdersRegistry", steps: 1, toScriptId: null, resume: false, cancellationToken: ct));
+        Assert.Contains(DbMigratorConsts.UndoNotSupportedMarker, ex.Message, StringComparison.Ordinal);
+        Assert.Contains(markerId, ex.Message, StringComparison.Ordinal);
+
+        // Removing the marker unblocks undo planning
+        await File.WriteAllTextAsync(undoSqlPath, originalUndoSql, ct);
+        var plan = await manager.PlanUndoAsync("OrdersRegistry", steps: 1, toScriptId: null, resume: false, cancellationToken: ct);
+        Assert.Single(plan.Items);
+
+        // Resume at DbPending also blocks if marker is present
+        var baseDir = FileOperationJournal.ResolveBaseDir(manager.ScriptStore);
+        var lockPath = Path.Combine(baseDir, DbMigratorConsts.UndoLockFileName);
+        await File.WriteAllTextAsync(
+            undoSqlPath,
+            $"{DbMigratorConsts.UndoNotSupportedMarker}{Environment.NewLine}{DbMigratorConsts.UndoCorrelationPrefix}{markerId}{Environment.NewLine}{originalUndoSql}",
+            ct);
+        var lockJson = System.Text.Json.JsonSerializer.Serialize(new UndoLockState
+        {
+            ScriptId = first.Id.ToString("N"),
+            Registry = "OrdersRegistry",
+            Stage = UndoLockStage.DbPending,
+            SqlPath = first.FullPath,
+            UndoSqlPath = undoSqlPath,
+            PatchPath = Path.Combine(manager.ScriptStore.ResolveSnapshotDirectory(), DbMigratorConsts.UndoSnapshotsDirectoryName, $"{first.Id:N}.undo.json"),
+            ProcessId = Environment.ProcessId,
+            StartedAtUtc = DateTimeOffset.UtcNow
+        }, SnapshotJsonSerializer.Options);
+        await File.WriteAllTextAsync(lockPath, lockJson, ct);
+        try
+        {
+            var resumeEx = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => manager.PlanUndoAsync(null, steps: null, toScriptId: null, resume: true, cancellationToken: ct));
+            Assert.Contains(DbMigratorConsts.UndoNotSupportedMarker, resumeEx.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (File.Exists(lockPath)) File.Delete(lockPath);
+        }
+    }
+
+    [Fact]
+    public async Task FileOperationJournal_MoveOverwriteRollback_AndConcurrentGenerateSync_DoNotDeadlock()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager();
+        var store = manager.ScriptStore;
+        var scriptsDir = store.ResolveMigrationsDirectory();
+        Directory.CreateDirectory(scriptsDir);
+
+        // 1. MoveFile overwriting an existing destination restores both source and destination on rollback
+        var src = Path.Combine(scriptsDir, "mv_src.txt");
+        var dst = Path.Combine(scriptsDir, "mv_dst.txt");
+        await File.WriteAllTextAsync(src, "src-original", ct);
+        await File.WriteAllTextAsync(dst, "dst-original", ct);
+
+        await using (var trx = await FileOperationJournal.BeginAsync(store, "test-move-overwrite", checkUndoLock: false, ct))
+        {
+            trx.MoveFile(src, dst);
+            Assert.False(File.Exists(src));
+            Assert.Equal("src-original", await File.ReadAllTextAsync(dst, ct));
+            // intentionally uncommitted
+        }
+
+        Assert.Equal("src-original", await File.ReadAllTextAsync(src, ct));
+        Assert.Equal("dst-original", await File.ReadAllTextAsync(dst, ct));
+        File.Delete(src);
+        File.Delete(dst);
+
+        // 2. Concurrent generate + runlist sync serialize cleanly without AB-BA deadlock
+        await manager.GenerateAsync("Initial", ct: ct);
+        var runlist = manager.CreateRunlistManager();
+        var t1 = Task.Run(() => manager.GenerateAsync("EmptyA", registryFilter: "OrdersRegistry", allowEmpty: true, ct: ct), ct);
+        var t2 = Task.Run(() => runlist.SyncAsync(prune: false, dryRun: false, ct: ct), ct);
+        await Task.WhenAll(t1, t2);
+        Assert.DoesNotContain(runlist.Validate(), c => c.Severity == DoctorSeverity.Error);
+    }
+
+    [Fact]
+    public void PostgresDialectGenerator_LeadingComments_PreservesSingleTransactionBlock()
+    {
+        var pg = SharpPersistence.Migrator.Dialects.MigrationDialectRegistry.Get(SharpPersistence.Enums.SqlDialect.PostgreSql).CreateDdlGenerator();
+        var op1 = new SharpPersistence.Migrator.Diffing.AddColumnOp("public", "orders", new ColumnSchema { PropertyName = "A", ColumnName = "a", SqlType = "text", IsNullable = true });
+        var op2 = new SharpPersistence.Migrator.Diffing.AddColumnOp("public", "orders", new ColumnSchema { PropertyName = "B", ColumnName = "b", SqlType = "text", IsNullable = true });
+        var comments = new Dictionary<SharpPersistence.Migrator.Diffing.SchemaOperation, string>(ReferenceEqualityComparer.Instance)
+        {
+            [op2] = "-- undo: 019b8c2a4f107a3b9e2d1c4a5b6e7f80"
+        };
+
+        var sql = pg.GenerateSql([op1, op2], comments);
+        Assert.Equal(1, sql.Split("BEGIN;").Length - 1);
+        Assert.Equal(1, sql.Split("COMMIT;").Length - 1);
+        Assert.Contains("-- undo: 019b8c2a4f107a3b9e2d1c4a5b6e7f80", sql, StringComparison.Ordinal);
+    }
 }

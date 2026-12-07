@@ -15,7 +15,8 @@ internal sealed record RunlistSyncResult(
     IReadOnlyList<Guid>? StaleOverrideIds = null,
     IReadOnlyList<string>? StampedFiles = null,
     IReadOnlyList<string>? StaleUndoSnapshotFiles = null,
-    IReadOnlyList<string>? PrunedUndoSnapshotFiles = null);
+    IReadOnlyList<string>? PrunedUndoSnapshotFiles = null,
+    IReadOnlyList<string>? DanglingSnapshotLastScriptIds = null);
 
 internal sealed class MigrationRunlistManager
 {
@@ -130,14 +131,19 @@ internal sealed class MigrationRunlistManager
         }
     }
 
-    public async Task AppendNewScriptsAsync(IReadOnlyList<Guid> newIds, CancellationToken ct)
+    public async Task AppendNewScriptsAsync(
+        IReadOnlyList<Guid> newIds,
+        CancellationToken ct,
+        FileOperationJournal? trx = null)
     {
         if (newIds.Count == 0)
         {
             return;
         }
 
-        using var _ = await AcquireRunlistLockAsync(ct).ConfigureAwait(false);
+        using var _ = trx is null
+            ? await AcquireRunlistLockAsync(ct).ConfigureAwait(false)
+            : null;
 
         var existingIds = File.Exists(RunlistPath)
             ? ReadRunlistIds(RunlistPath)
@@ -156,7 +162,7 @@ internal sealed class MigrationRunlistManager
         }
 
         var (scriptsById, _, _) = ScanDiskScripts();
-        await WriteRunlistAsync(updated, scriptsById, ct).ConfigureAwait(false);
+        await WriteRunlistAsync(updated, scriptsById, ct, trx).ConfigureAwait(false);
     }
 
     public async Task RemoveScriptIdsAsync(IReadOnlyCollection<Guid> idsToRemove, CancellationToken ct)
@@ -215,12 +221,14 @@ internal sealed class MigrationRunlistManager
         bool dryRun = false,
         CancellationToken ct = default)
     {
-        if (!dryRun)
-        {
-            MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
-        }
+        await using var trx = !dryRun
+            ? await FileOperationJournal.BeginAsync(_scriptStore, "runlist-sync", checkUndoLock: true, ct).ConfigureAwait(false)
+            : null;
 
-        using var runlistLock = dryRun ? null : await AcquireRunlistLockAsync(ct).ConfigureAwait(false);
+        if (dryRun)
+        {
+            await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, ct).ConfigureAwait(false);
+        }
 
         var diskFiles = EnumerateSqlFiles();
         var stampedCount = 0;
@@ -280,17 +288,10 @@ internal sealed class MigrationRunlistManager
             ? ReadRunlistIds(RunlistPath)
             : [];
 
-        if (!dryRun)
-        {
-            foreach (var (sourcePath, destPath) in pendingMoves)
-            {
-                File.Move(sourcePath, destPath);
-            }
-        }
-
         var allEntries = new List<RunlistScriptEntry>(scriptsById.Values);
 
         var prunedCount = 0;
+        HashSet<Guid>? prunedIds = null;
         var preserved = new List<Guid>(existingIds.Count);
         var preservedSet = new HashSet<Guid>();
 
@@ -301,6 +302,7 @@ internal sealed class MigrationRunlistManager
                 if (prune)
                 {
                     prunedCount++;
+                    (prunedIds ??= []).Add(id);
                     continue;
                 }
             }
@@ -327,53 +329,60 @@ internal sealed class MigrationRunlistManager
         finalIds.AddRange(preserved);
         finalIds.AddRange(sortedUntracked.Select(u => u.Id));
 
-        if (!dryRun && (finalIds.Count > 0 || File.Exists(RunlistPath)))
+        var shouldWriteRunlist = !dryRun && (finalIds.Count > 0 || File.Exists(RunlistPath));
+        IReadOnlyList<string> staleUndoSnapshots;
+        IReadOnlyList<string> prunedUndoSnapshots;
+
+        if (trx is not null)
         {
-            await WriteRunlistAsync(finalIds, scriptsById, ct).ConfigureAwait(false);
+            foreach (var (sourcePath, destPath) in pendingMoves)
+            {
+                trx.MoveFile(sourcePath, destPath);
+            }
+
+            if (shouldWriteRunlist)
+            {
+                await WriteRunlistAsync(finalIds, scriptsById, ct, trx).ConfigureAwait(false);
+            }
+
+            (staleUndoSnapshots, prunedUndoSnapshots) = ProcessStaleUndoSnapshots(scriptsById, prune, dryRun: false, trx);
+            trx.Commit();
+        }
+        else
+        {
+            (staleUndoSnapshots, prunedUndoSnapshots) = ProcessStaleUndoSnapshots(scriptsById, prune, dryRun: true, trx: null);
         }
 
         var staleOverrideIds = FindStaleOverrideIds(scriptsById);
-        var (staleUndoSnapshots, prunedUndoSnapshots) = ProcessStaleUndoSnapshots(scriptsById, prune, dryRun);
+        var danglingSnapshots = FindDanglingSnapshotLastScriptIds(prunedIds);
 
         return new RunlistSyncResult(
             stampedCount,
             sortedUntracked.Count,
             prunedCount,
             RunlistPath,
-            !dryRun && (finalIds.Count > 0 || File.Exists(RunlistPath)),
+            shouldWriteRunlist,
             staleOverrideIds,
             stampedFiles,
             staleUndoSnapshots,
-            prunedUndoSnapshots);
+            prunedUndoSnapshots,
+            danglingSnapshots);
     }
 
     private async Task WriteRunlistAsync(
         IReadOnlyList<Guid> ids,
         IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById,
-        CancellationToken ct)
+        CancellationToken ct,
+        FileOperationJournal? trx = null)
     {
-        var dir = Path.GetDirectoryName(RunlistPath);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
         var content = FormatRunlistJsonc(ids, scriptsById);
-        var tempPath = $"{RunlistPath}.{Guid.NewGuid():N}.tmp";
-        try
+        if (trx is not null)
         {
-            await File.WriteAllTextAsync(tempPath, content, ct).ConfigureAwait(false);
-            File.Move(tempPath, RunlistPath, overwrite: true);
+            await trx.WriteFileAsync(RunlistPath, content, ct).ConfigureAwait(false);
+            return;
         }
-        catch
-        {
-            if (File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
-            }
 
-            throw;
-        }
+        await FileOperationJournal.WriteAtomicAsync(RunlistPath, content, ct).ConfigureAwait(false);
     }
 
     private async Task<IDisposable> AcquireRunlistLockAsync(CancellationToken ct)
@@ -648,6 +657,8 @@ internal sealed class MigrationRunlistManager
                     }
                 }
 
+                checks.AddRange(ValidateSnapshotLastScriptIds(scriptsById, runlistIds, listedSet));
+
                 if (checks.Count == 0)
                 {
                     var overrideNote = overrides.Count > 0 ? $" ({overrides.Count} override sequence(s))" : string.Empty;
@@ -664,6 +675,10 @@ internal sealed class MigrationRunlistManager
                     Hint: $"Check '{DbMigratorConsts.RunlistOverridesFileName}' for conflicting sequences."));
             }
         }
+        else
+        {
+            checks.AddRange(ValidateSnapshotLastScriptIds(scriptsById, runlistIds, listedSet));
+        }
 
         var staleUndoSnapshots = FindStaleUndoSnapshotFiles(scriptsById);
         if (staleUndoSnapshots.Count > 0)
@@ -675,6 +690,129 @@ internal sealed class MigrationRunlistManager
         }
 
         return checks;
+    }
+
+    private string[] GetSortedSnapshotFiles()
+    {
+        var snapshotDir = _scriptStore.ResolveSnapshotDirectory();
+        if (!Directory.Exists(snapshotDir))
+        {
+            return [];
+        }
+
+        var snapshotFiles = Directory.GetFiles(snapshotDir, "*.json", SearchOption.TopDirectoryOnly);
+        if (snapshotFiles.Length > 1)
+        {
+            Array.Sort(snapshotFiles, StringComparer.OrdinalIgnoreCase);
+        }
+
+        return snapshotFiles;
+    }
+
+    private List<DoctorCheckItem> ValidateSnapshotLastScriptIds(
+        IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById,
+        IReadOnlyList<Guid> baseRunlistIds,
+        HashSet<Guid> listedSet)
+    {
+        var results = new List<DoctorCheckItem>();
+        var snapshotFiles = GetSortedSnapshotFiles();
+        if (snapshotFiles.Length == 0)
+        {
+            return results;
+        }
+
+        var baseIndexById = new Dictionary<Guid, int>(baseRunlistIds.Count);
+        var latestByRegistry = new Dictionary<string, (int Index, Guid Id, string ScriptName)>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < baseRunlistIds.Count; i++)
+        {
+            var id = baseRunlistIds[i];
+            baseIndexById[id] = i;
+            if (scriptsById.TryGetValue(id, out var entry))
+            {
+                latestByRegistry[entry.RegistryName] = (i, id, entry.ScriptName);
+            }
+        }
+
+        foreach (var file in snapshotFiles)
+        {
+            var snapshotName = Path.GetFileNameWithoutExtension(file);
+            var lastScriptId = SnapshotJsonSerializer.TryReadLastScriptIdFromFile(file, out var isInvalidJson);
+            if (isInvalidJson)
+            {
+                results.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Snapshot '{snapshotName}.json' contains invalid JSON (possible unresolved merge conflict).",
+                    Hint: "Resolve any merge conflict markers or repair the snapshot JSON file."));
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(lastScriptId))
+            {
+                continue;
+            }
+
+            if (!Guid.TryParseExact(lastScriptId, "N", out var parsedId) ||
+                !listedSet.Contains(parsedId) ||
+                !scriptsById.TryGetValue(parsedId, out var referencedEntry))
+            {
+                results.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Snapshot '{snapshotName}.json' references missing or untracked lastScriptId '{lastScriptId}'.",
+                    Hint: "Restore the deleted script and revert with 'db-migrator undo', or repair the snapshot file."));
+                continue;
+            }
+
+            if (!string.Equals(referencedEntry.RegistryName, snapshotName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(referencedEntry.RegistryName, "_deferred", StringComparison.OrdinalIgnoreCase))
+            {
+                results.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Snapshot '{snapshotName}.json' references lastScriptId '{lastScriptId}' owned by different registry '{referencedEntry.RegistryName}'.",
+                    Hint: "Fix the snapshot's lastScriptId or undo and regenerate the diverging migration."));
+                continue;
+            }
+
+            if (latestByRegistry.TryGetValue(snapshotName, out var latest) &&
+                baseIndexById.TryGetValue(parsedId, out var snapIndex) &&
+                snapIndex < latest.Index)
+            {
+                results.Add(new DoctorCheckItem(
+                    DoctorSeverity.Warning,
+                    $"Snapshot '{snapshotName}.json' lastScriptId '{lastScriptId}' is behind latest script '{latest.ScriptName}' ({latest.Id:N}) in '{DbMigratorConsts.RunlistFileName}'.",
+                    Hint: "If this resulted from a branch merge, undo and regenerate the diverging migration; if you added a manual script, this warning can be ignored."));
+            }
+        }
+
+        return results;
+    }
+
+    private IReadOnlyList<string>? FindDanglingSnapshotLastScriptIds(HashSet<Guid>? prunedIds)
+    {
+        if (prunedIds is not { Count: > 0 })
+        {
+            return null;
+        }
+
+        var snapshotFiles = GetSortedSnapshotFiles();
+        if (snapshotFiles.Length == 0)
+        {
+            return null;
+        }
+
+        List<string>? dangling = null;
+
+        foreach (var file in snapshotFiles)
+        {
+            var lastScriptId = SnapshotJsonSerializer.TryReadLastScriptIdFromFile(file);
+            if (!string.IsNullOrWhiteSpace(lastScriptId) &&
+                Guid.TryParseExact(lastScriptId, "N", out var parsedId) &&
+                prunedIds.Contains(parsedId))
+            {
+                (dangling ??= []).Add($"{Path.GetFileName(file)} (lastScriptId: {lastScriptId})");
+            }
+        }
+
+        return dangling;
     }
 
     internal static DoctorCheckItem? CheckAppliedOrderWarning(
@@ -1006,7 +1144,8 @@ internal sealed class MigrationRunlistManager
         ProcessStaleUndoSnapshots(
             IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById,
             bool prune,
-            bool dryRun)
+            bool dryRun,
+            FileOperationJournal? trx = null)
     {
         var staleFiles = FindStaleUndoSnapshotFiles(scriptsById);
         if (staleFiles.Count == 0)
@@ -1023,7 +1162,11 @@ internal sealed class MigrationRunlistManager
         {
             foreach (var path in staleFiles)
             {
-                if (File.Exists(path))
+                if (trx is not null)
+                {
+                    trx.DeleteFile(path);
+                }
+                else if (File.Exists(path))
                 {
                     File.Delete(path);
                 }

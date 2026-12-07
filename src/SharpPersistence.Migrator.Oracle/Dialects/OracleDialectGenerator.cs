@@ -26,7 +26,12 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
     private bool SupportsIfExists => _compatibility >= OracleDbCompatibility.Oracle23;
 
-    public string GenerateSql(IReadOnlyList<SchemaOperation> ops)
+    public string GenerateSql(IReadOnlyList<SchemaOperation> ops) =>
+        GenerateSql(ops, leadingComments: null);
+
+    public string GenerateSql(
+        IReadOnlyList<SchemaOperation> ops,
+        IReadOnlyDictionary<SchemaOperation, string>? leadingComments)
     {
         if (ops.Count == 0)
         {
@@ -38,6 +43,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
         foreach (var op in ops)
         {
+            if (leadingComments is not null && leadingComments.TryGetValue(op, out var comment) && !string.IsNullOrWhiteSpace(comment))
+            {
+                sb.AppendLine(comment);
+            }
+
             switch (op)
             {
                 case EnsureExtensionOp or DropExtensionOp or CreateEnumOp or AddEnumValueOp or DropEnumOp

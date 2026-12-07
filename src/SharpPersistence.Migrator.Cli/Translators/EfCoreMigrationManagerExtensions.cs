@@ -40,12 +40,14 @@ internal static class EfCoreMigrationManagerExtensions
             : "Default";
         if (!dryRun)
         {
+            await FileOperationJournal.RecoverIfNeededAsync(concrete.ScriptStore, ct).ConfigureAwait(false);
+            MigrationUndoService.EnsureNoActiveUndoLock(concrete.ScriptStore);
             concrete.CreateRunlistManager().EnsureReadyForAppend();
-            Directory.CreateDirectory(translatedRootDir);
         }
 
         var items = new List<GeneratedMigrationItem>(translated.Count);
         var scriptIds = new List<Guid>(translated.Count);
+        var pendingWrites = new List<(string Path, string Content)>(translated.Count);
         foreach (var item in translated)
         {
             var groupFolder = !string.IsNullOrWhiteSpace(item.DbContextName)
@@ -57,8 +59,7 @@ internal static class EfCoreMigrationManagerExtensions
             var scriptPath = Path.Combine(targetDir, $"{scriptId:N}_{normalizedName}.sql");
             if (!dryRun)
             {
-                Directory.CreateDirectory(targetDir);
-                await File.WriteAllTextAsync(scriptPath, item.SqlScript, ct).ConfigureAwait(false);
+                pendingWrites.Add((scriptPath, item.SqlScript));
             }
 
             scriptIds.Add(scriptId);
@@ -73,7 +74,15 @@ internal static class EfCoreMigrationManagerExtensions
 
         if (!dryRun && scriptIds.Count > 0)
         {
-            await concrete.CreateRunlistManager().AppendNewScriptsAsync(scriptIds, ct);
+            await using var trx = await FileOperationJournal.BeginAsync(concrete.ScriptStore, "translate-ef-migrations", checkUndoLock: true, ct)
+                .ConfigureAwait(false);
+            foreach (var (path, content) in pendingWrites)
+            {
+                await trx.WriteFileAsync(path, content, ct).ConfigureAwait(false);
+            }
+
+            await concrete.CreateRunlistManager().AppendNewScriptsAsync(scriptIds, ct, trx).ConfigureAwait(false);
+            trx.Commit();
         }
 
         return items;
