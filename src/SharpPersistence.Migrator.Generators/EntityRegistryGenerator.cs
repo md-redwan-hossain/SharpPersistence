@@ -1223,13 +1223,13 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
         if (model.Replacements.Length > 0)
         {
-            sb.AppendLine("        builder.ReplaceEntityTypes(r => r");
-            for (var i = 0; i < model.Replacements.Length; i++)
+            sb.AppendLine("        builder.ReplaceEntityTypes(r =>");
+            sb.AppendLine("        {");
+            foreach (var rep in model.Replacements)
             {
-                var rep = model.Replacements[i];
-                var suffix = i == model.Replacements.Length - 1 ? ");" : string.Empty;
-                sb.AppendLine($"            .Replace<{rep.StubFullTypeName}, {rep.OwnerFullTypeName}>(){suffix}");
+                sb.AppendLine($"            r.Replace<{rep.StubFullTypeName}, {rep.OwnerFullTypeName}>();");
             }
+            sb.AppendLine("        });");
         }
 
         sb.AppendLine("        return builder;");
