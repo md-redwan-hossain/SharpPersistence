@@ -648,4 +648,37 @@ public sealed class EntityRegistryGeneratorTests
         var generatedSources = string.Join("\n", outputCompilation.SyntaxTrees.Skip(1).Select(t => t.ToString()));
         Assert.DoesNotContain("HiddenOrderConfig", generatedSources, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void EntityRegistryRoot_MultipleReplaceEntityAttributes_GeneratesCompilableBlock()
+    {
+        const string source = """
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            [assembly: EntityRegistryRoot]
+            namespace MultiReplaceDemo;
+            public readonly struct StubGroup : IEntityGroup;
+            public readonly struct OwnerGroup : IEntityGroup;
+            [Entity<StubGroup>] public sealed class StubA { public int Id { get; set; } }
+            [Entity<StubGroup>] public sealed class StubB { public int Id { get; set; } }
+            [Entity<OwnerGroup>] public sealed class OwnerA { public int Id { get; set; } }
+            [Entity<OwnerGroup>] public sealed class OwnerB { public int Id { get; set; } }
+            [EntityRegistry<StubGroup>] public sealed partial class StubRegistry : IEntityRegistry;
+            [EntityRegistry<OwnerGroup>, ReplaceEntity<StubA, OwnerA>, ReplaceEntity<StubB, OwnerB>]
+            public sealed partial class OwnerRegistry : IEntityRegistry;
+            """;
+
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        var tree = CSharpSyntaxTree.ParseText(source, parseOptions, path: "MultiReplace.cs", cancellationToken: TestContext.Current.CancellationToken);
+        var compilation = CSharpCompilation.Create("MultiReplaceDemo", [tree], BaseReferences, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(generators: [new EntityRegistryGenerator().AsSourceGenerator()], parseOptions: parseOptions);
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var genDiagnostics, TestContext.Current.CancellationToken);
+
+        Assert.Empty(genDiagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Empty(outputCompilation.GetDiagnostics(TestContext.Current.CancellationToken).Where(d => d.Severity == DiagnosticSeverity.Error));
+        var generatedSources = string.Join("\n", outputCompilation.SyntaxTrees.Skip(1).Select(t => t.ToString()));
+        Assert.Contains("r.Replace<global::MultiReplaceDemo.StubA, global::MultiReplaceDemo.OwnerA>();", generatedSources, StringComparison.Ordinal);
+        Assert.Contains("r.Replace<global::MultiReplaceDemo.StubB, global::MultiReplaceDemo.OwnerB>();", generatedSources, StringComparison.Ordinal);
+    }
 }

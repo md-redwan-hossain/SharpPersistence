@@ -779,9 +779,9 @@ public sealed class DbContextBindingGeneratorTests
             .GetText(TestContext.Current.CancellationToken)
             .ToString();
 
-        Assert.Contains("builder.ReplaceEntityTypes(r => r", rootText);
-        Assert.Contains(".Replace<global::ReplaceDemo.Common.AcmUser, global::ReplaceDemo.Acm.User>()", rootText);
-        Assert.Contains(".Replace<global::ReplaceDemo.Common.User, global::ReplaceDemo.Acm.User>()", rootText);
+        Assert.Contains("builder.ReplaceEntityTypes(r =>", rootText);
+        Assert.Contains("r.Replace<global::ReplaceDemo.Common.AcmUser, global::ReplaceDemo.Acm.User>();", rootText);
+        Assert.Contains("r.Replace<global::ReplaceDemo.Common.User, global::ReplaceDemo.Acm.User>();", rootText);
     }
 
     [Fact]
