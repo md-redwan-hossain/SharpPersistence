@@ -36,7 +36,10 @@ internal static class CodeFixSyntaxHelpers
 
         if (makeSealed)
         {
-            existing.RemoveAll(m => m.IsKind(SyntaxKind.AbstractKeyword) || m.IsKind(SyntaxKind.StaticKeyword));
+            existing.RemoveAll(m =>
+                m.IsKind(SyntaxKind.AbstractKeyword) ||
+                m.IsKind(SyntaxKind.StaticKeyword) ||
+                m.IsKind(SyntaxKind.FileKeyword));
             if (!existing.Any(m => m.IsKind(SyntaxKind.SealedKeyword)))
             {
                 var partialIdx = existing.FindIndex(m => m.IsKind(SyntaxKind.PartialKeyword));

@@ -29,11 +29,12 @@ internal sealed class MigrationScriptStore
 
     public async Task<IReadOnlyList<MigrationStatusItem>> BuildStatusItemsAsync(
         IReadOnlyList<AppliedMigrationRecord> applied,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? preDiscoveredScripts = null)
     {
         var appliedMap = applied.ToDictionary(a => a.ScriptId, a => a);
 
-        var discovered = DiscoverScripts();
+        var discovered = preDiscoveredScripts ?? DiscoverScripts();
         if (discovered.Count == 0)
         {
             return [];

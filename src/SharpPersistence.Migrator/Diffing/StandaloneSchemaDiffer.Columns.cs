@@ -291,7 +291,13 @@ internal static partial class StandaloneSchemaDiffer
             ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, dropped.ColumnName));
         }
 
-        ops.AddRange(pendingColumnRenames);
+        ops.AddRange(OrderRenames(
+            pendingColumnRenames,
+            static rc => rc.OldName,
+            static rc => rc.NewName,
+            static (rc, tmp) => new RenameColumnOp(rc.Schema, rc.TableName, rc.OldName, tmp),
+            static (rc, tmp) => new RenameColumnOp(rc.Schema, rc.TableName, tmp, rc.NewName),
+            static (_, tmp) => tmp));
 
         // Add regular columns before computed columns so computed expressions can reference newly added columns.
         foreach (var added in unmatchedNew.Where(c => string.IsNullOrWhiteSpace(c.ComputedColumnSql)))

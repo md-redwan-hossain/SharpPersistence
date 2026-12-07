@@ -10,7 +10,7 @@ internal static class SqlLexicalScanner
         ref bool inDoubleQuote,
         ref bool inBacktickQuote,
         ref int bracketDepth,
-        ref bool inBlockComment,
+        ref int blockCommentDepth,
         ref string? dollarTag)
     {
         var end = start + length;
@@ -18,11 +18,16 @@ internal static class SqlLexicalScanner
         {
             var c = source[i];
 
-            if (inBlockComment)
+            if (blockCommentDepth > 0)
             {
-                if (c == '*' && i + 1 < end && source[i + 1] == '/')
+                if (c == '/' && i + 1 < end && source[i + 1] == '*')
                 {
-                    inBlockComment = false;
+                    blockCommentDepth++;
+                    i++;
+                }
+                else if (c == '*' && i + 1 < end && source[i + 1] == '/')
+                {
+                    blockCommentDepth--;
                     i++;
                 }
 
@@ -95,7 +100,16 @@ internal static class SqlLexicalScanner
 
             if (bracketDepth > 0)
             {
-                if (c == '\'' && (i == start || source[i - 1] is '[' or ',' or '(' or '|' or '+' or '=' or ':' or '<' or '>' or '!' || char.IsWhiteSpace(source[i - 1])))
+                if (c == '-' && i + 1 < end && source[i + 1] == '-')
+                {
+                    break;
+                }
+                else if (c == '/' && i + 1 < end && source[i + 1] == '*')
+                {
+                    blockCommentDepth = 1;
+                    i++;
+                }
+                else if (c == '\'' && (i == start || source[i - 1] is '[' or ',' or '(' or '|' or '+' or '=' or ':' or '<' or '>' or '!' || char.IsWhiteSpace(source[i - 1])))
                 {
                     inSingleQuote = true;
                 }
@@ -145,7 +159,7 @@ internal static class SqlLexicalScanner
             }
             else if (c == '/' && i + 1 < end && source[i + 1] == '*')
             {
-                inBlockComment = true;
+                blockCommentDepth = 1;
                 i++;
             }
         }

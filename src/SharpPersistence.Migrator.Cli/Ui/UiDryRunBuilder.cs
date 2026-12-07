@@ -36,7 +36,8 @@ internal static class UiDryRunBuilder
                 prevGlobalJson,
                 options.Dialect,
                 interactiveRenamePrompt: false,
-                options.Oracle.Compatibility);
+                options.Oracle.Compatibility,
+                serializeUpdatedSnapshot: false);
 
             var globalItem = MapRegistry("_global", globalDiff);
             if (globalItem.HasChanges)
@@ -59,6 +60,7 @@ internal static class UiDryRunBuilder
                 options.Dialect,
                 interactiveRenamePrompt: false,
                 options.Oracle.Compatibility,
+                serializeUpdatedSnapshot: false,
                 oracleOptions: options.Oracle);
 
             var regItem = MapRegistry(registryName, diff);

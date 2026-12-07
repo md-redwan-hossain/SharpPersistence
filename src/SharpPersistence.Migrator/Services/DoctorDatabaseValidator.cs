@@ -19,7 +19,8 @@ internal sealed class DoctorDatabaseValidator(
         string? registryFilter,
         bool hasSchemaErrors,
         CancellationToken ct,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels = null)
+        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels = null,
+        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? preDiscoveredScripts = null)
     {
         var checks = new List<DoctorCheckItem>();
         DbConnection? conn = null;
@@ -69,9 +70,9 @@ internal sealed class DoctorDatabaseValidator(
                 checks.AddRange(compatChecks);
             }
 
-            var (historyExists, _) = await CheckHistoryTableAsync(conn, registryFilter, checks, ct).ConfigureAwait(false);
+            var (historyExists, _) = await CheckHistoryTableAsync(conn, registryFilter, preDiscoveredScripts, checks, ct).ConfigureAwait(false);
             var beforePermCount = checks.Count;
-            await CheckPermissionsAsync(conn, registryFilter, historyExists, checks, ct).ConfigureAwait(false);
+            await CheckPermissionsAsync(conn, registryFilter, historyExists, preDiscoveredScripts, checks, ct).ConfigureAwait(false);
 
             // Avoid reporting the same Oracle V$PARAMETER privilege error twice (keep the user-specific one from CheckPermissionsAsync)
             if (checks.Skip(beforePermCount).Any(c =>
@@ -106,6 +107,7 @@ internal sealed class DoctorDatabaseValidator(
     private async Task<(bool HistoryExists, HashSet<Guid> AppliedIds)> CheckHistoryTableAsync(
         DbConnection conn,
         string? registryFilter,
+        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? preDiscoveredScripts,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {
@@ -123,7 +125,8 @@ internal sealed class DoctorDatabaseValidator(
         var appliedIds = applied.Select(static a => a.ScriptId).ToHashSet();
         try
         {
-            var statuses = await scriptStore.BuildStatusItemsAsync(applied, ct).ConfigureAwait(false);
+            var discovered = preDiscoveredScripts ?? scriptStore.DiscoverScripts();
+            var statuses = await scriptStore.BuildStatusItemsAsync(applied, ct, discovered).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(registryFilter))
             {
                 statuses = statuses
@@ -156,10 +159,11 @@ internal sealed class DoctorDatabaseValidator(
                     $"Migration history table '{DbMigratorConsts.HistoryTableName}' verified ({appliedCount} applied, 0 pending)"));
             }
 
-            var orderWarnings = new MigrationRunlistManager(options, scriptStore)
-                .Validate(applied, includeDdlValidation: false)
-                .Where(c => c.Severity == DoctorSeverity.Warning);
-            checks.AddRange(orderWarnings);
+            var orderWarning = MigrationRunlistManager.CheckAppliedOrderWarning(discovered, applied);
+            if (orderWarning is not null)
+            {
+                checks.Add(orderWarning);
+            }
         }
         catch (Exception ex)
         {
@@ -176,12 +180,13 @@ internal sealed class DoctorDatabaseValidator(
         DbConnection conn,
         string? registryFilter,
         bool historyExists,
+        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? preDiscoveredScripts,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {
         try
         {
-            var scripts = scriptStore.DiscoverScripts();
+            var scripts = preDiscoveredScripts ?? scriptStore.DiscoverScripts();
             if (!string.IsNullOrWhiteSpace(registryFilter))
             {
                 scripts = scripts

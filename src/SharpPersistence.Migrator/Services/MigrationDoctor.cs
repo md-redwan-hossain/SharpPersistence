@@ -173,7 +173,8 @@ internal sealed class MigrationDoctor
                 Hint: "Run 'db-migrator undo --resume' to finish recovering the interrupted undo operation."));
         }
 
-        var runlistChecks = new MigrationRunlistManager(_options, _scriptStore).Validate();
+        var runlistChecks = new MigrationRunlistManager(_options, _scriptStore)
+            .Validate(applied: null, includeDdlValidation: true, out var preDiscoveredScripts);
         migrationCoverageChecks.AddRange(runlistChecks);
 
         if (checkDatabase)
@@ -182,7 +183,7 @@ internal sealed class MigrationDoctor
         }
 
         var databaseChecks = checkDatabase
-            ? await _databaseValidator.ValidateAsync(registryFilter, hasSchemaErrors, ct, preScannedModels).ConfigureAwait(false)
+            ? await _databaseValidator.ValidateAsync(registryFilter, hasSchemaErrors, ct, preScannedModels, preDiscoveredScripts).ConfigureAwait(false)
             : [];
 
         return new DoctorReport(

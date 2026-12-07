@@ -84,21 +84,6 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
 
         var localEntities = localDefaultEntities.Combine(localGroupedEntities);
 
-        var emitModels = boundDbContexts
-            .Select(static (s, _) => s.WithoutLocations())
-            .Combine(localEntities)
-            .Combine(crossAssemblyState)
-            .Where(static tuple => !tuple.Right.IsDisabled)
-            .Select(static (pair, _) =>
-                DbContextEmitModel.From(
-                    DbContextBindingAnalyzer.FinalizeModel(
-                        pair.Left.Left,
-                        pair.Left.Right.Left,
-                        pair.Left.Right.Right,
-                        pair.Right.Entities)))
-            .Where(static model => model is not null)
-            .Select(static (model, _) => model!);
-
         var finalizedModels = boundDbContexts
             .Combine(localEntities)
             .Combine(crossAssemblyState)
@@ -109,6 +94,11 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
                     pair.Left.Right.Left,
                     pair.Left.Right.Right,
                     pair.Right.Entities));
+
+        var emitModels = finalizedModels
+            .Select(static (model, _) => DbContextEmitModel.From(model))
+            .Where(static model => model is not null)
+            .Select(static (model, _) => model!);
 
         var orphanItemDiagnostics = context.SyntaxProvider
             .ForAttributeWithMetadataName(

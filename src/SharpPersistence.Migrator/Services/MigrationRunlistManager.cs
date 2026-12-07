@@ -13,7 +13,9 @@ internal sealed record RunlistSyncResult(
     string RunlistPath,
     bool WasWritten,
     IReadOnlyList<Guid>? StaleOverrideIds = null,
-    IReadOnlyList<string>? StampedFiles = null);
+    IReadOnlyList<string>? StampedFiles = null,
+    IReadOnlyList<string>? StaleUndoSnapshotFiles = null,
+    IReadOnlyList<string>? PrunedUndoSnapshotFiles = null);
 
 internal sealed class MigrationRunlistManager
 {
@@ -91,14 +93,14 @@ internal sealed class MigrationRunlistManager
         if (missingOnDisk.Count > 0)
         {
             throw new InvalidOperationException(
-                $"'{DbMigratorConsts.RunlistFileName}' references missing script ID(s): {string.Join(", ", missingOnDisk)}. " +
+                $"'{DbMigratorConsts.RunlistFileName}' references missing script ID(s): {string.Join(", ", missingOnDisk.Select(static id => id.ToString("N")))}. " +
                 "Restore the missing file(s) or run 'db-migrator runlist sync --prune'.");
         }
 
         var listedSet = runlistIds.ToHashSet();
         var untracked = scriptsById.Values
             .Where(s => !listedSet.Contains(s.Id))
-            .Select(s => $"{s.RegistryName}/{s.ScriptName} ({s.Id})")
+            .Select(s => $"{s.RegistryName}/{s.ScriptName} ({s.Id:N})")
             .ToList();
         if (untracked.Count > 0)
         {
@@ -307,6 +309,7 @@ internal sealed class MigrationRunlistManager
         }
 
         var staleOverrideIds = FindStaleOverrideIds(scriptsById);
+        var (staleUndoSnapshots, prunedUndoSnapshots) = ProcessStaleUndoSnapshots(scriptsById, prune, dryRun);
 
         return new RunlistSyncResult(
             stampedCount,
@@ -315,7 +318,9 @@ internal sealed class MigrationRunlistManager
             RunlistPath,
             !dryRun && (finalIds.Count > 0 || File.Exists(RunlistPath)),
             staleOverrideIds,
-            stampedFiles);
+            stampedFiles,
+            staleUndoSnapshots,
+            prunedUndoSnapshots);
     }
 
     private async Task WriteRunlistAsync(
@@ -467,8 +472,15 @@ internal sealed class MigrationRunlistManager
 
     public List<DoctorCheckItem> Validate(
         IReadOnlyList<AppliedMigrationRecord>? applied = null,
-        bool includeDdlValidation = true)
+        bool includeDdlValidation = true) =>
+        Validate(applied, includeDdlValidation, out _);
+
+    public List<DoctorCheckItem> Validate(
+        IReadOnlyList<AppliedMigrationRecord>? applied,
+        bool includeDdlValidation,
+        out List<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? discoveredScripts)
     {
+        discoveredScripts = null;
         var checks = new List<DoctorCheckItem>();
         var (scriptsById, missingHeaders, duplicateIds) = ScanDiskScripts();
 
@@ -521,7 +533,7 @@ internal sealed class MigrationRunlistManager
         {
             checks.Add(new DoctorCheckItem(
                 DoctorSeverity.Error,
-                $"'{DbMigratorConsts.RunlistFileName}' references {missingFiles.Count} missing script ID(s): {string.Join(", ", missingFiles)}",
+                $"'{DbMigratorConsts.RunlistFileName}' references {missingFiles.Count} missing script ID(s): {string.Join(", ", missingFiles.Select(static id => id.ToString("N")))}",
                 Hint: "Restore the deleted script(s) or run 'db-migrator runlist sync --prune'."));
         }
 
@@ -555,6 +567,9 @@ internal sealed class MigrationRunlistManager
             {
                 var baseOrder = runlistIds.Select(id => scriptsById[id]).ToList();
                 var effectiveOrder = ApplyOverrides(baseOrder, overrides);
+                discoveredScripts = effectiveOrder
+                    .Select(static e => (e.Id, e.RegistryName, e.ScriptName, e.FullPath))
+                    .ToList();
 
                 if (includeDdlValidation)
                 {
@@ -564,28 +579,10 @@ internal sealed class MigrationRunlistManager
 
                 if (applied is { Count: > 0 })
                 {
-                    var appliedSet = applied
-                        .Select(a => a.ScriptId)
-                        .ToHashSet();
-
-                    var seenUnapplied = false;
-                    string? firstUnapplied = null;
-                    foreach (var s in effectiveOrder)
+                    var orderWarning = CheckAppliedOrderWarning(discoveredScripts, applied);
+                    if (orderWarning is not null)
                     {
-                        var isApplied = appliedSet.Contains(s.Id);
-                        if (!isApplied)
-                        {
-                            seenUnapplied = true;
-                            firstUnapplied ??= $"{s.RegistryName}/{s.ScriptName}";
-                        }
-                        else if (seenUnapplied)
-                        {
-                            checks.Add(new DoctorCheckItem(
-                                DoctorSeverity.Warning,
-                                $"Already-applied script '{s.RegistryName}/{s.ScriptName}' is ordered after unapplied script '{firstUnapplied}'.",
-                                Hint: $"Review {DbMigratorConsts.RunlistOverridesFileName} so new migrations are not inserted before applied ones."));
-                            break;
-                        }
+                        checks.Add(orderWarning);
                     }
                 }
 
@@ -606,7 +603,54 @@ internal sealed class MigrationRunlistManager
             }
         }
 
+        if (applied is null)
+        {
+            var staleUndoSnapshots = FindStaleUndoSnapshotFiles(scriptsById);
+            if (staleUndoSnapshots.Count > 0)
+            {
+                checks.Add(new DoctorCheckItem(
+                    DoctorSeverity.Warning,
+                    $"Found {staleUndoSnapshots.Count} orphaned undo snapshot(s) in '{DbMigratorConsts.SnapshotsDirectoryName}/{DbMigratorConsts.UndoSnapshotsDirectoryName}' with no matching .sql script: {string.Join(", ", staleUndoSnapshots.Select(Path.GetFileName))}",
+                    Hint: "Run 'db-migrator runlist sync --prune' to remove orphaned undo snapshots."));
+            }
+        }
+
         return checks;
+    }
+
+    internal static DoctorCheckItem? CheckAppliedOrderWarning(
+        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)> effectiveOrder,
+        IReadOnlyList<AppliedMigrationRecord> applied)
+    {
+        if (applied.Count == 0 || effectiveOrder.Count == 0)
+        {
+            return null;
+        }
+
+        var appliedSet = applied
+            .Select(static a => a.ScriptId)
+            .ToHashSet();
+
+        var seenUnapplied = false;
+        string? firstUnapplied = null;
+        foreach (var (scriptId, registryName, scriptName, _) in effectiveOrder)
+        {
+            var isApplied = appliedSet.Contains(scriptId);
+            if (!isApplied)
+            {
+                seenUnapplied = true;
+                firstUnapplied ??= $"{registryName}/{scriptName}";
+            }
+            else if (seenUnapplied)
+            {
+                return new DoctorCheckItem(
+                    DoctorSeverity.Warning,
+                    $"Already-applied script '{registryName}/{scriptName}' is ordered after unapplied script '{firstUnapplied}'.",
+                    Hint: $"Review {DbMigratorConsts.RunlistOverridesFileName} so new migrations are not inserted before applied ones.");
+            }
+        }
+
+        return null;
     }
 
     private (
@@ -688,7 +732,7 @@ internal sealed class MigrationRunlistManager
             if (!seen.Add(id))
             {
                 throw new InvalidOperationException(
-                    $"Duplicate migration-script-id '{id}' in '{DbMigratorConsts.RunlistFileName}'.");
+                    $"Duplicate migration-script-id '{id:N}' in '{DbMigratorConsts.RunlistFileName}'.");
             }
 
             ids.Add(id);
@@ -734,13 +778,13 @@ internal sealed class MigrationRunlistManager
                 if (!scriptsById.ContainsKey(id))
                 {
                     throw new InvalidOperationException(
-                        $"Override sequence [{seqIdx}][{itemIdx}] in '{fileName}' references non-existent script ID '{id}'.");
+                        $"Override sequence [{seqIdx}][{itemIdx}] in '{fileName}' references non-existent script ID '{id:N}'.");
                 }
 
                 if (!seenInSeq.Add(id))
                 {
                     throw new InvalidOperationException(
-                        $"Override sequence [{seqIdx}] in '{fileName}' contains duplicate script ID '{id}'.");
+                        $"Override sequence [{seqIdx}] in '{fileName}' contains duplicate script ID '{id:N}'.");
                 }
 
                 guidSeq.Add(id);
@@ -879,5 +923,69 @@ internal sealed class MigrationRunlistManager
         }
 
         return false;
+    }
+
+    private (IReadOnlyList<string> StaleFiles, IReadOnlyList<string> PrunedFiles)
+        ProcessStaleUndoSnapshots(
+            IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById,
+            bool prune,
+            bool dryRun)
+    {
+        var staleFiles = FindStaleUndoSnapshotFiles(scriptsById);
+        if (staleFiles.Count == 0)
+        {
+            return ([], []);
+        }
+
+        if (!prune)
+        {
+            return (staleFiles, []);
+        }
+
+        if (!dryRun)
+        {
+            foreach (var path in staleFiles)
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+        }
+
+        return ([], staleFiles);
+    }
+
+    private List<string> FindStaleUndoSnapshotFiles(IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
+    {
+        var undoDir = Path.Combine(_scriptStore.ResolveSnapshotDirectory(), DbMigratorConsts.UndoSnapshotsDirectoryName);
+        if (!Directory.Exists(undoDir))
+        {
+            return [];
+        }
+
+        var stale = new List<string>();
+        foreach (var path in Directory.EnumerateFiles(undoDir, "*.undo.json", SearchOption.TopDirectoryOnly))
+        {
+            var fileName = Path.GetFileName(path);
+            if (!fileName.EndsWith(".undo.json", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var idPart = fileName[..^".undo.json".Length];
+            if (!Guid.TryParseExact(idPart, "N", out var scriptId) && !Guid.TryParse(idPart, out scriptId))
+            {
+                continue;
+            }
+
+            if (!scriptsById.ContainsKey(scriptId))
+            {
+                stale.Add(path);
+            }
+        }
+
+        stale.Sort(StringComparer.OrdinalIgnoreCase);
+        return stale;
     }
 }

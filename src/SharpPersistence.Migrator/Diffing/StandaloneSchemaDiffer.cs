@@ -623,8 +623,16 @@ internal static partial class StandaloneSchemaDiffer
             ops.Add(new DropTableOp(dropped.Schema, dropped.TableName));
         }
 
+        var orderedTableRenames = OrderRenames(
+            pendingRenames,
+            static rt => $"{rt.OldSchema ?? string.Empty}.{rt.OldTableName}",
+            static rt => $"{rt.NewSchema ?? string.Empty}.{rt.NewTableName}",
+            static (rt, tmp) => new RenameTableOp(rt.OldSchema, rt.OldTableName, rt.OldSchema, tmp),
+            static (rt, tmp) => new RenameTableOp(rt.OldSchema, tmp, rt.NewSchema, rt.NewTableName),
+            static (rt, tmp) => $"{rt.OldSchema ?? string.Empty}.{tmp}");
+
         var ensuredSchemas = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var rt in pendingRenames)
+        foreach (var rt in orderedTableRenames)
         {
             if (!string.IsNullOrWhiteSpace(rt.NewSchema) &&
                 !string.Equals(rt.OldSchema, rt.NewSchema, StringComparison.Ordinal) &&
@@ -726,4 +734,72 @@ internal static partial class StandaloneSchemaDiffer
         matchedPairs.Add((o, n));
     }
 
+    internal static List<T> OrderRenames<T>(
+        IReadOnlyList<T> renames,
+        Func<T, string> getOldKey,
+        Func<T, string> getNewKey,
+        Func<T, string, T> toTemp,
+        Func<T, string, T> fromTemp,
+        Func<T, string, string> getTempKey)
+    {
+        if (renames.Count <= 1)
+        {
+            return [.. renames];
+        }
+
+        var remaining = new List<(string OldKey, string NewKey, T Op)>(renames.Count);
+        var activeOldKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var op in renames)
+        {
+            var oldKey = getOldKey(op);
+            var newKey = getNewKey(op);
+            remaining.Add((oldKey, newKey, op));
+            activeOldKeys.Add(oldKey);
+            usedKeys.Add(oldKey);
+            usedKeys.Add(newKey);
+        }
+
+        var ordered = new List<T>(renames.Count);
+        var tempSeq = 0;
+
+        while (remaining.Count > 0)
+        {
+            var emittedAny = false;
+            for (var i = 0; i < remaining.Count; i++)
+            {
+                var item = remaining[i];
+                if (!activeOldKeys.Contains(item.NewKey) ||
+                    string.Equals(item.OldKey, item.NewKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    ordered.Add(item.Op);
+                    activeOldKeys.Remove(item.OldKey);
+                    remaining.RemoveAt(i);
+                    i--;
+                    emittedAny = true;
+                }
+            }
+
+            if (!emittedAny)
+            {
+                // Cycle (e.g. A -> B and B -> A): break by moving the first item to a short temporary name.
+                var first = remaining[0];
+                string tempName;
+                string tempKey;
+                do
+                {
+                    tempSeq++;
+                    tempName = $"sp_tmp_rn_{tempSeq}";
+                    tempKey = getTempKey(first.Op, tempName);
+                } while (!usedKeys.Add(tempKey));
+
+                ordered.Add(toTemp(first.Op, tempName));
+                activeOldKeys.Remove(first.OldKey);
+                activeOldKeys.Add(tempKey);
+                remaining[0] = (tempKey, first.NewKey, fromTemp(first.Op, tempName));
+            }
+        }
+
+        return ordered;
+    }
 }

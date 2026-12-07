@@ -165,24 +165,36 @@ export function App() {
   }, [cmdOpen, cmdQuery, overview]);
 
   const groupedHits = useMemo(() => {
+    const localEntityKeys = new Set<string>();
+    for (const g of matchingEntityGroups) {
+      for (const t of g.tables) {
+        localEntityKeys.add(`${t.registryName}::${t.entityName}`);
+      }
+    }
+
+    const entities: UiSearchHit[] = [];
     const columns: UiSearchHit[] = [];
     const indexes: UiSearchHit[] = [];
     const foreignKeys: UiSearchHit[] = [];
     const constraints: UiSearchHit[] = [];
 
     for (const h of searchHits) {
-      if (h.kind === "Column") columns.push(h);
+      if (h.kind === "Entity") {
+        if (!localEntityKeys.has(`${h.registryName}::${h.entityName}`)) {
+          entities.push(h);
+        }
+      } else if (h.kind === "Column") columns.push(h);
       else if (h.kind === "Index") indexes.push(h);
       else if (h.kind === "ForeignKey") foreignKeys.push(h);
       else constraints.push(h);
     }
 
-    return { columns, indexes, foreignKeys, constraints };
-  }, [searchHits]);
+    return { entities, columns, indexes, foreignKeys, constraints };
+  }, [searchHits, matchingEntityGroups]);
 
   const jumpToEntity = (registryName: string, entityName: string) => {
     setSelectedTableKey(`${registryName}::${entityName}`);
-    setTab("entities");
+    switchTab("entities");
     setCmdOpen(false);
   };
 
@@ -331,6 +343,25 @@ export function App() {
               ))}
             </CommandGroup>
           ))}
+
+          {groupedHits.entities.length > 0 && (
+            <CommandGroup heading={`Entities (${groupedHits.entities.length})`}>
+              {groupedHits.entities.map((h, i) => (
+                <CommandItem
+                  key={`ent-${h.registryName}-${h.entityName}-${i}`}
+                  value={`${cmdQuery} ${h.name} ${h.detail} ${h.registryName}`}
+                  onSelect={() => jumpToEntity(h.registryName, h.entityName)}
+                >
+                  <span className="flex items-center gap-2 font-medium min-w-0">
+                    <Table2 className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                    <span className="truncate">{h.shortEntityName}</span>
+                    <span className="text-[11px] text-muted-foreground truncate">{h.registryName}</span>
+                  </span>
+                  <span className="font-mono text-[11px] text-muted-foreground shrink-0">{h.qualifiedName}</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          )}
 
           {groupedHits.columns.length > 0 && (
             <CommandGroup heading={`Columns (${groupedHits.columns.length})`}>

@@ -78,8 +78,8 @@ public sealed class EfCoreConfigTranslatorTests
 
         Assert.Contains("builder.HasForeignKey(x => x.InvoiceId)", code);
         Assert.Contains(".References<Invoice>(p => p.Id)", code);
-        Assert.Contains(".IsOneToOne()", code);
         Assert.Contains(".OnDelete(DbReferentialAction.Cascade)", code);
+        Assert.Contains(".HasUniqueIndex()", code);
 
         Assert.Contains("builder.OwnsOne(x => x.ShippingAddress);", code);
         Assert.DoesNotContain("EF Core-specific call 'OwnsOne'", code);
@@ -1225,5 +1225,42 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.NotNull(nullResult);
         Assert.DoesNotContain("using SharpPersistence.Migrator.PostgreSql;", nullResult.TranslatedSource);
         Assert.DoesNotContain(".HasFilter(", nullResult.TranslatedSource);
+    }
+
+    [Fact]
+    public void TranslateSource_OneToOneFkAlreadyCoveredByPrimaryKeyOrUniqueIndex_SkipsDuplicateHasUniqueIndex()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+            namespace App.Configs;
+
+            public class ProfileConfig : IEntityTypeConfiguration<Profile>
+            {
+                public void Configure(EntityTypeBuilder<Profile> builder)
+                {
+                    builder.HasKey(x => x.UserId);
+                    builder.HasOne<User>().WithOne().HasForeignKey<Profile>(x => x.UserId);
+
+                    builder.HasIndex(x => x.BadgeId).IsUnique();
+                    builder.HasOne<Badge>().WithOne().HasForeignKey<Profile>(x => x.BadgeId);
+
+                    builder.HasOne<Wallet>().WithOne().HasForeignKey<Profile>(x => x.WalletId);
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(source, "ProfileConfig.cs", addEntityConfigurationAttribute: true);
+        Assert.NotNull(result);
+
+        var code = result.TranslatedSource;
+        Assert.Contains("builder.HasForeignKey(x => x.UserId)", code);
+        Assert.Contains("builder.HasForeignKey(x => x.BadgeId)", code);
+        Assert.Contains("builder.HasForeignKey(x => x.WalletId)", code);
+
+        // Only WalletId should emit .HasUniqueIndex() (UserId is PK, BadgeId already has unique HasIndex)
+        var occurrences = code.Split(".HasUniqueIndex()", StringSplitOptions.None).Length - 1;
+        Assert.Equal(1, occurrences);
     }
 }

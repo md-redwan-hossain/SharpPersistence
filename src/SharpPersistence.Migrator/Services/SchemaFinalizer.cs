@@ -1346,18 +1346,6 @@ internal static class SchemaFinalizer
                 IsCircular = fk.IsCircular,
                 IsNotValid = fk.IsNotValid
             });
-
-            var autoIxName = tb.TryResolveAutoForeignKeyIndexName(fk, depCols);
-            if (autoIxName is not null)
-            {
-                table.Indexes.Add(new IndexSchema
-                {
-                    Name = autoIxName,
-                    Keys = depCols.Select(static c => new IndexKeySchema { ColumnName = c }).ToList(),
-                    PropertyNames = [.. fk.DependentProps],
-                    IsUnique = true
-                });
-            }
         }
     }
 

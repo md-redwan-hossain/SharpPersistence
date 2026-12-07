@@ -845,24 +845,59 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         sb.AppendLine("DECLARE");
         sb.AppendLine("    v_cnt NUMBER := 0;");
         var escaped = EscapeLiteral(statement);
-        if (escaped.Length > 30_000)
+        if (Encoding.UTF8.GetByteCount(escaped) > 30_000)
         {
             sb.AppendLine("    v_sql CLOB;");
             sb.AppendLine("BEGIN");
             sb.AppendLine($"    {catalogCountQuery}");
             sb.AppendLine($"    IF {condition} THEN");
             sb.AppendLine("        v_sql := EMPTY_CLOB();");
-            const int chunkSize = 4000;
-            for (var offset = 0; offset < statement.Length;)
+            const int maxChunkBytes = 3500;
+            var chunkBuf = new StringBuilder(maxChunkBytes);
+            var chunkBytes = 0;
+            for (var i = 0; i < statement.Length; i++)
             {
-                var len = Math.Min(chunkSize, statement.Length - offset);
-                if (len > 1 && offset + len < statement.Length && char.IsHighSurrogate(statement[offset + len - 1]))
+                var c = statement[i];
+                int stepChars = 1;
+                int charBytes;
+                if (char.IsHighSurrogate(c) && i + 1 < statement.Length && char.IsLowSurrogate(statement[i + 1]))
                 {
-                    len--;
+                    stepChars = 2;
+                    charBytes = 4;
                 }
-                var chunk = EscapeLiteral(statement.Substring(offset, len));
-                sb.AppendLine($"        v_sql := v_sql || TO_CLOB('{chunk}');");
-                offset += len;
+                else
+                {
+                    charBytes = c == '\'' ? 2 : Encoding.UTF8.GetByteCount(new ReadOnlySpan<char>(ref c));
+                }
+
+                if (chunkBytes + charBytes > maxChunkBytes && chunkBuf.Length > 0)
+                {
+                    sb.AppendLine($"        v_sql := v_sql || TO_CLOB('{chunkBuf}');");
+                    chunkBuf.Clear();
+                    chunkBytes = 0;
+                }
+
+                if (stepChars == 2)
+                {
+                    chunkBuf.Append(c);
+                    chunkBuf.Append(statement[i + 1]);
+                    i++;
+                }
+                else if (c == '\'')
+                {
+                    chunkBuf.Append("''");
+                }
+                else
+                {
+                    chunkBuf.Append(c);
+                }
+
+                chunkBytes += charBytes;
+            }
+
+            if (chunkBuf.Length > 0)
+            {
+                sb.AppendLine($"        v_sql := v_sql || TO_CLOB('{chunkBuf}');");
             }
             sb.AppendLine("        EXECUTE IMMEDIATE v_sql;");
             sb.AppendLine("    END IF;");

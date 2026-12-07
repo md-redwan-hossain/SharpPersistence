@@ -436,38 +436,6 @@ internal sealed class TableDefinition
             Dialect);
     }
 
-    public string? TryResolveAutoForeignKeyIndexName(
-        ForeignKeyDefinition fk,
-        IReadOnlyList<string>? resolvedDepCols = null)
-    {
-        if (!fk.IsUnique)
-        {
-            return null;
-        }
-
-        if (PkProperties.Count > 0 && PkProperties.SequenceEqual(fk.DependentProps, StringComparer.Ordinal))
-        {
-            return null;
-        }
-
-        var hasUniqueIndex = Indexes.Any(ix =>
-            ix.IsUnique &&
-            string.IsNullOrWhiteSpace(ix.FilterSql) &&
-            ix.PropertyNames.SequenceEqual(fk.DependentProps, StringComparer.Ordinal));
-        if (hasUniqueIndex)
-        {
-            return null;
-        }
-
-        var cols = resolvedDepCols ?? fk.DependentProps
-            .Select(p => ColumnsByProp.TryGetValue(p, out var col) ? col.ColumnName : p)
-            .ToList();
-        var uqPrefix = NamingFormatter.FormatPrefix("uq", IdentifierCase);
-        return NamingFormatter.TruncateIdentifier(
-            $"{uqPrefix}_{TableName}_{string.Join("_", cols)}",
-            Dialect);
-    }
-
     public ForeignKeyDefinition SetForeignKey(
         Type principalType,
         IReadOnlyList<string> depProps,
@@ -475,7 +443,6 @@ internal sealed class TableDefinition
         string? name,
         DbReferentialAction onDelete,
         bool isCircular,
-        bool isUnique = false,
         bool isNotValid = false,
         ForeignKeyDefinition? existingToReplace = null)
     {
@@ -486,7 +453,6 @@ internal sealed class TableDefinition
             name,
             onDelete,
             isCircular,
-            isUnique,
             isNotValid,
             IsFromConvention: _isApplyingEntityConventions);
 
@@ -680,7 +646,6 @@ internal sealed record ForeignKeyDefinition(
     string? ConstraintName,
     DbReferentialAction OnDelete,
     bool IsCircular,
-    bool IsUnique = false,
     bool IsNotValid = false,
     bool IsFromConvention = false);
 

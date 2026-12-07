@@ -277,7 +277,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         if (updated.ParameterList is { } primaryParams)
         {
             var paramName = ResolveUniqueParamName(primaryParams.Parameters, "schema");
-            var param = CreateDbModelParam(dbModelType, paramName);
+            var param = CreateDbModelParameter(dbModelType, paramName);
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             updated = updated.WithParameterList(InsertDbModelParameter(primaryParams, param));
 
@@ -292,7 +292,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                 updated = updated.ReplaceNodes(delegatingCtors, (ctor, _) =>
                 {
                     var ctorParamName = ResolveUniqueParamName(ctor.ParameterList.Parameters, "schema");
-                    var ctorParam = CreateDbModelParam(dbModelType, ctorParamName);
+                    var ctorParam = CreateDbModelParameter(dbModelType, ctorParamName);
                     var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, ctorParam));
                     if (newCtor.Initializer is { ArgumentList: { } argList } init)
                     {
@@ -318,14 +318,17 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             updated = updated.ReplaceNodes(ctors, (ctor, _) =>
             {
                 var paramName = ResolveUniqueParamName(ctor.ParameterList.Parameters, "schema");
-                var param = CreateDbModelParam(dbModelType, paramName);
+                var param = CreateDbModelParameter(dbModelType, paramName);
                 var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, param));
 
                 if (delegatingSet.Contains(ctor))
                 {
                     if (newCtor.Initializer is { ArgumentList: { } argList } init)
                     {
-                        var argInsert = Math.Min(GetDbModelInsertIndex(ctor.ParameterList), argList.Arguments.Count);
+                        var targetCtor = ctors.FirstOrDefault(c => c != ctor && c.ParameterList.Parameters.Count == argList.Arguments.Count);
+                        var argInsert = targetCtor is not null
+                            ? Math.Min(GetDbModelInsertIndex(targetCtor.ParameterList), argList.Arguments.Count)
+                            : argList.Arguments.Count;
                         var newArg = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(paramName));
                         newCtor = newCtor.WithInitializer(
                             init.WithArgumentList(argList.WithArguments(argList.Arguments.Insert(argInsert, newArg))));
@@ -359,7 +362,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         }
         else
         {
-            var param = CreateDbModelParam(dbModelType, "schema");
+            var param = CreateDbModelParameter(dbModelType, "schema");
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
                 $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
@@ -411,9 +414,6 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
 
     private static ParameterSyntax CreateDbModelParameter(TypeSyntax dbModelType, string paramName) =>
         SyntaxFactory.Parameter(SyntaxFactory.Identifier(paramName)).WithType(dbModelType);
-
-    private static ParameterSyntax CreateDbModelParam(TypeSyntax dbModelType, string paramName) =>
-        CreateDbModelParameter(dbModelType, paramName);
 
     private static ParameterListSyntax InsertDbModelParameter(ParameterListSyntax paramList, ParameterSyntax param)
     {

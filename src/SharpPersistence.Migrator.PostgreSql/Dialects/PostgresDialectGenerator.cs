@@ -22,6 +22,9 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var concurrentDropIndexOps = new List<DropIndexOp>();
         var transactionalOps = new List<SchemaOperation>(ops.Count);
         var concurrentIndexOps = new List<CreateIndexOp>();
+        var hasConstraintOrTableDrop = false;
+        var transactionalCreatedIndexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var op in ops)
         {
             if (op is DropIndexOp { IsConcurrent: true } dropIx)
@@ -35,11 +38,34 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             else
             {
                 transactionalOps.Add(op);
+                if (op is DropForeignKeyOp or DropTableOp)
+                {
+                    hasConstraintOrTableDrop = true;
+                }
+                else if (op is CreateIndexOp txIx)
+                {
+                    transactionalCreatedIndexNames.Add($"{txIx.Schema ?? string.Empty}.{txIx.Index.Name}");
+                }
+            }
+        }
+
+        var preTxConcurrentDrops = new List<DropIndexOp>();
+        var postTxConcurrentDrops = new List<DropIndexOp>();
+        foreach (var dropIx in concurrentDropIndexOps)
+        {
+            var key = $"{dropIx.Schema ?? string.Empty}.{dropIx.Name}";
+            if (hasConstraintOrTableDrop && !transactionalCreatedIndexNames.Contains(key))
+            {
+                postTxConcurrentDrops.Add(dropIx);
+            }
+            else
+            {
+                preTxConcurrentDrops.Add(dropIx);
             }
         }
 
         var sb = new StringBuilder();
-        foreach (var dropIx in concurrentDropIndexOps)
+        foreach (var dropIx in preTxConcurrentDrops)
         {
             var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
                 ? Quote(dropIx.Name)
@@ -336,9 +362,26 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             sb.AppendLine("COMMIT;");
         }
 
-        if (concurrentIndexOps.Count > 0)
+        if (postTxConcurrentDrops.Count > 0)
         {
             if (transactionalOps.Count > 0)
+            {
+                sb.AppendLine();
+            }
+
+            foreach (var dropIx in postTxConcurrentDrops)
+            {
+                var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
+                    ? Quote(dropIx.Name)
+                    : $"{Quote(dropIx.Schema)}.{Quote(dropIx.Name)}";
+                sb.AppendLine($"DROP INDEX CONCURRENTLY IF EXISTS {qualifiedDropIx};");
+                sb.AppendLine();
+            }
+        }
+
+        if (concurrentIndexOps.Count > 0)
+        {
+            if (transactionalOps.Count > 0 && postTxConcurrentDrops.Count == 0)
             {
                 sb.AppendLine();
             }

@@ -31,7 +31,7 @@ internal static class ManifestDiscoveryCache
     }
 
     private static readonly ConditionalWeakTable<IAssemblySymbol, AssemblyManifestSnapshot> Cache = new();
-    private static readonly ReferencedSetCacheEntry?[] SetCache = new ReferencedSetCacheEntry?[32];
+    private static readonly ReferencedSetCacheEntry?[] SetCache = new ReferencedSetCacheEntry?[256];
     private static int _nextSlot;
 
     public static (

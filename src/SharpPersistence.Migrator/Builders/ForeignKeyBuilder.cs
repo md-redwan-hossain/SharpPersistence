@@ -35,9 +35,9 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
     private string? _constraintName;
     private DbReferentialAction _onDelete = DbReferentialAction.NoAction;
     private bool _isCircular;
-    private bool _isOneToOne;
     private bool _isNotValid;
     private ForeignKeyDefinition? _current;
+    private IndexDefinition? _index;
 
     internal ForeignKeyBuilder(
         TableDefinition dependentTable,
@@ -71,17 +71,33 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
         return this;
     }
 
-    public ForeignKeyBuilder<TDependent, TPrincipal> IsOneToOne(bool isOneToOne = true)
-    {
-        _isOneToOne = isOneToOne;
-        Commit();
-        return this;
-    }
-
     public ForeignKeyBuilder<TDependent, TPrincipal> ValidateExistingRows(bool validate = true)
     {
         _isNotValid = !validate;
         Commit();
+        return this;
+    }
+
+    public ForeignKeyBuilder<TDependent, TPrincipal> HasIndex(string? indexName = null)
+        => AddOrUpdateIndex(indexName, isUnique: false);
+
+    public ForeignKeyBuilder<TDependent, TPrincipal> HasUniqueIndex(string? indexName = null)
+        => AddOrUpdateIndex(indexName, isUnique: true);
+
+    private ForeignKeyBuilder<TDependent, TPrincipal> AddOrUpdateIndex(string? indexName, bool isUnique)
+    {
+        if (indexName is not null && string.IsNullOrWhiteSpace(indexName))
+        {
+            throw new ArgumentException("Index name cannot be empty or whitespace.", nameof(indexName));
+        }
+
+        _index ??= _dependentTable.AddIndex(_dependentProps);
+        _index.IsUnique = isUnique;
+        if (indexName is not null)
+        {
+            _index.IndexName = indexName;
+        }
+
         return this;
     }
 
@@ -94,7 +110,6 @@ public sealed class ForeignKeyBuilder<TDependent, TPrincipal>
             _constraintName,
             _onDelete,
             _isCircular,
-            _isOneToOne,
             _isNotValid,
             _current);
     }

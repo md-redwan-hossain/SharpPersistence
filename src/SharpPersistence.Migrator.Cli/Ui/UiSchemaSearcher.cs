@@ -16,17 +16,40 @@ internal static class UiSchemaSearcher
             return new UiSearchResponseDto(q, []);
         }
 
+        var entities = new List<UiSearchHitDto>(clampedLimit);
         var cols = new List<UiSearchHitDto>(clampedLimit);
         var indexes = new List<UiSearchHitDto>(clampedLimit);
         var fks = new List<UiSearchHitDto>(clampedLimit);
         var checks = new List<UiSearchHitDto>(clampedLimit);
         var exclusions = new List<UiSearchHitDto>(clampedLimit);
 
+        var allCoreBucketsFull = false;
         foreach (var (registryName, model) in scannedRegistries)
         {
+            if (allCoreBucketsFull)
+            {
+                break;
+            }
+
             foreach (var t in model.Tables)
             {
                 var shortEntity = UiDataService.GetShortName(t.EntityName);
+
+                if (entities.Count < clampedLimit &&
+                    (shortEntity.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                     t.EntityName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                     t.TableName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                     t.QualifiedName.Contains(q, StringComparison.OrdinalIgnoreCase)))
+                {
+                    entities.Add(new UiSearchHitDto(
+                        Kind: "Entity",
+                        Name: shortEntity,
+                        Detail: t.QualifiedName,
+                        RegistryName: registryName,
+                        EntityName: t.EntityName,
+                        ShortEntityName: shortEntity,
+                        QualifiedName: t.QualifiedName));
+                }
 
                 if (cols.Count < clampedLimit)
                 {
@@ -129,20 +152,21 @@ internal static class UiSchemaSearcher
                     }
                 }
 
-                if (cols.Count >= clampedLimit &&
+                if (entities.Count >= clampedLimit &&
+                    cols.Count >= clampedLimit &&
                     indexes.Count >= clampedLimit &&
                     fks.Count >= clampedLimit &&
-                    checks.Count >= clampedLimit &&
-                    exclusions.Count >= clampedLimit)
+                    checks.Count >= clampedLimit)
                 {
+                    allCoreBucketsFull = true;
                     break;
                 }
             }
         }
 
-        // Round-robin pick across categories so abundant column matches never starve indexes/FKs/constraints.
+        // Round-robin pick across categories so abundant column matches never starve entities/indexes/FKs/constraints.
         var hits = new List<UiSearchHitDto>(clampedLimit);
-        List<UiSearchHitDto>[] buckets = [cols, indexes, fks, checks, exclusions];
+        List<UiSearchHitDto>[] buckets = [entities, cols, indexes, fks, checks, exclusions];
         var indices = new int[buckets.Length];
         while (hits.Count < clampedLimit)
         {

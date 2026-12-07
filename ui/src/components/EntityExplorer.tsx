@@ -21,6 +21,7 @@ import { API_ROUTES } from "../lib/apiRoutes";
 import {
   fetchValidatedJson,
   UiEntityProvenanceSchema,
+  UiSearchResponseSchema,
   UiTableDetailSchema,
   UiTableLiveDiffSchema,
   UiTableSummaryArraySchema,
@@ -145,6 +146,40 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
     return { regular, readOnly, all: regular + readOnly };
   }, [effectiveRegistries]);
 
+  const [serverMatchedRegistries, setServerMatchedRegistries] = useState<Set<string>>(() => new Set());
+  const hasUnloadedRegistries = useMemo(
+    () => effectiveRegistries.some((r) => !r.tablesLoaded),
+    [effectiveRegistries]
+  );
+
+  useEffect(() => {
+    const q = search.trim();
+    if (q.length < 2 || !hasUnloadedRegistries) {
+      setServerMatchedRegistries((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+
+    const controller = new AbortController();
+    fetchValidatedJson(API_ROUTES.search(q), UiSearchResponseSchema, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const regs = new Set<string>();
+        for (const h of res.hits) {
+          if (h.kind === "Entity") {
+            regs.add(h.registryName);
+          }
+        }
+        setServerMatchedRegistries(regs);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setServerMatchedRegistries(new Set());
+        }
+      });
+
+    return () => controller.abort();
+  }, [search, hasUnloadedRegistries]);
+
   const filteredRegistries = useMemo(() => {
     const q = search.trim().toLowerCase();
     return effectiveRegistries
@@ -157,7 +192,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
               : r.totalCount;
 
         if (!r.tablesLoaded) {
-          const nameMatches = !q || r.name.toLowerCase().includes(q);
+          const nameMatches = !q || r.name.toLowerCase().includes(q) || serverMatchedRegistries.has(r.name);
           return {
             ...r,
             tables: [] as UiTableSummary[],
@@ -185,7 +220,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
         };
       })
       .filter((r) => r.badgeCount > 0);
-  }, [effectiveRegistries, search, entityMode]);
+  }, [effectiveRegistries, search, entityMode, serverMatchedRegistries]);
 
   useEffect(() => {
     if (!search.trim()) return;

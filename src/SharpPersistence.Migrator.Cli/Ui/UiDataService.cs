@@ -21,7 +21,9 @@ internal sealed class UiDataService
     private readonly IReadOnlyList<(string RegistryName, DatabaseModel Model)> _scannedRegistries;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
-    private readonly ConcurrentDictionary<(string Registry, string Entity), EntityProvenanceReport?> _provenanceCache = new(TupleKeyComparer.Instance);
+    private readonly ConcurrentDictionary<(string Registry, string Entity), EntityProvenanceReport> _provenanceCache = new(TupleKeyComparer.Instance);
+    private readonly ConcurrentDictionary<string, Dictionary<string, (Type EntityType, Type? ConfigType)>> _registryMappingsCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, UiErdDto> _erdCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lazy<UiDependenciesDto> _dependenciesCache;
     private readonly Lazy<UiOverviewDto> _staticOverviewCache;
     private readonly Lazy<DoctorNamingLookup> _doctorLookupCache;
@@ -190,8 +192,22 @@ internal sealed class UiDataService
             _ => MapTableDetail(registryName, table));
     }
 
-    public EntityProvenanceReport? GetEntityProvenance(string registryName, string entityName) =>
-        _provenanceCache.GetOrAdd((registryName, entityName), key => ComputeEntityProvenance(key.Registry, key.Entity));
+    public EntityProvenanceReport? GetEntityProvenance(string registryName, string entityName)
+    {
+        var key = (registryName, entityName);
+        if (_provenanceCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        var report = ComputeEntityProvenance(registryName, entityName);
+        if (report is not null)
+        {
+            _provenanceCache.TryAdd(key, report);
+        }
+
+        return report;
+    }
 
     private EntityProvenanceReport? ComputeEntityProvenance(string registryName, string entityName)
     {
@@ -203,20 +219,28 @@ internal sealed class UiDataService
             return null;
         }
 
-        var evaluated = EntityRegistryBuilder.Evaluate(registry);
-        foreach (var (entityType, configType) in evaluated.Mappings)
+        var mappings = _registryMappingsCache.GetOrAdd(registryName, _ =>
         {
-            var fullName = entityType.FullName ?? entityType.Name;
-            if (string.Equals(fullName, entityName, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(entityType.Name, entityName, StringComparison.OrdinalIgnoreCase))
+            var evaluated = EntityRegistryBuilder.Evaluate(registry);
+            var map = new Dictionary<string, (Type EntityType, Type? ConfigType)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (entityType, configType) in evaluated.Mappings)
             {
-                _tableLookup.TryGetValue((registryName, fullName), out var finalizedTable);
-                finalizedTable ??= _tableLookup.GetValueOrDefault((registryName, entityName));
-                return EntityProvenanceAnalyzer.Analyze(registry, entityType, configType, options, finalizedTable);
+                var fullName = entityType.FullName ?? entityType.Name;
+                map.TryAdd(fullName, (entityType, configType));
+                map.TryAdd(entityType.Name, (entityType, configType));
             }
+            return map;
+        });
+
+        if (!mappings.TryGetValue(entityName, out var match))
+        {
+            return null;
         }
 
-        return null;
+        var matchedFullName = match.EntityType.FullName ?? match.EntityType.Name;
+        _tableLookup.TryGetValue((registryName, matchedFullName), out var finalizedTable);
+        finalizedTable ??= _tableLookup.GetValueOrDefault((registryName, entityName));
+        return EntityProvenanceAnalyzer.Analyze(registry, match.EntityType, match.ConfigType, options, finalizedTable);
     }
 
     public UiErdDto BuildErd(string? registryFilter)
@@ -237,6 +261,11 @@ internal sealed class UiDataService
             return new UiErdDto(registryFilter, [], []);
         }
 
+        return _erdCache.GetOrAdd(selectedRegistry.RegistryName, _ => ComputeErd(selectedRegistry));
+    }
+
+    private static UiErdDto ComputeErd((string RegistryName, DatabaseModel Model) selectedRegistry)
+    {
         IReadOnlyList<(string RegistryName, DatabaseModel Model)> selectedRegistries = [selectedRegistry];
         var effectiveRegistryName = selectedRegistry.RegistryName;
 
@@ -335,7 +364,7 @@ internal sealed class UiDataService
                 var undoPath = ResolveUndoSqlPath(e.FullPath);
                 scripts.Add(new UiRunlistScriptDto(
                     Order: i + 1,
-                    Id: e.Id.ToString("D"),
+                    Id: e.Id.ToString("N"),
                     RegistryName: e.RegistryName,
                     ScriptName: e.ScriptName,
                     IsOverridden: e.IsOverridden,
@@ -415,7 +444,7 @@ internal sealed class UiDataService
         var statuses = await _loaded.Manager.GetStatusAsync(ct).ConfigureAwait(false);
         var scripts = statuses
             .Select(static s => new UiMigrationScriptStatusDto(
-                Id: s.ScriptId.ToString("D"),
+                Id: s.ScriptId.ToString("N"),
                 RegistryName: s.RegistryName,
                 ScriptName: s.ScriptName,
                 IsApplied: s.IsApplied,
@@ -684,7 +713,7 @@ internal sealed class UiDataService
                 Message: i.Message,
                 Hint: i.Hint,
                 EntityName: entityName,
-                RegistryName: i.RegistryName,
+                RegistryName: regName,
                 TableName: tableName,
                 ColumnName: columnName,
                 Expected: i.Expected,

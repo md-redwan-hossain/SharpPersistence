@@ -329,7 +329,7 @@ builder.Property(x => x.LineTotal)
 
 ### Composite, Filtered & Functional Indexes, Foreign Keys
 
-Build composite, descending, unique, partial (`HasFilter`), or functional/expression (`HasFunctionalIndex`) indexes with `IncludeProperties`, operator classes, and tablespace/storage options, plus cross-registry, 1-to-1 (`IsOneToOne`), and circular (`IsCircular`) foreign keys. See [Relationships & Indexes](/migrator/relationships-and-indexes).
+Build composite, descending, unique, partial (`HasFilter`), or functional/expression (`HasFunctionalIndex`) indexes with `IncludeProperties`, operator classes, and tablespace/storage options, plus cross-registry, indexed (`HasIndex`), 1-to-1 (`HasUniqueIndex`), and circular (`IsCircular`) foreign keys. See [Relationships & Indexes](/migrator/relationships-and-indexes).
 
 ```csharp
 builder.HasIndex(x => new { x.TenantId, x.CreatedAtUtc })
@@ -350,7 +350,7 @@ builder.HasFunctionalIndex("ix_orders_tenant_upper_code", ix =>
 });
 
 // 1-to-1 and circular foreign keys
-builder.HasForeignKey(x => x.InvoiceId).References<Invoice>(i => i.Id).IsOneToOne();
+builder.HasForeignKey(x => x.InvoiceId).References<Invoice>(i => i.Id).HasUniqueIndex();
 builder.HasForeignKey(x => x.ParentOrderId).References<Order>(o => o.Id).IsCircular();
 ```
 

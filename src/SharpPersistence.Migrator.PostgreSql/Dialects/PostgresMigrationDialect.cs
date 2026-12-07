@@ -464,6 +464,11 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             cmd.Parameters.Add(p);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            TryClearPool(conn);
+            throw;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             throw new InvalidOperationException(
@@ -619,22 +624,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         }
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo?> ClearPoolMethodCache = new();
-
-    private static void TryClearPool(DbConnection conn)
-    {
-        try
-        {
-            var clearPool = ClearPoolMethodCache.GetOrAdd(
-                conn.GetType(),
-                static t => t.GetMethod("ClearPool", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, [t]));
-            clearPool?.Invoke(null, [conn]);
-        }
-        catch
-        {
-            // Best-effort pool eviction when session cleanup fails.
-        }
-    }
+    private static void TryClearPool(DbConnection conn) => SqlFormatHelper.TryClearPool(conn);
 
     internal static string NormalizeTypeName(string sqlType)
     {

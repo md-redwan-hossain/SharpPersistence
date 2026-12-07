@@ -842,12 +842,39 @@ internal static class DbContextBindingAnalyzer
             current = current.BaseType;
         }
 
+        // Check C# 12 primary constructor parameters on the DbContext itself (captured across partial declarations).
+        foreach (var ctor in dbContextSymbol.InstanceConstructors)
+        {
+            if (ctor.IsImplicitlyDeclared)
+            {
+                continue;
+            }
+
+            var isPrimaryCtor = ctor.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is TypeDeclarationSyntax);
+            if (!isPrimaryCtor)
+            {
+                continue;
+            }
+
+            foreach (var param in ctor.Parameters)
+            {
+                if (SymbolEqualityComparer.Default.Equals(param.Type, databaseModelSymbol))
+                {
+                    return param.Name;
+                }
+            }
+        }
+
         return null;
     }
 
     internal static LocalDiscoveredEntity? ExtractLocalDefaultEntity(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.IsGenericType)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
+            symbol.TypeKind == TypeKind.Error ||
+            symbol.IsAbstract ||
+            symbol.IsGenericType ||
+            !SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol))
         {
             return null;
         }
@@ -866,7 +893,11 @@ internal static class DbContextBindingAnalyzer
 
     internal static EquatableArray<LocalDiscoveredEntity> ExtractLocalGroupedEntities(GeneratorAttributeSyntaxContext ctx)
     {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.IsAbstract || symbol.IsGenericType)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
+            symbol.TypeKind == TypeKind.Error ||
+            symbol.IsAbstract ||
+            symbol.IsGenericType ||
+            !SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol))
         {
             return EquatableArray<LocalDiscoveredEntity>.Empty;
         }

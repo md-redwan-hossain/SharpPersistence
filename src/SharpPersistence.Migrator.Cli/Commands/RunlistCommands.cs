@@ -83,15 +83,32 @@ internal sealed class RunlistSyncCommand : AsyncCommand<RunlistSyncSettings>
                 }
             }
 
+            if (result.PrunedUndoSnapshotFiles is { Count: > 0 })
+            {
+                var deleteVerb = settings.DryRun ? "Would delete stale undo snapshot" : "Deleted stale undo snapshot";
+                foreach (var undoPath in result.PrunedUndoSnapshotFiles)
+                {
+                    AnsiConsole.MarkupLine($"{prefix}{deleteVerb}: [yellow]{Markup.Escape(Path.GetFileName(undoPath))}[/]");
+                }
+            }
+
+            var undoPrunedCount = result.PrunedUndoSnapshotFiles?.Count ?? 0;
             AnsiConsole.MarkupLine(
                 $"{prefix}Synced [cyan]{Markup.Escape(result.RunlistPath)}[/] " +
-                $"(stamped: {result.StampedCount}, added: {result.AddedCount}, pruned: {result.PrunedCount}).");
+                $"(stamped: {result.StampedCount}, added: {result.AddedCount}, pruned: {result.PrunedCount}, undo snapshots pruned: {undoPrunedCount}).");
+
+            if (result.StaleUndoSnapshotFiles is { Count: > 0 })
+            {
+                AnsiConsole.MarkupLine(
+                    $"[yellow]Warning:[/] Found {result.StaleUndoSnapshotFiles.Count} orphaned undo snapshot(s) in '{DbMigratorConsts.SnapshotsDirectoryName}/{DbMigratorConsts.UndoSnapshotsDirectoryName}' with no matching .sql script. " +
+                    "Run 'db-migrator runlist sync --prune' to clean them up.");
+            }
 
             if (result.StaleOverrideIds is { Count: > 0 })
             {
                 AnsiConsole.MarkupLine(
                     $"[yellow]Warning:[/] db-migrator-runlist.overrides.jsonc still references {result.StaleOverrideIds.Count} missing script ID(s): " +
-                    $"{string.Join(", ", result.StaleOverrideIds)}. Remove them from the overrides file.");
+                    $"{string.Join(", ", result.StaleOverrideIds.Select(static id => id.ToString("N")))}. Remove them from the overrides file.");
             }
 
             return 0;

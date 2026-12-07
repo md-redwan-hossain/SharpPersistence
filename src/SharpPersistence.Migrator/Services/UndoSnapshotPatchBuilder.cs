@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.Enums;
@@ -141,7 +142,8 @@ internal static class UndoSnapshotPatchBuilder
         string updatedSnapshotJson,
         SqlDialect dialect,
         OracleDbCompatibility oracleCompat,
-        IReadOnlyList<SchemaOperation>? forwardOperations = null)
+        IReadOnlyList<SchemaOperation>? forwardOperations = null,
+        OracleMigratorOptions? oracleOptions = null)
     {
         var previousModel = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
             ?? new DatabaseModel { Dialect = dialect };
@@ -154,7 +156,8 @@ internal static class UndoSnapshotPatchBuilder
             dialect,
             interactiveRenamePrompt: false,
             oracleCompat,
-            serializeUpdatedSnapshot: false);
+            serializeUpdatedSnapshot: false,
+            oracleOptions: oracleOptions);
 
         return CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript);
     }
@@ -187,6 +190,7 @@ internal static class UndoSnapshotPatchBuilder
             return d == SqlDialect.PostgreSql ? (ns, table) : (ns.ToUpperInvariant(), table.ToUpperInvariant());
         }
 
+        var tablesByNewKey = new Dictionary<(string Schema, string Table), TableSchema>();
         foreach (var op in forwardOperations)
         {
             if (op is RenameTableOp rt &&
@@ -194,13 +198,12 @@ internal static class UndoSnapshotPatchBuilder
             {
                 renamedTable.PreviousTableName = rt.NewTableName;
                 renamedTable.PreviousSchema = rt.NewSchema;
+                tablesByNewKey[NormKey(dialect, rt.NewSchema, rt.NewTableName)] = renamedTable;
             }
             else if (op is RenameColumnOp rc)
             {
-                var targetTable = tablesByKey.GetValueOrDefault(NormKey(dialect, rc.Schema, rc.TableName))
-                    ?? previousModel.Tables.FirstOrDefault(t =>
-                        string.Equals(t.PreviousTableName, rc.TableName, cmp) &&
-                        string.Equals(t.PreviousSchema ?? t.Schema ?? string.Empty, rc.Schema ?? string.Empty, cmp));
+                var key = NormKey(dialect, rc.Schema, rc.TableName);
+                var targetTable = tablesByKey.GetValueOrDefault(key) ?? tablesByNewKey.GetValueOrDefault(key);
                 if (targetTable is not null)
                 {
                     var oldCol = targetTable.Columns.FirstOrDefault(c => string.Equals(c.ColumnName, rc.OldName, cmp));
@@ -293,7 +296,8 @@ internal static class UndoSnapshotPatchBuilder
             updatedGlobalJson,
             dialect,
             interactiveRenamePrompt: false,
-            oracleCompat);
+            oracleCompat,
+            serializeUpdatedSnapshot: false);
 
         var sql = CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript);
         if (warnings.Count == 0)

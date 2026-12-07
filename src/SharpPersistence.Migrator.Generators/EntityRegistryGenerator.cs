@@ -534,7 +534,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.IsGenericType)
+            symbol.IsGenericType ||
+            !SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol))
         {
             return null;
         }
@@ -551,7 +552,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.IsGenericType)
+            symbol.IsGenericType ||
+            !SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol))
         {
             return EquatableArray<EntityGroupEntry>.Empty;
         }

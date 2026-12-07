@@ -623,7 +623,7 @@ internal static class EntityProvenanceAnalyzer
             string.Join(",", fk.DependentProps);
 
         private static string BuildFkSignature(ForeignKeyDefinition fk) =>
-            $"{fk.ConstraintName}|{fk.PrincipalType.FullName}|{string.Join(",", fk.DependentProps)}|{string.Join(",", fk.PrincipalProps)}|{fk.OnDelete}|{fk.IsCircular}|{fk.IsUnique}|{fk.IsNotValid}";
+            $"{fk.ConstraintName}|{fk.PrincipalType.FullName}|{string.Join(",", fk.DependentProps)}|{string.Join(",", fk.PrincipalProps)}|{fk.OnDelete}|{fk.IsCircular}|{fk.IsNotValid}";
 
         private static void AddUnique(List<string> list, string value)
         {

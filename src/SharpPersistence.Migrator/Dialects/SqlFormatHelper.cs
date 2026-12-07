@@ -142,4 +142,20 @@ internal static class SqlFormatHelper
             discoveredNames,
             ids.OrderBy(id => id, StringComparer.Ordinal).ToList());
     }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo?> ClearPoolCache = new();
+
+    public static void TryClearPool(DbConnection conn)
+    {
+        try
+        {
+            var method = ClearPoolCache.GetOrAdd(conn.GetType(), static type =>
+                type.GetMethod("ClearPool", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, [type]));
+            method?.Invoke(null, [conn]);
+        }
+        catch
+        {
+            // Best-effort pool eviction.
+        }
+    }
 }

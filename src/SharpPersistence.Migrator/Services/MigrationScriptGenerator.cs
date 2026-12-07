@@ -215,7 +215,8 @@ internal sealed class MigrationScriptGenerator(
                         mainPostSnapshotJson,
                         options.Dialect,
                         options.Oracle.Compatibility,
-                        result.Operations);
+                        result.Operations,
+                        options.Oracle);
                     await File.WriteAllTextAsync(GetUndoSqlPath(mainPath), undoSql, ct).ConfigureAwait(false);
 
                     var patch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
@@ -251,7 +252,7 @@ internal sealed class MigrationScriptGenerator(
                         .ToList();
                     var deferredUndoSql = circularFkDrops.Count > 0
                         ? dialect.CreateDdlGenerator().GenerateSql(circularFkDrops)
-                        : UndoSnapshotPatchBuilder.BuildUndoSql(previousJson, result.UpdatedSnapshotJson, options.Dialect, options.Oracle.Compatibility);
+                        : UndoSnapshotPatchBuilder.BuildUndoSql(previousJson, result.UpdatedSnapshotJson, options.Dialect, options.Oracle.Compatibility, oracleOptions: options.Oracle);
                     await File.WriteAllTextAsync(GetUndoSqlPath(deferredPath), deferredUndoSql, ct).ConfigureAwait(false);
 
                     UndoSnapshotPatch deferredPatch;

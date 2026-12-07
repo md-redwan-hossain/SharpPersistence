@@ -342,22 +342,50 @@ internal sealed partial class MigrationUndoService
         var warnings = new List<string>();
 
         var needsDb = plan.Items.Any(i => i.IsAppliedInDatabase);
+        var hasDbConfigured = _options.ConnectionFactory is not null;
         DbConnection? conn = null;
         IAsyncDisposable? dbLock = null;
+        FileStream? resumeLockStream = null;
         HashSet<Guid> appliedIds = [];
         var unwindError = false;
 
         try
         {
-            if (needsDb)
+            if (plan.IsResume)
             {
-                progress?.Report("Connecting to database and acquiring migration lock...");
-                conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
-                dbLock = await _dialect.AcquireLockAsync(conn, _options, ct).ConfigureAwait(false);
-                if (await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
+                var resumeLockPath = lockPath + ".resume";
+                try
                 {
-                    var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
-                    appliedIds = applied.Select(a => a.ScriptId).ToHashSet();
+                    resumeLockStream = new FileStream(resumeLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                }
+                catch (IOException ex)
+                {
+                    throw new InvalidOperationException(
+                        $"Another 'db-migrator undo --resume' process is already running for '{lockPath}'.", ex);
+                }
+            }
+
+            if (needsDb || hasDbConfigured)
+            {
+                try
+                {
+                    progress?.Report("Connecting to database and acquiring migration lock...");
+                    conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
+                    dbLock = await _dialect.AcquireLockAsync(conn, _options, ct).ConfigureAwait(false);
+                    if (await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
+                    {
+                        var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
+                        appliedIds = applied.Select(a => a.ScriptId).ToHashSet();
+                    }
+                }
+                catch (Exception) when (!needsDb)
+                {
+                    // Offline undo when no scripts were detected as applied during planning and DB is unreachable.
+                    if (conn is not null)
+                    {
+                        await conn.DisposeAsync().ConfigureAwait(false);
+                        conn = null;
+                    }
                 }
             }
 
@@ -475,6 +503,11 @@ internal sealed partial class MigrationUndoService
                 {
                     // Keep original undo exception intact.
                 }
+            }
+
+            if (resumeLockStream is not null)
+            {
+                await resumeLockStream.DisposeAsync().ConfigureAwait(false);
             }
         }
 

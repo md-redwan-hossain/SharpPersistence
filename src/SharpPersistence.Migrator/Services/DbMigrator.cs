@@ -578,12 +578,11 @@ internal sealed class DbMigrator : IDbMigrator
                     activeSessionScopeIsConcurrent = isConcurrent;
                 }
 
-                var retryAttempt = 0;
                 try
                 {
                     await ExecuteWithLockRetryAsync(async ct =>
                     {
-                        if (retryAttempt++ > 0 && isConcurrent && _options.Dialect == SharpPersistence.Enums.SqlDialect.PostgreSql)
+                        if (isConcurrent && _options.Dialect == SharpPersistence.Enums.SqlDialect.PostgreSql)
                         {
                             await TryDropInvalidPostgresConcurrentIndexAsync(conn, stmt, ct).ConfigureAwait(false);
                         }
@@ -617,7 +616,7 @@ internal sealed class DbMigrator : IDbMigrator
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt);
         var match = System.Text.RegularExpressions.Regex.Match(
             sanitized,
-            @"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""([^""]+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""[^""]+""|[A-Za-z_][A-Za-z0-9_$]*)",
+            @"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""(?:""""|[^""])+""|[A-Za-z_][A-Za-z0-9_$]*)",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         if (!match.Success)
         {
@@ -627,10 +626,10 @@ internal sealed class DbMigrator : IDbMigrator
         }
 
         indexName = match.Groups[1].Success
-            ? match.Groups[1].Value
+            ? match.Groups[1].Value.Replace("\"\"", "\"", StringComparison.Ordinal)
             : match.Groups[2].Value.ToLowerInvariant();
         schema = match.Groups[3].Success
-            ? match.Groups[3].Value
+            ? match.Groups[3].Value.Replace("\"\"", "\"", StringComparison.Ordinal)
             : match.Groups[4].Success ? match.Groups[4].Value.ToLowerInvariant() : null;
         return true;
     }

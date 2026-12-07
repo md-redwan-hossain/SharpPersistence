@@ -5,11 +5,14 @@ namespace SharpPersistence.Migrator.Services;
 
 internal static partial class SqlDdlPatterns
 {
-    internal const string Ident = """(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_$]*))""";
+    internal const string Ident = """(?:"((?:""|[^"])+)"|([A-Za-z_][A-Za-z0-9_$]*))""";
     internal const string Qualified = $"""(?:{Ident}\s*\.\s*)?{Ident}""";
 
     [GeneratedRegex("""EXECUTE\s+IMMEDIATE\s+'((?:''|[^'])*)'""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex ExecuteImmediate();
+
+    [GeneratedRegex("""\bTO_CLOB\s*\(\s*'((?:''|[^'])*)'\s*\)""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex ToClobLiteral();
 
     [GeneratedRegex($"""\bCREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex CreateSchema();
@@ -41,8 +44,35 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex DropIndex();
 
-    [GeneratedRegex($"""\b(CREATE|ALTER|DROP)\s+TYPE\s+(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex($"""\b(CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?TYPE\s+(?:BODY\s+)?(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex TypeDdl();
+
+    [GeneratedRegex("""\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT(?:\s+ON\s+NULL)?)\s+AS\s+IDENTITY\b""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex GeneratedIdentity();
+
+    [GeneratedRegex($"""\b(CREATE|DROP)\s+(?:OR\s+REPLACE\s+)?(?:(?:NO\s+)?FORCE\s+)?(?:MATERIALIZED\s+)?VIEW\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex ViewDdl();
+
+    [GeneratedRegex($"""\b(CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?(?:PROCEDURE|FUNCTION|PACKAGE(?:\s+BODY)?)\s+(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex ProcedureDdl();
+
+    [GeneratedRegex($"""\b(CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex TriggerDdl();
+
+    [GeneratedRegex($"""\b(CREATE|DROP)\s+(?:OR\s+REPLACE\s+)?SYNONYM\s+(?:IF\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex SynonymDdl();
+
+    [GeneratedRegex($"""\bINSERT\s+INTO\s+{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex InsertDml();
+
+    [GeneratedRegex($"""(?<!ON\s+)\bUPDATE\s+(?:ONLY\s+)?{Qualified}\s+(?:[A-Za-z_][A-Za-z0-9_$]*\s+)?SET\b""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex UpdateDml();
+
+    [GeneratedRegex($"""(?<!ON\s+)\bDELETE\s+FROM\s+(?:ONLY\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex DeleteDml();
+
+    [GeneratedRegex($"""\bMERGE\s+INTO\s+{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    internal static partial Regex MergeDml();
 
     [GeneratedRegex($"""\bCREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?{Ident}(?:\s+(?:WITH\s+)?SCHEMA\s+{Ident})?""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex CreateExtension();
@@ -74,10 +104,38 @@ internal static partial class SqlDdlPatterns
         var inEscapeString = false;
         var inDoubleQuote = false;
         string? dollarTag = null;
+        char? altQuoteEnd = null;
 
         for (var i = 0; i < sql.Length; i++)
         {
             var c = sql[i];
+
+            if (altQuoteEnd is { } endDelim)
+            {
+                if (c == endDelim && i + 1 < sql.Length && sql[i + 1] == '\'')
+                {
+                    if (!stripLiterals)
+                    {
+                        sb.Append(c);
+                        sb.Append('\'');
+                    }
+                    else
+                    {
+                        sb.Append("' '");
+                    }
+
+                    altQuoteEnd = null;
+                    i++;
+                    continue;
+                }
+
+                if (!stripLiterals || c is '\r' or '\n')
+                {
+                    sb.Append(c);
+                }
+
+                continue;
+            }
 
             if (dollarTag is not null)
             {
@@ -185,6 +243,18 @@ internal static partial class SqlDdlPatterns
                 }
 
                 i += tag.Length - 1;
+                continue;
+            }
+
+            if (TryReadOracleAltQuote(sql, i, out var altEnd, out var altLen))
+            {
+                altQuoteEnd = altEnd;
+                if (!stripLiterals)
+                {
+                    sb.Append(sql, i, altLen);
+                }
+
+                i += altLen - 1;
                 continue;
             }
 
@@ -305,6 +375,53 @@ internal static partial class SqlDdlPatterns
         return false;
     }
 
+    private static bool TryReadOracleAltQuote(string sql, int i, out char endDelim, out int prefixLength)
+    {
+        endDelim = '\0';
+        prefixLength = 0;
+
+        if (i > 0 && (char.IsLetterOrDigit(sql[i - 1]) || sql[i - 1] == '_'))
+        {
+            return false;
+        }
+
+        int qIdx;
+        if (sql[i] is 'q' or 'Q')
+        {
+            qIdx = i;
+        }
+        else if (sql[i] is 'n' or 'N' && i + 1 < sql.Length && sql[i + 1] is 'q' or 'Q')
+        {
+            qIdx = i + 1;
+        }
+        else
+        {
+            return false;
+        }
+
+        if (qIdx + 2 >= sql.Length || sql[qIdx + 1] != '\'')
+        {
+            return false;
+        }
+
+        var openDelim = sql[qIdx + 2];
+        if (char.IsWhiteSpace(openDelim))
+        {
+            return false;
+        }
+
+        endDelim = openDelim switch
+        {
+            '[' => ']',
+            '{' => '}',
+            '(' => ')',
+            '<' => '>',
+            _ => openDelim
+        };
+        prefixLength = (qIdx - i) + 3;
+        return true;
+    }
+
     internal static IEnumerable<string> EnumerateSanitizedStatements(IEnumerable<string> statements)
     {
         foreach (var raw in statements)
@@ -321,14 +438,39 @@ internal static partial class SqlDdlPatterns
                 foreach (Match m in execMatches)
                 {
                     var inner = m.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
-                    var sanitizedInner = StripCommentsAndLiterals(inner);
+                    var sanitizedInner = StripCommentsAndLiterals(inner, stripDollarQuoted: false);
                     if (!string.IsNullOrWhiteSpace(sanitizedInner))
                     {
                         yield return sanitizedInner;
                     }
                 }
 
-                var outerWithoutLiterals = StripCommentsAndLiterals(raw);
+                var outerWithoutLiterals = StripCommentsAndLiterals(raw, stripDollarQuoted: false);
+                if (!string.IsNullOrWhiteSpace(outerWithoutLiterals))
+                {
+                    yield return outerWithoutLiterals;
+                }
+            }
+            else if (noComments.Contains("TO_CLOB", StringComparison.OrdinalIgnoreCase) &&
+                     noComments.Contains("EXECUTE IMMEDIATE", StringComparison.OrdinalIgnoreCase))
+            {
+                var clobMatches = ToClobLiteral().Matches(noComments);
+                if (clobMatches.Count > 0)
+                {
+                    var reconstructed = new StringBuilder();
+                    foreach (Match m in clobMatches)
+                    {
+                        reconstructed.Append(m.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal));
+                    }
+
+                    var sanitizedInner = StripCommentsAndLiterals(reconstructed.ToString(), stripDollarQuoted: false);
+                    if (!string.IsNullOrWhiteSpace(sanitizedInner))
+                    {
+                        yield return sanitizedInner;
+                    }
+                }
+
+                var outerWithoutLiterals = StripCommentsAndLiterals(raw, stripDollarQuoted: false);
                 if (!string.IsNullOrWhiteSpace(outerWithoutLiterals))
                 {
                     yield return outerWithoutLiterals;
@@ -336,7 +478,7 @@ internal static partial class SqlDdlPatterns
             }
             else
             {
-                var sanitized = StripCommentsAndLiterals(raw);
+                var sanitized = StripCommentsAndLiterals(raw, stripDollarQuoted: false);
                 foreach (var part in sanitized.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     yield return part;
@@ -358,5 +500,7 @@ internal static partial class SqlDdlPatterns
     }
 
     internal static string FirstNonEmpty(Match m, int g1, int g2) =>
-        m.Groups[g1].Success ? m.Groups[g1].Value : (m.Groups[g2].Success ? m.Groups[g2].Value : string.Empty);
+        m.Groups[g1].Success
+            ? m.Groups[g1].Value.Replace("\"\"", "\"", StringComparison.Ordinal)
+            : (m.Groups[g2].Success ? m.Groups[g2].Value : string.Empty);
 }

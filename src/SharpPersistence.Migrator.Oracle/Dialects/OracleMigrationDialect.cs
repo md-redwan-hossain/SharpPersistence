@@ -105,13 +105,14 @@ internal sealed class OracleMigrationDialect(
         var current = new StringBuilder();
         var inPlSqlBlock = false;
         var inSingleQuote = false;
+        var inDoubleQuote = false;
         var inBlockComment = false;
         char? altQuoteEnd = null;
 
         while (reader.ReadLine() is { } rawLine)
         {
             var trimmed = rawLine.Trim();
-            if (!inSingleQuote && !inBlockComment && altQuoteEnd is null &&
+            if (!inSingleQuote && !inDoubleQuote && !inBlockComment && altQuoteEnd is null &&
                 (trimmed.StartsWith("--", StringComparison.Ordinal) || string.IsNullOrEmpty(trimmed)))
             {
                 if (inPlSqlBlock)
@@ -122,7 +123,7 @@ internal sealed class OracleMigrationDialect(
                 continue;
             }
 
-            if (!inPlSqlBlock && !inSingleQuote && !inBlockComment && altQuoteEnd is null &&
+            if (!inPlSqlBlock && !inSingleQuote && !inDoubleQuote && !inBlockComment && altQuoteEnd is null &&
                 IsPlSqlBlockStart(current, trimmed))
             {
                 inPlSqlBlock = true;
@@ -130,7 +131,7 @@ internal sealed class OracleMigrationDialect(
 
             if (inPlSqlBlock)
             {
-                if (!inSingleQuote && !inBlockComment && altQuoteEnd is null && IsSlashTerminator(trimmed))
+                if (!inSingleQuote && !inDoubleQuote && !inBlockComment && altQuoteEnd is null && IsSlashTerminator(trimmed))
                 {
                     var block = current.ToString().Trim();
                     current.Clear();
@@ -142,13 +143,13 @@ internal sealed class OracleMigrationDialect(
                 }
                 else
                 {
-                    UpdateQuoteAndCommentState(rawLine, ref inSingleQuote, ref inBlockComment, ref altQuoteEnd);
+                    UpdateQuoteAndCommentState(rawLine, ref inSingleQuote, ref inDoubleQuote, ref inBlockComment, ref altQuoteEnd);
                     current.AppendLine(rawLine);
                 }
             }
             else
             {
-                if (!inSingleQuote && !inBlockComment && altQuoteEnd is null &&
+                if (!inSingleQuote && !inDoubleQuote && !inBlockComment && altQuoteEnd is null &&
                     IsSlashTerminator(trimmed) && current.Length == 0)
                 {
                     continue;
@@ -158,6 +159,7 @@ internal sealed class OracleMigrationDialect(
                     rawLine,
                     current,
                     ref inSingleQuote,
+                    ref inDoubleQuote,
                     ref inBlockComment,
                     ref altQuoteEnd,
                     out var startedPlSqlRemainder);
@@ -170,7 +172,7 @@ internal sealed class OracleMigrationDialect(
                 if (startedPlSqlRemainder is not null)
                 {
                     inPlSqlBlock = true;
-                    UpdateQuoteAndCommentState(startedPlSqlRemainder, ref inSingleQuote, ref inBlockComment, ref altQuoteEnd);
+                    UpdateQuoteAndCommentState(startedPlSqlRemainder, ref inSingleQuote, ref inDoubleQuote, ref inBlockComment, ref altQuoteEnd);
                     current.AppendLine(startedPlSqlRemainder);
                 }
             }
@@ -203,6 +205,7 @@ internal sealed class OracleMigrationDialect(
         string line,
         StringBuilder current,
         ref bool inSingleQuote,
+        ref bool inDoubleQuote,
         ref bool inBlockComment,
         ref char? altQuoteEnd,
         out string? startedPlSqlRemainder)
@@ -262,6 +265,23 @@ internal sealed class OracleMigrationDialect(
                 continue;
             }
 
+            if (inDoubleQuote)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inDoubleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
             if (IsAltQuoteStart(line, i, out var closingDelim))
             {
                 altQuoteEnd = closingDelim;
@@ -270,6 +290,10 @@ internal sealed class OracleMigrationDialect(
             else if (c == '\'')
             {
                 inSingleQuote = true;
+            }
+            else if (c == '"')
+            {
+                inDoubleQuote = true;
             }
             else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
             {
@@ -321,6 +345,7 @@ internal sealed class OracleMigrationDialect(
     private static void UpdateQuoteAndCommentState(
         string line,
         ref bool inSingleQuote,
+        ref bool inDoubleQuote,
         ref bool inBlockComment,
         ref char? altQuoteEnd)
     {
@@ -367,6 +392,23 @@ internal sealed class OracleMigrationDialect(
                 continue;
             }
 
+            if (inDoubleQuote)
+            {
+                if (c == '"')
+                {
+                    if (i + 1 < line.Length && line[i + 1] == '"')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inDoubleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
             if (IsAltQuoteStart(line, i, out var closingDelim))
             {
                 altQuoteEnd = closingDelim;
@@ -375,6 +417,10 @@ internal sealed class OracleMigrationDialect(
             else if (c == '\'')
             {
                 inSingleQuote = true;
+            }
+            else if (c == '"')
+            {
+                inDoubleQuote = true;
             }
             else if (c == '-' && i + 1 < line.Length && line[i + 1] == '-')
             {
@@ -496,7 +542,15 @@ internal sealed class OracleMigrationDialect(
         DbMigratorOptions options,
         CancellationToken ct)
     {
-        var lockId = ComputeLockId(options);
+        var lockScope = options.HistorySchema;
+        if (string.IsNullOrWhiteSpace(lockScope))
+        {
+            await using var userCmd = conn.CreateCommand();
+            userCmd.CommandText = "SELECT USER FROM DUAL";
+            lockScope = Convert.ToString(await userCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
+        }
+
+        var lockId = ComputeLockId(lockScope);
         var deadline = options.CommandTimeoutSeconds > 0
             ? DateTimeOffset.UtcNow + TimeSpan.FromSeconds(options.CommandTimeoutSeconds)
             : DateTimeOffset.MaxValue;
@@ -536,6 +590,11 @@ internal sealed class OracleMigrationDialect(
             try
             {
                 await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                TryClearPool(conn);
+                throw;
             }
             catch (Exception ex) when (
                 ex.Message.Contains("DBMS_LOCK", StringComparison.OrdinalIgnoreCase) &&
@@ -685,11 +744,11 @@ internal sealed class OracleMigrationDialect(
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct) =>
         OracleLiveSchemaReader.ReadLiveColumnsAsync(conn, expectedTables, ct);
-    private static int ComputeLockId(DbMigratorOptions options)
+    private static int ComputeLockId(string? lockScope)
     {
-        var schema = string.IsNullOrWhiteSpace(options.HistorySchema)
-            ? "default"
-            : options.HistorySchema.Trim();
+        var schema = string.IsNullOrWhiteSpace(lockScope)
+            ? "DEFAULT"
+            : lockScope.Trim().ToUpperInvariant();
         var key = $"SharpPersistence.Migrator:{schema}.{DbMigratorConsts.HistoryTableName}";
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
         return BitConverter.ToInt32(hash, 0) & 0x3FFFFFFF;
@@ -1108,7 +1167,6 @@ internal static class OracleCommandHelper
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo?> BindByNameCache = new();
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo?> InitialLongFetchCache = new();
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo?> ClearPoolCache = new();
 
     public static void EnableBindByName(DbCommand cmd)
     {
@@ -1132,17 +1190,5 @@ internal static class OracleCommandHelper
         prop?.SetValue(cmd, bytes);
     }
 
-    public static void TryClearPool(DbConnection conn)
-    {
-        try
-        {
-            var method = ClearPoolCache.GetOrAdd(conn.GetType(), static type =>
-                type.GetMethod("ClearPool", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, [type]));
-            method?.Invoke(null, [conn]);
-        }
-        catch
-        {
-            // Best-effort pool eviction.
-        }
-    }
+    public static void TryClearPool(DbConnection conn) => SqlFormatHelper.TryClearPool(conn);
 }

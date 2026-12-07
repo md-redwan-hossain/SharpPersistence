@@ -122,14 +122,18 @@ Options: `--name <NAME>` (required), `--registry <REGISTRY>`, `--ci`, `--non-int
 
 ### `migrate`
 
-Applies all pending SQL migration scripts inside a distributed lock (`pg_advisory_lock` / `DBMS_LOCK`). Verifies SHA-256 checksums of already-applied scripts first and fails fast if an applied script was edited on disk.
+Applies all pending SQL migration scripts inside a distributed lock (`pg_advisory_lock` / `DBMS_LOCK`). Verifies SHA-256 checksums of already-applied scripts first and fails fast if an applied script was edited on disk. Strict CLI option parsing is enabled across all commands—unknown or misspelled flags (such as `--step` instead of `--steps`) abort immediately before executing any work.
 
 ```powershell
 db-migrator migrate --project DbMigrator/DbMigrator.csproj
 db-migrator migrate --dry-run --sync-ef-history
+db-migrator migrate --steps 1 --project DbMigrator/DbMigrator.csproj
+db-migrator migrate --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01 --project DbMigrator/DbMigrator.csproj
 ```
 
-Before executing statement #1 (or creating `__db_migrator_logs`), `migrate` automatically runs a read-only catalog preflight against the pending scripts for both PostgreSQL and Oracle and aborts with copy-pasteable `GRANT` / `ALTER USER` hints if any required privilege is missing. Pass `--skip-permission-check` to opt out (e.g., in disposable integration-test containers).
+Options: `--steps <COUNT>` (apply at most `COUNT` pending scripts and pause), `--to <SCRIPT_ID>` (apply pending scripts up to and including `<SCRIPT_ID>`), `--dry-run`, `--sync-ef-history`, `--skip-permission-check` (bypass the automatic catalog permission preflight, e.g. in ephemeral integration-test containers), `--ci`, `--non-interactive`.
+
+Before executing statement #1 (or creating `__db_migrator_logs`), `migrate` automatically runs a read-only catalog preflight against the pending scripts for both PostgreSQL and Oracle and aborts with copy-pasteable `GRANT` / `ALTER USER` hints if any required privilege is missing.
 
 #### Migration History Table Columns
 
@@ -237,7 +241,8 @@ Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jso
 # Print effective execution order (including override flags; optionally pass --recent <N>)
 db-migrator runlist show --project DbMigrator/DbMigrator.csproj
 
-# Prefix any unprefixed .sql files with a 32-char UUIDv7 and update db-migrator-runlist.jsonc (supports --prune and --dry-run)
+# Prefix any unprefixed .sql files with a 32-char UUIDv7 and update db-migrator-runlist.jsonc
+# (--prune also removes orphaned DbMigrator/Snapshots/_undo/<id>.undo.json files; --dry-run previews changes)
 db-migrator runlist sync --project DbMigrator/DbMigrator.csproj
 ```
 
@@ -300,27 +305,25 @@ db-migrator translate-ef-migrations --source-path WebApi/Migrations --project Db
 db-migrator sync-ef-history --project DbMigrator/DbMigrator.csproj --dry-run
 ```
 
-### `sql init-user`
+### `sql migrator-user` & `sql crud-user`
 
-Prints one-time DBA bootstrap SQL to stdout to create or grant a dedicated global migrator user (no database connection or `--project` required).
+Prints one-time DBA bootstrap SQL to stdout to create and grant either a dedicated global migrator user (`migrator-user`) or a zero-DDL global CRUD runtime user (`crud-user`) (no database connection or `--project` required).
 
 ```powershell
-# Oracle (default): create user + cross-schema DDL, GRANT ANY OBJECT PRIVILEGE, DBMS_LOCK, V_$PARAMETER
-db-migrator sql init-user --user DB_MIGRATOR --password "StrongPass123"
+# Oracle migrator user: defaults to DB_MIGRATOR with a random 24-character secure password
+db-migrator sql migrator-user --dialect oracle
 
-# Oracle: grants only for an existing user
-db-migrator sql init-user --user DB_MIGRATOR
+# Oracle migrator user: custom user, password, and tablespace
+db-migrator sql migrator-user --dialect oracle --user APP_MIGRATOR --password "StrongPass#2026" --tablespace APP_DATA
 
-# PostgreSQL
-db-migrator sql init-user --user db_migrator --password "StrongPass123" --dialect postgres
+# Oracle runtime CRUD user (zero DDL): defaults to APP_USER with a random 24-character secure password
+db-migrator sql crud-user --dialect oracle --user APP_USER
 ```
 
-Options: `-u|--user <USER>` (required), `-p|--password <PASSWORD>` (optional), `-t|--tablespace <TABLESPACE>` (Oracle default: `USERS`), `-d|--dialect <oracle|postgres>` (default: `oracle`).
+Options: `-d|--dialect <DIALECT>` (required; currently only `oracle` is supported), `-u|--user <USER>` (optional; defaults to `DB_MIGRATOR` for `migrator-user` and `APP_USER` for `crud-user`), `-p|--password <PASSWORD>` (optional; generates a random 24-character secure password when omitted), `-t|--tablespace <TABLESPACE>` (`migrator-user` only; Oracle default: `USERS`).
 
 ### `repair`, `adapt`, & `ui`
 
 - **`repair`** scans applied migration scripts against the live database and generates an idempotent repair `.sql` script for missing objects (`--name`, `--registry`, `--dry-run`).
 - **`adapt`** compares the live database against compiled C# entity registries (DB as source of truth) and reports alignment suggestions, including same-column / different-name index clashes (`--registry`, `--only-issues`, `--json`).
 - **`ui`** launches the interactive browser UI for exploring entities, DB metadata, single-registry ERD, runlist, and Doctor checks (`--port`, `--no-open`).
-- **`migrate --steps <COUNT>` / `--to <SCRIPT_ID>`** applies at most `COUNT` pending scripts (or all pending scripts up to and including `<SCRIPT_ID>`) and pauses so you can run manual backfilling before resuming with `db-migrator migrate`.
-- **`migrate --skip-permission-check`** bypasses the automatic pre-migration database permission preflight (useful for ephemeral integration-test databases).

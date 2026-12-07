@@ -19,11 +19,17 @@ builder.HasForeignKey(x => new { x.TenantId, x.CustomerId })
     .HasConstraintName("fk_orders_customers")
     .OnDelete(DbReferentialAction.Cascade);
 
-// One-to-one foreign key (automatically emits a unique index on the FK column)
+// Many-to-one foreign key with covering index (auto-named ix_{table}_{cols}, or pass an explicit name)
+builder.HasForeignKey(x => x.CustomerId)
+    .References<Customer>(c => c.Id)
+    .OnDelete(DbReferentialAction.Restrict)
+    .HasIndex(); // or .HasIndex("ix_orders_customer")
+
+// One-to-one foreign key (unique index auto-named uq_{table}_{cols}, or pass an explicit name)
 builder.HasForeignKey(x => x.UserId)
     .References<User>(u => u.Id)
-    .IsOneToOne()
-    .HasConstraintName("fk_profiles_users_user_id");
+    .HasConstraintName("fk_profiles_users_user_id")
+    .HasUniqueIndex(); // or .HasUniqueIndex("uk_profiles_user")
 ```
 
 ### Circular Foreign Keys (Deferred Scripts)
@@ -48,15 +54,13 @@ builder.HasForeignKey(x => x.PrimaryAddressId)
 ## Indexes
 
 ::: tip Explicit Index Creation (Unlike EF Core)
-Unlike EF Core, `SharpPersistence.Migrator` **does not** automatically create non-unique indexes on many-to-one (`N:1`) foreign keys. Only one-to-one (`.IsOneToOne()`) foreign keys automatically emit a unique index (`uq_*`). Declare `.HasIndex(...)` explicitly on any `N:1` foreign key you want indexed (especially on Oracle, where unindexed foreign keys can cause table locks on parent deletes/updates):
+Unlike EF Core, `SharpPersistence.Migrator` **does not** automatically create indexes on foreign keys. Chain `.HasIndex()` / `.HasIndex("custom_name")`—or `.HasUniqueIndex()` / `.HasUniqueIndex("custom_name")` for 1:1 relationships—directly on `HasForeignKey(...).References<T>(...)` on any foreign key you want indexed (especially on Oracle, where unindexed foreign keys can cause table locks on parent deletes/updates):
 
 ```csharp
 builder.HasForeignKey(x => x.CustomerId)
     .References<Customer>(c => c.Id)
-    .OnDelete(DbReferentialAction.Restrict);
-
-// Required if you want an index on CustomerId (not created automatically)
-builder.HasIndex(x => x.CustomerId);
+    .OnDelete(DbReferentialAction.Restrict)
+    .HasIndex();
 ```
 
 *(When migrating from EF Core with `db-migrator translate-ef-configs`, the translator automatically emits explicit `builder.HasIndex(...)` statements for uncovered `N:1` foreign keys so your translated configs match EF Core's existing database indexes.)*

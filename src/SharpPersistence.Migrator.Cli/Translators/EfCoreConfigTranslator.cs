@@ -564,6 +564,7 @@ internal static class EfCoreConfigTranslator
         private readonly HashSet<string> _checkConstraintGeneratorLocals = new(StringComparer.Ordinal);
         private readonly HashSet<string> _consumedLocals = new(StringComparer.Ordinal);
         private readonly List<List<string>> _coveredIndexKeySequences = [];
+        private readonly List<List<string>> _uniqueKeyOrIndexSequences = [];
 
         public string? PrimaryEntityTypeName { get; private set; }
         public bool UsesAttributes { get; private set; }
@@ -758,6 +759,7 @@ internal static class EfCoreConfigTranslator
         private void CollectCoveredIndexKeySequences(SyntaxList<StatementSyntax> statements)
         {
             _coveredIndexKeySequences.Clear();
+            _uniqueKeyOrIndexSequences.Clear();
             foreach (var stmt in statements)
             {
                 ExpressionSyntax? expr = stmt switch
@@ -774,6 +776,8 @@ internal static class EfCoreConfigTranslator
                 }
 
                 var hasNonEmptyFilter = false;
+                var isKey = false;
+                var isUnique = false;
                 List<string>? keyOrIndexProps = null;
                 ExpressionSyntax? current = expr;
                 while (current is InvocationExpressionSyntax inv && inv.Expression is MemberAccessExpressionSyntax ma)
@@ -787,12 +791,21 @@ internal static class EfCoreConfigTranslator
                             hasNonEmptyFilter = true;
                         }
                     }
+                    else if (string.Equals(methodName, "IsUnique", StringComparison.Ordinal))
+                    {
+                        isUnique = inv.ArgumentList.Arguments.Count == 0 ||
+                            !string.Equals(inv.ArgumentList.Arguments[0].Expression.ToString(), "false", StringComparison.OrdinalIgnoreCase);
+                    }
                     else if ((string.Equals(methodName, "HasKey", StringComparison.Ordinal) ||
                               string.Equals(methodName, "HasIndex", StringComparison.Ordinal)) &&
                              inv.ArgumentList.Arguments.Count >= 1 &&
                              TryExtractLambdaPropertyNames(inv.ArgumentList.Arguments[0].Expression, out var props))
                     {
                         keyOrIndexProps = props;
+                        if (string.Equals(methodName, "HasKey", StringComparison.Ordinal))
+                        {
+                            isKey = true;
+                        }
                     }
 
                     current = ma.Expression;
@@ -801,8 +814,40 @@ internal static class EfCoreConfigTranslator
                 if (keyOrIndexProps is { Count: > 0 } && !hasNonEmptyFilter)
                 {
                     _coveredIndexKeySequences.Add(keyOrIndexProps);
+                    if (isKey || isUnique)
+                    {
+                        _uniqueKeyOrIndexSequences.Add(keyOrIndexProps);
+                    }
                 }
             }
+        }
+
+        private bool IsUniquelyCoveredByExistingKeyOrIndex(IReadOnlyList<string> fkProps)
+        {
+            foreach (var seq in _uniqueKeyOrIndexSequences)
+            {
+                if (seq.Count != fkProps.Count)
+                {
+                    continue;
+                }
+
+                var matches = true;
+                for (var i = 0; i < fkProps.Count; i++)
+                {
+                    if (!string.Equals(seq[i], fkProps[i], StringComparison.Ordinal))
+                    {
+                        matches = false;
+                        break;
+                    }
+                }
+
+                if (matches)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private bool IsCoveredByExistingIndex(IReadOnlyList<string> fkProps)
@@ -1596,12 +1641,6 @@ internal static class EfCoreConfigTranslator
             sb.Append($"{builderParam}.HasForeignKey({fkExpr}){newline}");
             sb.Append($"{indent}    .References<{principalType}>({refExpr})");
 
-            if (isOneToOne)
-            {
-                sb.Append(newline);
-                sb.Append($"{indent}    .IsOneToOne()");
-            }
-
             if (!string.IsNullOrWhiteSpace(constraintNameExpr))
             {
                 sb.Append(newline);
@@ -1612,6 +1651,21 @@ internal static class EfCoreConfigTranslator
             {
                 sb.Append(newline);
                 sb.Append($"{indent}    .OnDelete({onDeleteExpr})");
+            }
+
+            if (isOneToOne)
+            {
+                var alreadyUniquelyCovered =
+                    !targetsAnotherEntity &&
+                    fkExprSyntax is not null &&
+                    TryExtractLambdaPropertyNames(fkExprSyntax, out var oneToOneProps) &&
+                    IsUniquelyCoveredByExistingKeyOrIndex(oneToOneProps);
+
+                if (!alreadyUniquelyCovered)
+                {
+                    sb.Append(newline);
+                    sb.Append($"{indent}    .HasUniqueIndex()");
+                }
             }
 
             sb.Append($";{newline}");
