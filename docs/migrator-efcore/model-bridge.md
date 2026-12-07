@@ -1,6 +1,6 @@
 # Runtime Model Bridge
 
-`SharpPersistence.Migrator.EfCore.PostgreSql` and `SharpPersistence.Migrator.EfCore.Oracle` let your EF Core `DbContext` reuse the exact `DatabaseModel` built by `AddDbMigrator(...)`, so you never maintain duplicate entity configurations for queries vs. migrations.
+`SharpPersistence.Migrator.EfCore.PostgreSql` and `SharpPersistence.Migrator.EfCore.Oracle` let your EF Core `DbContext` reuse the exact `DbMigratorModel` built by `AddDbMigrator(...)`, so you never maintain duplicate entity configurations for queries vs. migrations.
 
 Both provider packages transitively reference `SharpPersistence.Migrator.EfCore` (which holds `[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and the `HasConversion(ValueConverter)` extension). The shared base bridge is `internal`, so you always install the provider package matching your database.
 
@@ -18,9 +18,9 @@ dotnet add package SharpPersistence.Migrator.EfCore.Oracle
 
 :::
 
-## Applying `DatabaseModel` to `DbContext`
+## Applying `DbMigratorModel` to `DbContext`
 
-`AddDbMigrator(...)` registers `DatabaseModel` as a singleton in DI. Inject it into your `DbContext` and call the provider-specific bridge method:
+`AddDbMigrator(...)` registers `DbMigratorModel` as a singleton in DI. Inject it into your `DbContext` and call the provider-specific bridge method:
 
 ::: code-group
 
@@ -31,7 +31,7 @@ using SharpPersistence.Migrator.Models;
 
 public sealed class AppDbContext(
     DbContextOptions<AppDbContext> options,
-    DatabaseModel model) : DbContext(options)
+    DbMigratorModel model) : DbContext(options)
 {
     public DbSet<Order> Orders => Set<Order>();
     public DbSet<Customer> Customers => Set<Customer>();
@@ -51,7 +51,7 @@ using SharpPersistence.Migrator.Models;
 
 public sealed class AppDbContext(
     DbContextOptions<AppDbContext> options,
-    DatabaseModel model) : DbContext(options)
+    DbMigratorModel model) : DbContext(options)
 {
     public DbSet<Order> Orders => Set<Order>();
     public DbSet<Customer> Customers => Set<Customer>();
@@ -82,7 +82,7 @@ Instead of manually declaring `DbSet<T>` properties and filtering entities per `
 The Roslyn generator automatically inspects your referenced provider bridge package (`SharpPersistence.Migrator.EfCore.PostgreSql` or `SharpPersistence.Migrator.EfCore.Oracle`) and emits:
 
 * `DbSet<T>` (or `IQueryable<T>` with `.AsNoTracking()` when `ReadOnly = true`) properties
-* A `(DbContextOptions<TContext>, DatabaseModel)` constructor (unless you declare your own)
+* A single non-nullable `(DbContextOptions<TContext>, DbMigratorModel)` constructor (unless you declare your own)—compatible with both `AddDbContext<T>` and `AddDbContextPool<T>`, and for non-DI instantiation you can construct the model once via `DbMigratorModel.Build(opt => ...)`
 * `OnModelCreating` wired to `modelBuilder.ApplyDatabaseModelForPostgreSql(...)` or `modelBuilder.ApplyDatabaseModelForOracle(...)`
 * A `partial void OnModelCreatingPartial(ModelBuilder modelBuilder)` hook
 
@@ -104,10 +104,11 @@ public sealed partial class SalesDbContext : DbContext
 ```
 
 - **Registry-level options**: `[BindEntityRegistry<TRegistry>(ReadOnly = false, Pluralize = true)]`.
+- **Cross-module stub replacement**: Declare `[ReplaceEntity<TStub, TOwner>]` on the owning `[EntityRegistry]` so `AddGeneratedEntityRegistries()` emits `ReplaceEntityTypes(...)` automatically and `[BindEntityRegistry]` omits `TStub` on any `DbContext` that already binds `TOwner` (while keeping `TStub` as a read-only projection on non-owning `DbContext`s).
 - **Per-entity overrides**: `[EntityRegistryItem<TEntity>(ReadOnly = ..., Pluralize = ..., Exclude = ...)]`.
 - **Compile-time diagnostics & IDE CodeFixes (`SPM008`–`SPM013`, `SPM017`)**:
   - `SPM008`–`SPM012`: Validates `sealed partial DbContext`, mutually exclusive `Exclude = true` with `ReadOnly`/`Pluralize`, duplicate bindings/items, unknown `[EntityRegistryItem<T>]`, and property name collisions.
-  - `SPM013`: Ensures custom constructors or `OnModelCreating` overrides wire `DatabaseModel` via `ApplyDatabaseModelForPostgreSql(...)` or `ApplyDatabaseModelForOracle(...)`.
+  - `SPM013`: Ensures custom constructors or `OnModelCreating` overrides wire `DbMigratorModel` via `ApplyDatabaseModelForPostgreSql(...)` or `ApplyDatabaseModelForOracle(...)`.
   - `SPM017`: Reports a compile-time error if neither—or both—provider bridge packages are referenced when auto-generating `OnModelCreating`.
 
 ## Value Converters (`HasConversion`)

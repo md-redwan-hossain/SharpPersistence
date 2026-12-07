@@ -130,9 +130,32 @@ internal static class DbContextBindingAnalyzer
 
         var defaultRegAttr = compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryAttributeMetadataName);
         var genericRegAttr = compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityRegistryAttributeMetadataName);
+        var replaceAttrDef = compilation.GetTypeByMetadataName(GeneratorConstants.ReplaceEntityAttributeMetadataName);
         var boundGroups = ImmutableArray.CreateBuilder<BoundRegistryGroupInfo>(boundRegistries.Count);
+        var declaredReplacements = ImmutableArray.CreateBuilder<EntityReplacementPair>();
         foreach (var reg in boundRegistries)
         {
+            if (replaceAttrDef is not null)
+            {
+                foreach (var attr in reg.RegistrySymbol.GetAttributes())
+                {
+                    if (attr.AttributeClass is { IsGenericType: true, TypeArguments.Length: 2 } ac &&
+                        SymbolEqualityComparer.Default.Equals(ac.OriginalDefinition, replaceAttrDef) &&
+                        ac.TypeArguments[0] is INamedTypeSymbol stubSym &&
+                        ac.TypeArguments[1] is INamedTypeSymbol ownerSym &&
+                        stubSym.TypeKind != TypeKind.Error &&
+                        ownerSym.TypeKind != TypeKind.Error &&
+                        !SymbolEqualityComparer.Default.Equals(stubSym, ownerSym))
+                    {
+                        declaredReplacements.Add(new EntityReplacementPair
+                        {
+                            StubFullTypeName = stubSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                            OwnerFullTypeName = ownerSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                        });
+                    }
+                }
+            }
+
             var groupFullName = ResolveRegistryGroupFullName(defaultRegAttr, genericRegAttr, reg.RegistrySymbol);
             if (groupFullName is null)
             {
@@ -171,6 +194,7 @@ internal static class DbContextBindingAnalyzer
             TypeLocation = typeLocation,
             ContainingTypeDeclarations = new EquatableArray<string>(RoslynSymbolHelper.FormatContainingTypeDeclarations(dbContextSymbol)),
             BoundGroups = new EquatableArray<BoundRegistryGroupInfo>(boundGroups.ToImmutable()),
+            DeclaredReplacements = new EquatableArray<EntityReplacementPair>(declaredReplacements.ToImmutable()),
             ItemOverrides = new EquatableArray<ItemOverrideSnapshot>(overrideSnapshots.ToImmutable()),
             ExistingEntityPropertyTypes = new EquatableArray<string>([.. existingMembers.EntityPropertyTypes.OrderBy(static x => x, StringComparer.Ordinal)]),
             ExistingMemberNames = new EquatableArray<string>([.. existingMembers.MemberNames.OrderBy(static x => x, StringComparer.Ordinal)]),
@@ -442,6 +466,9 @@ internal static class DbContextBindingAnalyzer
         var generatedProps = ImmutableArray.CreateBuilder<GeneratedDbContextProperty>();
         var boundEntityTypeNames = ImmutableArray.CreateBuilder<string>();
 
+        var candidateEntries = new List<(BoundRegistryGroupInfo Reg, LocalDiscoveredEntity Entity, bool HasOverride, ItemOverrideSnapshot ItemOverride)>();
+        var includedEntities = new HashSet<string>(existingEntityProps, StringComparer.Ordinal);
+
         foreach (var reg in snapshot.BoundGroups)
         {
             if (!entitiesByGroup.TryGetValue(reg.GroupFullName, out var groupMap))
@@ -467,47 +494,122 @@ internal static class DbContextBindingAnalyzer
                     continue;
                 }
 
-                boundEntityTypeNames.Add(entity.FullTypeName);
-
-                if (existingEntityProps.Contains(entity.FullTypeName))
-                {
-                    continue;
-                }
-
-                var isReadOnly = hasOverride && itemOverride.HasReadOnly
-                    ? itemOverride.ReadOnly
-                    : reg.ReadOnly || entity.MarkedReadOnly;
-
-                var shouldPluralize = hasOverride && itemOverride.HasPluralize
-                    ? itemOverride.Pluralize
-                    : reg.Pluralize;
-
-                var propName = shouldPluralize
-                    ? EnglishPluralizer.PluralizeIdentifier(entity.SimpleName)
-                    : entity.SimpleName;
-
-                if (existingMemberNames.Contains(propName))
-                {
-                    diagnostics.Add(new PendingDiagnostic(
-                        DiagnosticIds.DbContextPropertyNameCollision, snapshot.TypeLocation, propName, entity.SimpleName, snapshot.SimpleName, $"an existing member '{propName}'"));
-                    continue;
-                }
-
-                if (usedPropertyNames.TryGetValue(propName, out var otherEntity))
-                {
-                    diagnostics.Add(new PendingDiagnostic(
-                        DiagnosticIds.DbContextPropertyNameCollision, snapshot.TypeLocation, propName, entity.SimpleName, snapshot.SimpleName, $"another bound entity '{otherEntity}'"));
-                    continue;
-                }
-
-                usedPropertyNames[propName] = entity.SimpleName;
-                generatedProps.Add(new GeneratedDbContextProperty
-                {
-                    EntityFullTypeName = entity.FullTypeName,
-                    PropertyName = propName,
-                    IsReadOnly = isReadOnly
-                });
+                includedEntities.Add(entity.FullTypeName);
+                candidateEntries.Add((reg, entity, hasOverride, itemOverride));
             }
+        }
+
+        Dictionary<string, string>? replacementMap = null;
+        if (snapshot.DeclaredReplacements.Length > 0)
+        {
+            replacementMap = new Dictionary<string, string>(snapshot.DeclaredReplacements.Length, StringComparer.Ordinal);
+            foreach (var pair in snapshot.DeclaredReplacements)
+            {
+                if (!replacementMap.TryGetValue(pair.StubFullTypeName, out var existingOwner))
+                {
+                    replacementMap[pair.StubFullTypeName] = pair.OwnerFullTypeName;
+                }
+                else if (!string.Equals(existingOwner, pair.OwnerFullTypeName, StringComparison.Ordinal))
+                {
+                    diagnostics.Add(new PendingDiagnostic(
+                        DiagnosticIds.InvalidEntityReplacement,
+                        snapshot.TypeLocation,
+                        $"Conflicting [ReplaceEntity] mappings for '{GeneratorConstants.StripGlobalPrefix(pair.StubFullTypeName)}' on '{snapshot.SimpleName}': '{GeneratorConstants.StripGlobalPrefix(existingOwner)}' vs '{GeneratorConstants.StripGlobalPrefix(pair.OwnerFullTypeName)}'."));
+                }
+            }
+
+            var (cyclicStubs, cycles) = RoslynSymbolHelper.FindCyclicReplacementStubs(replacementMap);
+            foreach (var cycle in cycles)
+            {
+                var chain = string.Join(" -> ", cycle.Select(GeneratorConstants.StripGlobalPrefix)) +
+                            " -> " + GeneratorConstants.StripGlobalPrefix(cycle[0]);
+                diagnostics.Add(new PendingDiagnostic(
+                    DiagnosticIds.InvalidEntityReplacement,
+                    snapshot.TypeLocation,
+                    $"Cyclic [ReplaceEntity] mapping detected on '{snapshot.SimpleName}': {chain}."));
+            }
+
+            foreach (var cyclicStub in cyclicStubs)
+            {
+                replacementMap.Remove(cyclicStub);
+            }
+        }
+
+        bool IsReplacedByIncludedOwner(string stubFullTypeName)
+        {
+            if (replacementMap is null || existingEntityProps.Contains(stubFullTypeName))
+            {
+                return false;
+            }
+
+            var current = stubFullTypeName;
+            HashSet<string>? visited = null;
+            while (replacementMap.TryGetValue(current, out var owner))
+            {
+                visited ??= [stubFullTypeName];
+                if (!visited.Add(owner))
+                {
+                    break;
+                }
+
+                if (includedEntities.Contains(owner) || existingEntityProps.Contains(owner))
+                {
+                    return true;
+                }
+
+                current = owner;
+            }
+
+            return false;
+        }
+
+        foreach (var (reg, entity, hasOverride, itemOverride) in candidateEntries)
+        {
+            if (IsReplacedByIncludedOwner(entity.FullTypeName))
+            {
+                continue;
+            }
+
+            boundEntityTypeNames.Add(entity.FullTypeName);
+
+            if (existingEntityProps.Contains(entity.FullTypeName))
+            {
+                continue;
+            }
+
+            var isReadOnly = hasOverride && itemOverride.HasReadOnly
+                ? itemOverride.ReadOnly
+                : reg.ReadOnly || entity.MarkedReadOnly;
+
+            var shouldPluralize = hasOverride && itemOverride.HasPluralize
+                ? itemOverride.Pluralize
+                : reg.Pluralize;
+
+            var propName = shouldPluralize
+                ? EnglishPluralizer.PluralizeIdentifier(entity.SimpleName)
+                : entity.SimpleName;
+
+            if (existingMemberNames.Contains(propName))
+            {
+                diagnostics.Add(new PendingDiagnostic(
+                    DiagnosticIds.DbContextPropertyNameCollision, snapshot.TypeLocation, propName, entity.SimpleName, snapshot.SimpleName, $"an existing member '{propName}'"));
+                continue;
+            }
+
+            if (usedPropertyNames.TryGetValue(propName, out var otherEntity))
+            {
+                diagnostics.Add(new PendingDiagnostic(
+                    DiagnosticIds.DbContextPropertyNameCollision, snapshot.TypeLocation, propName, entity.SimpleName, snapshot.SimpleName, $"another bound entity '{otherEntity}'"));
+                continue;
+            }
+
+            usedPropertyNames[propName] = entity.SimpleName;
+            generatedProps.Add(new GeneratedDbContextProperty
+            {
+                EntityFullTypeName = entity.FullTypeName,
+                PropertyName = propName,
+                IsReadOnly = isReadOnly
+            });
         }
 
         // Also include manually declared DbSet<T> / IQueryable<T> entity properties on the DbContext
@@ -648,7 +750,7 @@ internal static class DbContextBindingAnalyzer
                 DiagnosticIds.DbContextMissingSchemaWiring,
                 typeLocation,
                 dbContextSymbol.Name,
-                "declares a custom constructor without a DatabaseModel field or property, so OnModelCreating was not auto-generated; override OnModelCreating and call modelBuilder.ApplyDatabaseModelForPostgreSql(schema) or modelBuilder.ApplyDatabaseModelForOracle(schema)"));
+                "declares a custom constructor without a DbMigratorModel field or property, so OnModelCreating was not auto-generated; override OnModelCreating and call modelBuilder.ApplyDatabaseModelForPostgreSql(schema) or modelBuilder.ApplyDatabaseModelForOracle(schema)"));
             return new WiringResult
             {
                 GenerateConstructor = false,
@@ -943,6 +1045,9 @@ internal static class DbContextBindingAnalyzer
         INamedTypeSymbol? genericRegAttr,
         INamedTypeSymbol registrySymbol)
     {
+        string? resolved = null;
+        var matchCount = 0;
+
         foreach (var attr in registrySymbol.GetAttributes())
         {
             var ac = attr.AttributeClass;
@@ -953,21 +1058,37 @@ internal static class DbContextBindingAnalyzer
 
             if (genericRegAttr is not null &&
                 ac.IsGenericType &&
-                SymbolEqualityComparer.Default.Equals(ac.OriginalDefinition, genericRegAttr) &&
-                ac.TypeArguments.Length == 1 &&
-                ac.TypeArguments[0] is INamedTypeSymbol groupSym &&
-                groupSym.TypeKind != TypeKind.Error)
+                SymbolEqualityComparer.Default.Equals(ac.OriginalDefinition, genericRegAttr))
             {
-                return groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                matchCount++;
+                if (matchCount > 1)
+                {
+                    return null;
+                }
+
+                if (ac.TypeArguments.Length == 1 &&
+                    ac.TypeArguments[0] is INamedTypeSymbol groupSym &&
+                    groupSym.TypeKind != TypeKind.Error)
+                {
+                    resolved = groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                }
+
+                continue;
             }
 
             if (defaultRegAttr is not null && SymbolEqualityComparer.Default.Equals(ac, defaultRegAttr))
             {
-                return "global::" + GeneratorConstants.DefaultEntityAttributeMetadataName;
+                matchCount++;
+                if (matchCount > 1)
+                {
+                    return null;
+                }
+
+                resolved = "global::" + GeneratorConstants.DefaultEntityAttributeMetadataName;
             }
         }
 
-        return null;
+        return resolved;
     }
 
     private static string BuildHintName(INamedTypeSymbol symbol)
@@ -995,6 +1116,7 @@ internal static class DbContextBindingAnalyzer
             TypeLocation = typeLocation,
             ContainingTypeDeclarations = EquatableArray<string>.Empty,
             BoundGroups = EquatableArray<BoundRegistryGroupInfo>.Empty,
+            DeclaredReplacements = EquatableArray<EntityReplacementPair>.Empty,
             ItemOverrides = EquatableArray<ItemOverrideSnapshot>.Empty,
             ExistingEntityPropertyTypes = EquatableArray<string>.Empty,
             ExistingMemberNames = EquatableArray<string>.Empty,

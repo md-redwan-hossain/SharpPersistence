@@ -23,7 +23,10 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var transactionalOps = new List<SchemaOperation>(ops.Count);
         var concurrentIndexOps = new List<CreateIndexOp>();
         var hasConstraintOrTableDrop = false;
-        var transactionalCreatedIndexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var tablesWithColumnMutation = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var transactionalIndexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static string MakeKey(string? schema, string name) => $"{schema ?? string.Empty}\0{name}";
 
         foreach (var op in ops)
         {
@@ -38,13 +41,25 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             else
             {
                 transactionalOps.Add(op);
-                if (op is DropForeignKeyOp or DropTableOp)
+                switch (op)
                 {
-                    hasConstraintOrTableDrop = true;
-                }
-                else if (op is CreateIndexOp txIx)
-                {
-                    transactionalCreatedIndexNames.Add($"{txIx.Schema ?? string.Empty}.{txIx.Index.Name}");
+                    case DropForeignKeyOp:
+                    case DropTableOp:
+                        hasConstraintOrTableDrop = true;
+                        break;
+                    case AlterColumnOp ac:
+                        tablesWithColumnMutation.Add(MakeKey(ac.Schema, ac.TableName));
+                        break;
+                    case DropColumnOp dc:
+                        tablesWithColumnMutation.Add(MakeKey(dc.Schema, dc.TableName));
+                        break;
+                    case CreateIndexOp txIx:
+                        transactionalIndexNames.Add(MakeKey(txIx.Schema, txIx.Index.Name));
+                        break;
+                    case RenameIndexOp rx:
+                        transactionalIndexNames.Add(MakeKey(rx.Schema, rx.OldName));
+                        transactionalIndexNames.Add(MakeKey(rx.Schema, rx.NewName));
+                        break;
                 }
             }
         }
@@ -53,8 +68,11 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var postTxConcurrentDrops = new List<DropIndexOp>();
         foreach (var dropIx in concurrentDropIndexOps)
         {
-            var key = $"{dropIx.Schema ?? string.Empty}.{dropIx.Name}";
-            if (hasConstraintOrTableDrop && !transactionalCreatedIndexNames.Contains(key))
+            var tableKey = MakeKey(dropIx.Schema, dropIx.TableName);
+            var indexKey = MakeKey(dropIx.Schema, dropIx.Name);
+            if (hasConstraintOrTableDrop
+                && !tablesWithColumnMutation.Contains(tableKey)
+                && !transactionalIndexNames.Contains(indexKey))
             {
                 postTxConcurrentDrops.Add(dropIx);
             }

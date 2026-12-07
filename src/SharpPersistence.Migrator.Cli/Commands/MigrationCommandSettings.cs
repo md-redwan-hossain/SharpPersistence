@@ -236,6 +236,10 @@ internal sealed class TranslateEfConfigsSettings : CommandSettings
     [Description("Preview translated files without writing to disk.")]
     public bool DryRun { get; init; }
 
+    [CommandOption("-f|--force")]
+    [Description("Overwrite existing translated files in the output directory.")]
+    public bool Force { get; init; }
+
     public override ValidationResult Validate() =>
         string.IsNullOrWhiteSpace(SourcePath)
             ? ValidationResult.Error("Missing required option: --source-path <DIR>.")

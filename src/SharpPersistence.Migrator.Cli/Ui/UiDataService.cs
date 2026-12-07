@@ -1,4 +1,4 @@
-﻿using SharpPersistence.Migrator.Enums;
+using SharpPersistence.Migrator.Enums;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using SharpPersistence.Migrator.Models;
@@ -18,7 +18,7 @@ internal sealed class UiDataService
     private readonly LoadedMigrationContext _loaded;
     private readonly UiLiveDbService _liveDb;
     private readonly string? _scanError;
-    private readonly IReadOnlyList<(string RegistryName, DatabaseModel Model)> _scannedRegistries;
+    private readonly IReadOnlyList<(string RegistryName, DbMigratorModel Model)> _scannedRegistries;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
     private readonly ConcurrentDictionary<(string Registry, string Entity), EntityProvenanceReport> _provenanceCache = new(TupleKeyComparer.Instance);
@@ -35,7 +35,7 @@ internal sealed class UiDataService
         _loaded = loaded;
         _liveDb = new UiLiveDbService(loaded);
         var options = loaded.Manager.Options;
-        var scanned = new List<(string, DatabaseModel)>();
+        var scanned = new List<(string, DbMigratorModel)>();
         var lookup = new Dictionary<(string, string), TableSchema>(TupleKeyComparer.Instance);
 
         try
@@ -243,7 +243,9 @@ internal sealed class UiDataService
         return EntityProvenanceAnalyzer.Analyze(registry, match.EntityType, match.ConfigType, options, finalizedTable);
     }
 
-    public UiErdDto BuildErd(string? registryFilter)
+    internal const int MaxErdNodes = 300;
+
+    public UiErdDto BuildErd(string? registryFilter, string? search = null)
     {
         if (_scannedRegistries.Count == 0)
         {
@@ -261,94 +263,107 @@ internal sealed class UiDataService
             return new UiErdDto(registryFilter, [], []);
         }
 
-        return _erdCache.GetOrAdd(selectedRegistry.RegistryName, _ => ComputeErd(selectedRegistry));
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            return ComputeErd(selectedRegistry, search.Trim());
+        }
+
+        return _erdCache.GetOrAdd(selectedRegistry.RegistryName, _ => ComputeErd(selectedRegistry, null));
     }
 
-    private static UiErdDto ComputeErd((string RegistryName, DatabaseModel Model) selectedRegistry)
+    private static UiErdDto ComputeErd((string RegistryName, DbMigratorModel Model) selectedRegistry, string? search)
     {
-        IReadOnlyList<(string RegistryName, DatabaseModel Model)> selectedRegistries = [selectedRegistry];
-        var effectiveRegistryName = selectedRegistry.RegistryName;
+        var registryName = selectedRegistry.RegistryName;
+        var model = selectedRegistry.Model;
 
-        var nodes = new List<UiErdNodeDto>();
+        IEnumerable<TableSchema> candidateTables = model.Tables;
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            candidateTables = candidateTables.Where(t =>
+                t.EntityName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                t.QualifiedName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                GetShortName(t.EntityName).Contains(search, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var selectedTables = candidateTables
+            .OrderBy(static x => GetShortName(x.EntityName), StringComparer.Ordinal)
+            .Take(MaxErdNodes)
+            .ToList();
+
+        var nodes = new List<UiErdNodeDto>(selectedTables.Count);
         var nodeKeyByTable = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var nodeKeyByEntity = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (registryName, model) in selectedRegistries)
+        foreach (var t in selectedTables)
         {
-            foreach (var t in model.Tables.OrderBy(static x => GetShortName(x.EntityName), StringComparer.Ordinal))
+            var key = $"{registryName}::{t.EntityName}";
+            var pkCols = new HashSet<string>(t.PrimaryKey?.ColumnNames ?? [], StringComparer.OrdinalIgnoreCase);
+            var fkCols = new HashSet<string>(t.ForeignKeys.SelectMany(static fk => fk.DependentColumns), StringComparer.OrdinalIgnoreCase);
+
+            var cols = t.Columns
+                .OrderByDescending(c => pkCols.Contains(c.ColumnName))
+                .ThenBy(c => c.ColumnName, StringComparer.OrdinalIgnoreCase)
+                .Select(c => new UiErdColumnDto(
+                    c.ColumnName,
+                    c.PropertyName,
+                    c.SqlType,
+                    pkCols.Contains(c.ColumnName),
+                    fkCols.Contains(c.ColumnName),
+                    c.IsNullable))
+                .ToList();
+
+            nodes.Add(new UiErdNodeDto(
+                Key: key,
+                RegistryName: registryName,
+                EntityName: t.EntityName,
+                ShortEntityName: GetShortName(t.EntityName),
+                QualifiedName: t.QualifiedName,
+                ExcludeFromMigrations: t.ExcludeFromMigrations,
+                TotalColumns: t.Columns.Count,
+                Columns: cols));
+
+            if (!t.ExcludeFromMigrations || !nodeKeyByTable.ContainsKey(t.QualifiedName))
             {
-                var key = $"{registryName}::{t.EntityName}";
-                var pkCols = new HashSet<string>(t.PrimaryKey?.ColumnNames ?? [], StringComparer.OrdinalIgnoreCase);
-                var fkCols = new HashSet<string>(t.ForeignKeys.SelectMany(static fk => fk.DependentColumns), StringComparer.OrdinalIgnoreCase);
+                nodeKeyByTable[t.QualifiedName] = key;
+            }
 
-                var cols = t.Columns
-                    .OrderByDescending(c => pkCols.Contains(c.ColumnName))
-                    .ThenBy(c => c.ColumnName, StringComparer.OrdinalIgnoreCase)
-                    .Select(c => new UiErdColumnDto(
-                        c.ColumnName,
-                        c.PropertyName,
-                        c.SqlType,
-                        pkCols.Contains(c.ColumnName),
-                        fkCols.Contains(c.ColumnName),
-                        c.IsNullable))
-                    .ToList();
-
-                nodes.Add(new UiErdNodeDto(
-                    Key: key,
-                    RegistryName: registryName,
-                    EntityName: t.EntityName,
-                    ShortEntityName: GetShortName(t.EntityName),
-                    QualifiedName: t.QualifiedName,
-                    ExcludeFromMigrations: t.ExcludeFromMigrations,
-                    TotalColumns: t.Columns.Count,
-                    Columns: cols));
-
-                if (!t.ExcludeFromMigrations || !nodeKeyByTable.ContainsKey(t.QualifiedName))
-                {
-                    nodeKeyByTable[t.QualifiedName] = key;
-                }
-
-                if (!t.ExcludeFromMigrations || !nodeKeyByEntity.ContainsKey(t.EntityName))
-                {
-                    nodeKeyByEntity[t.EntityName] = key;
-                }
+            if (!t.ExcludeFromMigrations || !nodeKeyByEntity.ContainsKey(t.EntityName))
+            {
+                nodeKeyByEntity[t.EntityName] = key;
             }
         }
 
         var edges = new List<UiErdEdgeDto>();
-        foreach (var (registryName, model) in selectedRegistries)
+        foreach (var t in selectedTables)
         {
-            foreach (var t in model.Tables)
+            var fromKey = $"{registryName}::{t.EntityName}";
+            foreach (var fk in t.ForeignKeys)
             {
-                var fromKey = $"{registryName}::{t.EntityName}";
-                foreach (var fk in t.ForeignKeys)
+                var principalQualified = string.IsNullOrWhiteSpace(fk.PrincipalSchema)
+                    ? fk.PrincipalTable
+                    : $"{fk.PrincipalSchema}.{fk.PrincipalTable}";
+
+                if (!nodeKeyByTable.TryGetValue(principalQualified, out var toKey) &&
+                    !nodeKeyByEntity.TryGetValue(fk.PrincipalEntityName, out toKey))
                 {
-                    var principalQualified = string.IsNullOrWhiteSpace(fk.PrincipalSchema)
-                        ? fk.PrincipalTable
-                        : $"{fk.PrincipalSchema}.{fk.PrincipalTable}";
-
-                    if (!nodeKeyByTable.TryGetValue(principalQualified, out var toKey) &&
-                        !nodeKeyByEntity.TryGetValue(fk.PrincipalEntityName, out toKey))
-                    {
-                        continue;
-                    }
-
-                    if (string.Equals(fromKey, toKey, StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    edges.Add(new UiErdEdgeDto(
-                        Id: $"{fromKey}->{toKey}::{fk.Name}",
-                        FromKey: fromKey,
-                        ToKey: toKey,
-                        Name: fk.Name,
-                        OnDelete: FormatReferentialAction(fk.OnDelete)));
+                    continue;
                 }
+
+                if (string.Equals(fromKey, toKey, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                edges.Add(new UiErdEdgeDto(
+                    Id: $"{fromKey}->{toKey}::{fk.Name}",
+                    FromKey: fromKey,
+                    ToKey: toKey,
+                    Name: fk.Name,
+                    OnDelete: FormatReferentialAction(fk.OnDelete)));
             }
         }
 
-        return new UiErdDto(effectiveRegistryName, nodes, edges);
+        return new UiErdDto(registryName, nodes, edges);
     }
 
     public UiRunlistDto BuildRunlist()
@@ -805,8 +820,12 @@ internal sealed class UiDataService
             ? await _liveDb.CheckTableLiveDiffAsync(registryName, table, ct).ConfigureAwait(false)
             : null;
 
-    public Task<UiAdaptReportDto> GetAdaptReportAsync(string? registryFilter, CancellationToken ct) =>
-        _liveDb.GetAdaptReportAsync(registryFilter, ct);
+    public Task<UiAdaptReportDto> GetAdaptReportAsync(
+        string? registryFilter,
+        CancellationToken ct,
+        int? limit = null,
+        int offset = 0) =>
+        _liveDb.GetAdaptReportAsync(registryFilter, ct, limit, offset);
 
     public Task<UiAdaptOtherTableInspectionDto> InspectOtherTableAsync(string schema, string tableName, CancellationToken ct) =>
         _liveDb.InspectOtherTableAsync(schema, tableName, ct);

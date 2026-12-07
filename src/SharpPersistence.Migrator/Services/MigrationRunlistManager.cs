@@ -137,6 +137,8 @@ internal sealed class MigrationRunlistManager
             return;
         }
 
+        using var _ = await AcquireRunlistLockAsync(ct).ConfigureAwait(false);
+
         var existingIds = File.Exists(RunlistPath)
             ? ReadRunlistIds(RunlistPath)
             : [];
@@ -159,7 +161,14 @@ internal sealed class MigrationRunlistManager
 
     public async Task RemoveScriptIdsAsync(IReadOnlyCollection<Guid> idsToRemove, CancellationToken ct)
     {
-        if (idsToRemove.Count == 0 || !File.Exists(RunlistPath))
+        if (idsToRemove.Count == 0)
+        {
+            return;
+        }
+
+        using var _ = await AcquireRunlistLockAsync(ct).ConfigureAwait(false);
+
+        if (!File.Exists(RunlistPath))
         {
             return;
         }
@@ -174,20 +183,7 @@ internal sealed class MigrationRunlistManager
 
     public List<Guid> FindReferencedOverrideIds(IReadOnlyCollection<Guid> targetIds)
     {
-        if (targetIds.Count == 0)
-        {
-            return [];
-        }
-
-        var overridesPath = ResolveOverridesPath();
-        if (overridesPath is null)
-        {
-            return [];
-        }
-
-        var json = File.ReadAllText(overridesPath);
-        var rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadJsoncOptions);
-        if (rawSequences is null)
+        if (targetIds.Count == 0 || !TryReadRawOverrideSequences(out _, out var rawSequences))
         {
             return [];
         }
@@ -195,7 +191,7 @@ internal sealed class MigrationRunlistManager
         var targetSet = targetIds.ToHashSet();
         var referenced = new List<Guid>();
         var seen = new HashSet<Guid>();
-        foreach (var seq in rawSequences)
+        foreach (var seq in rawSequences!)
         {
             if (seq is null)
             {
@@ -224,11 +220,14 @@ internal sealed class MigrationRunlistManager
             MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
         }
 
+        using var runlistLock = dryRun ? null : await AcquireRunlistLockAsync(ct).ConfigureAwait(false);
+
         var diskFiles = EnumerateSqlFiles();
         var stampedCount = 0;
         var stampedFiles = new List<string>();
         var scriptsById = new Dictionary<Guid, RunlistScriptEntry>();
         var duplicateIds = new List<string>();
+        var pendingMoves = new List<(string SourcePath, string DestPath)>();
 
         foreach (var (registryName, scriptName, fullPath) in diskFiles)
         {
@@ -248,7 +247,15 @@ internal sealed class MigrationRunlistManager
 
                 if (!dryRun && !string.Equals(fullPath, newFullPath, StringComparison.OrdinalIgnoreCase))
                 {
-                    File.Move(fullPath, newFullPath);
+                    pendingMoves.Add((fullPath, newFullPath));
+
+                    var oldUndoSqlPath = Path.Combine(dir, $"{stem}.undo.sql");
+                    var newUndoSqlPath = Path.Combine(dir, $"{id:N}_{normalizedStem}.undo.sql");
+                    if (File.Exists(oldUndoSqlPath) &&
+                        !string.Equals(oldUndoSqlPath, newUndoSqlPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        pendingMoves.Add((oldUndoSqlPath, newUndoSqlPath));
+                    }
                 }
 
                 effectivePath = dryRun ? fullPath : newFullPath;
@@ -269,10 +276,19 @@ internal sealed class MigrationRunlistManager
                 $"Duplicate migration-script-id detected: {string.Join(", ", duplicateIds)}.");
         }
 
-        var allEntries = new List<RunlistScriptEntry>(scriptsById.Values);
         var existingIds = File.Exists(RunlistPath)
             ? ReadRunlistIds(RunlistPath)
             : [];
+
+        if (!dryRun)
+        {
+            foreach (var (sourcePath, destPath) in pendingMoves)
+            {
+                File.Move(sourcePath, destPath);
+            }
+        }
+
+        var allEntries = new List<RunlistScriptEntry>(scriptsById.Values);
 
         var prunedCount = 0;
         var preserved = new List<Guid>(existingIds.Count);
@@ -296,8 +312,16 @@ internal sealed class MigrationRunlistManager
         }
 
         var untracked = allEntries.Where(e => !preservedSet.Contains(e.Id)).ToList();
-        var sortedRegistries = RegistryDependencyResolver.SortTopologically(_options);
-        var sortedUntracked = SqlScriptDependencyAnalyzer.SortByDependenciesAndTimestamp(untracked, sortedRegistries);
+        IReadOnlyList<RunlistScriptEntry> sortedUntracked;
+        if (untracked.Count > 1)
+        {
+            var sortedRegistries = RegistryDependencyResolver.SortTopologically(_options);
+            sortedUntracked = SqlScriptDependencyAnalyzer.SortByDependenciesAndTimestamp(untracked, sortedRegistries);
+        }
+        else
+        {
+            sortedUntracked = untracked;
+        }
 
         var finalIds = new List<Guid>(preserved.Count + sortedUntracked.Count);
         finalIds.AddRange(preserved);
@@ -350,6 +374,53 @@ internal sealed class MigrationRunlistManager
 
             throw;
         }
+    }
+
+    private async Task<IDisposable> AcquireRunlistLockAsync(CancellationToken ct)
+    {
+        var dir = Path.GetDirectoryName(RunlistPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var lockPath = string.IsNullOrWhiteSpace(dir)
+            ? "db-migrator-runlist.lock"
+            : Path.Combine(dir, "db-migrator-runlist.lock");
+
+        const int maxAttempts = 50;
+        var delayMs = 25;
+        for (var attempt = 1; ; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var stream = new FileStream(
+                    lockPath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    bufferSize: 1,
+                    FileOptions.DeleteOnClose);
+                return new RunlistFileLock(stream);
+            }
+            catch (IOException) when (attempt < maxAttempts)
+            {
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                delayMs = Math.Min(delayMs * 2, 200);
+            }
+            catch (IOException ex)
+            {
+                throw new InvalidOperationException(
+                    $"Timed out waiting for exclusive lock on runlist '{RunlistPath}' ({lockPath}).",
+                    ex);
+            }
+        }
+    }
+
+    private sealed class RunlistFileLock(FileStream stream) : IDisposable
+    {
+        public void Dispose() => stream.Dispose();
     }
 
     private static string FormatRunlistJsonc(
@@ -416,35 +487,17 @@ internal sealed class MigrationRunlistManager
 
     private List<Guid> FindStaleOverrideIds(IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
     {
-        string? overridesPath;
+        string? overridesPath = null;
         try
         {
-            overridesPath = ResolveOverridesPath();
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Failed to resolve runlist overrides path while checking for stale IDs: {ex.Message}");
-            return [];
-        }
-
-        if (overridesPath is null)
-        {
-            return [];
-        }
-
-        try
-        {
-            var json = File.ReadAllText(overridesPath);
-            var rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadJsoncOptions);
-            if (rawSequences is null)
+            if (!TryReadRawOverrideSequences(out overridesPath, out var rawSequences))
             {
                 return [];
             }
 
             var stale = new List<Guid>();
             var seen = new HashSet<Guid>();
-            foreach (var seq in rawSequences)
+            foreach (var seq in rawSequences!)
             {
                 if (seq is null)
                 {
@@ -465,7 +518,9 @@ internal sealed class MigrationRunlistManager
         catch (Exception ex)
         {
             System.Diagnostics.Trace.TraceWarning(
-                $"Failed to parse runlist overrides file '{overridesPath}' while checking for stale IDs: {ex.Message}");
+                overridesPath is null
+                    ? $"Failed to resolve runlist overrides path while checking for stale IDs: {ex.Message}"
+                    : $"Failed to parse runlist overrides file '{overridesPath}' while checking for stale IDs: {ex.Message}");
             return [];
         }
     }
@@ -603,16 +658,13 @@ internal sealed class MigrationRunlistManager
             }
         }
 
-        if (applied is null)
+        var staleUndoSnapshots = FindStaleUndoSnapshotFiles(scriptsById);
+        if (staleUndoSnapshots.Count > 0)
         {
-            var staleUndoSnapshots = FindStaleUndoSnapshotFiles(scriptsById);
-            if (staleUndoSnapshots.Count > 0)
-            {
-                checks.Add(new DoctorCheckItem(
-                    DoctorSeverity.Warning,
-                    $"Found {staleUndoSnapshots.Count} orphaned undo snapshot(s) in '{DbMigratorConsts.SnapshotsDirectoryName}/{DbMigratorConsts.UndoSnapshotsDirectoryName}' with no matching .sql script: {string.Join(", ", staleUndoSnapshots.Select(Path.GetFileName))}",
-                    Hint: "Run 'db-migrator runlist sync --prune' to remove orphaned undo snapshots."));
-            }
+            checks.Add(new DoctorCheckItem(
+                DoctorSeverity.Warning,
+                $"Found {staleUndoSnapshots.Count} orphaned undo snapshot(s) in '{DbMigratorConsts.SnapshotsDirectoryName}/{DbMigratorConsts.UndoSnapshotsDirectoryName}' with no matching .sql script: {string.Join(", ", staleUndoSnapshots.Select(Path.GetFileName))}",
+                Hint: "Run 'db-migrator runlist sync --prune' to remove orphaned undo snapshots."));
         }
 
         return checks;
@@ -741,18 +793,36 @@ internal sealed class MigrationRunlistManager
         return ids;
     }
 
-    private List<List<Guid>> ReadAndValidateOverrides(IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
+    private bool TryReadRawOverrideSequences(
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? overridesPath,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<List<string>>? rawSequences)
     {
-        var overridesPath = ResolveOverridesPath();
+        overridesPath = ResolveOverridesPath();
         if (overridesPath is null)
         {
-            return [];
+            rawSequences = null;
+            return false;
         }
 
-        var fileName = Path.GetFileName(overridesPath);
         var json = File.ReadAllText(overridesPath);
-        var rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadJsoncOptions)
-            ?? throw new InvalidOperationException($"'{fileName}' must be a JSON array of ID sequences.");
+        rawSequences = JsonSerializer.Deserialize<List<List<string>>>(json, ReadJsoncOptions);
+        return rawSequences is not null;
+    }
+
+    private List<List<Guid>> ReadAndValidateOverrides(IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
+    {
+        if (!TryReadRawOverrideSequences(out var overridesPath, out var rawSequences))
+        {
+            if (overridesPath is null)
+            {
+                return [];
+            }
+
+            throw new InvalidOperationException(
+                $"'{Path.GetFileName(overridesPath)}' must be a JSON array of ID sequences.");
+        }
+
+        var fileName = Path.GetFileName(overridesPath!);
 
         var parsed = new List<List<Guid>>(rawSequences.Count);
         for (var seqIdx = 0; seqIdx < rawSequences.Count; seqIdx++)
@@ -820,7 +890,7 @@ internal sealed class MigrationRunlistManager
             adj[i] = [];
         }
 
-        // Strict override edges
+        // Strict override edges; SortedSet<int> ready preserves relative base order in O((V + E) log V)
         foreach (var seq in overrides)
         {
             for (var i = 0; i < seq.Count; i++)
@@ -838,25 +908,63 @@ internal sealed class MigrationRunlistManager
             }
         }
 
-        // Preserve relative base order (i -> i+1) whenever it does not conflict with explicit override edges
-        var visitedGen = new int[n];
-        var currentGen = 0;
-        var stack = new Stack<int>();
-        for (var i = 0; i + 1 < n; i++)
+        // Compute effective priority in O(V + E): a node forced before an earlier node inherits that earlier base index
+        // so moved items stay adjacent to their target instead of letting untouched intermediate items slip ahead.
+        var priority = new int[n];
+        for (var i = 0; i < n; i++)
         {
-            var canReachBack = adj[i + 1].Count > 0 && CanReach(adj, i + 1, i, visitedGen, ++currentGen, stack);
-            if (!canReachBack && adj[i].Add(i + 1))
+            priority[i] = i;
+        }
+
+        var reverseAdj = new List<int>[n];
+        var outDegree = new int[n];
+        for (var i = 0; i < n; i++)
+        {
+            reverseAdj[i] = [];
+        }
+
+        for (var u = 0; u < n; u++)
+        {
+            outDegree[u] = adj[u].Count;
+            foreach (var v in adj[u])
             {
-                inDegree[i + 1]++;
+                reverseAdj[v].Add(u);
             }
         }
 
-        var ready = new SortedSet<int>();
+        var revQueue = new Queue<int>();
+        for (var i = 0; i < n; i++)
+        {
+            if (outDegree[i] == 0)
+            {
+                revQueue.Enqueue(i);
+            }
+        }
+
+        while (revQueue.Count > 0)
+        {
+            var v = revQueue.Dequeue();
+            foreach (var u in reverseAdj[v])
+            {
+                if (priority[v] < priority[u])
+                {
+                    priority[u] = priority[v];
+                }
+
+                outDegree[u]--;
+                if (outDegree[u] == 0)
+                {
+                    revQueue.Enqueue(u);
+                }
+            }
+        }
+
+        var ready = new SortedSet<(int Priority, int Index)>();
         for (var i = 0; i < n; i++)
         {
             if (inDegree[i] == 0)
             {
-                ready.Add(i);
+                ready.Add((priority[i], i));
             }
         }
 
@@ -865,15 +973,15 @@ internal sealed class MigrationRunlistManager
         {
             var next = ready.Min;
             ready.Remove(next);
-            var entry = baseOrder[next];
+            var entry = baseOrder[next.Index];
             result.Add(overriddenIds.Contains(entry.Id) ? entry with { IsOverridden = true } : entry);
 
-            foreach (var dep in adj[next])
+            foreach (var dep in adj[next.Index])
             {
                 inDegree[dep]--;
                 if (inDegree[dep] == 0)
                 {
-                    ready.Add(dep);
+                    ready.Add((priority[dep], dep));
                 }
             }
         }
@@ -885,44 +993,6 @@ internal sealed class MigrationRunlistManager
         }
 
         return result;
-    }
-
-    private static bool CanReach(
-        HashSet<int>[] adj,
-        int start,
-        int target,
-        int[] visitedGen,
-        int gen,
-        Stack<int> stack)
-    {
-        if (start == target)
-        {
-            return true;
-        }
-
-        stack.Clear();
-        stack.Push(start);
-        visitedGen[start] = gen;
-
-        while (stack.Count > 0)
-        {
-            var node = stack.Pop();
-            foreach (var next in adj[node])
-            {
-                if (next == target)
-                {
-                    return true;
-                }
-
-                if (visitedGen[next] != gen)
-                {
-                    visitedGen[next] = gen;
-                    stack.Push(next);
-                }
-            }
-        }
-
-        return false;
     }
 
     private (IReadOnlyList<string> StaleFiles, IReadOnlyList<string> PrunedFiles)

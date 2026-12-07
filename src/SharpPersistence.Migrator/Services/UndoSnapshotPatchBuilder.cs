@@ -38,8 +38,8 @@ internal static class UndoSnapshotPatchBuilder
             return patch;
         }
 
-        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new DatabaseModel();
-        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new DatabaseModel();
+        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new DbMigratorModel();
+        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new DbMigratorModel();
         var keyComparer = dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
         var modifiedTableKeys = CollectModifiedTableKeys(forwardOperations, dialect, keyComparer);
 
@@ -92,8 +92,8 @@ internal static class UndoSnapshotPatchBuilder
                 : SnapshotJsonSerializer.ComputeSha256(updatedGlobalJson)
         };
 
-        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new DatabaseModel();
-        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson) ?? new DatabaseModel();
+        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new DbMigratorModel();
+        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson) ?? new DbMigratorModel();
         var keyComparer = dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
         (patch.RemoveEnums, patch.RestoreEnums) = PopulateDelta(
@@ -146,7 +146,7 @@ internal static class UndoSnapshotPatchBuilder
         OracleMigratorOptions? oracleOptions = null)
     {
         var previousModel = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
-            ?? new DatabaseModel { Dialect = dialect };
+            ?? new DbMigratorModel { Dialect = dialect };
 
         ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
 
@@ -163,7 +163,7 @@ internal static class UndoSnapshotPatchBuilder
     }
 
     private static void ApplyReverseRenameHints(
-        DatabaseModel previousModel,
+        DbMigratorModel previousModel,
         IReadOnlyList<SchemaOperation>? forwardOperations,
         SqlDialect dialect)
     {
@@ -225,12 +225,12 @@ internal static class UndoSnapshotPatchBuilder
         IMigrationDialect migrationDialect)
     {
         var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson, dialect)
-            ?? new DatabaseModel { Dialect = dialect };
+            ?? new DbMigratorModel { Dialect = dialect };
         var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson, dialect)
-            ?? new DatabaseModel { Dialect = dialect };
+            ?? new DbMigratorModel { Dialect = dialect };
 
         var warnings = new List<string>();
-        var target = new DatabaseModel
+        var target = new DbMigratorModel
         {
             Dialect = dialect,
             Enums = next.Enums is not null ? [.. next.Enums] : null,
@@ -328,8 +328,8 @@ internal static class UndoSnapshotPatchBuilder
         }
 
         var model = !string.IsNullOrWhiteSpace(currentSnapshotJson)
-            ? StandaloneSchemaDiffer.DeserializeSnapshot(currentSnapshotJson) ?? new DatabaseModel { Dialect = dialect.Dialect }
-            : new DatabaseModel { Dialect = dialect.Dialect };
+            ? StandaloneSchemaDiffer.DeserializeSnapshot(currentSnapshotJson) ?? new DbMigratorModel { Dialect = dialect.Dialect }
+            : new DbMigratorModel { Dialect = dialect.Dialect };
 
         ApplyPatchToModel(patch, model, dialect);
 
@@ -430,7 +430,7 @@ internal static class UndoSnapshotPatchBuilder
         }
     }
 
-    private static void ApplyPatchToModel(UndoSnapshotPatch patch, DatabaseModel model, IMigrationDialect dialect)
+    private static void ApplyPatchToModel(UndoSnapshotPatch patch, DbMigratorModel model, IMigrationDialect dialect)
     {
         if (patch.RemoveTables is { Count: > 0 })
         {

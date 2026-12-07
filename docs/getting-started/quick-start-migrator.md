@@ -1,4 +1,4 @@
-﻿# Quick Start: Database Migrator
+# Quick Start: Database Migrator
 
 This guide walks you through installing `SharpPersistence.Migrator`, mapping entities, generating your first SQL migration script, and exploring every feature in the toolkit with working examples.
 
@@ -444,7 +444,7 @@ opt.UseOracle(() => new OracleConnection(cs))
 
 ### EF Core Runtime Model Bridge
 
-Bind your generated `DatabaseModel` directly to EF Core `DbContext` classes via `[BindEntityRegistry<TRegistry>]` so EF Core queries use the exact same table, column, FK, and filter metadata with zero duplicated `IEntityTypeConfiguration<T>` code. See [Runtime Model Bridge](/migrator-efcore/model-bridge).
+Bind your generated `DbMigratorModel` directly to EF Core `DbContext` classes via `[BindEntityRegistry<TRegistry>]` so EF Core queries use the exact same table, column, FK, and filter metadata with zero duplicated `IEntityTypeConfiguration<T>` code. See [Runtime Model Bridge](/migrator-efcore/model-bridge).
 
 ```csharp
 using SharpPersistence.Migrator.EfCore.Attributes;

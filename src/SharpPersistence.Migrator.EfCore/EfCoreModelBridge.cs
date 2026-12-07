@@ -16,7 +16,7 @@ internal static class EfCoreModelBridge
 
     internal static void ApplyDatabaseModel(
         this ModelBuilder modelBuilder,
-        DatabaseModel schema,
+        DbMigratorModel schema,
         IEfCoreProviderBridge providerBridge,
         IEnumerable<Type>? includedEntityTypes = null)
     {
@@ -109,7 +109,7 @@ internal static class EfCoreModelBridge
     }
 
     private static bool TryResolveReplacementTarget(
-        DatabaseModel schema,
+        DbMigratorModel schema,
         Type clrType,
         out Type owningClrType,
         out TableSchema owningTable)

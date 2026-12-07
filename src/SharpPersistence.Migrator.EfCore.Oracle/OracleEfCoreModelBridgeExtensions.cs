@@ -7,7 +7,7 @@ public static class OracleEfCoreModelBridgeExtensions
 {
     public static void ApplyDatabaseModelForOracle(
         this ModelBuilder modelBuilder,
-        DatabaseModel schema,
+        DbMigratorModel schema,
         IEnumerable<Type>? includedEntityTypes = null)
     {
         modelBuilder.ApplyDatabaseModel(schema, OracleEfCoreProviderBridge.Instance, includedEntityTypes);

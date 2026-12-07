@@ -592,7 +592,7 @@ internal static partial class UiDdlCatalogChecker
             conn = await opener.OpenAsync(ct).ConfigureAwait(false);
             return await EvaluateObjectAsync(conn, options.Dialect, req, null, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             var root = MigrationDoctor.UnwrapException(ex);
             return new UiDdlCheckResultDto(null, req.Target, false, false, root.Message, root.Message);
@@ -650,7 +650,7 @@ internal static partial class UiDdlCatalogChecker
             sw.Stop();
             return new UiScriptLiveCheckDto(scriptId, true, isApplied, sw.ElapsedMilliseconds, null, results);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
             var root = MigrationDoctor.UnwrapException(ex);
@@ -705,6 +705,16 @@ internal static partial class UiDdlCatalogChecker
         return new UiDdlCheckResultDto(index, req.Target, passed, exists, detail, null);
     }
 
+    internal const int CatalogCommandTimeoutSeconds = 120;
+
+    internal static void ApplyCatalogCommandTimeout(DbCommand cmd)
+    {
+        if (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
+        {
+            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
+        }
+    }
+
     internal static void AddParam(DbCommand cmd, string name, object value)
     {
         var p = cmd.CreateParameter();
@@ -727,21 +737,30 @@ internal static partial class UiDdlCatalogChecker
         var inSingle = false;
         var isEscapeString = false;
         var inDouble = false;
-        var inBlockComment = false;
+        var blockCommentDepth = 0;
         string? dollarTag = null;
 
         for (var i = 0; i < sql.Length; i++)
         {
             var c = sql[i];
 
-            if (inBlockComment)
+            if (blockCommentDepth > 0)
             {
-                sb.Append(c);
-                if (c == '*' && i + 1 < sql.Length && sql[i + 1] == '/')
+                if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
                 {
-                    sb.Append('/');
-                    inBlockComment = false;
+                    sb.Append("/*");
+                    blockCommentDepth++;
                     i++;
+                }
+                else if (c == '*' && i + 1 < sql.Length && sql[i + 1] == '/')
+                {
+                    sb.Append("*/");
+                    blockCommentDepth--;
+                    i++;
+                }
+                else
+                {
+                    sb.Append(c);
                 }
 
                 continue;
@@ -839,7 +858,7 @@ internal static partial class UiDdlCatalogChecker
 
             if (!inSingle && !inDouble && c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
             {
-                inBlockComment = true;
+                blockCommentDepth = 1;
                 sb.Append("/*");
                 i++;
                 continue;

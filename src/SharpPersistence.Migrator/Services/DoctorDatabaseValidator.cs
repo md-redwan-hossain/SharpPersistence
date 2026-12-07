@@ -19,7 +19,7 @@ internal sealed class DoctorDatabaseValidator(
         string? registryFilter,
         bool hasSchemaErrors,
         CancellationToken ct,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels = null,
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels = null,
         IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? preDiscoveredScripts = null)
     {
         var checks = new List<DoctorCheckItem>();
@@ -216,7 +216,7 @@ internal sealed class DoctorDatabaseValidator(
     private async Task CheckLiveSchemaSyncAsync(
         DbConnection conn,
         string? registryFilter,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels,
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {

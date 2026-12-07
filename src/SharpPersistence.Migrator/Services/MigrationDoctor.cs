@@ -132,7 +132,7 @@ internal sealed class MigrationDoctor
         var hasSchemaErrors = anyEvaluatedErrors ||
                               crossRegistryChecks.Any(c => c.Severity == DoctorSeverity.Error);
 
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedModels = null;
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels = null;
         if (!hasSchemaErrors && evaluatedRegistries.Count > 0)
         {
             var buildersByType = allTableDefinitions.ToDictionary(kv => kv.Key, kv => kv.Value.Table);
@@ -275,7 +275,7 @@ internal sealed class MigrationDoctor
 
     private async Task RunMigrationCoverageChecksAsync(
         IReadOnlyList<IEntityRegistry> targetRegistries,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> preScannedModels,
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> preScannedModels,
         bool checkGlobal,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
@@ -290,7 +290,7 @@ internal sealed class MigrationDoctor
             var prevGlobalJson = File.Exists(globalSnapshotPath)
                 ? await File.ReadAllTextAsync(globalSnapshotPath, ct).ConfigureAwait(false)
                 : null;
-            var globalSchema = new DatabaseModel
+            var globalSchema = new DbMigratorModel
             {
                 Extensions = _options.PostgreSql.Extensions.Count > 0 ? [.. _options.PostgreSql.Extensions] : null,
                 Enums = _options.PostgreSql.Enums.Count > 0 ? [.. _options.PostgreSql.Enums] : null

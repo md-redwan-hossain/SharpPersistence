@@ -72,22 +72,53 @@ internal static class RoslynSymbolHelper
         return false;
     }
 
+    public static bool NamespaceEquals(INamespaceSymbol? ns, string expectedNamespace)
+    {
+        if (ns is null || ns.IsGlobalNamespace)
+        {
+            return expectedNamespace.Length == 0;
+        }
+
+        var end = expectedNamespace.Length;
+        while (ns is not null && !ns.IsGlobalNamespace)
+        {
+            var seg = ns.Name;
+            var segLen = seg.Length;
+            var start = end - segLen;
+            if (start < 0 || string.CompareOrdinal(expectedNamespace, start, seg, 0, segLen) != 0)
+            {
+                return false;
+            }
+
+            end = start;
+            ns = ns.ContainingNamespace;
+            if (ns is not null && !ns.IsGlobalNamespace)
+            {
+                if (end == 0 || expectedNamespace[end - 1] != '.')
+                {
+                    return false;
+                }
+
+                end--;
+            }
+        }
+
+        return end == 0;
+    }
+
     public static bool IsMarkedReadOnly(
         INamedTypeSymbol entitySym,
         INamedTypeSymbol groupSym)
     {
         var isDefaultGroup = groupSym.Name is "EntityAttribute" or "DefaultEntityGroup" &&
-                             string.Equals(
-                                 groupSym.ContainingNamespace?.ToDisplayString(),
-                                 "SharpPersistence.Abstractions.Attributes",
-                                 StringComparison.Ordinal);
+                             NamespaceEquals(groupSym.ContainingNamespace, "SharpPersistence.Abstractions.Attributes");
 
         foreach (var attr in entitySym.GetAttributes())
         {
             var attrClass = attr.AttributeClass;
             if (attrClass is null ||
                 !string.Equals(attrClass.Name, "EntityAttribute", StringComparison.Ordinal) ||
-                !string.Equals(attrClass.ContainingNamespace?.ToDisplayString(), "SharpPersistence.Abstractions.Attributes", StringComparison.Ordinal))
+                !NamespaceEquals(attrClass.ContainingNamespace, "SharpPersistence.Abstractions.Attributes"))
             {
                 continue;
             }
@@ -171,5 +202,72 @@ internal static class RoslynSymbolHelper
         }
 
         return [.. stack];
+    }
+
+    public static (HashSet<string> CyclicStubs, List<List<string>> Cycles) FindCyclicReplacementStubs(
+        Dictionary<string, string> stubToOwner)
+    {
+        var cyclicStubs = new HashSet<string>(StringComparer.Ordinal);
+        var cycles = new List<List<string>>();
+        if (stubToOwner.Count == 0)
+        {
+            return (cyclicStubs, cycles);
+        }
+
+        // 0 = unvisited, 1 = visiting, 2 = visited
+        var state = new Dictionary<string, byte>(stubToOwner.Count, StringComparer.Ordinal);
+        var path = new List<string>();
+        var orderedKeys = stubToOwner.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToList();
+
+        foreach (var start in orderedKeys)
+        {
+            if (state.ContainsKey(start))
+            {
+                continue;
+            }
+
+            path.Clear();
+            var curr = start;
+            while (true)
+            {
+                state[curr] = 1;
+                path.Add(curr);
+
+                if (!stubToOwner.TryGetValue(curr, out var next))
+                {
+                    break;
+                }
+
+                if (state.TryGetValue(next, out var nextState))
+                {
+                    if (nextState == 1)
+                    {
+                        var cycleStart = path.IndexOf(next);
+                        if (cycleStart >= 0)
+                        {
+                            var cycle = new List<string>(path.Count - cycleStart);
+                            for (var i = cycleStart; i < path.Count; i++)
+                            {
+                                cycle.Add(path[i]);
+                                cyclicStubs.Add(path[i]);
+                            }
+
+                            cycles.Add(cycle);
+                        }
+                    }
+
+                    break;
+                }
+
+                curr = next;
+            }
+
+            for (var i = 0; i < path.Count; i++)
+            {
+                state[path[i]] = 2;
+            }
+        }
+
+        return (cyclicStubs, cycles);
     }
 }

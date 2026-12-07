@@ -1,18 +1,18 @@
-﻿# Global Conventions & Entity Replacements
+# Global Conventions & Entity Replacements
 
 In larger applications and modular monoliths, repeating foreign keys, primary keys, lookup indexes, and string lengths across dozens of `IEntityConfiguration<T>` classes leads to boilerplate or complex reflection loops.
 
-`SharpPersistence.Migrator` lets you declare those rules onceâ€”globally or per registryâ€”with **compile-time type safety** and **zero reflection** in your application code.
+`SharpPersistence.Migrator` lets you declare those rules once—globally or per registry—with **compile-time type safety** and **zero reflection** in your application code.
 
 ## How Precedence Works
 
 Conventions and explicit configurations always run in a predictable order:
 
-1. **CLR property scanning** â€” Discovers scalar properties, infers nullability (`long` vs `long?`), and sets default `Id` primary keys.
-2. **`ConfigureProperties<TProperty>`** â€” Applies global rules by CLR type, then registry-level `registry.ConfigureProperties<TProperty>` (overriding global for that registry).
-3. **`ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)`** â€” Applies global, then registry-level, default entity rules before per-entity configs.
-4. **Per-entity `IEntityConfiguration<T>`** â€” Overrides any `BeforeEntityConfigClass` rule without creating duplicates, and can attach custom annotations via `SetAnnotation(...)`.
-5. **`ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`** â€” Runs global, then registry-level, post-config rules that can inspect annotations (`GetAnnotation<T>`, `TryGetAnnotation<T>`, `HasAnnotation`) set by `IEntityConfiguration<T>`.
+1. **CLR property scanning** — Discovers scalar properties, infers nullability (`long` vs `long?`), and sets default `Id` primary keys.
+2. **`ConfigureProperties<TProperty>`** — Applies global rules by CLR type, then registry-level `registry.ConfigureProperties<TProperty>` (overriding global for that registry).
+3. **`ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)`** — Applies global, then registry-level, default entity rules before per-entity configs.
+4. **Per-entity `IEntityConfiguration<T>`** — Overrides any `BeforeEntityConfigClass` rule without creating duplicates, and can attach custom annotations via `SetAnnotation(...)`.
+5. **`ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`** — Runs global, then registry-level, post-config rules that can inspect annotations (`GetAnnotation<T>`, `TryGetAnnotation<T>`, `HasAnnotation`) set by `IEntityConfiguration<T>`.
 
 ## Property Conventions (`ConfigureProperties<T>`)
 
@@ -131,6 +131,6 @@ builder.Services.AddDbMigrator(opt =>
 
 With `ReplaceEntityTypes` in place:
 
-* **Accurate topological ordering** â€” `AccessControlRegistry` (owning `User`) is automatically ordered before `BillingRegistry`.
-* **Clean SQL constraint names** â€” `billing.invoices` gets `fk_invoices_users_approved_by_user_id` referencing `access_control.users(id)` (never `ref_users`).
-* **Compile-time & doctor validation** â€” `SPM015` catches self-replacements and `ReadOnly` targets at build time; `db-migrator doctor` checks that every target is registered and not chained.
+* **Accurate topological ordering** — `AccessControlRegistry` (owning `User`) is automatically ordered before `BillingRegistry`.
+* **Clean SQL constraint names** — `billing.invoices` gets `fk_invoices_users_approved_by_user_id` referencing `access_control.users(id)` (never `ref_users`).
+* **Compile-time & doctor validation** — `SPM015` catches self-replacements and `ReadOnly` targets at build time; `db-migrator doctor` checks that every target is registered and not chained.

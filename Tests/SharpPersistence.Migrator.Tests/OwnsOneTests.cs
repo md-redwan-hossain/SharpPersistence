@@ -201,7 +201,7 @@ public sealed class OwnsOneTests
             i.Message.Contains("must be nullable"));
     }
 
-    private sealed class TestOwnsOneDbContext(DbContextOptions<TestOwnsOneDbContext> options, DatabaseModel model)
+    private sealed class TestOwnsOneDbContext(DbContextOptions<TestOwnsOneDbContext> options, DbMigratorModel model)
         : DbContext(options)
     {
         public DbSet<Order> Orders => Set<Order>();
@@ -280,7 +280,7 @@ public sealed class OwnsOneTests
         }
     }
 
-    private sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options, DatabaseModel model)
+    private sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options, DbMigratorModel model)
         : DbContext(options)
     {
         public DbSet<LedgerAccount> Accounts => Set<LedgerAccount>();
@@ -344,7 +344,7 @@ public sealed class OwnsOneTests
         }
     }
 
-    private sealed class IncludedSubsetDbContext(DbContextOptions<IncludedSubsetDbContext> options, DatabaseModel model)
+    private sealed class IncludedSubsetDbContext(DbContextOptions<IncludedSubsetDbContext> options, DbMigratorModel model)
         : DbContext(options)
     {
         public DbSet<OwnerWithIncludedIndexAndExcludedNav> Owners => Set<OwnerWithIncludedIndexAndExcludedNav>();

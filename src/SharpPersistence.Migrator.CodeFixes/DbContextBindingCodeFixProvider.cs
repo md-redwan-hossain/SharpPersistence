@@ -109,7 +109,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                     {
                         context.RegisterCodeFix(
                             CodeAction.Create(
-                                title: "Add DatabaseModel parameter and field",
+                                title: "Add DbMigratorModel parameter and field",
                                 createChangedDocument: ct => AddDatabaseModelWiringAsync(context.Document, wiringClass, ct),
                                 equivalenceKey: $"{DiagnosticIds.DbContextMissingSchemaWiring}_AddDatabaseModelWiring"),
                             diagnostic);
@@ -220,13 +220,23 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             return document;
         }
 
+        var hasModifiers = method.Modifiers.Count > 0;
+        var modifierLeadingTrivia = hasModifiers
+            ? method.Modifiers[0].LeadingTrivia
+            : method.ReturnType.GetLeadingTrivia();
+
         var partialModifier = SyntaxFactory.Token(SyntaxKind.PartialKeyword)
-            .WithLeadingTrivia(method.GetLeadingTrivia())
+            .WithLeadingTrivia(modifierLeadingTrivia)
             .WithTrailingTrivia(SyntaxFactory.Space);
 
         var updated = method
             .WithModifiers(SyntaxFactory.TokenList(partialModifier))
             .WithIdentifier(SyntaxFactory.Identifier(KnownNames.Methods.OnModelCreatingPartial).WithTriviaFrom(method.Identifier));
+
+        if (!hasModifiers)
+        {
+            updated = updated.WithReturnType(updated.ReturnType.WithLeadingTrivia(SyntaxTriviaList.Empty));
+        }
 
         if (updated.Body is not null)
         {
@@ -272,7 +282,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var dbModelType = SyntaxFactory.ParseTypeName(KnownNames.Types.DatabaseModel);
+        var dbModelType = SyntaxFactory.ParseTypeName(KnownNames.Types.DbMigratorModel);
         var updated = classDecl;
         if (updated.ParameterList is { } primaryParams)
         {
@@ -307,7 +317,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             }
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel} = {paramName};")!;
+                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel} = {paramName};")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
         else if (updated.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList() is { Count: > 0 } ctors)
@@ -357,7 +367,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             });
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
+                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel};")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
         else
@@ -365,7 +375,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             var param = CreateDbModelParameter(dbModelType, "schema");
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
+                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel};")!;
             var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = schema;");
             var newCtor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.WithoutTrivia())
                 .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))

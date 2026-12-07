@@ -83,10 +83,16 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                 return 0;
             }
 
+            if (plan.Items.Count == 0)
+            {
+                AnsiConsole.MarkupLine("[grey]Nothing to undo.[/]");
+                return 0;
+            }
+
             var cancelChoice = "Cancel (do nothing)";
             var confirmChoice = plan.IsResume
-                ? $"Yes, resume undoing '{plan.Items[0].ScriptName}' in {plan.RegistryName}"
-                : $"Yes, undo {plan.Items.Count} migration(s) in {plan.RegistryName}";
+                ? $"Yes, resume undoing '{Markup.Escape(plan.Items[0].ScriptName)}' in {Markup.Escape(plan.RegistryName)}"
+                : $"Yes, undo {plan.Items.Count} migration(s) in {Markup.Escape(plan.RegistryName)}";
 
             var choice = AnsiConsole.Prompt(
                 new SelectionPrompt<string>()

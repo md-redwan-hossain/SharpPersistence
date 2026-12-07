@@ -212,7 +212,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_FlagsCompatibilityMismatchTypesAndStandardStringSize()
     {
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Tables =
             [
@@ -255,7 +255,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_PassesOnOracle23Extended_AndFlagsMissingVParameter()
     {
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Tables =
             [
@@ -350,7 +350,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_ChecksNvarchar2Limit_AndPrimaryKeyAndSequenceIdentifierLengths()
     {
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Sequences =
             [
@@ -443,7 +443,7 @@ public sealed class DatabasePermissionCheckerTests
         var disabledSql = new OracleDialectGenerator(emitReferenceGrants: false).GenerateSql(ops);
         Assert.DoesNotContain("GRANT REFERENCES", disabledSql, StringComparison.Ordinal);
 
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Dialect = SqlDialect.Oracle,
             Tables =

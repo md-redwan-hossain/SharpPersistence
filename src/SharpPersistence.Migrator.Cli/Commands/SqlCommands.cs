@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -8,6 +9,13 @@ namespace SharpPersistence.Migrator.Cli;
 
 internal sealed class SqlMigratorUserSettings : CommandSettings
 {
+    private static readonly Regex OracleIdentifierRegex = new(
+        @"\A[A-Za-z][A-Za-z0-9_$#]{0,127}\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    internal static bool IsValidOracleIdentifier(string value) =>
+        !string.IsNullOrEmpty(value) && OracleIdentifierRegex.IsMatch(value);
+
     [CommandOption("-d|--dialect <DIALECT>")]
     [Description("Target SQL dialect (required; currently only 'oracle' is supported).")]
     public string Dialect { get; init; } = string.Empty;
@@ -37,9 +45,22 @@ internal sealed class SqlMigratorUserSettings : CommandSettings
             return ValidationResult.Error($"Unsupported --dialect '{Dialect}'. Currently only 'oracle' is supported.");
         }
 
-        if (User is not null && string.IsNullOrWhiteSpace(User))
+        if (User is not null)
         {
-            return ValidationResult.Error("Option --user cannot be empty or whitespace.");
+            if (string.IsNullOrWhiteSpace(User))
+            {
+                return ValidationResult.Error("Option --user cannot be empty or whitespace.");
+            }
+
+            if (!IsValidOracleIdentifier(User))
+            {
+                return ValidationResult.Error("Option --user must be a valid Oracle identifier matching ^[A-Za-z][A-Za-z0-9_$#]{0,127}$ (no quotes, semicolons, whitespace, or newlines).");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(Tablespace) || !IsValidOracleIdentifier(Tablespace))
+        {
+            return ValidationResult.Error("Option --tablespace must be a valid Oracle identifier matching ^[A-Za-z][A-Za-z0-9_$#]{0,127}$ (no quotes, semicolons, whitespace, or newlines).");
         }
 
         if (Password is not null && string.IsNullOrWhiteSpace(Password))
@@ -104,10 +125,20 @@ internal sealed class SqlMigratorUserCommand : Command<SqlMigratorUserSettings>
 
     internal static string BuildOracleSql(string rawUser, string password, string? tablespace)
     {
-        var user = rawUser.Trim().ToUpperInvariant().Replace("\"", "\"\"", StringComparison.Ordinal);
+        var user = rawUser.Trim().ToUpperInvariant();
+        if (!SqlMigratorUserSettings.IsValidOracleIdentifier(user))
+        {
+            throw new ArgumentException("Oracle username must match ^[A-Za-z][A-Za-z0-9_$#]{0,127}$.", nameof(rawUser));
+        }
+
         var ts = string.IsNullOrWhiteSpace(tablespace)
             ? "USERS"
-            : tablespace.Trim().ToUpperInvariant().Replace("\"", "\"\"", StringComparison.Ordinal);
+            : tablespace.Trim().ToUpperInvariant();
+        if (!SqlMigratorUserSettings.IsValidOracleIdentifier(ts))
+        {
+            throw new ArgumentException("Oracle tablespace must match ^[A-Za-z][A-Za-z0-9_$#]{0,127}$.", nameof(tablespace));
+        }
+
         var escapedPwd = password.Replace("\"", "\"\"", StringComparison.Ordinal);
 
         var sb = new StringBuilder();
@@ -179,9 +210,17 @@ internal sealed class SqlCrudUserSettings : CommandSettings
             return ValidationResult.Error($"Unsupported --dialect '{Dialect}'. Currently only 'oracle' is supported.");
         }
 
-        if (User is not null && string.IsNullOrWhiteSpace(User))
+        if (User is not null)
         {
-            return ValidationResult.Error("Option --user cannot be empty or whitespace.");
+            if (string.IsNullOrWhiteSpace(User))
+            {
+                return ValidationResult.Error("Option --user cannot be empty or whitespace.");
+            }
+
+            if (!SqlMigratorUserSettings.IsValidOracleIdentifier(User))
+            {
+                return ValidationResult.Error("Option --user must be a valid Oracle identifier matching ^[A-Za-z][A-Za-z0-9_$#]{0,127}$ (no quotes, semicolons, whitespace, or newlines).");
+            }
         }
 
         if (Password is not null && string.IsNullOrWhiteSpace(Password))
@@ -214,7 +253,12 @@ internal sealed class SqlCrudUserCommand : Command<SqlCrudUserSettings>
 
     internal static string BuildOracleSql(string rawUser, string password)
     {
-        var user = rawUser.Trim().ToUpperInvariant().Replace("\"", "\"\"", StringComparison.Ordinal);
+        var user = rawUser.Trim().ToUpperInvariant();
+        if (!SqlMigratorUserSettings.IsValidOracleIdentifier(user))
+        {
+            throw new ArgumentException("Oracle username must match ^[A-Za-z][A-Za-z0-9_$#]{0,127}$.", nameof(rawUser));
+        }
+
         var escapedPwd = password.Replace("\"", "\"\"", StringComparison.Ordinal);
 
         var sb = new StringBuilder();

@@ -4,6 +4,7 @@ using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
+using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Configuration;
 
@@ -36,6 +37,25 @@ internal sealed class DbMigratorOptions
 
     public bool IsMigrationUndoAllowed(IServiceProvider serviceProvider) =>
         AllowMigrationUndoPredicate is not null && AllowMigrationUndoPredicate(serviceProvider);
+
+    internal DbMigratorModel BuildModel()
+    {
+        var schema = SchemaScanner.ScanRegistries(
+            Dialect,
+            IdentifierCase,
+            PropertyConventions,
+            PostgreSql.Enums,
+            SqlExpressionOptions,
+            PluralizeTableNames,
+            EntityConventions,
+            TableNameConventions,
+            EntityReplacements,
+            [.. Registries]);
+        schema.Dialect = Dialect;
+        schema.Extensions = PostgreSql.Extensions.Count > 0 ? [.. PostgreSql.Extensions] : null;
+        schema.Enums = PostgreSql.Enums.Count > 0 ? [.. PostgreSql.Enums] : null;
+        return schema;
+    }
 }
 
 internal sealed class PostgresMigratorOptions

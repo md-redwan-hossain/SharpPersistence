@@ -1,6 +1,3 @@
-using System.ComponentModel;
-using SharpPersistence.Migrator.Cli.Translators;
-using SharpPersistence.Migrator.Models;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -10,12 +7,6 @@ internal sealed class RunlistShowCommand : AsyncCommand<RunlistShowSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RunlistShowSettings settings)
     {
-        if (settings.Recent is <= 0)
-        {
-            AnsiConsole.MarkupLine("[red]Error:[/] --recent must be a positive integer.");
-            return 1;
-        }
-
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {

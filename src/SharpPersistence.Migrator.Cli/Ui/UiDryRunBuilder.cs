@@ -9,7 +9,7 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 internal static class UiDryRunBuilder
 {
     public static UiDryRunDto Build(
-        IReadOnlyList<(string RegistryName, DatabaseModel Model)> scannedRegistries,
+        IReadOnlyList<(string RegistryName, DbMigratorModel Model)> scannedRegistries,
         DbMigratorOptions options)
     {
         var dialect = MigrationDialectRegistry.Get(options);
@@ -26,7 +26,7 @@ internal static class UiDryRunBuilder
             (hasGlobalSnapshot || options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
         {
             var prevGlobalJson = hasGlobalSnapshot ? File.ReadAllText(globalSnapshotPath) : null;
-            var globalModel = new DatabaseModel
+            var globalModel = new DbMigratorModel
             {
                 Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
                 Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null

@@ -4,7 +4,7 @@
         <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>1.1.6</Version>
+        <Version>1.2.0</Version>
         <Title>SharpPersistence.Migrator.PostgreSql</Title>
         <PackageTags>sql database migration ddl schema-diff postgresql npgsql</PackageTags>
         <NoWarn>CS1591</NoWarn>

@@ -377,9 +377,16 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
         if (!string.Equals(oldComputed, newComputed, StringComparison.Ordinal))
         {
+            var dropGuardQuery = (oldComputed is not null, newComputed is not null) switch
+            {
+                (true, false) => BuildVirtualColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, isVirtual: true),
+                (false, true) => BuildVirtualColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, isVirtual: false),
+                _ => BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName)
+            };
+
             AppendCatalogGuardedDdl(
                 sb,
-                BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
+                dropGuardQuery,
                 executeWhenExists: true,
                 $"ALTER TABLE {table} DROP COLUMN {col}");
 
@@ -397,7 +404,6 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         var modifyIdentity = alc.OldCol.IsIdentity && alc.NewCol.IsIdentity
                              && (alc.OldCol.IdentityStrategy != alc.NewCol.IdentityStrategy
                                  || !Equals(alc.OldCol.IdentityOptions, alc.NewCol.IdentityOptions));
-        var hadOldDefault = !string.IsNullOrWhiteSpace(alc.OldCol.DefaultValueSql);
 
         if (dropIdentity)
         {
@@ -427,34 +433,43 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         var typeChanged = !string.Equals(alc.OldCol.SqlType, alc.NewCol.SqlType, StringComparison.OrdinalIgnoreCase);
         var defaultChanged = !string.Equals(alc.OldCol.DefaultValueSql, alc.NewCol.DefaultValueSql, StringComparison.Ordinal);
         var hasNewDefault = !string.IsNullOrWhiteSpace(alc.NewCol.DefaultValueSql);
+        var applyDefaultChange = !alc.NewCol.IsIdentity && !addIdentity && defaultChanged;
+        var defaultClause = applyDefaultChange
+            ? (hasNewDefault
+                ? $"DEFAULT {NormalizeOracleDefault(alc.NewCol.DefaultValueSql!, alc.NewCol.SqlType)}"
+                : "DEFAULT NULL")
+            : string.Empty;
 
         if (typeChanged)
         {
-            var modifySpec = alc.NewCol.SqlType;
-            if (!alc.NewCol.IsIdentity && !addIdentity)
+            if (applyDefaultChange)
             {
-                if (hasNewDefault && (defaultChanged || hadOldDefault))
-                {
-                    modifySpec = $"{alc.NewCol.SqlType} DEFAULT {NormalizeOracleDefault(alc.NewCol.DefaultValueSql!, alc.NewCol.SqlType)}";
-                }
-                else if (!hasNewDefault && hadOldDefault)
-                {
-                    modifySpec = $"{alc.NewCol.SqlType} DEFAULT NULL";
-                }
+                sb.AppendLine("DECLARE");
+                sb.AppendLine("    v_cnt NUMBER := 0;");
+                sb.AppendLine("BEGIN");
+                sb.AppendLine($"    {BuildColumnTypeDiffersQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, alc.NewCol.SqlType)}");
+                sb.AppendLine("    IF v_cnt > 0 THEN");
+                sb.AppendLine($"        EXECUTE IMMEDIATE '{EscapeLiteral($"ALTER TABLE {table} MODIFY ({col} {alc.NewCol.SqlType} {defaultClause})")}';");
+                sb.AppendLine("    ELSE");
+                sb.AppendLine($"        {BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName)}");
+                sb.AppendLine("        IF v_cnt > 0 THEN");
+                sb.AppendLine($"            EXECUTE IMMEDIATE '{EscapeLiteral($"ALTER TABLE {table} MODIFY ({col} {defaultClause})")}';");
+                sb.AppendLine("        END IF;");
+                sb.AppendLine("    END IF;");
+                sb.AppendLine("END;");
+                sb.AppendLine("/");
             }
-
-            AppendCatalogGuardedDdl(
-                sb,
-                BuildColumnTypeDiffersQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, alc.NewCol.SqlType),
-                executeWhenExists: true,
-                $"ALTER TABLE {table} MODIFY ({col} {modifySpec})");
+            else
+            {
+                AppendCatalogGuardedDdl(
+                    sb,
+                    BuildColumnTypeDiffersQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, alc.NewCol.SqlType),
+                    executeWhenExists: true,
+                    $"ALTER TABLE {table} MODIFY ({col} {alc.NewCol.SqlType})");
+            }
         }
-        else if (!alc.NewCol.IsIdentity && !addIdentity && defaultChanged)
+        else if (applyDefaultChange)
         {
-            var defaultClause = hasNewDefault
-                ? $"DEFAULT {NormalizeOracleDefault(alc.NewCol.DefaultValueSql!, alc.NewCol.SqlType)}"
-                : "DEFAULT NULL";
-
             AppendCatalogGuardedDdl(
                 sb,
                 BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName),
@@ -558,28 +573,46 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         AddForeignKeyOp afk,
         ref HashSet<(string PrincipalSchema, string PrincipalTable, string Grantee)>? emittedReferenceGrants)
     {
-        if (_emitReferenceGrants
-            && !string.IsNullOrWhiteSpace(afk.Schema)
-            && !string.IsNullOrWhiteSpace(afk.ForeignKey.PrincipalSchema)
-            && !string.Equals(afk.Schema, afk.ForeignKey.PrincipalSchema, StringComparison.OrdinalIgnoreCase))
+        if (_emitReferenceGrants && !string.IsNullOrWhiteSpace(afk.ForeignKey.PrincipalSchema))
         {
-            var depSchema = afk.Schema.Trim();
             var prinSchema = afk.ForeignKey.PrincipalSchema.Trim();
             var prinTable = afk.ForeignKey.PrincipalTable.Trim();
-            var grantKey = (
-                prinSchema.ToUpperInvariant(),
-                prinTable.ToUpperInvariant(),
-                depSchema.ToUpperInvariant());
 
-            emittedReferenceGrants ??= [];
-            if (emittedReferenceGrants.Add(grantKey))
+            if (!string.IsNullOrWhiteSpace(afk.Schema))
             {
-                AppendCatalogGuardedDdl(
-                    sb,
-                    BuildReferencePrivilegeExistsQuery(depSchema, prinSchema, prinTable),
-                    executeWhenExists: false,
-                    $"GRANT REFERENCES ON {Qualify(prinSchema, prinTable)} TO {Quote(depSchema)}");
-                sb.AppendLine();
+                var depSchema = afk.Schema.Trim();
+                if (!string.Equals(depSchema, prinSchema, StringComparison.OrdinalIgnoreCase))
+                {
+                    var grantKey = (
+                        prinSchema.ToUpperInvariant(),
+                        prinTable.ToUpperInvariant(),
+                        depSchema.ToUpperInvariant());
+
+                    emittedReferenceGrants ??= [];
+                    if (emittedReferenceGrants.Add(grantKey))
+                    {
+                        AppendCatalogGuardedDdl(
+                            sb,
+                            BuildReferencePrivilegeExistsQuery(depSchema, prinSchema, prinTable),
+                            executeWhenExists: false,
+                            $"GRANT REFERENCES ON {Qualify(prinSchema, prinTable)} TO {Quote(depSchema)}");
+                        sb.AppendLine();
+                    }
+                }
+            }
+            else
+            {
+                var grantKey = (
+                    prinSchema.ToUpperInvariant(),
+                    prinTable.ToUpperInvariant(),
+                    string.Empty);
+
+                emittedReferenceGrants ??= [];
+                if (emittedReferenceGrants.Add(grantKey))
+                {
+                    AppendCurrentUserReferenceGrant(sb, prinSchema, prinTable);
+                    sb.AppendLine();
+                }
             }
         }
 
@@ -593,6 +626,24 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
     private static string BuildReferencePrivilegeExistsQuery(string grantee, string principalSchema, string principalTable) =>
         $"SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_PRIVS WHERE GRANTEE = '{EscapeLiteral(grantee)}' AND TABLE_SCHEMA = '{EscapeLiteral(principalSchema)}' AND TABLE_NAME = '{EscapeLiteral(principalTable)}' AND PRIVILEGE = 'REFERENCES';";
+
+    private static void AppendCurrentUserReferenceGrant(StringBuilder sb, string principalSchema, string principalTable)
+    {
+        var escapedPrinSchema = EscapeLiteral(principalSchema);
+        var escapedPrinTable = EscapeLiteral(principalTable);
+        var escapedTarget = EscapeLiteral(Qualify(principalSchema, principalTable));
+        sb.AppendLine("DECLARE");
+        sb.AppendLine("    v_cnt NUMBER := 0;");
+        sb.AppendLine("BEGIN");
+        sb.AppendLine($"    IF USER <> '{escapedPrinSchema}' THEN");
+        sb.AppendLine($"        SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_PRIVS WHERE GRANTEE = USER AND TABLE_SCHEMA = '{escapedPrinSchema}' AND TABLE_NAME = '{escapedPrinTable}' AND PRIVILEGE = 'REFERENCES';");
+        sb.AppendLine("        IF v_cnt = 0 THEN");
+        sb.AppendLine($"            EXECUTE IMMEDIATE 'GRANT REFERENCES ON {escapedTarget} TO \"' || REPLACE(USER, '\"', '\"\"') || '\"';");
+        sb.AppendLine("        END IF;");
+        sb.AppendLine("    END IF;");
+        sb.AppendLine("END;");
+        sb.AppendLine("/");
+    }
 
     private void AppendCreateIndex(StringBuilder sb, CreateIndexOp ci)
     {
@@ -661,6 +712,14 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         string.IsNullOrWhiteSpace(schema)
             ? $"SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLUMNS WHERE TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}';"
             : $"SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_COLUMNS WHERE OWNER = '{EscapeLiteral(schema)}' AND TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}';";
+
+    private static string BuildVirtualColumnExistsQuery(string? schema, string tableName, string columnName, bool isVirtual)
+    {
+        var flag = isVirtual ? "YES" : "NO";
+        return string.IsNullOrWhiteSpace(schema)
+            ? $"SELECT COUNT(*) INTO v_cnt FROM USER_TAB_COLS WHERE TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}' AND VIRTUAL_COLUMN = '{flag}';"
+            : $"SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_COLS WHERE OWNER = '{EscapeLiteral(schema)}' AND TABLE_NAME = '{EscapeLiteral(tableName)}' AND COLUMN_NAME = '{EscapeLiteral(columnName)}' AND VIRTUAL_COLUMN = '{flag}';";
+    }
 
     private static string BuildUnvalidatedConstraintExistsQuery(string? schema, string tableName, string constraintName) =>
         string.IsNullOrWhiteSpace(schema)

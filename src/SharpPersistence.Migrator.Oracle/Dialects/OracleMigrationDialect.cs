@@ -613,7 +613,9 @@ internal sealed class OracleMigrationDialect(
                 case 0:
                     return new MigrationDialectRegistry.AsyncDisposableLock(() => ReleaseLockAsync(conn, lockId));
                 case 4:
-                    return null;
+                    TryClearPool(conn);
+                    throw new InvalidOperationException(
+                        $"Oracle session already owns migration lock (id={lockId}); evicted pooled connection to release leaked lock.");
                 case 1:
                     if (DateTimeOffset.UtcNow >= deadline)
                     {
@@ -635,7 +637,8 @@ internal sealed class OracleMigrationDialect(
         DbMigratorOptions options,
         CancellationToken ct)
     {
-        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        var schema = NormalizeSchemaName(options.HistorySchema);
+        var table = Qualify(schema, DbMigratorConsts.HistoryTableName);
         var createSql = $"""
             CREATE TABLE {table} (
                 "script_id" VARCHAR2(36) NOT NULL,
@@ -658,11 +661,12 @@ internal sealed class OracleMigrationDialect(
         DbMigratorOptions options,
         CancellationToken ct)
     {
+        var schema = NormalizeSchemaName(options.HistorySchema);
         await using var cmd = conn.CreateCommand();
         cmd.CommandTimeout = options.CommandTimeoutSeconds;
-        cmd.CommandText = string.IsNullOrWhiteSpace(options.HistorySchema)
+        cmd.CommandText = string.IsNullOrWhiteSpace(schema)
             ? $"SELECT COUNT(*) FROM USER_TABLES WHERE TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'"
-            : $"SELECT COUNT(*) FROM ALL_TABLES WHERE OWNER = '{EscapeLiteral(options.HistorySchema)}' AND TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'";
+            : $"SELECT COUNT(*) FROM ALL_TABLES WHERE OWNER = '{EscapeLiteral(schema)}' AND TABLE_NAME = '{EscapeLiteral(DbMigratorConsts.HistoryTableName)}'";
 
         var count = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
         return count > 0;
@@ -677,7 +681,8 @@ internal sealed class OracleMigrationDialect(
         CancellationToken ct,
         DbTransaction? transaction = null)
     {
-        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        var schema = NormalizeSchemaName(options.HistorySchema);
+        var table = Qualify(schema, DbMigratorConsts.HistoryTableName);
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandTimeout = options.CommandTimeoutSeconds;
@@ -715,7 +720,8 @@ internal sealed class OracleMigrationDialect(
         CancellationToken ct,
         DbTransaction? transaction = null)
     {
-        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        var schema = NormalizeSchemaName(options.HistorySchema);
+        var table = Qualify(schema, DbMigratorConsts.HistoryTableName);
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandTimeout = options.CommandTimeoutSeconds;
@@ -810,7 +816,7 @@ internal sealed class OracleMigrationDialect(
 
     public async Task<IReadOnlyList<DoctorCheckItem>> CheckServerFeatureCompatibilityAsync(
         DbConnection conn,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models,
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models,
         CancellationToken ct)
     {
         var items = new List<DoctorCheckItem>();
@@ -868,7 +874,7 @@ internal sealed class OracleMigrationDialect(
         string? serverVersion,
         string? compatibleParameter,
         string? maxStringSize,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models)
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models)
     {
         var items = new List<DoctorCheckItem>();
 

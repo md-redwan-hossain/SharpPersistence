@@ -1,4 +1,4 @@
-﻿using SharpPersistence.Migrator.PostgreSql;
+using SharpPersistence.Migrator.PostgreSql;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Dialects;
@@ -368,7 +368,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void DdlOrdering_FixesFkBeforeDropTable_DropBeforeRenameColumn_AndBaseBeforeComputed()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -402,7 +402,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -495,7 +495,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_NormalizesNullAndPublicSchema_PreservesPkOnPropertyRename_AndDropsComputedBeforeBaseTypeChange()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -521,7 +521,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -566,7 +566,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_ChainedComputedColumns_DropAndReAddDependentChecksAndIndexes_AndIgnoreStringLiterals()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -594,7 +594,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -650,7 +650,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_DropsAndReAddsForeignKey_WhenPrincipalColumnSqlTypeChanges()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -691,7 +691,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -744,7 +744,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_PostgresClearsTablespace_EmitsPgDefault()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -760,7 +760,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [

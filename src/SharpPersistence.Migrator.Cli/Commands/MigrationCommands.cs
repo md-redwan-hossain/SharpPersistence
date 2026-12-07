@@ -116,7 +116,8 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
                 settings.OutputPath,
                 dryRun: settings.DryRun,
                 addEntityConfigurationAttribute: !settings.NoAttribute,
-                targetNamespace: settings.Namespace));
+                targetNamespace: settings.Namespace,
+                overwrite: settings.Force));
 
         if (translated.Count == 0)
         {

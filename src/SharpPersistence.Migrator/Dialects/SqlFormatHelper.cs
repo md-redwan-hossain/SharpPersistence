@@ -38,13 +38,15 @@ internal static class SqlFormatHelper
         return string.Join(", ", names);
     }
 
+    public const int OracleMaxInListSize = 1000;
+
     public static string BuildOracleChunkedInPredicate(
         DbCommand cmd,
         string columnExpression,
         string prefix,
         IReadOnlyCollection<string> values,
         bool uppercaseValues = true,
-        int chunkSize = 1000)
+        int chunkSize = OracleMaxInListSize)
     {
         if (values.Count == 0)
         {

@@ -169,7 +169,9 @@ internal static class CodeFixSyntaxHelpers
 
         if (compilationUnit.DescendantNodes()
             .OfType<UsingDirectiveSyntax>()
-            .Any(u => string.Equals(u.Name?.ToString(), namespaceName, StringComparison.Ordinal)))
+            .Any(u => u.Alias is null &&
+                      u.StaticKeyword.IsKind(SyntaxKind.None) &&
+                      string.Equals(u.Name?.ToString(), namespaceName, StringComparison.Ordinal)))
         {
             return root;
         }

@@ -38,7 +38,7 @@ public sealed class AuditRegressionTests
     [Fact]
     public void StandaloneSchemaDiffer_OrdersSwappedColumnRenames_WithoutCollisions()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -56,7 +56,7 @@ public sealed class AuditRegressionTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -85,7 +85,7 @@ public sealed class AuditRegressionTests
     [Fact]
     public void StandaloneSchemaDiffer_DropsAndRecreatesCheckAndIndex_WhenColumnTypeChanges()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -101,7 +101,7 @@ public sealed class AuditRegressionTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -155,7 +155,7 @@ public sealed class AuditRegressionTests
     [Fact]
     public void UiSchemaSearcher_ReturnsEntityHits_AndDoesNotStarveOnEmptyExclusions()
     {
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Tables =
             [
@@ -191,5 +191,16 @@ public sealed class AuditRegressionTests
 
         var valid = new SqlCrudUserSettings { Dialect = "oracle", Password = "GoodPass#2026" };
         valid.Validate().Successful.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void DbMigratorModel_Build_ScansRegistriesWithoutDiContainer()
+    {
+        var model = DbMigratorModel.Build(opt => opt
+            .UsePostgreSql(() => throw new NotSupportedException("Should not open a connection"))
+            .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase));
+
+        model.ShouldNotBeNull();
+        model.Dialect.ShouldBe(SqlDialect.PostgreSql);
     }
 }

@@ -5,7 +5,7 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 internal static class UiSchemaSearcher
 {
     public static UiSearchResponseDto Search(
-        IReadOnlyList<(string RegistryName, DatabaseModel Model)> scannedRegistries,
+        IReadOnlyList<(string RegistryName, DbMigratorModel Model)> scannedRegistries,
         string? query,
         int limit = 40)
     {

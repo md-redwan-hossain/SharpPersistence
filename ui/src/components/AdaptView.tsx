@@ -354,10 +354,12 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [visibleCount, setVisibleCount] = useState(ADAPT_PAGE_SIZE);
+  const [otherVisibleCounts, setOtherVisibleCounts] = useState<Record<string, number>>({});
   const [copiedAllMode, setCopiedAllMode] = useState<"markdown" | "text" | null>(null);
 
   useEffect(() => {
     setVisibleCount(ADAPT_PAGE_SIZE);
+    setOtherVisibleCounts({});
   }, [filterMode, selectedIssueType, search, report]);
 
   const [selectedOther, setSelectedOther] = useState<{ schema: string; table: string } | null>(null);
@@ -812,36 +814,59 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                 <div className="lg:col-span-4 rounded-lg border border-border bg-card divide-y divide-border overflow-hidden self-start">
-                  {filteredOtherSchemas.map((group) => (
-                    <div key={group.schema || "(default)"} className="p-3 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs font-semibold text-foreground">
-                          {group.schema || "(default)"}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">{group.tableNames.length}</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {group.tableNames.map((tbl) => {
-                          const isSelected =
-                            selectedOther?.schema === group.schema && selectedOther?.table === tbl;
-                          return (
-                            <button
-                              key={tbl}
-                              type="button"
-                              onClick={() => void inspectOtherTable(group.schema, tbl)}
-                              className={`px-2 py-1 rounded font-mono text-[11px] border transition cursor-pointer ${
-                                isSelected
-                                  ? "bg-accent text-accent-foreground border-foreground/40 font-semibold"
-                                  : "bg-muted/60 border-border/80 text-foreground hover:bg-muted"
-                              }`}
+                  {filteredOtherSchemas.map((group) => {
+                    const schemaKey = group.schema || "(default)";
+                    const cap = otherVisibleCounts[schemaKey] ?? ADAPT_PAGE_SIZE;
+                    const visibleTableNames = group.tableNames.slice(0, cap);
+                    const remaining = group.tableNames.length - visibleTableNames.length;
+                    return (
+                      <div key={schemaKey} className="p-3 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-xs font-semibold text-foreground">
+                            {schemaKey}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">{group.tableNames.length}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {visibleTableNames.map((tbl) => {
+                            const isSelected =
+                              selectedOther?.schema === group.schema && selectedOther?.table === tbl;
+                            return (
+                              <button
+                                key={tbl}
+                                type="button"
+                                onClick={() => void inspectOtherTable(group.schema, tbl)}
+                                className={`px-2 py-1 rounded font-mono text-[11px] border transition cursor-pointer ${
+                                  isSelected
+                                    ? "bg-accent text-accent-foreground border-foreground/40 font-semibold"
+                                    : "bg-muted/60 border-border/80 text-foreground hover:bg-muted"
+                                }`}
+                              >
+                                {tbl}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {remaining > 0 && (
+                          <div className="pt-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px] w-full"
+                              onClick={() =>
+                                setOtherVisibleCounts((prev) => ({
+                                  ...prev,
+                                  [schemaKey]: (prev[schemaKey] ?? ADAPT_PAGE_SIZE) + ADAPT_PAGE_SIZE,
+                                }))
+                              }
                             >
-                              {tbl}
-                            </button>
-                          );
-                        })}
+                              Show {Math.min(ADAPT_PAGE_SIZE, remaining)} more ({remaining} remaining)
+                            </Button>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="lg:col-span-8 rounded-lg border border-border bg-card min-h-[260px]">
                   <OtherTableInspector

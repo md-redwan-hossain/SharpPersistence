@@ -25,6 +25,7 @@ internal static class EfCoreConfigTranslator
     public const string DefaultOutputDirectoryName = "TranslatedEfConfigs";
     private static readonly HashSet<string> EfOnlyMethods = new(StringComparer.Ordinal)
     {
+        "HasMany",
         "OwnsMany",
         "HasDiscriminator",
         "UsePropertyAccessMode",
@@ -99,10 +100,11 @@ internal static class EfCoreConfigTranslator
 
         var newline = sourceCode.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var candidateNamespaces = ExtractCandidateNamespaces(root);
+        var resolvedPropertyTypes = ScopeEntityPropertyTypes(entityPropertyTypes, candidateNamespaces);
         var rewriter = new EfCoreConfigSyntaxRewriter(
             addEntityConfigurationAttribute,
             newline,
-            entityPropertyTypes,
+            resolvedPropertyTypes,
             candidateNamespaces);
         var rewrittenRoot = (CompilationUnitSyntax)rewriter.Visit(root);
         if (namespaceTransform is not null)
@@ -121,6 +123,37 @@ internal static class EfCoreConfigTranslator
             rewriter.CustomMetadataHints);
     }
 
+    private static IReadOnlyDictionary<(string EntityName, string PropertyName), string>? ScopeEntityPropertyTypes(
+        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes,
+        IReadOnlyList<string> candidateNamespaces)
+    {
+        if (entityPropertyTypes is null || entityPropertyTypes.Count == 0 || candidateNamespaces.Count == 0)
+        {
+            return entityPropertyTypes;
+        }
+
+        var scoped = new Dictionary<(string EntityName, string PropertyName), string>(entityPropertyTypes);
+        // Resolve namespace-qualified keys via candidateNamespaces in priority order (enclosing namespace first, then usings)
+        // so cross-module short-name collisions always resolve to the local module's entity.
+        for (var i = candidateNamespaces.Count - 1; i >= 0; i--)
+        {
+            var nsPrefix = candidateNamespaces[i] + ".";
+            foreach (var (key, value) in entityPropertyTypes)
+            {
+                if (key.EntityName.StartsWith(nsPrefix, StringComparison.Ordinal))
+                {
+                    var remainder = key.EntityName[nsPrefix.Length..];
+                    if (remainder.Length > 0 && !remainder.Contains('.', StringComparison.Ordinal))
+                    {
+                        scoped[(remainder, key.PropertyName)] = value;
+                    }
+                }
+            }
+        }
+
+        return scoped;
+    }
+
     public static string ResolveOutputDirectory(string inputDirectory, string? outputDirectory = null)
     {
         var fullInput = Path.GetFullPath(inputDirectory);
@@ -134,7 +167,8 @@ internal static class EfCoreConfigTranslator
         string? outputDirectory = null,
         bool dryRun = false,
         bool addEntityConfigurationAttribute = true,
-        string? targetNamespace = null)
+        string? targetNamespace = null,
+        bool overwrite = false)
     {
         var fullInput = PathGuard.EnsureReadableDirectory(inputDirectory, "--source-path");
         var rawOutput = string.IsNullOrWhiteSpace(outputDirectory)
@@ -162,8 +196,12 @@ internal static class EfCoreConfigTranslator
             {
                 if (TryFindEfConfigEntityName(cls, out var entityName))
                 {
+                    targetEntities.TryAdd(entityName, 0);
                     var dotIdx = entityName.LastIndexOf('.');
-                    targetEntities.TryAdd(dotIdx >= 0 ? entityName[(dotIdx + 1)..] : entityName, 0);
+                    if (dotIdx >= 0)
+                    {
+                        targetEntities.TryAdd(entityName[(dotIdx + 1)..], 0);
+                    }
                 }
             }
         });
@@ -192,6 +230,16 @@ internal static class EfCoreConfigTranslator
             if (!dryRun)
             {
                 var targetPath = Path.Combine(fullOutput, relative);
+                if (!overwrite && File.Exists(targetPath))
+                {
+                    var warnings = new List<string>(translated.Warnings)
+                    {
+                        $"Skipped writing '{relative}' because target file already exists (pass --force / overwrite: true to overwrite)."
+                    };
+                    bag.Add(translated with { Warnings = warnings });
+                    return;
+                }
+
                 var targetDir = Path.GetDirectoryName(targetPath);
                 if (!string.IsNullOrWhiteSpace(targetDir))
                 {
@@ -606,22 +654,39 @@ internal static class EfCoreConfigTranslator
                 updated = updated.WithBaseList(updated.BaseList.WithTypes(SyntaxFactory.SeparatedList(newTypes)));
             }
 
-            // Ensure sealed modifier (if not already sealed or abstract)
-            if (!updated.Modifiers.Any(m => m.IsKind(SyntaxKind.SealedKeyword) || m.IsKind(SyntaxKind.AbstractKeyword)))
+            // Ensure sealed modifier (if not already sealed, abstract, generic base, or declaring virtual members)
+            var isGenericBase = updated.TypeParameterList is not null;
+            var hasVirtualMember = updated.Members.Any(m => m.Modifiers.Any(mod => mod.IsKind(SyntaxKind.VirtualKeyword)));
+            if (!isGenericBase &&
+                !hasVirtualMember &&
+                !updated.Modifiers.Any(m => m.IsKind(SyntaxKind.SealedKeyword) || m.IsKind(SyntaxKind.AbstractKeyword)))
             {
-                var sealedToken = SyntaxFactory.Token(SyntaxKind.SealedKeyword).WithTrailingTrivia(SyntaxFactory.Space);
                 var modifiers = updated.Modifiers;
-                var insertIdx = modifiers.Count;
-                for (var i = 0; i < modifiers.Count; i++)
+                if (modifiers.Count == 0)
                 {
-                    if (modifiers[i].IsKind(SyntaxKind.PartialKeyword))
-                    {
-                        insertIdx = i;
-                        break;
-                    }
+                    var keywordLeading = updated.Keyword.LeadingTrivia;
+                    var sealedToken = SyntaxFactory.Token(SyntaxKind.SealedKeyword)
+                        .WithLeadingTrivia(keywordLeading)
+                        .WithTrailingTrivia(SyntaxFactory.Space);
+                    updated = updated
+                        .WithKeyword(updated.Keyword.WithLeadingTrivia())
+                        .WithModifiers(SyntaxFactory.TokenList(sealedToken));
                 }
+                else
+                {
+                    var sealedToken = SyntaxFactory.Token(SyntaxKind.SealedKeyword).WithTrailingTrivia(SyntaxFactory.Space);
+                    var insertIdx = modifiers.Count;
+                    for (var i = 0; i < modifiers.Count; i++)
+                    {
+                        if (modifiers[i].IsKind(SyntaxKind.PartialKeyword))
+                        {
+                            insertIdx = i;
+                            break;
+                        }
+                    }
 
-                updated = updated.WithModifiers(modifiers.Insert(insertIdx, sealedToken));
+                    updated = updated.WithModifiers(modifiers.Insert(insertIdx, sealedToken));
+                }
             }
 
             // Add [EntityConfiguration<TEntity>] attribute if requested
@@ -669,6 +734,15 @@ internal static class EfCoreConfigTranslator
                 var newParam = param.WithType(newParamType);
                 var newParamList = node.ParameterList.WithParameters(SyntaxFactory.SingletonSeparatedList(newParam));
                 var updatedMethod = node.WithParameterList(newParamList);
+                if (updatedMethod.ExplicitInterfaceSpecifier is { } explicitIface &&
+                    TryExtractGenericArg(explicitIface.Name, "IEntityTypeConfiguration", out var ifaceEntityArg))
+                {
+                    var newIfaceName = SyntaxFactory.ParseName($"IEntityConfiguration<{ifaceEntityArg}>")
+                        .WithTriviaFrom(explicitIface.Name);
+                    updatedMethod = updatedMethod.WithExplicitInterfaceSpecifier(
+                        explicitIface.WithName(newIfaceName));
+                }
+
                 _activeConfigureBody = updatedMethod.Body;
                 _nameofColumnLocals.Clear();
                 _checkConstraintGeneratorLocals.Clear();
@@ -1097,9 +1171,11 @@ internal static class EfCoreConfigTranslator
                 }
 
                 // Strip .Metadata on parameterless custom metadata markers (e.g. .Property(x => x.Name).Metadata.SkipAutomatedIndexCreation())
-                if (member.Expression is MemberAccessExpressionSyntax customMetaAccess &&
+                if (_activeBuilderParam is not null &&
+                    member.Expression is MemberAccessExpressionSyntax customMetaAccess &&
                     string.Equals(customMetaAccess.Name.Identifier.ValueText, "Metadata", StringComparison.Ordinal) &&
-                    !methodName.StartsWith("Set", StringComparison.Ordinal))
+                    !methodName.StartsWith("Set", StringComparison.Ordinal) &&
+                    IsBuilderRooted(customMetaAccess.Expression))
                 {
                     var isColumnTarget = IsPropertyBuilderExpression(customMetaAccess.Expression);
                     CustomMetadataHints.Add(new CustomMetadataCallHint(
@@ -1110,17 +1186,17 @@ internal static class EfCoreConfigTranslator
                     return visited.WithExpression(newMember);
                 }
 
-                // Rewrite builder.ToTable("orders", "sales") or builder.ToTable(schema: "sales", name: "orders") -> builder.ToTable("orders").HasSchema("sales")
+                // Rewrite builder.ToTable("orders", "sales") or chained builder.HasKey(...).ToTable("orders", "sales") -> ...ToTable("orders").HasSchema("sales")
                 if (_activeBuilderParam is not null &&
                     string.Equals(methodName, "ToTable", StringComparison.Ordinal) &&
-                    string.Equals(member.Expression.ToString(), _activeBuilderParam, StringComparison.Ordinal) &&
+                    IsBuilderRooted(member.Expression) &&
                     visited.ArgumentList.Arguments.Count == 2 &&
                     !visited.ArgumentList.Arguments.Any(static a => a.Expression is LambdaExpressionSyntax))
                 {
                     var args = visited.ArgumentList.Arguments;
                     var tableArg = args.FirstOrDefault(static a => string.Equals(a.NameColon?.Name.Identifier.ValueText, "name", StringComparison.Ordinal)) ?? args[0];
                     var schemaArg = args.FirstOrDefault(static a => string.Equals(a.NameColon?.Name.Identifier.ValueText, "schema", StringComparison.Ordinal)) ?? args[1];
-                    return SyntaxFactory.ParseExpression($"{_activeBuilderParam}.ToTable({tableArg.Expression}).HasSchema({schemaArg.Expression})")
+                    return SyntaxFactory.ParseExpression($"{member.Expression}.ToTable({tableArg.Expression}).HasSchema({schemaArg.Expression})")
                         .WithTriviaFrom(visited);
                 }
 
@@ -1237,6 +1313,37 @@ internal static class EfCoreConfigTranslator
         }
 
         public List<CustomMetadataCallHint> CustomMetadataHints { get; } = [];
+
+        private bool IsBuilderRooted(ExpressionSyntax expr)
+        {
+            if (_activeBuilderParam is null)
+            {
+                return false;
+            }
+
+            ExpressionSyntax current = expr;
+            while (true)
+            {
+                if (current is IdentifierNameSyntax id)
+                {
+                    return string.Equals(id.Identifier.ValueText, _activeBuilderParam, StringComparison.Ordinal);
+                }
+
+                if (current is InvocationExpressionSyntax inv)
+                {
+                    current = inv.Expression;
+                    continue;
+                }
+
+                if (current is MemberAccessExpressionSyntax ma)
+                {
+                    current = ma.Expression;
+                    continue;
+                }
+
+                return false;
+            }
+        }
 
         private static bool IsPropertyBuilderExpression(ExpressionSyntax expr)
         {
@@ -1479,17 +1586,23 @@ internal static class EfCoreConfigTranslator
             var nonLambdaArgs = args.Take(args.Count - 1).ToList();
             if (nonLambdaArgs.Count == 1)
             {
-                output.Add(SyntaxFactory.ParseStatement($"{builderParam}.ToTable({nonLambdaArgs[0]});{newline}")
+                var arg0 = nonLambdaArgs[0];
+                var stmtSql = string.Equals(arg0.NameColon?.Name.Identifier.ValueText, "schema", StringComparison.Ordinal)
+                    ? $"{builderParam}.HasSchema({arg0.Expression});{newline}"
+                    : $"{builderParam}.ToTable({arg0.Expression});{newline}";
+                output.Add(SyntaxFactory.ParseStatement(stmtSql)
                     .WithLeadingTrivia(stmt.GetLeadingTrivia()));
             }
             else if (nonLambdaArgs.Count == 2)
             {
-                output.Add(SyntaxFactory.ParseStatement($"{builderParam}.ToTable({nonLambdaArgs[0]}).HasSchema({nonLambdaArgs[1]});{newline}")
+                var tableArg = nonLambdaArgs.FirstOrDefault(static a => string.Equals(a.NameColon?.Name.Identifier.ValueText, "name", StringComparison.Ordinal)) ?? nonLambdaArgs[0];
+                var schemaArg = nonLambdaArgs.FirstOrDefault(static a => string.Equals(a.NameColon?.Name.Identifier.ValueText, "schema", StringComparison.Ordinal)) ?? nonLambdaArgs[1];
+                output.Add(SyntaxFactory.ParseStatement($"{builderParam}.ToTable({tableArg.Expression}).HasSchema({schemaArg.Expression});{newline}")
                     .WithLeadingTrivia(stmt.GetLeadingTrivia()));
             }
             else if (nonLambdaArgs.Count > 2)
             {
-                var argsText = string.Join(", ", nonLambdaArgs.Select(a => a.ToString()));
+                var argsText = string.Join(", ", nonLambdaArgs.Select(a => a.Expression.ToString()));
                 output.Add(SyntaxFactory.ParseStatement($"{builderParam}.ToTable({argsText});{newline}")
                     .WithLeadingTrivia(stmt.GetLeadingTrivia()));
             }
@@ -1504,14 +1617,22 @@ internal static class EfCoreConfigTranslator
             {
                 if (inner is ExpressionStatementSyntax innerExprStmt)
                 {
-                    var visitedInner = (ExpressionStatementSyntax)Visit(innerExprStmt);
+                    if (Visit(innerExprStmt) is not ExpressionStatementSyntax visitedInner)
+                    {
+                        continue;
+                    }
+
                     var innerText = ReplaceLeadingIdentifier(visitedInner.Expression.ToString(), tableParam, builderParam);
                     var parsed = (ExpressionStatementSyntax)SyntaxFactory.ParseStatement($"{indent}{innerText};{newline}");
                     output.Add(FlagEfOnlyCalls(parsed));
                 }
                 else
                 {
-                    var visitedOther = (StatementSyntax)Visit(inner);
+                    if (Visit(inner) is not StatementSyntax visitedOther)
+                    {
+                        continue;
+                    }
+
                     var tableIds = visitedOther.DescendantNodes()
                         .OfType<IdentifierNameSyntax>()
                         .Where(id => string.Equals(id.Identifier.ValueText, tableParam, StringComparison.Ordinal) &&
@@ -1565,7 +1686,9 @@ internal static class EfCoreConfigTranslator
             string? fkDependentType = null;
             ExpressionSyntax? fkExprSyntax = null;
             string? fkExpr = null;
+            var fkArgCount = 0;
             string? principalKeyExpr = null;
+            var principalKeyArgCount = 0;
             string? constraintNameExpr = null;
             string? onDeleteExpr = null;
             bool? fkIsRequired = null;
@@ -1580,11 +1703,17 @@ internal static class EfCoreConfigTranslator
                         break;
                     case "HasForeignKey":
                         fkDependentType = typeArgs?.Arguments.FirstOrDefault()?.ToString();
+                        fkArgCount = args.Arguments.Count;
                         fkExprSyntax = args.Arguments.FirstOrDefault()?.Expression;
-                        fkExpr = fkExprSyntax?.ToString();
+                        fkExpr = args.Arguments.Count > 1
+                            ? string.Join(", ", args.Arguments.Select(static a => a.Expression.ToString()))
+                            : fkExprSyntax?.ToString();
                         break;
                     case "HasPrincipalKey":
-                        principalKeyExpr = args.Arguments.FirstOrDefault()?.ToString();
+                        principalKeyArgCount = args.Arguments.Count;
+                        principalKeyExpr = args.Arguments.Count > 1
+                            ? string.Join(", ", args.Arguments.Select(static a => a.Expression.ToString()))
+                            : args.Arguments.FirstOrDefault()?.ToString();
                         break;
                     case "HasConstraintName":
                         constraintNameExpr = args.Arguments.FirstOrDefault()?.ToString();
@@ -1637,6 +1766,22 @@ internal static class EfCoreConfigTranslator
                 principalType = "/* TPrincipal */ object";
             }
 
+            if (fkArgCount > 1)
+            {
+                const string warning = "Multi-column string-based HasForeignKey(...) requires manual conversion to a composite lambda (e.g. x => new { x.Col1, x.Col2 }).";
+                Warnings.Add(warning);
+                todoComments ??= [];
+                todoComments.Add($"// TODO(SharpPersistence.Migrator): {warning}");
+            }
+
+            if (principalKeyArgCount > 1)
+            {
+                const string warning = "Multi-column string-based HasPrincipalKey(...) requires manual conversion to a composite lambda (e.g. p => new { p.Col1, p.Col2 }).";
+                Warnings.Add(warning);
+                todoComments ??= [];
+                todoComments.Add($"// TODO(SharpPersistence.Migrator): {warning}");
+            }
+
             var refExpr = string.IsNullOrWhiteSpace(principalKeyExpr) ? "p => p.Id" : principalKeyExpr;
             sb.Append($"{builderParam}.HasForeignKey({fkExpr}){newline}");
             sb.Append($"{indent}    .References<{principalType}>({refExpr})");
@@ -1687,7 +1832,11 @@ internal static class EfCoreConfigTranslator
                 .WithLeadingTrivia(leadingTrivia);
             rewrittenStatements.Add(fkStmt);
 
-            if (fkIsRequired.HasValue && !targetsAnotherEntity && !fkExpr.Contains("new {", StringComparison.Ordinal))
+            var isCompositeFk = fkArgCount > 1 ||
+                (fkExprSyntax is not null &&
+                 fkExprSyntax.DescendantNodesAndSelf().OfType<AnonymousObjectCreationExpressionSyntax>().Any());
+
+            if (fkIsRequired.HasValue && !targetsAnotherEntity && !isCompositeFk)
             {
                 var reqArg = fkIsRequired.Value ? string.Empty : "false";
                 var reqStmt = SyntaxFactory.ParseStatement($"{builderParam}.Property({fkExpr}).IsRequired({reqArg});{newline}")

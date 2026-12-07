@@ -428,20 +428,23 @@ internal static class OraclePermissionChecker
         if (crossRefs.Count == 0) return;
 
         var targetSchemas = crossRefs.Select(x => x.PrincipalSchema).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var targetTables = crossRefs.Select(x => x.PrincipalTable).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var targetTableSet = crossRefs.Select(x => x.PrincipalTable).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var existingTables = new HashSet<(string Owner, string Table)>();
-        foreach (var tableBatch in targetTables.Chunk(2000))
+        foreach (var ownerBatch in targetSchemas.Chunk(SqlFormatHelper.OracleMaxInListSize))
         {
             await using var cmd = conn.CreateCommand();
             cmd.CommandTimeout = 120;
             OracleCommandHelper.EnableBindByName(cmd);
-            var ownerPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "o", targetSchemas);
-            var tablePredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "TABLE_NAME", "t", tableBatch);
-            cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE {ownerPredicate} AND {tablePredicate}";
+            var ownerPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "o", ownerBatch);
+            cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE {ownerPredicate}";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
-                existingTables.Add((reader.GetString(0).ToUpperInvariant(), reader.GetString(1).ToUpperInvariant()));
+                var tableName = reader.GetString(1);
+                if (targetTableSet.Contains(tableName))
+                {
+                    existingTables.Add((reader.GetString(0).ToUpperInvariant(), tableName.ToUpperInvariant()));
+                }
             }
         }
 
@@ -455,21 +458,24 @@ internal static class OraclePermissionChecker
         {
             try
             {
-                await using var cmd = conn.CreateCommand();
-                OracleCommandHelper.EnableBindByName(cmd);
-                var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "d", targetSchemas);
-                cmd.CommandText = $"""
-                    SELECT GRANTEE, OWNER, TABLE_NAME
-                    FROM DBA_TAB_PRIVS
-                    WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
-                    """;
-                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                foreach (var schemaBatch in targetSchemas.Chunk(SqlFormatHelper.OracleMaxInListSize))
                 {
-                    grantedRefs.Add((
-                        reader.GetString(0).ToUpperInvariant(),
-                        reader.GetString(1).ToUpperInvariant(),
-                        reader.GetString(2).ToUpperInvariant()));
+                    await using var cmd = conn.CreateCommand();
+                    OracleCommandHelper.EnableBindByName(cmd);
+                    var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "d", schemaBatch);
+                    cmd.CommandText = $"""
+                        SELECT GRANTEE, OWNER, TABLE_NAME
+                        FROM DBA_TAB_PRIVS
+                        WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
+                        """;
+                    await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        grantedRefs.Add((
+                            reader.GetString(0).ToUpperInvariant(),
+                            reader.GetString(1).ToUpperInvariant(),
+                            reader.GetString(2).ToUpperInvariant()));
+                    }
                 }
 
                 usedDbaTabPrivs = true;
@@ -482,21 +488,24 @@ internal static class OraclePermissionChecker
 
         if (!usedDbaTabPrivs)
         {
-            await using var cmd = conn.CreateCommand();
-            OracleCommandHelper.EnableBindByName(cmd);
-            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "TABLE_SCHEMA", "g", targetSchemas);
-            cmd.CommandText = $"""
-                SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME
-                FROM ALL_TAB_PRIVS
-                WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
-                """;
-            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            foreach (var schemaBatch in targetSchemas.Chunk(SqlFormatHelper.OracleMaxInListSize))
             {
-                grantedRefs.Add((
-                    reader.GetString(0).ToUpperInvariant(),
-                    reader.GetString(1).ToUpperInvariant(),
-                    reader.GetString(2).ToUpperInvariant()));
+                await using var cmd = conn.CreateCommand();
+                OracleCommandHelper.EnableBindByName(cmd);
+                var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "TABLE_SCHEMA", "g", schemaBatch);
+                cmd.CommandText = $"""
+                    SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME
+                    FROM ALL_TAB_PRIVS
+                    WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
+                    """;
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    grantedRefs.Add((
+                        reader.GetString(0).ToUpperInvariant(),
+                        reader.GetString(1).ToUpperInvariant(),
+                        reader.GetString(2).ToUpperInvariant()));
+                }
             }
         }
 
@@ -565,14 +574,17 @@ internal static class OraclePermissionChecker
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (schemas.Count == 0) return found;
 
-        await using var cmd = conn.CreateCommand();
-        OracleCommandHelper.EnableBindByName(cmd);
-        var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "USERNAME", "u", schemas);
-        cmd.CommandText = $"SELECT USERNAME FROM ALL_USERS WHERE {inPredicate}";
-        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        foreach (var schemaBatch in schemas.Chunk(SqlFormatHelper.OracleMaxInListSize))
         {
-            found.Add(reader.GetString(0).ToUpperInvariant());
+            await using var cmd = conn.CreateCommand();
+            OracleCommandHelper.EnableBindByName(cmd);
+            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "USERNAME", "u", schemaBatch);
+            cmd.CommandText = $"SELECT USERNAME FROM ALL_USERS WHERE {inPredicate}";
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                found.Add(reader.GetString(0).ToUpperInvariant());
+            }
         }
 
         return found;

@@ -6,7 +6,7 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 internal static class UiDependencyGraphBuilder
 {
     public static UiDependenciesDto Build(
-        IReadOnlyList<(string RegistryName, DatabaseModel Model)> scannedRegistries,
+        IReadOnlyList<(string RegistryName, DbMigratorModel Model)> scannedRegistries,
         DbMigratorOptions options)
     {
         var ownerByTable = new Dictionary<string, (string Registry, TableSchema Table)>(StringComparer.OrdinalIgnoreCase);

@@ -13,6 +13,20 @@ internal sealed class SchemaDriftVerifier
     private readonly DbMigratorOptions _options;
     private readonly IMigrationDialect _dialect;
 
+    private bool UseCaseSensitiveIdentifiers =>
+        _options.Dialect == SqlDialect.PostgreSql &&
+        _options.IdentifierCase is SqlIdentifierCase.PascalCase or SqlIdentifierCase.CamelCase;
+
+    private StringComparer IdentifierComparer =>
+        UseCaseSensitiveIdentifiers
+            ? StringComparer.Ordinal
+            : StringComparer.OrdinalIgnoreCase;
+
+    private StringComparison IdentifierComparison =>
+        UseCaseSensitiveIdentifiers
+            ? StringComparison.Ordinal
+            : StringComparison.OrdinalIgnoreCase;
+
     public SchemaDriftVerifier(DbMigratorOptions options)
     {
         _options = options;
@@ -29,9 +43,9 @@ internal sealed class SchemaDriftVerifier
         CancellationToken ct)
     {
         var single = new List<(string RegistryName, TableSchema Table)>(1) { (registryName, table) };
-        var liveTables = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(
+        var liveTables = ToTableLookup(
             await _dialect.ReadLiveColumnsAsync(conn, single, ct).ConfigureAwait(false));
-        var liveObjectsByTable = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(
+        var liveObjectsByTable = ToTableLookup(
             await _dialect.ReadLiveTableObjectsAsync(conn, single, ct).ConfigureAwait(false));
         var drift = new List<SchemaDriftItem>();
 
@@ -41,7 +55,7 @@ internal sealed class SchemaDriftVerifier
 
     internal async Task<IReadOnlyList<SchemaDriftItem>> VerifyAsync(
         DbConnection conn,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)>? preScannedRegistries,
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedRegistries,
         CancellationToken ct)
     {
         var scannedRegistries = preScannedRegistries ?? RegistryDependencyResolver.SortAndScanTopologically(_options);
@@ -75,8 +89,8 @@ internal sealed class SchemaDriftVerifier
         IReadOnlyDictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>> liveTables,
         IReadOnlyDictionary<(string Schema, string TableName), LiveTableObjects> liveObjectsByTable)
     {
-        var liveColsLookup = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(liveTables);
-        var liveObjectsLookup = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(liveObjectsByTable);
+        var liveColsLookup = ToTableLookup(liveTables);
+        var liveObjectsLookup = ToTableLookup(liveObjectsByTable);
         var drift = new List<SchemaDriftItem>();
         foreach (var (registryName, table) in expectedTables)
         {
@@ -84,6 +98,43 @@ internal sealed class SchemaDriftVerifier
         }
 
         return drift;
+    }
+
+    private IReadOnlyDictionary<(string Schema, string TableName), TValue> ToTableLookup<TValue>(
+        IReadOnlyDictionary<(string Schema, string TableName), TValue> source)
+    {
+        if (!UseCaseSensitiveIdentifiers)
+        {
+            return SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(source);
+        }
+
+        var result = new Dictionary<(string Schema, string TableName), TValue>(
+            source.Count,
+            QualifiedTableKeyComparer.Ordinal);
+        foreach (var (key, value) in source)
+        {
+            result.TryAdd(key, value);
+        }
+
+        return result;
+    }
+
+    private static Dictionary<string, TValue> ToSafeDictionary<TValue>(
+        Dictionary<string, TValue> source,
+        StringComparer comparer)
+    {
+        if (source.Comparer.Equals(comparer))
+        {
+            return source;
+        }
+
+        var result = new Dictionary<string, TValue>(source.Count, comparer);
+        foreach (var (key, value) in source)
+        {
+            result.TryAdd(key, value);
+        }
+
+        return result;
     }
 
     private bool VerifyTable(
@@ -136,12 +187,17 @@ internal sealed class SchemaDriftVerifier
         Dictionary<string, LiveColumnInfo> liveCols,
         List<SchemaDriftItem> drift)
     {
-        var expectedCols = table.Columns
-            .Where(c => !c.IsSystemColumn)
-            .ToDictionary(c => c.ColumnName, StringComparer.OrdinalIgnoreCase);
-        var liveLookup = liveCols.Comparer.Equals(StringComparer.OrdinalIgnoreCase)
-            ? liveCols
-            : new Dictionary<string, LiveColumnInfo>(liveCols, StringComparer.OrdinalIgnoreCase);
+        var comparer = IdentifierComparer;
+        var expectedCols = new Dictionary<string, ColumnSchema>(comparer);
+        foreach (var c in table.Columns)
+        {
+            if (!c.IsSystemColumn)
+            {
+                expectedCols.TryAdd(c.ColumnName, c);
+            }
+        }
+
+        var liveLookup = ToSafeDictionary(liveCols, comparer);
 
         foreach (var col in expectedCols.Values)
         {
@@ -207,7 +263,7 @@ internal sealed class SchemaDriftVerifier
         }
     }
 
-    private static void VerifyPrimaryKey(
+    private void VerifyPrimaryKey(
         string registryName,
         TableSchema table,
         string shortEntityName,
@@ -252,7 +308,7 @@ internal sealed class SchemaDriftVerifier
             return;
         }
 
-        if (!expectedPk.ColumnNames.SequenceEqual(livePk.Columns, StringComparer.OrdinalIgnoreCase))
+        if (!expectedPk.ColumnNames.SequenceEqual(livePk.Columns, IdentifierComparer))
         {
             var liveText = $"({string.Join(", ", livePk.Columns)})";
             drift.Add(new SchemaDriftItem(
@@ -265,6 +321,20 @@ internal sealed class SchemaDriftVerifier
                 Expected: expectedText,
                 Actual: liveText));
         }
+        else if (!string.IsNullOrWhiteSpace(expectedPk.Name) &&
+                 !string.IsNullOrWhiteSpace(livePk.Name) &&
+                 !IdentifierComparer.Equals(expectedPk.Name, livePk.Name))
+        {
+            drift.Add(new SchemaDriftItem(
+                registryName,
+                table.QualifiedName,
+                pkLabel,
+                "PrimaryKeyNameMismatch",
+                $"Primary key name differs: expected '{expectedPk.Name}', found '{livePk.Name}' in database.",
+                EntityName: shortEntityName,
+                Expected: expectedPk.Name,
+                Actual: livePk.Name));
+        }
     }
 
     private void VerifyForeignKeys(
@@ -274,7 +344,10 @@ internal sealed class SchemaDriftVerifier
         LiveTableObjects liveObjects,
         List<SchemaDriftItem> drift)
     {
-        var matchedLiveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var comparer = IdentifierComparer;
+        var comparison = IdentifierComparison;
+        var liveFks = ToSafeDictionary(liveObjects.ForeignKeys, comparer);
+        var matchedLiveNames = new HashSet<string>(comparer);
 
         foreach (var fk in table.ForeignKeys)
         {
@@ -282,7 +355,7 @@ internal sealed class SchemaDriftVerifier
             var expectedPrincipalSchema = _dialect.NormalizeSchemaName(fk.PrincipalSchema);
             var expectedDesc = FormatFkDescription(fk.DependentColumns, expectedPrincipalSchema, fk.PrincipalTable, fk.PrincipalColumns, fk.OnDelete);
 
-            if (!liveObjects.ForeignKeys.TryGetValue(fk.Name, out var liveFk))
+            if (!liveFks.TryGetValue(fk.Name, out var liveFk))
             {
                 drift.Add(new SchemaDriftItem(
                     registryName,
@@ -298,12 +371,13 @@ internal sealed class SchemaDriftVerifier
 
             matchedLiveNames.Add(liveFk.Name);
 
-            var liveDesc = FormatFkDescription(liveFk.DependentColumns, liveFk.PrincipalSchema, liveFk.PrincipalTable, liveFk.PrincipalColumns, liveFk.OnDelete);
-            var colsMatch = fk.DependentColumns.SequenceEqual(liveFk.DependentColumns, StringComparer.OrdinalIgnoreCase);
+            var livePrincipalSchema = _dialect.NormalizeSchemaName(liveFk.PrincipalSchema);
+            var liveDesc = FormatFkDescription(liveFk.DependentColumns, livePrincipalSchema, liveFk.PrincipalTable, liveFk.PrincipalColumns, liveFk.OnDelete);
+            var colsMatch = fk.DependentColumns.SequenceEqual(liveFk.DependentColumns, comparer);
             var principalMatch =
-                string.Equals(expectedPrincipalSchema, liveFk.PrincipalSchema, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(fk.PrincipalTable, liveFk.PrincipalTable, StringComparison.OrdinalIgnoreCase) &&
-                fk.PrincipalColumns.SequenceEqual(liveFk.PrincipalColumns, StringComparer.OrdinalIgnoreCase);
+                string.Equals(expectedPrincipalSchema, livePrincipalSchema, comparison) &&
+                string.Equals(fk.PrincipalTable, liveFk.PrincipalTable, comparison) &&
+                fk.PrincipalColumns.SequenceEqual(liveFk.PrincipalColumns, comparer);
             var deleteMatch = AreReferentialActionsEquivalent(fk.OnDelete, liveFk.OnDelete);
 
             if (!colsMatch || !principalMatch || !deleteMatch)
@@ -352,17 +426,19 @@ internal sealed class SchemaDriftVerifier
         }
     }
 
-    private static void VerifyIndexes(
+    private void VerifyIndexes(
         string registryName,
         TableSchema table,
         string shortEntityName,
         LiveTableObjects liveObjects,
         List<SchemaDriftItem> drift)
     {
-        var matchedLiveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var comparer = IdentifierComparer;
+        var liveIndexes = ToSafeDictionary(liveObjects.Indexes, comparer);
+        var matchedLiveNames = new HashSet<string>(comparer);
         var expectedIndexNames = table.Indexes
             .Select(static i => i.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToHashSet(comparer);
 
         foreach (var idx in table.Indexes)
         {
@@ -370,7 +446,7 @@ internal sealed class SchemaDriftVerifier
             var expectedKeyDisplay = idx.Keys.Select(static k => k.DisplayText).ToList();
             var expectedDesc = FormatIndexDescription(idx.IsUnique, expectedKeyDisplay);
 
-            if (!liveObjects.Indexes.TryGetValue(idx.Name, out var liveIdx))
+            if (!liveIndexes.TryGetValue(idx.Name, out var liveIdx))
             {
                 LiveIndexInfo? sameColumnsLiveIdx = null;
                 if (!idx.HasExpressionKeys)
@@ -380,7 +456,7 @@ internal sealed class SchemaDriftVerifier
                         if (!candidate.HasExpressionKey &&
                             !matchedLiveNames.Contains(candidate.Name) &&
                             !expectedIndexNames.Contains(candidate.Name) &&
-                            expectedKeyDisplay.SequenceEqual(candidate.KeyColumns, StringComparer.OrdinalIgnoreCase))
+                            expectedKeyDisplay.SequenceEqual(candidate.KeyColumns, comparer))
                         {
                             sameColumnsLiveIdx = candidate;
                             break;
@@ -422,8 +498,9 @@ internal sealed class SchemaDriftVerifier
             matchedLiveNames.Add(liveIdx.Name);
 
             var uniquenessMatches = idx.IsUnique == liveIdx.IsUnique;
-            var columnsMatch = (idx.HasExpressionKeys && liveIdx.HasExpressionKey) ||
-                expectedKeyDisplay.SequenceEqual(liveIdx.KeyColumns, StringComparer.OrdinalIgnoreCase);
+            var columnsMatch = idx.HasExpressionKeys || liveIdx.HasExpressionKey
+                ? AreIndexExpressionsEqual(expectedKeyDisplay, liveIdx.KeyColumns, idx.HasExpressionKeys, liveIdx.HasExpressionKey)
+                : expectedKeyDisplay.SequenceEqual(liveIdx.KeyColumns, comparer);
 
             if (!uniquenessMatches || !columnsMatch)
             {
@@ -460,20 +537,22 @@ internal sealed class SchemaDriftVerifier
         }
     }
 
-    private static void VerifyCheckConstraints(
+    private void VerifyCheckConstraints(
         string registryName,
         TableSchema table,
         string shortEntityName,
         LiveTableObjects liveObjects,
         List<SchemaDriftItem> drift)
     {
-        var matchedLiveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var comparer = IdentifierComparer;
+        var liveChecks = ToSafeDictionary(liveObjects.CheckConstraints, comparer);
+        var matchedLiveNames = new HashSet<string>(comparer);
 
         foreach (var ck in table.CheckConstraints)
         {
             var ckLabel = $"CHECK: {ck.Name}";
 
-            if (!liveObjects.CheckConstraints.TryGetValue(ck.Name, out var liveCk))
+            if (!liveChecks.TryGetValue(ck.Name, out var liveCk))
             {
                 drift.Add(new SchemaDriftItem(
                     registryName,
@@ -567,6 +646,89 @@ internal sealed class SchemaDriftVerifier
         return columns.Count > 0 ? $"{prefix} ({string.Join(", ", columns)})" : prefix;
     }
 
+    private static bool AreIndexExpressionsEqual(
+        IReadOnlyList<string> expectedKeys,
+        IReadOnlyList<string> liveKeys,
+        bool expectedHasExpr,
+        bool liveHasExpr)
+    {
+        if (expectedHasExpr != liveHasExpr || expectedKeys.Count != liveKeys.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < expectedKeys.Count; i++)
+        {
+            if (!string.Equals(
+                    NormalizeSqlExpression(expectedKeys[i]),
+                    NormalizeSqlExpression(liveKeys[i]),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static string NormalizeSqlExpression(string sql)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            return string.Empty;
+        }
+
+        var trimmed = sql.Trim();
+        while (trimmed.Length >= 2 && trimmed[0] == '(' && trimmed[^1] == ')' && HasMatchingOuterParens(trimmed))
+        {
+            trimmed = trimmed[1..^1].Trim();
+        }
+
+        var sb = new System.Text.StringBuilder(trimmed.Length);
+        var prevSpace = false;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (char.IsWhiteSpace(ch))
+            {
+                prevSpace = true;
+                continue;
+            }
+
+            if (prevSpace && sb.Length > 0 && sb[^1] != '(' && ch is not ')' and not ',')
+            {
+                sb.Append(' ');
+            }
+
+            sb.Append(ch);
+            prevSpace = false;
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool HasMatchingOuterParens(string text)
+    {
+        var depth = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '(')
+            {
+                depth++;
+            }
+            else if (text[i] == ')')
+            {
+                depth--;
+                if (depth == 0 && i < text.Length - 1)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return depth == 0;
+    }
+
     internal static string GetShortEntityName(string entityName)
     {
         var plusIdx = entityName.LastIndexOf('+');
@@ -579,5 +741,16 @@ internal sealed class SchemaDriftVerifier
         return lastDot >= 0 && lastDot < entityName.Length - 1
             ? entityName[(lastDot + 1)..]
             : entityName;
+    }
+
+    private sealed class QualifiedTableKeyComparer(StringComparer comparer) : IEqualityComparer<(string Schema, string TableName)>
+    {
+        public static readonly QualifiedTableKeyComparer Ordinal = new(StringComparer.Ordinal);
+
+        public bool Equals((string Schema, string TableName) x, (string Schema, string TableName) y) =>
+            comparer.Equals(x.Schema, y.Schema) && comparer.Equals(x.TableName, y.TableName);
+
+        public int GetHashCode((string Schema, string TableName) obj) =>
+            HashCode.Combine(comparer.GetHashCode(obj.Schema), comparer.GetHashCode(obj.TableName));
     }
 }

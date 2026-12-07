@@ -98,10 +98,10 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         Task.FromResult<IReadOnlyList<(string Schema, string Table)>>([]);
     Task<string?> ResolveDefaultSchemaAsync(DbConnection conn, CancellationToken ct) =>
         Task.FromResult<string?>(null);
-    IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(string? serverVersion, IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models) => [];
+    IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(string? serverVersion, IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models) => [];
     Task<IReadOnlyList<DoctorCheckItem>> CheckServerFeatureCompatibilityAsync(
         DbConnection conn,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models,
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models,
         CancellationToken ct) =>
         Task.FromResult(CheckServerFeatureCompatibility(conn.ServerVersion, models));
     Task<IReadOnlyList<DoctorCheckItem>> CheckPermissionsAsync(
