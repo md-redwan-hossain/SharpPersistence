@@ -245,7 +245,7 @@ public sealed class IdentityColumnTests
         Assert.True(legacyCol.IsIdentity);
         Assert.Equal(IdentityGenerationStrategy.ByDefault, legacyCol.IdentityStrategy);
 
-        var updatedModel = new DatabaseModel
+        var updatedModel = new DbMigratorModel
         {
             Tables =
             [
@@ -449,7 +449,7 @@ public sealed class IdentityColumnTests
 
     private sealed class PostgresIdentityBridgeDbContext(
         DbContextOptions<PostgresIdentityBridgeDbContext> options,
-        DatabaseModel model) : DbContext(options)
+        DbMigratorModel model) : DbContext(options)
     {
         public DbSet<GetOnlyIdEntity> Entities => Set<GetOnlyIdEntity>();
 
@@ -497,7 +497,7 @@ public sealed class IdentityColumnTests
 
     private sealed class OracleIdentityBridgeDbContext(
         DbContextOptions<OracleIdentityBridgeDbContext> options,
-        DatabaseModel model) : DbContext(options)
+        DbMigratorModel model) : DbContext(options)
     {
         public DbSet<GetOnlyIdEntity> Entities => Set<GetOnlyIdEntity>();
 

@@ -22,6 +22,7 @@ internal static class GeneratorConstants
     public const string GenericEntityRegistryAttributeMetadataName = "SharpPersistence.Migrator.Attributes.EntityRegistryAttribute`1";
     public const string EntityConfigurationAttributeMetadataName = "SharpPersistence.Migrator.Attributes.EntityConfigurationAttribute`1";
     public const string EntityRegistryRootAttributeMetadataName = "SharpPersistence.Migrator.Attributes.EntityRegistryRootAttribute";
+    public const string ReplaceEntityAttributeMetadataName = "SharpPersistence.Migrator.Attributes.ReplaceEntityAttribute`2";
     public const string EntityRegistryIndexAttributeMetadataName = "SharpPersistence.Migrator.Attributes.EntityRegistryIndexAttribute";
 
     public const string IEntityRegistryMetadataName = "SharpPersistence.Migrator.Abstractions.IEntityRegistry";
@@ -32,7 +33,7 @@ internal static class GeneratorConstants
     public const string EntityRegistryItemAttributeMetadataName = "SharpPersistence.Migrator.EfCore.Attributes.EntityRegistryItemAttribute`1";
     public const string PostgresEfCoreModelBridgeMetadataName = "SharpPersistence.Migrator.EfCore.PostgreSql.PostgresEfCoreModelBridgeExtensions";
     public const string OracleEfCoreModelBridgeMetadataName = "SharpPersistence.Migrator.EfCore.Oracle.OracleEfCoreModelBridgeExtensions";
-    public const string DatabaseModelMetadataName = "SharpPersistence.Migrator.Models.DatabaseModel";
+    public const string DatabaseModelMetadataName = "SharpPersistence.Migrator.Models.DbMigratorModel";
     public const string EfCoreDbContextMetadataName = "Microsoft.EntityFrameworkCore.DbContext";
     public const string EfCoreDbSetMetadataName = "Microsoft.EntityFrameworkCore.DbSet`1";
     public const string EfCoreModelBuilderMetadataName = "Microsoft.EntityFrameworkCore.ModelBuilder";
@@ -127,7 +128,7 @@ internal static class GeneratorConstants
 
     public static readonly DiagnosticDescriptor DbContextSchemaNotWired = new(
         id: DiagnosticIds.DbContextMissingSchemaWiring,
-        title: "DatabaseModel schema is not wired into EF Core",
+        title: "DbMigratorModel schema is not wired into EF Core",
         messageFormat: "DbContext '{0}' {1}",
         category: DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,

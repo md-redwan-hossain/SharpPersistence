@@ -9,7 +9,7 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 internal static class UiDryRunBuilder
 {
     public static UiDryRunDto Build(
-        IReadOnlyList<(string RegistryName, DatabaseModel Model)> scannedRegistries,
+        IReadOnlyList<(string RegistryName, DbMigratorModel Model)> scannedRegistries,
         DbMigratorOptions options)
     {
         var dialect = MigrationDialectRegistry.Get(options);
@@ -26,7 +26,7 @@ internal static class UiDryRunBuilder
             (hasGlobalSnapshot || options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
         {
             var prevGlobalJson = hasGlobalSnapshot ? File.ReadAllText(globalSnapshotPath) : null;
-            var globalModel = new DatabaseModel
+            var globalModel = new DbMigratorModel
             {
                 Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
                 Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null
@@ -36,7 +36,8 @@ internal static class UiDryRunBuilder
                 prevGlobalJson,
                 options.Dialect,
                 interactiveRenamePrompt: false,
-                options.Oracle.Compatibility);
+                options.Oracle.Compatibility,
+                serializeUpdatedSnapshot: false);
 
             var globalItem = MapRegistry("_global", globalDiff);
             if (globalItem.HasChanges)
@@ -59,6 +60,7 @@ internal static class UiDryRunBuilder
                 options.Dialect,
                 interactiveRenamePrompt: false,
                 options.Oracle.Compatibility,
+                serializeUpdatedSnapshot: false,
                 oracleOptions: options.Oracle);
 
             var regItem = MapRegistry(registryName, diff);

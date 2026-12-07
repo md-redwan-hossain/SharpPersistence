@@ -9,6 +9,10 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 /// </summary>
 internal sealed class UiLiveDbService
 {
+    private const int MaxInlineRepairSqlChars = 512 * 1024;
+    private const int MaxAdaptTables = 500;
+    private const int MaxOtherTablesPerSchema = 2000;
+
     private readonly LoadedMigrationContext _loaded;
 
     public UiLiveDbService(LoadedMigrationContext loaded)
@@ -20,9 +24,19 @@ internal sealed class UiLiveDbService
     {
         var scan = await ScriptRepairService.ScanLiveAsync(_loaded.Manager, registryFilter, ct).ConfigureAwait(false);
 
-        var missingByRegistry = scan.MissingEntries
+        long totalItemSqlChars = 0;
+        foreach (var e in scan.MissingEntries)
+        {
+            totalItemSqlChars += e.IdempotentSql?.Length ?? 0;
+        }
+
+        var exceedsInlineBudget = totalItemSqlChars > MaxInlineRepairSqlChars;
+        var grouped = scan.MissingEntries
             .GroupBy(e => e.RegistryName, StringComparer.OrdinalIgnoreCase)
             .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var missingByRegistry = grouped
             .Select(g =>
             {
                 var list = g.ToList();
@@ -36,10 +50,16 @@ internal sealed class UiLiveDbService
                     e.Statement.Target,
                     e.IdempotentSql)).ToList();
 
+                var registryRepairSql = exceedsInlineBudget
+                    ? $"-- Repair SQL for '{g.Key}' ({items.Count} object(s)) omitted to avoid duplicating multi-MB payloads in UI; run 'db-migrator repair --registry {g.Key}'."
+                    : grouped.Count == 1
+                        ? scan.RepairSql
+                        : ScriptRepairService.FormatRepairSql(list);
+
                 return new UiRepairRegistryDto(
                     g.Key,
                     items,
-                    ScriptRepairService.FormatRepairSql(list));
+                    registryRepairSql);
             })
             .ToList();
 
@@ -51,6 +71,10 @@ internal sealed class UiLiveDbService
             .Where(r => !missingRegSet.Contains(r))
             .ToList();
 
+        var combinedRepairSql = exceedsInlineBudget
+            ? $"-- Combined repair SQL ({scan.MissingEntries.Count} object(s), {totalItemSqlChars:N0} chars) omitted to avoid duplicating multi-MB payloads in UI; run 'db-migrator repair' or filter by registry."
+            : scan.RepairSql;
+
         return new UiRepairScanDto(
             scan.Connected,
             scan.AppliedScriptsScanned,
@@ -60,7 +84,7 @@ internal sealed class UiLiveDbService
             scan.Error,
             inSync,
             missingByRegistry,
-            scan.RepairSql);
+            combinedRepairSql);
     }
 
     public async Task<UiTableLiveDiffDto> CheckTableLiveDiffAsync(
@@ -97,7 +121,7 @@ internal sealed class UiLiveDbService
                 Error: null,
                 Items: mapped);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
             var root = MigrationDoctor.UnwrapException(ex);
@@ -121,7 +145,11 @@ internal sealed class UiLiveDbService
         }
     }
 
-    public async Task<UiAdaptReportDto> GetAdaptReportAsync(string? registryFilter, CancellationToken ct)
+    public async Task<UiAdaptReportDto> GetAdaptReportAsync(
+        string? registryFilter,
+        CancellationToken ct,
+        int? limit = null,
+        int offset = 0)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         System.Data.Common.DbConnection? conn = null;
@@ -132,12 +160,19 @@ internal sealed class UiLiveDbService
             var report = await analyzer.AnalyzeAsync(conn, registryFilter, ct).ConfigureAwait(false);
             sw.Stop();
 
+            var effectiveLimit = limit is > 0 ? Math.Min(limit.Value, MaxAdaptTables) : MaxAdaptTables;
+            var effectiveOffset = Math.Max(0, offset);
+            var selectedTables = report.Tables
+                .OrderBy(t => t.IsAligned)
+                .Skip(effectiveOffset)
+                .Take(effectiveLimit);
+
             return new UiAdaptReportDto(
                 Connected: true,
                 Dialect: report.Dialect,
                 ElapsedMs: sw.ElapsedMilliseconds,
                 Error: null,
-                Tables: report.Tables.Select(t => new UiAdaptTableDto(
+                Tables: selectedTables.Select(t => new UiAdaptTableDto(
                     t.RegistryName,
                     t.EntityName,
                     t.Schema,
@@ -168,10 +203,14 @@ internal sealed class UiLiveDbService
                         c.ConfigSnippet,
                         c.Note)).ToList())).ToList(),
                 OtherTablesBySchema: report.OtherTablesBySchema
-                    .Select(s => new UiAdaptOtherSchemaTablesDto(s.Schema, s.TableNames))
+                    .Select(s => new UiAdaptOtherSchemaTablesDto(
+                        s.Schema,
+                        s.TableNames.Count > MaxOtherTablesPerSchema
+                            ? s.TableNames.Take(MaxOtherTablesPerSchema).ToList()
+                            : s.TableNames))
                     .ToList());
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
             var root = MigrationDoctor.UnwrapException(ex);
@@ -237,7 +276,7 @@ internal sealed class UiLiveDbService
                 CheckConstraints: inspected.CheckConstraints.Select(c => new UiAdaptOtherTableCheckDto(
                     c.Name, c.IsValidated)).ToList());
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
             var root = MigrationDoctor.UnwrapException(ex);

@@ -212,7 +212,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_FlagsCompatibilityMismatchTypesAndStandardStringSize()
     {
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Tables =
             [
@@ -255,7 +255,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_PassesOnOracle23Extended_AndFlagsMissingVParameter()
     {
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Tables =
             [
@@ -350,7 +350,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_ChecksNvarchar2Limit_AndPrimaryKeyAndSequenceIdentifierLengths()
     {
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Sequences =
             [
@@ -443,7 +443,7 @@ public sealed class DatabasePermissionCheckerTests
         var disabledSql = new OracleDialectGenerator(emitReferenceGrants: false).GenerateSql(ops);
         Assert.DoesNotContain("GRANT REFERENCES", disabledSql, StringComparison.Ordinal);
 
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Dialect = SqlDialect.Oracle,
             Tables =
@@ -527,7 +527,17 @@ public sealed class DatabasePermissionCheckerTests
         await using var fullPrivConn = new FakeOracleConnection(query =>
         {
             if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["DB_MIGRATOR", "USERS"]];
-            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return [["ALTER ANY TABLE"], ["GRANT ANY OBJECT PRIVILEGE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase))
+            {
+                return
+                [
+                    ["CREATE ANY TABLE"], ["ALTER ANY TABLE"], ["DROP ANY TABLE"],
+                    ["CREATE ANY INDEX"], ["ALTER ANY INDEX"], ["DROP ANY INDEX"],
+                    ["CREATE ANY SEQUENCE"], ["ALTER ANY SEQUENCE"], ["DROP ANY SEQUENCE"], ["SELECT ANY SEQUENCE"],
+                    ["COMMENT ANY TABLE"],
+                    ["GRANT ANY OBJECT PRIVILEGE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]
+                ];
+            }
             if (query.Contains("FROM ALL_USERS", StringComparison.OrdinalIgnoreCase)) return [["FAM"], ["CNFG"]];
             if (query.Contains("FROM ALL_TABLES", StringComparison.OrdinalIgnoreCase)) return [["CNFG", "WORKFLOW_ACTIONS"]];
             return [];
@@ -564,10 +574,19 @@ public sealed class DatabasePermissionCheckerTests
             historyTableExists: true);
         Assert.DoesNotContain("PUBLIC", req.SchemasTouched);
 
+        List<object[]> coreCrossSchemaPrivs =
+        [
+            ["CREATE ANY TABLE"], ["ALTER ANY TABLE"], ["DROP ANY TABLE"],
+            ["CREATE ANY INDEX"], ["ALTER ANY INDEX"], ["DROP ANY INDEX"],
+            ["CREATE ANY SEQUENCE"], ["ALTER ANY SEQUENCE"], ["DROP ANY SEQUENCE"], ["SELECT ANY SEQUENCE"],
+            ["COMMENT ANY TABLE"],
+            ["REFERENCES ANY TABLE"], ["GRANT ANY OBJECT PRIVILEGE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]
+        ];
+
         await using var dbaVisibleConn = new FakeOracleConnection(query =>
         {
             if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["DB_MIGRATOR", "USERS"]];
-            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return [["ALTER ANY TABLE"], ["REFERENCES ANY TABLE"], ["GRANT ANY OBJECT PRIVILEGE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return coreCrossSchemaPrivs;
             if (query.Contains("FROM ALL_USERS", StringComparison.OrdinalIgnoreCase)) return [["FAM"], ["CNFG"]];
             if (query.Contains("FROM ALL_TABLES", StringComparison.OrdinalIgnoreCase)) return [["CNFG", "WORKFLOW_ACTIONS"]];
             if (query.Contains("FROM DBA_TAB_PRIVS", StringComparison.OrdinalIgnoreCase)) return [];
@@ -583,7 +602,7 @@ public sealed class DatabasePermissionCheckerTests
         await using var noDbaViewConn = new FakeOracleConnection(query =>
         {
             if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["DB_MIGRATOR", "USERS"]];
-            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return [["ALTER ANY TABLE"], ["REFERENCES ANY TABLE"], ["GRANT ANY OBJECT PRIVILEGE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase)) return coreCrossSchemaPrivs;
             if (query.Contains("FROM ALL_USERS", StringComparison.OrdinalIgnoreCase)) return [["FAM"], ["CNFG"]];
             if (query.Contains("FROM ALL_TABLES", StringComparison.OrdinalIgnoreCase)) return [["CNFG", "WORKFLOW_ACTIONS"]];
             if (query.Contains("FROM DBA_TAB_PRIVS", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("ORA-00942: table or view does not exist");
@@ -596,6 +615,186 @@ public sealed class DatabasePermissionCheckerTests
         Assert.Contains(fallbackChecks, c =>
             c.Severity == DoctorSeverity.Warning &&
             c.Message.Contains("Could not confirm via ALL_TAB_PRIVS", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OraclePermissionChecker_HybridBaseline_FlagsMissingSequencePrivsForIdentityAndSkipsUnusedNonCorePrivs()
+    {
+        var dialect = new OracleMigrationDialect();
+        var sql = """
+            DECLARE
+                v_cnt NUMBER := 0;
+            BEGIN
+                SELECT COUNT(*) INTO v_cnt FROM ALL_TABLES WHERE OWNER = 'ACM' AND TABLE_NAME = 'OUTBOX';
+                IF v_cnt = 0 THEN
+                    EXECUTE IMMEDIATE 'CREATE TABLE "ACM"."OUTBOX" (
+                        "ID" NUMBER(19) GENERATED ALWAYS AS IDENTITY NOT NULL,
+                        CONSTRAINT "PK_OUTBOX" PRIMARY KEY ("ID")
+                    )';
+                END IF;
+            END;
+            """;
+
+        var req = SqlPermissionRequirementExtractor.Extract([sql], new DbMigratorOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
+        Assert.Contains("ACM", req.SequenceCreateSchemas);
+
+        // User has table/index/comment privileges, but is missing sequence privileges (exact ORA-01031 case)
+        await using var conn = new FakeOracleConnection(query =>
+        {
+            if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["DB_MIGRATOR", "USERS"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase))
+            {
+                return
+                [
+                    ["CREATE ANY TABLE"], ["ALTER ANY TABLE"], ["DROP ANY TABLE"],
+                    ["CREATE ANY INDEX"], ["ALTER ANY INDEX"], ["DROP ANY INDEX"],
+                    ["COMMENT ANY TABLE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]
+                ];
+            }
+            if (query.Contains("FROM ALL_USERS", StringComparison.OrdinalIgnoreCase)) return [["ACM"]];
+            return [];
+        });
+
+        var checks = await OraclePermissionChecker.CheckAsync(conn, req, TestContext.Current.CancellationToken);
+        Assert.Contains(checks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("CREATE ANY SEQUENCE", StringComparison.Ordinal) &&
+            c.Message.Contains("SELECT ANY SEQUENCE", StringComparison.Ordinal));
+        Assert.DoesNotContain(checks, c => c.Message.Contains("SYNONYM", StringComparison.Ordinal));
+        Assert.DoesNotContain(checks, c => c.Message.Contains("DELETE ANY TABLE", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OraclePermissionChecker_OwnSchemaIdentity_RequiresOnlyCreateTableAndCreateSequence()
+    {
+        var dialect = new OracleMigrationDialect();
+        var sql = """
+            CREATE TABLE "APP_USER"."ORDERS" (
+                "ID" NUMBER(19) GENERATED ALWAYS AS IDENTITY NOT NULL
+            );
+            """;
+
+        var req = SqlPermissionRequirementExtractor.Extract([sql], new DbMigratorOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
+        await using var conn = new FakeOracleConnection(query =>
+        {
+            if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["APP_USER", "USERS"]];
+            if (query.Contains("FROM SESSION_PRIVS", StringComparison.OrdinalIgnoreCase))
+            {
+                return [["CREATE TABLE"], ["UNLIMITED TABLESPACE"], ["EXECUTE ANY PROCEDURE"]];
+            }
+            return [];
+        });
+
+        var checks = await OraclePermissionChecker.CheckAsync(conn, req, TestContext.Current.CancellationToken);
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("CREATE SEQUENCE", StringComparison.Ordinal));
+        Assert.DoesNotContain(checks, c => c.Message.Contains("ANY ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SqlPermissionRequirementExtractor_ExtractsNonCoreDdlAndCrossSchemaDml()
+    {
+        var dialect = new OracleMigrationDialect();
+        var sql = """
+            CREATE OR REPLACE VIEW "ACM"."V_ROLES" AS SELECT 1 FROM DUAL;
+            CREATE OR REPLACE TRIGGER "ACM"."TRG_ROLES" BEFORE INSERT ON "ACM"."ROLES" FOR EACH ROW BEGIN NULL; END;
+            INSERT INTO "ACM"."ROLES" ("NAME") VALUES ('Admin');
+            UPDATE "ACM"."ROLES" SET "NAME" = 'SuperAdmin';
+            DELETE FROM "ACM"."ROLES" WHERE "NAME" = 'Temp';
+            """;
+
+        var req = SqlPermissionRequirementExtractor.Extract([sql], new DbMigratorOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
+        Assert.Contains("ACM", req.ViewCreateSchemas);
+        Assert.Contains("ACM", req.TriggerCreateSchemas);
+        Assert.Contains("ACM", req.DmlInsertSchemas);
+        Assert.Contains("ACM", req.DmlUpdateSchemas);
+        Assert.Contains("ACM", req.DmlDeleteSchemas);
+        Assert.Contains("ACM", req.DmlSelectSchemas);
+
+        var checks = new List<DoctorCheckItem>();
+        OraclePermissionChecker.CheckSystemPrivileges(
+            "DB_MIGRATOR",
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "CREATE ANY TABLE", "ALTER ANY TABLE", "DROP ANY TABLE",
+                "CREATE ANY INDEX", "ALTER ANY INDEX", "DROP ANY INDEX",
+                "CREATE ANY SEQUENCE", "ALTER ANY SEQUENCE", "DROP ANY SEQUENCE", "SELECT ANY SEQUENCE",
+                "COMMENT ANY TABLE"
+            },
+            req,
+            s => string.IsNullOrWhiteSpace(s) ? "DB_MIGRATOR" : s.Trim().ToUpperInvariant(),
+            touchesOtherSchemas: true,
+            checks);
+
+        Assert.Contains(checks, c => c.Message.Contains("CREATE ANY VIEW", StringComparison.Ordinal));
+        Assert.Contains(checks, c => c.Message.Contains("CREATE ANY TRIGGER", StringComparison.Ordinal));
+        Assert.Contains(checks, c => c.Message.Contains("INSERT ANY TABLE", StringComparison.Ordinal));
+        Assert.Contains(checks, c => c.Message.Contains("UPDATE ANY TABLE", StringComparison.Ordinal));
+        Assert.Contains(checks, c => c.Message.Contains("DELETE ANY TABLE", StringComparison.Ordinal));
+        Assert.Contains(checks, c => c.Message.Contains("SELECT ANY TABLE", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PostgresPermissionChecker_ChecksViewSchemaCreate_ExistingHistoryTable_AndExistingTableDml()
+    {
+        var dialect = new PostgresMigrationDialect();
+        var sql = """
+            CREATE OR REPLACE VIEW "reporting"."v_sales" AS SELECT 1;
+            CREATE OR REPLACE FUNCTION "reporting"."fn_ping"() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+            INSERT INTO "sales"."currencies" ("code") VALUES ('USD');
+            UPDATE "sales"."currencies" SET "code" = 'EUR';
+            DELETE FROM "sales"."audit_log" WHERE "id" = 1;
+            """;
+
+        var req = SqlPermissionRequirementExtractor.Extract(
+            [sql],
+            new DbMigratorOptions { Dialect = SqlDialect.PostgreSql },
+            dialect,
+            historyTableExists: true);
+
+        await using var conn = new FakeOracleConnection(query =>
+        {
+            if (query.Contains("FROM pg_catalog.pg_roles", StringComparison.OrdinalIgnoreCase))
+            {
+                return [["app_migrator", "appdb", false, false]];
+            }
+
+            if (query.Contains("FROM pg_catalog.pg_namespace", StringComparison.OrdinalIgnoreCase))
+            {
+                return
+                [
+                    ["public", true, true],
+                    ["reporting", true, false],
+                    ["sales", true, true]
+                ];
+            }
+
+            if (query.Contains("FROM pg_catalog.pg_class", StringComparison.OrdinalIgnoreCase))
+            {
+                return
+                [
+                    ["public", DbMigratorConsts.HistoryTableName, false, false, false, false, false, false],
+                    ["sales", "currencies", false, false, true, false, false, false],
+                    ["sales", "audit_log", false, false, false, true, true, false]
+                ];
+            }
+
+            return [];
+        });
+
+        var checks = await PostgresPermissionChecker.CheckAsync(conn, req, TestContext.Current.CancellationToken);
+
+        Assert.Contains(checks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("lacks CREATE privilege on schema 'reporting'", StringComparison.Ordinal));
+        Assert.Contains(checks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("lacks SELECT, INSERT privilege(s) on migration history table 'public.__db_migrator_logs'", StringComparison.Ordinal));
+        Assert.Contains(checks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("lacks INSERT, UPDATE privilege(s) on existing table 'sales.currencies'", StringComparison.Ordinal));
+        Assert.Contains(checks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("lacks DELETE, SELECT privilege(s) on existing table 'sales.audit_log'", StringComparison.Ordinal));
     }
 
     private sealed class DummyRegistry : SharpPersistence.Migrator.Abstractions.IEntityRegistry

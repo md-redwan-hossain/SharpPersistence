@@ -30,11 +30,20 @@ internal static class PostgresPermissionChecker
         foreach (var s in req.SchemasToCreate) schemasNeeded.Add(NormalizePgSchema(s));
         foreach (var s in req.SchemasTouched) schemasNeeded.Add(NormalizePgSchema(s));
 
+        var checkExistingHistoryTable = !req.RequiresHistoryTableCreation && !string.IsNullOrWhiteSpace(req.HistoryTableName);
+        var historySchema = NormalizePgSchema(req.HistorySchema);
+        if (checkExistingHistoryTable)
+        {
+            schemasNeeded.Add(historySchema);
+        }
+
         var schemaPrivs = await ReadSchemaPrivilegesAsync(conn, schemasNeeded, ct).ConfigureAwait(false);
         var createSchemasNeeded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var s in req.TableCreateSchemas) createSchemasNeeded.Add(NormalizePgSchema(s));
         foreach (var s in req.SequenceCreateSchemas) createSchemasNeeded.Add(NormalizePgSchema(s));
         foreach (var s in req.TypeSchemas) createSchemasNeeded.Add(NormalizePgSchema(s));
+        foreach (var s in req.ViewCreateSchemas) createSchemasNeeded.Add(NormalizePgSchema(s));
+        foreach (var s in req.ProcedureCreateSchemas) createSchemasNeeded.Add(NormalizePgSchema(s));
 
         var dbCreateReported = false;
         foreach (var schema in schemasNeeded.OrderBy(static s => s, StringComparer.OrdinalIgnoreCase))
@@ -89,6 +98,16 @@ internal static class PostgresPermissionChecker
             .Select(f => (Schema: NormalizePgSchema(f.PrincipalSchema), Table: f.PrincipalTable, f.ConstraintName))
             .ToList();
 
+        var dmlInsertTargets = req.DmlInsertTables
+            .Select(static t => (Schema: NormalizePgSchema(t.Schema), Table: t.Name))
+            .ToHashSet();
+        var dmlUpdateTargets = req.DmlUpdateTables
+            .Select(static t => (Schema: NormalizePgSchema(t.Schema), Table: t.Name))
+            .ToHashSet();
+        var dmlDeleteTargets = req.DmlDeleteTables
+            .Select(static t => (Schema: NormalizePgSchema(t.Schema), Table: t.Name))
+            .ToHashSet();
+
         var tableQuerySchemas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (s, _) in ownedTargets)
         {
@@ -100,12 +119,45 @@ internal static class PostgresPermissionChecker
             if (schemaPrivs.ContainsKey(s)) tableQuerySchemas.Add(s);
         }
 
+        foreach (var (s, _) in dmlInsertTargets.Concat(dmlUpdateTargets).Concat(dmlDeleteTargets))
+        {
+            if (schemaPrivs.ContainsKey(s)) tableQuerySchemas.Add(s);
+        }
+
+        if (checkExistingHistoryTable && schemaPrivs.ContainsKey(historySchema))
+        {
+            tableQuerySchemas.Add(historySchema);
+        }
+
         if (tableQuerySchemas.Count > 0)
         {
             var targetTableNames = ownedTargets.Select(static x => x.Table)
                 .Concat(refTargets.Select(static x => x.Table))
+                .Concat(dmlInsertTargets.Select(static x => x.Table))
+                .Concat(dmlUpdateTargets.Select(static x => x.Table))
+                .Concat(dmlDeleteTargets.Select(static x => x.Table))
                 .ToHashSet(StringComparer.Ordinal);
+            if (checkExistingHistoryTable)
+            {
+                targetTableNames.Add(req.HistoryTableName);
+            }
+
             var tablePrivs = await ReadTablePrivilegesAsync(conn, tableQuerySchemas, targetTableNames, ct).ConfigureAwait(false);
+
+            if (checkExistingHistoryTable &&
+                tablePrivs.TryGetValue((historySchema, req.HistoryTableName), out var historyInfo))
+            {
+                var missingHistoryPrivs = new List<string>(2);
+                if (!historyInfo.HasSelect) missingHistoryPrivs.Add("SELECT");
+                if (!historyInfo.HasInsert) missingHistoryPrivs.Add("INSERT");
+                if (missingHistoryPrivs.Count > 0)
+                {
+                    checks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Role '{currentUser}' lacks {string.Join(", ", missingHistoryPrivs)} privilege(s) on migration history table '{historySchema}.{req.HistoryTableName}'.",
+                        Hint: $"""GRANT SELECT, INSERT, DELETE ON TABLE "{historySchema}"."{req.HistoryTableName}" TO "{currentUser}";"""));
+                }
+            }
 
             foreach (var (schema, table) in ownedTargets.OrderBy(static x => x.Schema).ThenBy(static x => x.Table))
             {
@@ -130,6 +182,32 @@ internal static class PostgresPermissionChecker
                         DoctorSeverity.Error,
                         $"Role '{currentUser}' lacks REFERENCES privilege on '{schema}.{table}'{fkLabel}.",
                         Hint: $"""GRANT REFERENCES ON TABLE "{schema}"."{table}" TO "{currentUser}";"""));
+                }
+            }
+
+            var allDmlTargets = dmlInsertTargets.Union(dmlUpdateTargets).Union(dmlDeleteTargets)
+                .OrderBy(static x => x.Schema)
+                .ThenBy(static x => x.Table);
+            foreach (var target in allDmlTargets)
+            {
+                if (!tablePrivs.TryGetValue(target, out var info))
+                {
+                    continue;
+                }
+
+                var missingDml = new List<string>(4);
+                if (dmlInsertTargets.Contains(target) && !info.HasInsert) missingDml.Add("INSERT");
+                if (dmlUpdateTargets.Contains(target) && !info.HasUpdate) missingDml.Add("UPDATE");
+                if (dmlDeleteTargets.Contains(target) && !info.HasDelete) missingDml.Add("DELETE");
+                if ((dmlUpdateTargets.Contains(target) || dmlDeleteTargets.Contains(target)) && !info.HasSelect) missingDml.Add("SELECT");
+
+                if (missingDml.Count > 0)
+                {
+                    var privList = string.Join(", ", missingDml);
+                    checks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Error,
+                        $"Role '{currentUser}' lacks {privList} privilege(s) on existing table '{target.Schema}.{target.Table}'.",
+                        Hint: $"""GRANT {privList} ON TABLE "{target.Schema}"."{target.Table}" TO "{currentUser}";"""));
                 }
             }
         }
@@ -203,39 +281,68 @@ internal static class PostgresPermissionChecker
         return result;
     }
 
-    private static async Task<Dictionary<(string Schema, string Table), (bool IsOwner, bool HasReferences)>> ReadTablePrivilegesAsync(
+    private readonly record struct TablePrivilegeInfo(
+        bool IsOwner,
+        bool HasReferences,
+        bool HasSelect,
+        bool HasInsert,
+        bool HasUpdate,
+        bool HasDelete);
+
+    private static async Task<Dictionary<(string Schema, string Table), TablePrivilegeInfo>> ReadTablePrivilegesAsync(
         DbConnection conn,
         HashSet<string> schemas,
         HashSet<string> targetTableNames,
         CancellationToken ct)
     {
-        var result = new Dictionary<(string, string), (bool, bool)>();
-        await using var cmd = conn.CreateCommand();
-        var schemasParam = cmd.CreateParameter();
-        schemasParam.ParameterName = "@schemas";
-        schemasParam.Value = schemas.ToArray();
-        cmd.Parameters.Add(schemasParam);
-        var tableFilter = string.Empty;
-        if (targetTableNames.Count > 0)
+        const int tableBatchSize = 2000;
+        var result = new Dictionary<(string, string), TablePrivilegeInfo>(SchemaTableKeyComparer.Instance);
+        var schemaArray = schemas.ToArray();
+        var tableBatches = targetTableNames.Count == 0
+            ? [Array.Empty<string>()]
+            : targetTableNames.Chunk(tableBatchSize).ToList();
+
+        foreach (var batch in tableBatches)
         {
-            var tablesParam = cmd.CreateParameter();
-            tablesParam.ParameterName = "@tables";
-            tablesParam.Value = targetTableNames.ToArray();
-            cmd.Parameters.Add(tablesParam);
-            tableFilter = " AND c.relname = ANY(@tables)";
-        }
-        cmd.CommandText = $"""
-            SELECT n.nspname, c.relname,
-                   pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER'),
-                   has_table_privilege(current_user, c.oid, 'REFERENCES')
-            FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p') AND n.nspname = ANY(@schemas){tableFilter}
-            """;
-        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
-        {
-            result[(reader.GetString(0), reader.GetString(1))] = (reader.GetBoolean(2), reader.GetBoolean(3));
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 120;
+            var schemasParam = cmd.CreateParameter();
+            schemasParam.ParameterName = "@schemas";
+            schemasParam.Value = schemaArray;
+            cmd.Parameters.Add(schemasParam);
+            var tableFilter = string.Empty;
+            if (batch.Length > 0)
+            {
+                var tablesParam = cmd.CreateParameter();
+                tablesParam.ParameterName = "@tables";
+                tablesParam.Value = batch;
+                cmd.Parameters.Add(tablesParam);
+                tableFilter = " AND c.relname = ANY(@tables)";
+            }
+
+            cmd.CommandText = $"""
+                SELECT n.nspname, c.relname,
+                       pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE'),
+                       has_table_privilege(current_user, c.oid, 'REFERENCES'),
+                       has_table_privilege(current_user, c.oid, 'SELECT'),
+                       has_table_privilege(current_user, c.oid, 'INSERT'),
+                       has_table_privilege(current_user, c.oid, 'UPDATE'),
+                       has_table_privilege(current_user, c.oid, 'DELETE')
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE c.relkind IN ('r', 'p') AND n.nspname = ANY(@schemas){tableFilter}
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                result[(reader.GetString(0), reader.GetString(1))] = new TablePrivilegeInfo(
+                    IsOwner: reader.GetBoolean(2),
+                    HasReferences: reader.GetBoolean(3),
+                    HasSelect: reader.GetBoolean(4),
+                    HasInsert: reader.GetBoolean(5),
+                    HasUpdate: reader.GetBoolean(6),
+                    HasDelete: reader.GetBoolean(7));
+            }
         }
 
         return result;
@@ -326,4 +433,18 @@ internal static class PostgresPermissionChecker
 
     private static string NormalizePgSchema(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
+
+    private sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
+    {
+        public static readonly SchemaTableKeyComparer Instance = new();
+
+        public bool Equals((string Schema, string Table) x, (string Schema, string Table) y) =>
+            string.Equals(x.Schema, y.Schema, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(x.Table, y.Table, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Schema, string Table) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Schema),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Table));
+    }
 }

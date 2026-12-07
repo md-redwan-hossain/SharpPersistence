@@ -34,15 +34,15 @@ internal sealed class SqlParserEngine
         var inDoubleQuote = false;
         var inBacktickQuote = false;
         var bracketDepth = 0;
-        var inBlockComment = false;
+        var blockCommentDepth = 0;
         string? dollarTag = null;
 
         for (var i = 0; i < lineRanges.Count; i++)
         {
             var (start, length) = lineRanges[i];
             var lineSpan = source.AsSpan(start, length);
-            var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || bracketDepth > 0 || inBlockComment || dollarTag is not null;
-            SqlLexicalScanner.Advance(source, start, length, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref bracketDepth, ref inBlockComment, ref dollarTag);
+            var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || bracketDepth > 0 || blockCommentDepth > 0 || dollarTag is not null;
+            SqlLexicalScanner.Advance(source, start, length, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref bracketDepth, ref blockCommentDepth, ref dollarTag);
 
             if (wasInsideMultiLineToken || lineSpan.IsWhiteSpace())
             {

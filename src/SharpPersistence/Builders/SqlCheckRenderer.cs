@@ -306,7 +306,7 @@ internal static class SqlCheckRenderer
         TimeOnly t => t.Ticks % TimeSpan.TicksPerSecond == 0
             ? $"'{t.ToString("HH:mm:ss", CultureInfo.InvariantCulture)}'"
             : $"'{t.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture)}'",
-        TimeSpan ts => $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'",
+        TimeSpan ts => FormatTimeSpanLiteral(ts, dialect),
         DateTime dt => FormatDateTimeLiteral(dt, dialect),
         DateTimeOffset dto => FormatDateTimeOffsetLiteral(dto, dialect),
         sbyte sb => sb.ToString(CultureInfo.InvariantCulture),
@@ -332,6 +332,34 @@ internal static class SqlCheckRenderer
             : throw new ArgumentOutOfRangeException(nameof(value), f, "Non-finite float values cannot be rendered as SQL literals."),
         _ => value.ToString() is { } text ? FormatStringLiteral(text, dialect) : SqlOperators.Null
     };
+
+    private static string FormatTimeSpanLiteral(TimeSpan ts, SqlDialect dialect)
+    {
+        var isNegative = ts < TimeSpan.Zero;
+        var absTicks = isNegative ? (ulong)-(ts.Ticks + 1) + 1UL : (ulong)ts.Ticks;
+        var days = absTicks / (ulong)TimeSpan.TicksPerDay;
+        var rem = absTicks % (ulong)TimeSpan.TicksPerDay;
+        var hours = rem / (ulong)TimeSpan.TicksPerHour;
+        rem %= (ulong)TimeSpan.TicksPerHour;
+        var minutes = rem / (ulong)TimeSpan.TicksPerMinute;
+        rem %= (ulong)TimeSpan.TicksPerMinute;
+        var seconds = rem / (ulong)TimeSpan.TicksPerSecond;
+        var fracTicks = rem % (ulong)TimeSpan.TicksPerSecond;
+
+        var sign = isNegative ? "-" : string.Empty;
+        var timePart = fracTicks == 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{hours:00}:{minutes:00}:{seconds:00}")
+            : string.Create(CultureInfo.InvariantCulture, $"{hours:00}:{minutes:00}:{seconds:00}.{fracTicks:0000000}");
+
+        return dialect switch
+        {
+            SqlDialect.Oracle => string.Create(CultureInfo.InvariantCulture, $"INTERVAL '{sign}{days} {timePart}' DAY(9) TO SECOND(7)"),
+            SqlDialect.PostgreSql => days > 0
+                ? string.Create(CultureInfo.InvariantCulture, $"'{sign}{days} {timePart}'")
+                : $"'{sign}{timePart}'",
+            _ => $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'"
+        };
+    }
 
     private static string FormatDateTimeLiteral(DateTime dt, SqlDialect dialect)
     {

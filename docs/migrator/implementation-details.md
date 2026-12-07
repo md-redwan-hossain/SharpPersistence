@@ -89,7 +89,7 @@ Manual registries without `[EntityRegistry]` receive no generated partial and co
 
 ## Schema Scanning Precedence & Single-Pass Resolution
 
-`RegistryDependencyResolver.SortAndScanTopologically(...)` evaluates all registries and builds table definitions **once** (O(E) rather than O(R × E)), returning the topologically sorted `(IEntityRegistry, DatabaseModel)` list directly to `db-migrator generate` and `db-migrator ui`.
+`RegistryDependencyResolver.SortAndScanTopologically(...)` evaluates all registries and builds table definitions **once** (O(E) rather than O(R × E)), returning the topologically sorted `(IEntityRegistry, DbMigratorModel)` list directly to `db-migrator generate` and `db-migrator ui`.
 
 For each entity, configuration executes in deterministic order (later steps override earlier defaults):
 

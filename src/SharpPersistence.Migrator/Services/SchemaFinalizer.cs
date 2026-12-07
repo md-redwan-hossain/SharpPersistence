@@ -50,7 +50,7 @@ internal static class SchemaFinalizer
         }
     }
 
-    public static DatabaseModel FinalizeSchema(
+    public static DbMigratorModel FinalizeSchema(
         Dictionary<Type, TableDefinition> builders,
         IReadOnlySet<Type>? includedEntityTypes,
         IReadOnlyList<SequenceSchema>? sequences = null,
@@ -61,7 +61,7 @@ internal static class SchemaFinalizer
         ICollection<string>? validationErrors = null)
     {
         var enumLookup = precomputedEnumLookup ?? BuildEnumLookup(pgEnums);
-        var schema = new DatabaseModel
+        var schema = new DbMigratorModel
         {
             Sequences = sequences is { Count: > 0 }
                 ? sequences.OrderBy(s => s.QualifiedName, StringComparer.Ordinal).ToList()
@@ -1346,18 +1346,6 @@ internal static class SchemaFinalizer
                 IsCircular = fk.IsCircular,
                 IsNotValid = fk.IsNotValid
             });
-
-            var autoIxName = tb.TryResolveAutoForeignKeyIndexName(fk, depCols);
-            if (autoIxName is not null)
-            {
-                table.Indexes.Add(new IndexSchema
-                {
-                    Name = autoIxName,
-                    Keys = depCols.Select(static c => new IndexKeySchema { ColumnName = c }).ToList(),
-                    PropertyNames = [.. fk.DependentProps],
-                    IsUnique = true
-                });
-            }
         }
     }
 

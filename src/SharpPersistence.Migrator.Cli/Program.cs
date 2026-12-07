@@ -9,6 +9,11 @@ try
     var app = CliAppFactory.Create();
     return await app.RunAsync(args);
 }
+catch (CommandAppException ex)
+{
+    Console.Error.WriteLine($"Error: {ex.Message}");
+    return 1;
+}
 catch (Exception ex)
 {
     Console.Error.WriteLine(ex.ToString());
@@ -23,6 +28,7 @@ internal static class CliAppFactory
         app.Configure(config =>
         {
             config.SetApplicationName("db-migrator");
+            config.UseStrictParsing();
             config.PropagateExceptions();
 
             config.AddCommand<DiffCommand>("generate")
@@ -74,7 +80,7 @@ internal static class CliAppFactory
                 .WithExample("translate-ef-configs", "--source-path", "Infrastructure/Configurations", "--output-path", "Infrastructure/MigratorConfigs");
 
             config.AddCommand<AnnotateEntitiesCommand>("annotate-entities")
-                .WithDescription("Annotate entity classes in a directory with a entity marker attribute.")
+                .WithDescription("Annotate entity classes in a directory with an entity marker attribute.")
                 .WithExample("annotate-entities", "--directory", "Domain/Entities", "--dry-run");
 
             config.AddCommand<SyncEfCoreHistoryCommand>("sync-ef-history")
@@ -94,10 +100,14 @@ internal static class CliAppFactory
             config.AddBranch("sql", sql =>
             {
                 sql.SetDescription("Print boilerplate SQL snippets to the console.");
-                sql.AddCommand<SqlInitUserCommand>("init-user")
-                    .WithDescription("Print one-time bootstrap SQL to create or grant a dedicated global migrator user.")
-                    .WithExample("sql", "init-user", "--user", "DB_MIGRATOR", "--password", "StrongPass123")
-                    .WithExample("sql", "init-user", "--user", "DB_MIGRATOR");
+                sql.AddCommand<SqlMigratorUserCommand>("migrator-user")
+                    .WithDescription("Print one-time bootstrap SQL to create and grant a dedicated global migrator user.")
+                    .WithExample("sql", "migrator-user", "--dialect", "oracle")
+                    .WithExample("sql", "migrator-user", "--dialect", "oracle", "--user", "APP_MIGRATOR", "--password", "StrongPass#2026");
+                sql.AddCommand<SqlCrudUserCommand>("crud-user")
+                    .WithDescription("Print one-time bootstrap SQL to create and grant a dedicated global CRUD runtime user (zero DDL).")
+                    .WithExample("sql", "crud-user", "--dialect", "oracle")
+                    .WithExample("sql", "crud-user", "--dialect", "oracle", "--user", "APP_USER", "--password", "StrongPass#2026");
             });
 
             config.AddCommand<DoctorCommand>("doctor")

@@ -210,7 +210,14 @@ public sealed class ScriptRepairTests
             "CREATE TABLE \"sales\".\"orders\" (\"id\" NUMBER(19) PRIMARY KEY);");
 
         var oraWrapped = ScriptRepairService.EnsureIdempotentSql(oraLowerTable, SqlDialect.Oracle);
-        oraWrapped.ShouldContain("OWNER = 'sales' AND TABLE_NAME = 'orders'");
+        oraWrapped.ShouldContain("OWNER IN ('sales', 'SALES') AND TABLE_NAME IN ('orders', 'ORDERS')");
+
+        var pgAlreadyDoBlock = new UiDdlStatementDto(
+            0, "ADD", "Constraint", "sales", "orders", "fk_orders_cust", "fk_orders_cust",
+            "DO $$\nBEGIN\n    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_orders_cust') THEN\n        ALTER TABLE \"sales\".\"orders\" ADD CONSTRAINT \"fk_orders_cust\" FOREIGN KEY (\"cust_id\") REFERENCES \"sales\".\"customers\" (\"id\");\n    END IF;\nEND $$;");
+
+        var pgAlreadyWrapped = ScriptRepairService.EnsureIdempotentSql(pgAlreadyDoBlock, SqlDialect.PostgreSql);
+        pgAlreadyWrapped.ShouldBe(pgAlreadyDoBlock.Sql);
     }
 
     [Fact]

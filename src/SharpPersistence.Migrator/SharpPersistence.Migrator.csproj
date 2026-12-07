@@ -4,12 +4,12 @@
         <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>1.3.2</Version>
+        <Version>1.5.0</Version>
         <Title>SharpPersistence.Migrator</Title>
         <PackageTags>sql database migration ddl schema-diff</PackageTags>
         <NoWarn>CS1591</NoWarn>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
-        <Description>Core reflection-based, DI-first schema diffing and C#-first database migration runner. Install SharpPersistence.Migrator.PostgreSql or SharpPersistence.Migrator.Oracle for provider support.</Description>
+        <Description>Source-generated, DI-first schema diffing and C#-first database migration runner. Install SharpPersistence.Migrator.PostgreSql or SharpPersistence.Migrator.Oracle for provider support.</Description>
     </PropertyGroup>
 
     <ItemGroup>

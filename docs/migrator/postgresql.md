@@ -46,7 +46,7 @@ builder.HasIndex(x => x.Metadata)
     .UseTablespace("fast_ssd");
 ```
 
-Available `PostgresIndexMethod` values: `BTree`, `Hash`, `Gist`, `SpGist`, `Gin`, `Brin`.
+Available `PostgresIndexMethod` values: `BTree`, `Hash`, `Gist`, `SpGist`, `Gin`, `Brin`. Note that PostgreSQL does not support default B-tree indexes on `json` or `xml` columns—`db-migrator doctor` flags these as errors (use `jsonb` or an explicit GIN/expression index instead).
 
 
 ## Concurrent Indexes (`CREATE INDEX CONCURRENTLY`)
@@ -131,3 +131,14 @@ builder.Property(x => x.CreatedAt)
 builder.Property(x => x.IsActive)
     .OnAlterCastUsing(c => c.Expression(col => $"CASE WHEN {col} = 'Y' THEN TRUE ELSE FALSE END"));
 ```
+
+## Pre-Migration Permission Preflight
+
+Before applying pending scripts, `db-migrator migrate` (and `db-migrator doctor --check-db`) inspects the pending SQL—including statements inside `DO $$ ... $$` blocks—and verifies required PostgreSQL privileges via read-only catalog checks:
+
+- **Database & schemas**: `CREATE` on the current database when scripts create schemas; `CREATE` (and `USAGE` for referenced schemas) on target schemas for tables, indexes, sequences, types, views, functions, and procedures.
+- **History table**: `SELECT` and `INSERT` on an existing `__db_migrator_logs` table (or `CREATE` on the history schema when it does not exist yet).
+- **Existing tables**: table ownership (or superuser / owning role membership) for `ALTER TABLE` / `DROP TABLE` / `CREATE INDEX` / `DROP INDEX`, plus `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, or `SELECT` privileges when pending scripts run DML on existing tables.
+- **Extensions**: superuser or trusted-extension eligibility when scripts run `CREATE EXTENSION`.
+
+Pass `--skip-permission-check` to `db-migrator migrate` to opt out in ephemeral test containers.

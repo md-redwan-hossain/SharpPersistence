@@ -29,8 +29,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             return checks;
         }
 
-        var profiles = new Dictionary<Guid, ScriptDdlProfile>();
-        var sanitizedByScript = new Dictionary<Guid, string>();
+        var profiles = new Dictionary<Guid, ScriptDdlProfile>(orderedScripts.Count);
         var allCreatedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -43,7 +42,6 @@ internal static partial class SqlScriptDependencyAnalyzer
 
             var sql = File.ReadAllText(script.FullPath);
             var sanitized = SanitizeForDdlAnalysis(sql, out var nextValDeps);
-            sanitizedByScript[script.Id] = sanitized;
             var profile = AnalyzeStripped(sanitized, nextValDeps);
             profiles[script.Id] = profile;
 
@@ -58,7 +56,19 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
         }
 
-        PopulateTypeUsage(profiles, sanitizedByScript, allCreatedObjects);
+        if (allCreatedObjects.Any(static o => o.StartsWith("type:", StringComparison.OrdinalIgnoreCase)))
+        {
+            var sanitizedByScript = new Dictionary<Guid, string>(orderedScripts.Count);
+            foreach (var script in orderedScripts)
+            {
+                if (profiles.ContainsKey(script.Id) && File.Exists(script.FullPath))
+                {
+                    sanitizedByScript[script.Id] = SanitizeForDdlAnalysis(File.ReadAllText(script.FullPath), out _);
+                }
+            }
+
+            PopulateTypeUsage(profiles, sanitizedByScript, allCreatedObjects);
+        }
 
         var activeTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var droppedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -72,7 +82,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
 
             var scriptDisplayName = $"{script.RegistryName}/{script.ScriptName}";
-            var scriptIdText = script.Id.ToString("D");
+            var scriptIdText = script.Id.ToString("N");
 
             foreach (var reqTable in profile.RequiresTables)
             {
@@ -499,7 +509,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             @"(?!constraint\b|table\b|index\b|schema\b|sequence\b|extension\b|column\b|references\b|from\b|join\b|on\b|into\b|primary\b|unique\b|foreign\b|check\b|exclude\b)" +
             @"(?:""[A-Za-z_][\w$]*""|[A-Za-z_][\w$]*)\s+" +
             $@"){typeRef}";
-        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Multiline, TimeSpan.FromSeconds(5));
 
         foreach (var (scriptId, profile) in profiles)
         {

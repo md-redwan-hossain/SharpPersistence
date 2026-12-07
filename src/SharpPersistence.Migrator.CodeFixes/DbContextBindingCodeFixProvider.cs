@@ -109,7 +109,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                     {
                         context.RegisterCodeFix(
                             CodeAction.Create(
-                                title: "Add DatabaseModel parameter and field",
+                                title: "Add DbMigratorModel parameter and field",
                                 createChangedDocument: ct => AddDatabaseModelWiringAsync(context.Document, wiringClass, ct),
                                 equivalenceKey: $"{DiagnosticIds.DbContextMissingSchemaWiring}_AddDatabaseModelWiring"),
                             diagnostic);
@@ -220,13 +220,23 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             return document;
         }
 
+        var hasModifiers = method.Modifiers.Count > 0;
+        var modifierLeadingTrivia = hasModifiers
+            ? method.Modifiers[0].LeadingTrivia
+            : method.ReturnType.GetLeadingTrivia();
+
         var partialModifier = SyntaxFactory.Token(SyntaxKind.PartialKeyword)
-            .WithLeadingTrivia(method.GetLeadingTrivia())
+            .WithLeadingTrivia(modifierLeadingTrivia)
             .WithTrailingTrivia(SyntaxFactory.Space);
 
         var updated = method
             .WithModifiers(SyntaxFactory.TokenList(partialModifier))
             .WithIdentifier(SyntaxFactory.Identifier(KnownNames.Methods.OnModelCreatingPartial).WithTriviaFrom(method.Identifier));
+
+        if (!hasModifiers)
+        {
+            updated = updated.WithReturnType(updated.ReturnType.WithLeadingTrivia(SyntaxTriviaList.Empty));
+        }
 
         if (updated.Body is not null)
         {
@@ -272,12 +282,12 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var dbModelType = SyntaxFactory.ParseTypeName(KnownNames.Types.DatabaseModel);
+        var dbModelType = SyntaxFactory.ParseTypeName(KnownNames.Types.DbMigratorModel);
         var updated = classDecl;
         if (updated.ParameterList is { } primaryParams)
         {
             var paramName = ResolveUniqueParamName(primaryParams.Parameters, "schema");
-            var param = CreateDbModelParam(dbModelType, paramName);
+            var param = CreateDbModelParameter(dbModelType, paramName);
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             updated = updated.WithParameterList(InsertDbModelParameter(primaryParams, param));
 
@@ -292,7 +302,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                 updated = updated.ReplaceNodes(delegatingCtors, (ctor, _) =>
                 {
                     var ctorParamName = ResolveUniqueParamName(ctor.ParameterList.Parameters, "schema");
-                    var ctorParam = CreateDbModelParam(dbModelType, ctorParamName);
+                    var ctorParam = CreateDbModelParameter(dbModelType, ctorParamName);
                     var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, ctorParam));
                     if (newCtor.Initializer is { ArgumentList: { } argList } init)
                     {
@@ -307,7 +317,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             }
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel} = {paramName};")!;
+                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel} = {paramName};")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
         else if (updated.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList() is { Count: > 0 } ctors)
@@ -318,14 +328,17 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             updated = updated.ReplaceNodes(ctors, (ctor, _) =>
             {
                 var paramName = ResolveUniqueParamName(ctor.ParameterList.Parameters, "schema");
-                var param = CreateDbModelParam(dbModelType, paramName);
+                var param = CreateDbModelParameter(dbModelType, paramName);
                 var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, param));
 
                 if (delegatingSet.Contains(ctor))
                 {
                     if (newCtor.Initializer is { ArgumentList: { } argList } init)
                     {
-                        var argInsert = Math.Min(GetDbModelInsertIndex(ctor.ParameterList), argList.Arguments.Count);
+                        var targetCtor = ctors.FirstOrDefault(c => c != ctor && c.ParameterList.Parameters.Count == argList.Arguments.Count);
+                        var argInsert = targetCtor is not null
+                            ? Math.Min(GetDbModelInsertIndex(targetCtor.ParameterList), argList.Arguments.Count)
+                            : argList.Arguments.Count;
                         var newArg = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(paramName));
                         newCtor = newCtor.WithInitializer(
                             init.WithArgumentList(argList.WithArguments(argList.Arguments.Insert(argInsert, newArg))));
@@ -354,15 +367,15 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             });
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
+                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel};")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
         else
         {
-            var param = CreateDbModelParam(dbModelType, "schema");
+            var param = CreateDbModelParameter(dbModelType, "schema");
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DatabaseModel} {KnownNames.Fields.DbModel};")!;
+                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel};")!;
             var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = schema;");
             var newCtor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.WithoutTrivia())
                 .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
@@ -411,9 +424,6 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
 
     private static ParameterSyntax CreateDbModelParameter(TypeSyntax dbModelType, string paramName) =>
         SyntaxFactory.Parameter(SyntaxFactory.Identifier(paramName)).WithType(dbModelType);
-
-    private static ParameterSyntax CreateDbModelParam(TypeSyntax dbModelType, string paramName) =>
-        CreateDbModelParameter(dbModelType, paramName);
 
     private static ParameterListSyntax InsertDbModelParameter(ParameterListSyntax paramList, ParameterSyntax param)
     {

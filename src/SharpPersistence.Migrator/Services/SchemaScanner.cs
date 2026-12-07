@@ -1,6 +1,6 @@
-using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Humanizer;
 using SharpPersistence.Abstractions.Attributes;
 using SharpPersistence.Enums;
@@ -15,7 +15,7 @@ namespace SharpPersistence.Migrator.Services;
 
 internal static class SchemaScanner
 {
-    public static DatabaseModel ScanRegistries(
+    public static DbMigratorModel ScanRegistries(
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
         IReadOnlyList<PropertyConventionRule>? propertyConventions = null,
@@ -24,7 +24,7 @@ internal static class SchemaScanner
         params IEntityRegistry[] registries) =>
         ScanRegistries(dialect, identifierCase, propertyConventions, pgEnums, sqlExpressionOptions, false, null, null, null, registries);
 
-    public static DatabaseModel ScanRegistries(
+    public static DbMigratorModel ScanRegistries(
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
         IReadOnlyList<PropertyConventionRule>? propertyConventions,
@@ -34,7 +34,7 @@ internal static class SchemaScanner
         params IEntityRegistry[] registries) =>
         ScanRegistries(dialect, identifierCase, propertyConventions, pgEnums, sqlExpressionOptions, pluralizeTableNames, null, null, null, registries);
 
-    public static DatabaseModel ScanRegistries(
+    public static DbMigratorModel ScanRegistries(
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
         IReadOnlyList<PropertyConventionRule>? propertyConventions,
@@ -58,7 +58,7 @@ internal static class SchemaScanner
         return SchemaFinalizer.FinalizeSchema(buildersByType, includedEntityTypes: null, sequences, pgEnums, entityReplacements);
     }
 
-    public static DatabaseModel ScanRegistry(
+    public static DbMigratorModel ScanRegistry(
         IEntityRegistry registry,
         DbMigratorOptions options,
         IReadOnlyList<IEntityRegistry>? allRegistries = null) =>
@@ -75,7 +75,7 @@ internal static class SchemaScanner
             options.TableNameConventions,
             options.EntityReplacements);
 
-    public static DatabaseModel ScanRegistry(
+    public static DbMigratorModel ScanRegistry(
         IEntityRegistry registry,
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
@@ -108,7 +108,7 @@ internal static class SchemaScanner
         return SchemaFinalizer.FinalizeSchema(buildersByType, ownedTypes, ownedSequences, pgEnums, entityReplacements);
     }
 
-    public static IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> ScanAllByRegistry(
+    public static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> ScanAllByRegistry(
         DbMigratorOptions options,
         IReadOnlyList<IEntityRegistry> allRegistries,
         IReadOnlyList<IEntityRegistry>? targetRegistries = null) =>
@@ -125,7 +125,7 @@ internal static class SchemaScanner
             options.TableNameConventions,
             options.EntityReplacements);
 
-    public static IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> ScanAllByRegistry(
+    public static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> ScanAllByRegistry(
         IReadOnlyList<IEntityRegistry> allRegistries,
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
@@ -166,7 +166,7 @@ internal static class SchemaScanner
             validationErrors);
     }
 
-    internal static IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> FinalizeByRegistry(
+    internal static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> FinalizeByRegistry(
         IReadOnlyList<IEntityRegistry> targetRegistries,
         Dictionary<Type, TableDefinition> buildersByType,
         IReadOnlyDictionary<IEntityRegistry, EntityRegistryBuilder> evaluatedByRegistry,
@@ -178,7 +178,7 @@ internal static class SchemaScanner
         SchemaFinalizer.ValidateNoDuplicateTables(buildersByType, dialect, validationErrors);
         var enumLookup = SchemaFinalizer.BuildEnumLookup(pgEnums);
 
-        var results = new List<(IEntityRegistry, DatabaseModel)>(targetRegistries.Count);
+        var results = new List<(IEntityRegistry, DbMigratorModel)>(targetRegistries.Count);
         foreach (var registry in targetRegistries)
         {
             var evaluated = evaluatedByRegistry.TryGetValue(registry, out var cached)
@@ -446,19 +446,25 @@ internal static class SchemaScanner
         }
     }
 
-    private static readonly ConcurrentDictionary<Type, bool> ReadOnlyEntityCache = new();
-    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> ScalarPropertyCache = new();
-    private static readonly ConcurrentDictionary<(Type EntityType, Type ConfigType), Action<TableDefinition>> ConfigInvokerCache = new();
+    private static readonly object BoxedTrue = true;
+    private static readonly object BoxedFalse = false;
+    private static readonly ConditionalWeakTable<Type, object> ReadOnlyEntityCache = new();
+    private static readonly ConditionalWeakTable<Type, PropertyInfo[]> ScalarPropertyCache = new();
+    private static readonly ConditionalWeakTable<Type, ConditionalWeakTable<Type, Action<TableDefinition>>> ConfigInvokerCache = new();
     private static readonly MethodInfo CreateGenericConfigInvokerMethod = typeof(SchemaScanner)
         .GetMethod(nameof(CreateGenericConfigInvoker), BindingFlags.Static | BindingFlags.NonPublic)!;
 
     private static bool IsEntityReadOnly(Type entityType) =>
-        ReadOnlyEntityCache.GetOrAdd(
-            entityType,
-            static t => t.GetCustomAttributes(inherit: false).OfType<IEntityAttributeMetadata>().Any(static a => a.ReadOnly));
+        ReferenceEquals(
+            ReadOnlyEntityCache.GetValue(
+                entityType,
+                static t => t.GetCustomAttributes(inherit: false).OfType<IEntityAttributeMetadata>().Any(static a => a.ReadOnly)
+                    ? BoxedTrue
+                    : BoxedFalse),
+            BoxedTrue);
 
     internal static PropertyInfo[] GetScalarProperties(Type entityType) =>
-        ScalarPropertyCache.GetOrAdd(
+        ScalarPropertyCache.GetValue(
             entityType,
             static t =>
             {
@@ -486,9 +492,12 @@ internal static class SchemaScanner
 
     internal static void InvokeEntityConfig(Type entityType, Type configType, TableDefinition tableBuilder)
     {
-        var runner = ConfigInvokerCache.GetOrAdd(
-            (entityType, configType),
-            static key => BuildConfigInvoker(key.EntityType, key.ConfigType));
+        var perEntity = ConfigInvokerCache.GetOrCreateValue(entityType);
+        if (!perEntity.TryGetValue(configType, out var runner))
+        {
+            runner = perEntity.GetValue(configType, ct => BuildConfigInvoker(entityType, ct));
+        }
+
         runner(tableBuilder);
     }
 

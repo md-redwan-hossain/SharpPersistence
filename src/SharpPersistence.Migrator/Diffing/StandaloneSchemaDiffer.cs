@@ -14,14 +14,14 @@ internal static partial class StandaloneSchemaDiffer
 {
     private static readonly JsonSerializerOptions JsonOptions = SnapshotJsonSerializer.Options;
 
-    internal static DatabaseModel? DeserializeSnapshot(string? snapshotJson, SqlDialect? expectedDialect = null)
+    internal static DbMigratorModel? DeserializeSnapshot(string? snapshotJson, SqlDialect? expectedDialect = null)
     {
         if (string.IsNullOrWhiteSpace(snapshotJson))
         {
             return null;
         }
 
-        var model = JsonSerializer.Deserialize<DatabaseModel>(snapshotJson, JsonOptions);
+        var model = JsonSerializer.Deserialize<DbMigratorModel>(snapshotJson, JsonOptions);
         if (model is not null &&
             expectedDialect.HasValue &&
             model.Dialect.HasValue &&
@@ -36,7 +36,7 @@ internal static partial class StandaloneSchemaDiffer
     }
 
     public static SchemaDiffResult GenerateDiff(
-        DatabaseModel currentSchema,
+        DbMigratorModel currentSchema,
         string? existingSnapshotJson,
         SqlDialect sqlDialect = SqlDialect.PostgreSql,
         bool interactiveRenamePrompt = true,
@@ -83,7 +83,7 @@ internal static partial class StandaloneSchemaDiffer
     }
 
     internal static int CountPendingOperations(
-        DatabaseModel currentSchema,
+        DbMigratorModel currentSchema,
         string? existingSnapshotJson,
         SqlDialect sqlDialect = SqlDialect.PostgreSql)
     {
@@ -93,14 +93,14 @@ internal static partial class StandaloneSchemaDiffer
         return ComputeOperations(previousSchema, migratableCurrent, confirmRename: null, sqlDialect).Count;
     }
 
-    private static DatabaseModel FilterMigratableSchema(DatabaseModel schema)
+    private static DbMigratorModel FilterMigratableSchema(DbMigratorModel schema)
     {
         if (schema.Tables.All(t => !t.ExcludeFromMigrations))
         {
             return schema;
         }
 
-        return new DatabaseModel
+        return new DbMigratorModel
         {
             Extensions = schema.Extensions,
             Enums = schema.Enums,
@@ -109,11 +109,11 @@ internal static partial class StandaloneSchemaDiffer
         };
     }
 
-    private static DatabaseModel CanonicalizeForSnapshot(DatabaseModel schema, SqlDialect dialect)
+    private static DbMigratorModel CanonicalizeForSnapshot(DbMigratorModel schema, SqlDialect dialect)
     {
-        return new DatabaseModel
+        return new DbMigratorModel
         {
-            SnapshotVersion = DatabaseModel.CurrentSnapshotVersion,
+            SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
             Dialect = dialect,
             Extensions = schema.Extensions is { Count: > 0 }
                 ? schema.Extensions.OrderBy(e => e.Name, StringComparer.Ordinal).ToList()
@@ -191,8 +191,8 @@ internal static partial class StandaloneSchemaDiffer
     }
 
     private static List<SchemaOperation> ComputeOperations(
-        DatabaseModel? oldSchema,
-        DatabaseModel newSchema,
+        DbMigratorModel? oldSchema,
+        DbMigratorModel newSchema,
         Func<string, bool>? confirmRename,
         SqlDialect sqlDialect)
     {
@@ -623,8 +623,16 @@ internal static partial class StandaloneSchemaDiffer
             ops.Add(new DropTableOp(dropped.Schema, dropped.TableName));
         }
 
+        var orderedTableRenames = OrderRenames(
+            pendingRenames,
+            static rt => $"{rt.OldSchema ?? string.Empty}.{rt.OldTableName}",
+            static rt => $"{rt.NewSchema ?? string.Empty}.{rt.NewTableName}",
+            static (rt, tmp) => new RenameTableOp(rt.OldSchema, rt.OldTableName, rt.OldSchema, tmp),
+            static (rt, tmp) => new RenameTableOp(rt.OldSchema, tmp, rt.NewSchema, rt.NewTableName),
+            static (rt, tmp) => $"{rt.OldSchema ?? string.Empty}.{tmp}");
+
         var ensuredSchemas = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var rt in pendingRenames)
+        foreach (var rt in orderedTableRenames)
         {
             if (!string.IsNullOrWhiteSpace(rt.NewSchema) &&
                 !string.Equals(rt.OldSchema, rt.NewSchema, StringComparison.Ordinal) &&
@@ -726,4 +734,147 @@ internal static partial class StandaloneSchemaDiffer
         matchedPairs.Add((o, n));
     }
 
+    internal static List<T> OrderRenames<T>(
+        IReadOnlyList<T> renames,
+        Func<T, string> getOldKey,
+        Func<T, string> getNewKey,
+        Func<T, string, T> toTemp,
+        Func<T, string, T> fromTemp,
+        Func<T, string, string> getTempKey)
+    {
+        if (renames.Count <= 1)
+        {
+            return [.. renames];
+        }
+
+        var count = renames.Count;
+        var items = new (string OldKey, string NewKey, T Op, bool Emitted)[count];
+        var activeOldCounts = new Dictionary<string, int>(count, StringComparer.OrdinalIgnoreCase);
+        var usedKeys = new HashSet<string>(count * 2, StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < count; i++)
+        {
+            var op = renames[i];
+            var oldKey = getOldKey(op);
+            var newKey = getNewKey(op);
+            items[i] = (oldKey, newKey, op, false);
+            activeOldCounts[oldKey] = activeOldCounts.GetValueOrDefault(oldKey) + 1;
+            usedKeys.Add(oldKey);
+            usedKeys.Add(newKey);
+        }
+
+        var blockedByOldKey = new Dictionary<string, List<int>>(count, StringComparer.OrdinalIgnoreCase);
+        var ready = new Queue<int>(count);
+
+        for (var i = 0; i < count; i++)
+        {
+            var item = items[i];
+            if (!activeOldCounts.ContainsKey(item.NewKey) ||
+                string.Equals(item.OldKey, item.NewKey, StringComparison.OrdinalIgnoreCase))
+            {
+                ready.Enqueue(i);
+            }
+            else
+            {
+                if (!blockedByOldKey.TryGetValue(item.NewKey, out var waiters))
+                {
+                    waiters = [];
+                    blockedByOldKey[item.NewKey] = waiters;
+                }
+
+                waiters.Add(i);
+            }
+        }
+
+        void VacateOldKey(string oldKey)
+        {
+            if (!activeOldCounts.TryGetValue(oldKey, out var activeCount))
+            {
+                return;
+            }
+
+            if (activeCount > 1)
+            {
+                activeOldCounts[oldKey] = activeCount - 1;
+                return;
+            }
+
+            activeOldCounts.Remove(oldKey);
+            if (blockedByOldKey.Remove(oldKey, out var waiters))
+            {
+                foreach (var waiterIdx in waiters)
+                {
+                    if (!items[waiterIdx].Emitted)
+                    {
+                        ready.Enqueue(waiterIdx);
+                    }
+                }
+            }
+        }
+
+        var ordered = new List<T>(count);
+        var remainingCount = count;
+        var nextCycleIdx = 0;
+        var tempSeq = 0;
+
+        while (remainingCount > 0)
+        {
+            while (ready.Count > 0)
+            {
+                var idx = ready.Dequeue();
+                if (items[idx].Emitted)
+                {
+                    continue;
+                }
+
+                var item = items[idx];
+                items[idx].Emitted = true;
+                remainingCount--;
+                ordered.Add(item.Op);
+                VacateOldKey(item.OldKey);
+            }
+
+            if (remainingCount == 0)
+            {
+                break;
+            }
+
+            // Cycle (e.g. A -> B and B -> A): break by moving the next un-emitted item that actually blocks a waiter.
+            while (nextCycleIdx < count &&
+                   (items[nextCycleIdx].Emitted || !blockedByOldKey.ContainsKey(items[nextCycleIdx].OldKey)))
+            {
+                nextCycleIdx++;
+            }
+
+            if (nextCycleIdx >= count)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    if (!items[i].Emitted)
+                    {
+                        items[i].Emitted = true;
+                        ordered.Add(items[i].Op);
+                    }
+                }
+                break;
+            }
+
+            var first = items[nextCycleIdx];
+            string tempName;
+            string tempKey;
+            do
+            {
+                tempSeq++;
+                tempName = $"sp_tmp_rn_{tempSeq}";
+                tempKey = getTempKey(first.Op, tempName);
+            } while (!usedKeys.Add(tempKey));
+
+            ordered.Add(toTemp(first.Op, tempName));
+            items[nextCycleIdx] = (tempKey, first.NewKey, fromTemp(first.Op, tempName), false);
+            activeOldCounts[tempKey] = activeOldCounts.GetValueOrDefault(tempKey) + 1;
+            VacateOldKey(first.OldKey);
+        }
+
+        return ordered;
+    }
 }

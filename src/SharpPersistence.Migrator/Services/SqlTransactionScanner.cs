@@ -1,55 +1,21 @@
 namespace SharpPersistence.Migrator.Services;
 
 /// <summary>
-/// Scans sanitized SQL scripts for explicit transaction-control boundaries (BEGIN/COMMIT/ROLLBACK)
-/// and non-transactional DDL tokens (VACUUM, CONCURRENTLY).
+/// Scans sanitized SQL scripts for explicit transaction-control boundaries (BEGIN/COMMIT/ROLLBACK/ABORT)
+/// and non-transactional DDL tokens (VACUUM, CONCURRENTLY, CREATE/DROP DATABASE, ALTER SYSTEM, DISCARD ALL).
 /// </summary>
 internal static class SqlTransactionScanner
 {
     public static bool IsTransactionBeginStatement(string stmt)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
-        var span = sanitized.AsSpan();
-        var pos = 0;
-        var first = ReadSqlKeywordToken(span, ref pos);
-        if (first.IsEmpty)
-        {
-            return false;
-        }
-
-        var second = ReadSqlKeywordToken(span, ref pos);
-        if (first.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
-        {
-            return second.IsEmpty ||
-                   second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("ISOLATION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("READ", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("DEFERRABLE", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("NOT", StringComparison.OrdinalIgnoreCase);
-        }
-
-        return first.Equals("START", StringComparison.OrdinalIgnoreCase) &&
-               second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase);
+        return IsTransactionBeginStatement(sanitized.AsSpan());
     }
 
     public static bool IsTransactionCommitStatement(string stmt)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
-        var span = sanitized.AsSpan();
-        var pos = 0;
-        var first = ReadSqlKeywordToken(span, ref pos);
-        if (first.IsEmpty)
-        {
-            return false;
-        }
-
-        var second = ReadSqlKeywordToken(span, ref pos);
-        return (first.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
-                first.Equals("END", StringComparison.OrdinalIgnoreCase)) &&
-               (second.IsEmpty ||
-                second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
-                second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase));
+        return IsTransactionCommitStatement(sanitized.AsSpan());
     }
 
     public static bool ContainsNonOuterTransactionalControl(string sql)
@@ -63,6 +29,7 @@ internal static class SqlTransactionScanner
         var span = sanitizedSql.AsSpan();
         var i = 0;
         var atomicDepth = 0;
+        var plsqlDepth = 0;
         var caseDepth = 0;
 
         while (i < span.Length)
@@ -80,24 +47,30 @@ internal static class SqlTransactionScanner
             var stmtStart = i;
             while (i < span.Length && span[i] != ';')
             {
+                if (span[i] == '"')
+                {
+                    SkipDoubleQuotedIdentifier(span, ref i);
+                    continue;
+                }
+
                 i++;
             }
 
             var stmt = span[stmtStart..i].Trim();
-            var startsWithAtomicEnd = false;
-            if (atomicDepth > 0)
+            var startsWithBlockEnd = false;
+            if (atomicDepth > 0 || plsqlDepth > 0)
             {
                 var p = 0;
                 var first = ReadSqlKeywordToken(stmt, ref p);
                 if (first.Equals("END", StringComparison.OrdinalIgnoreCase))
                 {
-                    startsWithAtomicEnd = true;
+                    startsWithBlockEnd = true;
                 }
             }
 
-            UpdateAtomicBlockDepth(stmt, ref atomicDepth, ref caseDepth);
+            UpdateBlockDepth(stmt, ref atomicDepth, ref plsqlDepth, ref caseDepth);
 
-            if (!startsWithAtomicEnd && atomicDepth == 0 && IsTransactionControlOrNonTransactionalStatement(stmt))
+            if (!startsWithBlockEnd && atomicDepth == 0 && IsTransactionControlOrNonTransactionalStatement(stmt))
             {
                 return true;
             }
@@ -106,17 +79,21 @@ internal static class SqlTransactionScanner
         return false;
     }
 
-    private static void UpdateAtomicBlockDepth(ReadOnlySpan<char> stmt, ref int atomicDepth, ref int caseDepth)
+    private static void UpdateBlockDepth(
+        ReadOnlySpan<char> stmt,
+        ref int atomicDepth,
+        ref int plsqlDepth,
+        ref int caseDepth)
     {
         var pos = 0;
-        var prevWasBegin = false;
         while (pos < stmt.Length)
         {
             while (pos < stmt.Length && !char.IsLetter(stmt[pos]) && stmt[pos] != '_')
             {
-                if (!char.IsWhiteSpace(stmt[pos]))
+                if (stmt[pos] == '"')
                 {
-                    prevWasBegin = false;
+                    SkipDoubleQuotedIdentifier(stmt, ref pos);
+                    continue;
                 }
 
                 pos++;
@@ -133,51 +110,279 @@ internal static class SqlTransactionScanner
                 break;
             }
 
-            if (word.Equals("ATOMIC", StringComparison.OrdinalIgnoreCase) && prevWasBegin)
+            if (word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
             {
-                atomicDepth++;
+                var nextPos = pos;
+                while (nextPos < stmt.Length && char.IsWhiteSpace(stmt[nextPos]))
+                {
+                    nextPos++;
+                }
+
+                if (nextPos < stmt.Length)
+                {
+                    if (stmt[nextPos] == '"')
+                    {
+                        plsqlDepth++;
+                    }
+                    else if (char.IsLetter(stmt[nextPos]) || stmt[nextPos] == '_')
+                    {
+                        var nextWord = ReadSqlKeywordToken(stmt, ref nextPos);
+                        if (nextWord.Equals("ATOMIC", StringComparison.OrdinalIgnoreCase))
+                        {
+                            atomicDepth++;
+                            pos = nextPos;
+                        }
+                        else if (!IsBeginTransactionModifier(nextWord))
+                        {
+                            plsqlDepth++;
+                        }
+                    }
+                    else
+                    {
+                        plsqlDepth++;
+                    }
+                }
             }
-            else if (atomicDepth > 0 && word.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+            else if ((atomicDepth > 0 || plsqlDepth > 0) && word.Equals("CASE", StringComparison.OrdinalIgnoreCase))
             {
                 caseDepth++;
             }
             else if (word.Equals("END", StringComparison.OrdinalIgnoreCase))
             {
+                var nextPos = pos;
+                var nextWord = ReadSqlKeywordToken(stmt, ref nextPos);
+                if (nextWord.Equals("IF", StringComparison.OrdinalIgnoreCase) ||
+                    nextWord.Equals("LOOP", StringComparison.OrdinalIgnoreCase))
+                {
+                    pos = nextPos;
+                    continue;
+                }
+
                 if (caseDepth > 0)
                 {
                     caseDepth--;
+                    if (nextWord.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        pos = nextPos;
+                    }
                 }
                 else if (atomicDepth > 0)
                 {
                     atomicDepth--;
                 }
+                else if (plsqlDepth > 0)
+                {
+                    plsqlDepth--;
+                }
             }
-
-            prevWasBegin = word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase);
         }
     }
 
     public static bool ContainsConcurrentlyToken(string sanitizedSql)
     {
-        var idx = 0;
-        while ((idx = sanitizedSql.IndexOf("CONCURRENTLY", idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        var span = sanitizedSql.AsSpan();
+        var i = 0;
+        while (i < span.Length)
         {
-            var beforeOk = idx == 0 || (!char.IsLetterOrDigit(sanitizedSql[idx - 1]) && sanitizedSql[idx - 1] != '_' && sanitizedSql[idx - 1] != '"');
-            var afterIdx = idx + "CONCURRENTLY".Length;
-            var afterOk = afterIdx >= sanitizedSql.Length || (!char.IsLetterOrDigit(sanitizedSql[afterIdx]) && sanitizedSql[afterIdx] != '_' && sanitizedSql[afterIdx] != '"');
-            if (beforeOk && afterOk)
+            while (i < span.Length && (char.IsWhiteSpace(span[i]) || span[i] == ';'))
+            {
+                i++;
+            }
+
+            if (i >= span.Length)
+            {
+                break;
+            }
+
+            var stmtStart = i;
+            while (i < span.Length && span[i] != ';')
+            {
+                if (span[i] == '"')
+                {
+                    SkipDoubleQuotedIdentifier(span, ref i);
+                    continue;
+                }
+
+                i++;
+            }
+
+            var stmt = span[stmtStart..i].Trim();
+            if (IsConcurrentlyDdlStatement(stmt))
             {
                 return true;
             }
-
-            idx = afterIdx;
         }
 
         return false;
     }
 
+    private static bool IsConcurrentlyDdlStatement(ReadOnlySpan<char> stmt)
+    {
+        var pos = 0;
+        var first = ReadSqlKeywordToken(stmt, ref pos);
+        if (first.IsEmpty)
+        {
+            return false;
+        }
+
+        if (first.Equals("CREATE", StringComparison.OrdinalIgnoreCase))
+        {
+            var second = ReadSqlKeywordToken(stmt, ref pos);
+            if (second.Equals("UNIQUE", StringComparison.OrdinalIgnoreCase))
+            {
+                second = ReadSqlKeywordToken(stmt, ref pos);
+            }
+
+            if (!second.Equals("INDEX", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var third = ReadSqlKeywordToken(stmt, ref pos);
+            return third.Equals("CONCURRENTLY", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (first.Equals("DROP", StringComparison.OrdinalIgnoreCase))
+        {
+            var second = ReadSqlKeywordToken(stmt, ref pos);
+            if (!second.Equals("INDEX", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var third = ReadSqlKeywordToken(stmt, ref pos);
+            return third.Equals("CONCURRENTLY", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (first.Equals("REFRESH", StringComparison.OrdinalIgnoreCase))
+        {
+            var second = ReadSqlKeywordToken(stmt, ref pos);
+            var third = ReadSqlKeywordToken(stmt, ref pos);
+            if (!second.Equals("MATERIALIZED", StringComparison.OrdinalIgnoreCase) ||
+                !third.Equals("VIEW", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var fourth = ReadSqlKeywordToken(stmt, ref pos);
+            return fourth.Equals("CONCURRENTLY", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (first.Equals("REINDEX", StringComparison.OrdinalIgnoreCase))
+        {
+            return ContainsUnquotedKeyword(stmt[pos..], "CONCURRENTLY");
+        }
+
+        return false;
+    }
+
+    private static bool ContainsUnquotedKeyword(ReadOnlySpan<char> span, string keyword)
+    {
+        var pos = 0;
+        while (pos < span.Length)
+        {
+            while (pos < span.Length && !char.IsLetter(span[pos]) && span[pos] != '_')
+            {
+                if (span[pos] == '"')
+                {
+                    SkipDoubleQuotedIdentifier(span, ref pos);
+                    continue;
+                }
+
+                pos++;
+            }
+
+            if (pos >= span.Length)
+            {
+                break;
+            }
+
+            var word = ReadSqlKeywordToken(span, ref pos);
+            if (word.Equals(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void SkipDoubleQuotedIdentifier(ReadOnlySpan<char> span, ref int pos)
+    {
+        pos++; // opening quote
+        while (pos < span.Length)
+        {
+            if (span[pos] == '"')
+            {
+                pos++;
+                if (pos < span.Length && span[pos] == '"')
+                {
+                    pos++;
+                    continue;
+                }
+
+                break;
+            }
+
+            pos++;
+        }
+    }
+
+    private static bool IsBeginTransactionModifier(ReadOnlySpan<char> token)
+        => token.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
+           token.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
+           token.Equals("ISOLATION", StringComparison.OrdinalIgnoreCase) ||
+           token.Equals("READ", StringComparison.OrdinalIgnoreCase) ||
+           token.Equals("DEFERRABLE", StringComparison.OrdinalIgnoreCase) ||
+           token.Equals("NOT", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTransactionEndModifier(ReadOnlySpan<char> token)
+        => token.IsEmpty ||
+           token.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
+           token.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
+           token.Equals("AND", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTransactionBeginStatement(ReadOnlySpan<char> stmt)
+    {
+        var pos = 0;
+        var first = ReadSqlKeywordToken(stmt, ref pos);
+        if (first.IsEmpty)
+        {
+            return false;
+        }
+
+        var second = ReadSqlKeywordToken(stmt, ref pos);
+        if (first.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+        {
+            return second.IsEmpty || IsBeginTransactionModifier(second);
+        }
+
+        return first.Equals("START", StringComparison.OrdinalIgnoreCase) &&
+               second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsTransactionCommitStatement(ReadOnlySpan<char> stmt)
+    {
+        var pos = 0;
+        var first = ReadSqlKeywordToken(stmt, ref pos);
+        if (first.IsEmpty)
+        {
+            return false;
+        }
+
+        var second = ReadSqlKeywordToken(stmt, ref pos);
+        return (first.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("END", StringComparison.OrdinalIgnoreCase)) &&
+               IsTransactionEndModifier(second);
+    }
+
     private static bool IsTransactionControlOrNonTransactionalStatement(ReadOnlySpan<char> stmt)
     {
+        if (IsTransactionBeginStatement(stmt) || IsTransactionCommitStatement(stmt))
+        {
+            return true;
+        }
+
         var pos = 0;
         var first = ReadSqlKeywordToken(stmt, ref pos);
         if (first.IsEmpty)
@@ -191,29 +396,39 @@ internal static class SqlTransactionScanner
         }
 
         var second = ReadSqlKeywordToken(stmt, ref pos);
-        if (first.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+        if (first.Equals("ROLLBACK", StringComparison.OrdinalIgnoreCase))
         {
-            return second.IsEmpty ||
-                   second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("ISOLATION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("READ", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("DEFERRABLE", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("NOT", StringComparison.OrdinalIgnoreCase);
+            return IsTransactionEndModifier(second) ||
+                   second.Equals("PREPARED", StringComparison.OrdinalIgnoreCase);
         }
 
-        if (first.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
-            first.Equals("ROLLBACK", StringComparison.OrdinalIgnoreCase) ||
-            first.Equals("END", StringComparison.OrdinalIgnoreCase))
+        if (first.Equals("COMMIT", StringComparison.OrdinalIgnoreCase))
         {
-            return second.IsEmpty ||
-                   second.Equals("WORK", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase) ||
-                   second.Equals("AND", StringComparison.OrdinalIgnoreCase);
+            return second.Equals("PREPARED", StringComparison.OrdinalIgnoreCase);
         }
 
-        return first.Equals("START", StringComparison.OrdinalIgnoreCase) &&
-               second.Equals("TRANSACTION", StringComparison.OrdinalIgnoreCase);
+        if (first.Equals("ABORT", StringComparison.OrdinalIgnoreCase))
+        {
+            return IsTransactionEndModifier(second);
+        }
+
+        if (first.Equals("CREATE", StringComparison.OrdinalIgnoreCase) ||
+            first.Equals("DROP", StringComparison.OrdinalIgnoreCase))
+        {
+            return second.Equals("DATABASE", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (first.Equals("ALTER", StringComparison.OrdinalIgnoreCase))
+        {
+            return second.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (first.Equals("DISCARD", StringComparison.OrdinalIgnoreCase))
+        {
+            return second.Equals("ALL", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
     }
 
     private static ReadOnlySpan<char> ReadSqlKeywordToken(ReadOnlySpan<char> span, ref int pos)

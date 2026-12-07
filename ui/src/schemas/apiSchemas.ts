@@ -318,7 +318,7 @@ export const UiDryRunSchema = z.object({
 });
 
 export const UiSearchHitSchema = z.object({
-  kind: z.enum(["Column", "Index", "ForeignKey", "CheckConstraint", "ExclusionConstraint"]),
+  kind: z.enum(["Entity", "Column", "Index", "ForeignKey", "CheckConstraint", "ExclusionConstraint"]),
   name: z.string(),
   detail: z.string(),
   registryName: z.string(),

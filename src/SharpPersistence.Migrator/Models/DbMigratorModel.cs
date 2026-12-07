@@ -1,15 +1,28 @@
 using System.Text.Json.Serialization;
 using SharpPersistence.Enums;
+using SharpPersistence.Migrator.Configuration;
 
 namespace SharpPersistence.Migrator.Models;
 
-public sealed class DatabaseModel
+public sealed class DbMigratorModel
 {
     internal const int CurrentSnapshotVersion = 1;
 
     [JsonConstructor]
-    internal DatabaseModel()
+    internal DbMigratorModel()
     {
+    }
+
+    /// <summary>
+    /// Builds a compiled <see cref="DbMigratorModel"/> directly without a DI container.
+    /// Call once at startup and reuse the returned instance across <c>DbContext</c> instances.
+    /// </summary>
+    public static DbMigratorModel Build(Action<DbMigratorOptionsBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var builder = new DbMigratorOptionsBuilder();
+        configure(builder);
+        return builder.Build().BuildModel();
     }
 
     [JsonInclude]

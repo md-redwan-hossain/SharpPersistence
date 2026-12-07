@@ -24,12 +24,13 @@ builder.Services.AddDbMigrator(opt =>
 * **`OracleDbCompatibility.Oracle23`** — Uses native `IF NOT EXISTS` / `IF EXISTS` syntax supported in Oracle 23ai.
 * **`WithReferenceGrants(bool enabled = true)`** *(default: `true`)* — Automatically emits an idempotent `ALL_TAB_PRIVS`-guarded `GRANT REFERENCES ON "<principal_schema>"."<principal_table>" TO "<dependent_schema>"` PL/SQL block immediately before cross-schema foreign keys (including `_deferred.sql`), preventing `ORA-00942` in multi-schema modular monoliths. Pass `.WithReferenceGrants(false)` if your DBA manages `REFERENCES` grants externally.
 
-## Dedicated Migrator User Bootstrap (`sql init-user`)
+## Dedicated Migrator & Runtime User Bootstrap (`sql migrator-user` / `sql crud-user`)
 
-Generate the one-time DBA setup SQL (including cross-schema DDL privileges, `GRANT ANY OBJECT PRIVILEGE`, `SYS.DBMS_LOCK`, and `SYS.V_$PARAMETER`):
+Generate the one-time DBA setup SQL for a global migrator user (defaults to `DB_MIGRATOR` with a random 24-character secure password, cross-schema DDL/DML, `GRANT ANY OBJECT PRIVILEGE`, `SYS.DBMS_LOCK`, `SYS.V_$PARAMETER`, and `SYS.DBA_TAB_PRIVS`) or a zero-DDL global runtime CRUD user (defaults to `APP_USER`):
 
 ```powershell
-db-migrator sql init-user --user DB_MIGRATOR --password "StrongPass123"
+db-migrator sql migrator-user --dialect oracle
+db-migrator sql crud-user --dialect oracle --user APP_USER
 ```
 
 ## Validation Guards (`ORA-02327` & `ORA-01408`)
@@ -54,6 +55,8 @@ builder.Property(x => x.IsoCode).HasMaxLength(50).IsUnicode(false);
 ## Concurrency & Execution
 
 * **Distributed Lock:** `MigrateAsync` acquires an Oracle `DBMS_LOCK` (`lockmode => 6`, `release_on_commit => FALSE`) so concurrent instances wait safely (`GRANT EXECUTE ON SYS.DBMS_LOCK TO "<user>";`).
-* **Live Compatibility & Permission Preflight (`V$PARAMETER`):** The migration user must also have `GRANT SELECT ON SYS.V_$PARAMETER TO "<user>";`. Both `migrate` (permission preflight) and `db-migrator doctor --check-db` verify `V$PARAMETER` access (`compatible`, `max_string_size`) and report incompatibilities before DDL runs—including `OracleDbCompatibility` mismatches (`Oracle19` / `Oracle21` / `Oracle23` vs effective `min(serverVersion, COMPATIBLE)`), native `JSON` on `< 21c`, native `BOOLEAN` on `< 23ai`, `VARCHAR2 > 4000`, `NVARCHAR2 > 2000` (4000 bytes in `AL16UTF16`), or `RAW > 2000` when `MAX_STRING_SIZE = STANDARD`, and identifier byte-length limits (`30` bytes when `COMPATIBLE < 12.2`, `128` bytes on `12.2+`).
+* **Live Compatibility & Hybrid Permission Preflight (`V$PARAMETER` + `SESSION_PRIVS`):** The migration user needs `GRANT SELECT ON SYS.V_$PARAMETER TO "<user>";`. Both `migrate` (before statement #1, unless `--skip-permission-check` is passed) and `db-migrator doctor --check-db` verify:
+  * **Compatibility (`V$PARAMETER`)**: `OracleDbCompatibility` (`Oracle19` / `Oracle21` / `Oracle23`) vs effective `min(serverVersion, COMPATIBLE)`, native `JSON` on `< 21c`, native `BOOLEAN` on `< 23ai`, `VARCHAR2 > 4000`, `NVARCHAR2 > 2000` (4000 bytes in `AL16UTF16`), or `RAW > 2000` when `MAX_STRING_SIZE = STANDARD`, and identifier byte-length limits (`30` bytes when `COMPATIBLE < 12.2`, `128` bytes on `12.2+`).
+  * **Hybrid Privileges**: When pending scripts target schemas other than the connected user, preflight checks the core cross-schema DDL baseline (`CREATE/ALTER/DROP ANY TABLE`, `CREATE/ALTER/DROP ANY INDEX`, `CREATE/ALTER/DROP ANY SEQUENCE`, `SELECT ANY TABLE`, `REFERENCES` / `CREATE ANY TRIGGER` as needed) plus script-driven non-core DDL/DML privileges (views, procedures, types, triggers, `GENERATED ... AS IDENTITY` sequences, and `INSERT`/`UPDATE`/`DELETE` on existing tables). Use `db-migrator sql migrator-user --dialect oracle` to generate the DBA bootstrap script (or `db-migrator sql crud-user --dialect oracle` for a zero-DDL runtime account).
 * **Statement Splitting:** `OracleMigrationDialect` splits SQL statements and PL/SQL `/` blocks automatically during `MigrateAsync`—including `BEGIN ... END; /` blocks.
 * **Unsupported PostgreSQL Features:** Features without an Oracle equivalent (like `HasExclusionConstraint`) fail fast with a clear error during `db-migrator doctor` and `generate`.

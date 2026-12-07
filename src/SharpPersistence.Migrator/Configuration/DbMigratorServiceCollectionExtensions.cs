@@ -32,24 +32,7 @@ public static class DbMigratorServiceCollectionExtensions
     {
         services.AddSingleton(optionsFactory);
 
-        services.AddSingleton(sp =>
-        {
-            var options = sp.GetRequiredService<DbMigratorOptions>();
-            var schema = SchemaScanner.ScanRegistries(
-                options.Dialect,
-                options.IdentifierCase,
-                options.PropertyConventions,
-                options.PostgreSql.Enums,
-                options.SqlExpressionOptions,
-                options.PluralizeTableNames,
-                options.EntityConventions,
-                options.TableNameConventions,
-                options.EntityReplacements,
-                [.. options.Registries]);
-            schema.Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null;
-            schema.Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null;
-            return schema;
-        });
+        services.AddSingleton(sp => sp.GetRequiredService<DbMigratorOptions>().BuildModel());
 
         services.AddSingleton<IDbMigrator, DbMigrator>();
 

@@ -47,13 +47,13 @@ internal static class SnapshotJsonSerializer
         }
     }
 
-    public static string SerializeSnapshot(DatabaseModel model)
+    public static string SerializeSnapshot(DbMigratorModel model)
     {
         SortModelCollections(model);
         return JsonSerializer.Serialize(model, Options);
     }
 
-    public static void SortModelCollections(DatabaseModel model)
+    public static void SortModelCollections(DbMigratorModel model)
     {
         model.Tables.Sort(static (a, b) =>
         {

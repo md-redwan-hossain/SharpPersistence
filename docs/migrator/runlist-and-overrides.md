@@ -160,11 +160,12 @@ db-migrator runlist sync --dry-run
 # Prefix unprefixed .sql files, update db-migrator-runlist.jsonc, and warn about stale override IDs
 db-migrator runlist sync
 
-# Also remove entries from db-migrator-runlist.jsonc whose .sql files were deleted
+# Also remove entries from db-migrator-runlist.jsonc whose .sql files were deleted,
+# and clean up orphaned DbMigrator/Snapshots/_undo/<id>.undo.json files
 db-migrator runlist sync --prune
 ```
 
-`runlist sync` never edits `db-migrator-runlist.overrides.jsonc` automatically; if a deleted script ID is still referenced in your overrides file, it reports the stale IDs so you can clean them up deliberately.
+`runlist sync` never edits `db-migrator-runlist.overrides.jsonc` automatically; if a deleted script ID is still referenced in your overrides file, it reports the stale IDs so you can clean them up deliberately. When `--prune` is passed, orphaned `Snapshots/_undo/*.undo.json` files whose `.sql` scripts no longer exist are also deleted (skipped automatically if an interrupted `undo` lock is present).
 
 ### Validate Overrides & Production History (`doctor`)
 

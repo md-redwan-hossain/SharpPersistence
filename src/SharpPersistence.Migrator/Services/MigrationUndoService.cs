@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using SharpPersistence.Migrator.Configuration;
@@ -69,14 +70,15 @@ internal sealed partial class MigrationUndoService
         Guid? toScriptId,
         bool resume,
         CancellationToken ct = default,
-        IProgress<string>? progress = null)
+        IProgress<string>? progress = null,
+        bool allowOffline = false)
     {
         EnsureUndoAllowed();
 
         if (resume)
         {
             progress?.Report("Loading interrupted undo lock...");
-            return await PlanResumeAsync(ct).ConfigureAwait(false);
+            return await PlanResumeAsync(allowOffline, ct).ConfigureAwait(false);
         }
 
         EnsureNoActiveUndoLock(_scriptStore);
@@ -260,10 +262,10 @@ internal sealed partial class MigrationUndoService
 
         // Cross-module and _global/_deferred dependency check before touching DB
         progress?.Report($"Validating undo dependencies for {canonicalRegistry}...");
-        ValidateCrossScriptDependencies(effectiveOrder, targetIds, loadedPatches);
+        await ValidateCrossScriptDependenciesAsync(effectiveOrder, targetIds, loadedPatches, ct).ConfigureAwait(false);
 
         progress?.Report("Checking applied migration status in database...");
-        var appliedIds = await ReadAppliedIdsIfReachableAsync(ct).ConfigureAwait(false);
+        var appliedIds = await ReadAppliedIdsIfReachableAsync(allowOffline, ct).ConfigureAwait(false);
 
         foreach (var (entry, patch, undoSql, undoSqlPath, patchPath, warnings) in loadedPatches)
         {
@@ -283,7 +285,7 @@ internal sealed partial class MigrationUndoService
         return new UndoMigrationPlan(canonicalRegistry, IsResume: false, items);
     }
 
-    private async Task<UndoMigrationPlan> PlanResumeAsync(CancellationToken ct)
+    private async Task<UndoMigrationPlan> PlanResumeAsync(bool allowOffline, CancellationToken ct)
     {
         var lockPath = ResolveLockPath(_scriptStore);
         if (!File.Exists(lockPath))
@@ -310,7 +312,7 @@ internal sealed partial class MigrationUndoService
         }
 
         var appliedIds = lockState.Stage == UndoLockStage.DbPending
-            ? await ReadAppliedIdsIfReachableAsync(ct).ConfigureAwait(false)
+            ? await ReadAppliedIdsIfReachableAsync(allowOffline, ct).ConfigureAwait(false)
             : [];
 
         var item = new UndoMigrationPlanItem(
@@ -331,7 +333,8 @@ internal sealed partial class MigrationUndoService
     public async Task<UndoMigrationResult> ExecuteUndoAsync(
         UndoMigrationPlan plan,
         CancellationToken ct = default,
-        IProgress<string>? progress = null)
+        IProgress<string>? progress = null,
+        bool allowOffline = false)
     {
         EnsureUndoAllowed();
 
@@ -342,25 +345,77 @@ internal sealed partial class MigrationUndoService
         var warnings = new List<string>();
 
         var needsDb = plan.Items.Any(i => i.IsAppliedInDatabase);
+        var hasDbConfigured = _options.ConnectionFactory is not null;
         DbConnection? conn = null;
         IAsyncDisposable? dbLock = null;
+        FileStream? resumeLockStream = null;
         HashSet<Guid> appliedIds = [];
         var unwindError = false;
 
         try
         {
-            if (needsDb)
+            if (plan.IsResume)
             {
-                progress?.Report("Connecting to database and acquiring migration lock...");
-                conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
-                dbLock = await _dialect.AcquireLockAsync(conn, _options, ct).ConfigureAwait(false);
-                if (await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
+                var canonicalLock = Path.GetFullPath(lockPath);
+                if (OperatingSystem.IsWindows())
                 {
-                    var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
-                    appliedIds = applied.Select(a => a.ScriptId).ToHashSet();
+                    canonicalLock = canonicalLock.ToLowerInvariant();
+                }
+
+                var resumeHash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonicalLock));
+                var resumeLockPath = Path.Combine(
+                    Path.GetTempPath(),
+                    $"sp-undo-resume-{Convert.ToHexStringLower(resumeHash.AsSpan(0, 16))}.lock");
+                try
+                {
+                    resumeLockStream = new FileStream(resumeLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
+                }
+                catch (IOException ex)
+                {
+                    throw new InvalidOperationException(
+                        $"Another 'db-migrator undo --resume' process is already running for '{lockPath}'.", ex);
                 }
             }
 
+            if (needsDb || hasDbConfigured)
+            {
+                try
+                {
+                    progress?.Report("Connecting to database and acquiring migration lock...");
+                    conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
+                    dbLock = await _dialect.AcquireLockAsync(conn, _options, ct).ConfigureAwait(false);
+                    if (await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
+                    {
+                        var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
+                        appliedIds = applied.Select(a => a.ScriptId).ToHashSet();
+                    }
+                }
+                catch (Exception ex) when (allowOffline && !needsDb && ex is not OperationCanceledException)
+                {
+                    // Explicit offline undo opt-in when no scripts were detected as applied during planning and DB is unreachable.
+                    if (dbLock is not null)
+                    {
+                        try
+                        {
+                            await dbLock.DisposeAsync().ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // Best-effort lock release before closing connection.
+                        }
+
+                        dbLock = null;
+                    }
+
+                    if (conn is not null)
+                    {
+                        await conn.DisposeAsync().ConfigureAwait(false);
+                        conn = null;
+                    }
+                }
+            }
+
+            var lockHeld = plan.IsResume && File.Exists(lockPath);
             for (var i = 0; i < plan.Items.Count; i++)
             {
                 var item = plan.Items[i];
@@ -368,7 +423,7 @@ internal sealed partial class MigrationUndoService
                 warnings.AddRange(item.Warnings);
 
                 UndoLockState lockState;
-                if (plan.IsResume && File.Exists(lockPath))
+                if (i == 0 && lockHeld)
                 {
                     lockState = ReadLockState(lockPath);
                 }
@@ -385,7 +440,15 @@ internal sealed partial class MigrationUndoService
                         ProcessId = Environment.ProcessId,
                         StartedAtUtc = DateTimeOffset.UtcNow
                     };
-                    CreateLockExclusive(lockPath, lockState);
+                    if (!lockHeld)
+                    {
+                        CreateLockExclusive(lockPath, lockState);
+                        lockHeld = true;
+                    }
+                    else
+                    {
+                        UpdateLockState(lockPath, lockState);
+                    }
                 }
 
                 // Stage 1: DB execution + history deletion
@@ -411,13 +474,18 @@ internal sealed partial class MigrationUndoService
                     UpdateLockState(lockPath, lockState);
                 }
 
-                // Stage 2: Restore snapshot atomically
+                // Stage 2: Restore snapshot atomically (re-verify live snapshot checksum against TOCTOU drift)
                 if (lockState.Stage == UndoLockStage.DbCommitted)
                 {
                     if (File.Exists(item.PatchPath))
                     {
                         var patchJson = await File.ReadAllTextAsync(item.PatchPath, ct).ConfigureAwait(false);
                         var patch = UndoSnapshotPatchBuilder.DeserializePatch(patchJson);
+                        await VerifyLiveSnapshotChecksumAsync(
+                            patch,
+                            snapshotsDir,
+                            $"{item.RegistryName}/{item.ScriptName}",
+                            ct).ConfigureAwait(false);
                         UndoSnapshotPatchBuilder.ApplyPatch(patch, snapshotsDir, _dialect);
                     }
 
@@ -441,9 +509,13 @@ internal sealed partial class MigrationUndoService
                 CleanupEmptyDirectory(Path.GetDirectoryName(item.SqlPath));
                 CleanupEmptyDirectory(Path.GetDirectoryName(item.PatchPath));
 
-                // Stage 5: Release lock file
-                DeleteFileIfExists(lockPath);
                 undoneScripts.Add($"{item.RegistryName}/{item.ScriptName}");
+            }
+
+            // Stage 5: Release plan-scoped lock file only after all steps finish
+            if (lockHeld)
+            {
+                DeleteFileIfExists(lockPath);
             }
         }
         catch
@@ -476,6 +548,11 @@ internal sealed partial class MigrationUndoService
                     // Keep original undo exception intact.
                 }
             }
+
+            if (resumeLockStream is not null)
+            {
+                await resumeLockStream.DisposeAsync().ConfigureAwait(false);
+            }
         }
 
         return new UndoMigrationResult(plan.RegistryName, undoneScripts, warnings);
@@ -502,11 +579,14 @@ internal sealed partial class MigrationUndoService
             ct).ConfigureAwait(false);
     }
 
-    private static void ValidateCrossScriptDependencies(
+    private async Task ValidateCrossScriptDependenciesAsync(
         IReadOnlyList<RunlistScriptEntry> effectiveOrder,
         HashSet<Guid> targetIds,
-        List<(RunlistScriptEntry Entry, UndoSnapshotPatch Patch, string UndoSql, string UndoSqlPath, string PatchPath, List<string> Warnings)> loadedTargets)
+        List<(RunlistScriptEntry Entry, UndoSnapshotPatch Patch, string UndoSql, string UndoSqlPath, string PatchPath, List<string> Warnings)> loadedTargets,
+        CancellationToken ct)
     {
+        var defaultSchema = _dialect.NormalizeSchemaName(null);
+
         // Build table/object sets created by undone scripts and required by their undo SQL
         var undoneProvidedTables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var undoneProvidedObjects = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -550,7 +630,7 @@ internal sealed partial class MigrationUndoService
             // Detect tables/objects created in first-ever migration (snapshotExistedBefore == false)
             if (!patch.SnapshotExistedBefore && File.Exists(entry.FullPath))
             {
-                var upSql = File.ReadAllText(entry.FullPath);
+                var upSql = await File.ReadAllTextAsync(entry.FullPath, ct).ConfigureAwait(false);
                 var upProfile = SqlScriptDependencyAnalyzer.AnalyzeScript(upSql);
                 foreach (var t in upProfile.ProvidesTables)
                 {
@@ -559,15 +639,13 @@ internal sealed partial class MigrationUndoService
 
                 foreach (var obj in upProfile.ProvidesObjects)
                 {
-                    var bareObj = obj.StartsWith("seq:", StringComparison.Ordinal) ? obj[4..]
-                        : obj.StartsWith("type:", StringComparison.Ordinal) ? obj[5..]
-                        : obj;
-                    undoneProvidedObjects.TryAdd(bareObj, label);
+                    undoneProvidedObjects.TryAdd(StripObjectPrefix(obj), label);
                 }
             }
 
-            // Detect custom types/enums referenced in undo SQL (e.g., ADD COLUMN ... "sales"."legacy_status")
-            foreach (Match m in AddColumnTypeRegex().Matches(undoSql))
+            // Detect custom types/enums referenced in sanitized undo SQL (e.g., ADD COLUMN ... "sales"."legacy_status")
+            var sanitizedUndoSql = SqlDdlPatterns.StripCommentsAndLiterals(undoSql);
+            foreach (Match m in AddColumnTypeRegex().Matches(sanitizedUndoSql))
             {
                 var typeName = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
                 undoRequiredObjects.TryAdd(typeName, label);
@@ -589,17 +667,22 @@ internal sealed partial class MigrationUndoService
                 continue;
             }
 
-            var rawLaterSql = File.ReadAllText(script.FullPath);
+            var rawLaterSql = await File.ReadAllTextAsync(script.FullPath, ct).ConfigureAwait(false);
             var scriptLabel = $"{script.RegistryName}/{script.ScriptName}";
             var laterProfile = SqlScriptDependencyAnalyzer.AnalyzeScript(rawLaterSql, out var sanitizedSql);
 
-            if (undoneProvidedTables.Count > 0)
+            var needTables = undoneProvidedTables.Count > 0;
+            var needObjects = undoneProvidedObjects.Count > 0;
+            var (tableRefs, objectRefs) = (needTables || needObjects)
+                ? ScanLaterScriptReferences(sanitizedSql, defaultSchema, needTables, needObjects)
+                : (null, null);
+
+            if (needTables)
             {
-                var dmlAndQualifiedRefs = ExtractDmlAndQualifiedTableReferences(sanitizedSql);
                 foreach (var (table, undoneBy) in undoneProvidedTables)
                 {
-                    if (ContainsIdentifierReference(laterProfile.RequiresTables, table) ||
-                        ContainsIdentifierReference(dmlAndQualifiedRefs, table))
+                    if (ContainsIdentifierReference(laterProfile.RequiresTables, table, defaultSchema) ||
+                        ContainsIdentifierReference(tableRefs!, table, defaultSchema))
                     {
                         throw new InvalidOperationException(
                             $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on table '{table}'. " +
@@ -608,14 +691,18 @@ internal sealed partial class MigrationUndoService
                 }
             }
 
-            if (undoneProvidedObjects.Count > 0 || undoRequiredObjects.Count > 0)
+            if (needObjects || undoRequiredObjects.Count > 0)
             {
-                if (undoneProvidedObjects.Count > 0)
+                if (needObjects)
                 {
-                    var referencedIds = ExtractReferencedIdentifiers(sanitizedSql);
+                    foreach (var reqObj in laterProfile.RequiresObjects)
+                    {
+                        objectRefs!.Add(StripObjectPrefix(reqObj));
+                    }
+
                     foreach (var (obj, undoneBy) in undoneProvidedObjects)
                     {
-                        if (ContainsIdentifierReference(referencedIds, obj))
+                        if (ContainsIdentifierReference(objectRefs!, obj, defaultSchema))
                         {
                             throw new InvalidOperationException(
                                 $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on object '{obj}'. " +
@@ -647,31 +734,67 @@ internal sealed partial class MigrationUndoService
         }
     }
 
-    private static HashSet<string> ExtractDmlAndQualifiedTableReferences(string sanitizedSql)
-    {
-        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private static string StripObjectPrefix(string obj) =>
+        obj.StartsWith("seq:", StringComparison.Ordinal) ? obj[4..]
+        : obj.StartsWith("type:", StringComparison.Ordinal) ? obj[5..]
+        : obj;
 
-        foreach (Match m in DmlTableReferenceRegex().Matches(sanitizedSql))
+    private static (HashSet<string>? TableRefs, HashSet<string>? ObjectRefs) ScanLaterScriptReferences(
+        string sanitizedSql,
+        string defaultSchema,
+        bool needTables,
+        bool needObjects)
+    {
+        var tableRefs = needTables ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+        var objectRefs = needObjects ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+
+        if (needTables)
         {
-            var (schema, name) = SqlDdlPatterns.ParseQualified(m, 1, null);
-            if (!string.IsNullOrWhiteSpace(name))
+            foreach (Match m in DmlTableReferenceRegex().Matches(sanitizedSql))
             {
-                var normalized = NormalizeMatchName(schema ?? string.Empty, name);
-                refs.Add(normalized);
-                if (string.Equals(schema, "public", StringComparison.OrdinalIgnoreCase))
+                var (schema, name) = SqlDdlPatterns.ParseQualified(m, 1, null);
+                if (!string.IsNullOrWhiteSpace(name))
                 {
-                    refs.Add(name.Trim().Trim('"'));
+                    var normalized = NormalizeMatchName(schema ?? string.Empty, name);
+                    tableRefs!.Add(normalized);
+                    if (!string.IsNullOrWhiteSpace(defaultSchema) &&
+                        string.Equals(schema, defaultSchema, StringComparison.OrdinalIgnoreCase))
+                    {
+                        tableRefs.Add(name.Trim().Trim('"'));
+                    }
                 }
             }
         }
 
-        // Capture qualified table.column references (e.g. WHERE orders.id > 0) and schema.table references
+        // Single pass over sanitizedSql for qualified (schema.obj / table.col) and DDL/sequence/type object references
         var i = 0;
         var len = sanitizedSql.Length;
+        var prevWasTypeCast = false;
+        var inDdlObjectContext = false;
+
         while (i < len)
         {
+            if (char.IsWhiteSpace(sanitizedSql[i]))
+            {
+                i++;
+                continue;
+            }
+
+            if (sanitizedSql[i] == ':' && i + 1 < len && sanitizedSql[i + 1] == ':')
+            {
+                prevWasTypeCast = true;
+                i += 2;
+                continue;
+            }
+
             if (!TryReadIdentifierToken(sanitizedSql, ref i, out var first))
             {
+                if (sanitizedSql[i] is ';' or ',' or '(' or ')')
+                {
+                    inDdlObjectContext = false;
+                }
+
+                prevWasTypeCast = false;
                 i++;
                 continue;
             }
@@ -692,60 +815,76 @@ internal sealed partial class MigrationUndoService
 
                 if (TryReadIdentifierToken(sanitizedSql, ref j, out var second))
                 {
-                    refs.Add(first);
-                    refs.Add($"{first}.{second}");
-                    i = j;
-                }
-            }
-        }
+                    var qualified = $"{first}.{second}";
+                    if (needTables)
+                    {
+                        tableRefs!.Add(first);
+                        tableRefs.Add(qualified);
+                    }
 
-        return refs;
-    }
+                    if (needObjects)
+                    {
+                        objectRefs!.Add(qualified);
+                        if (!string.IsNullOrWhiteSpace(defaultSchema) &&
+                            string.Equals(first, defaultSchema, StringComparison.OrdinalIgnoreCase))
+                        {
+                            objectRefs.Add(second);
+                        }
 
-    [GeneratedRegex($"""\b(?:FROM|JOIN|INTO|UPDATE|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?{SqlDdlPatterns.Qualified}""", RegexOptions.IgnoreCase)]
-    private static partial Regex DmlTableReferenceRegex();
+                        if (string.Equals(second, "NEXTVAL", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(second, "CURRVAL", StringComparison.OrdinalIgnoreCase))
+                        {
+                            objectRefs.Add(first);
+                        }
+                    }
 
-    private static HashSet<string> ExtractReferencedIdentifiers(string sanitizedSql)
-    {
-        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var i = 0;
-        var len = sanitizedSql.Length;
-        while (i < len)
-        {
-            if (!TryReadIdentifierToken(sanitizedSql, ref i, out var first))
-            {
-                i++;
-                continue;
-            }
-
-            var j = i;
-            while (j < len && char.IsWhiteSpace(sanitizedSql[j]))
-            {
-                j++;
-            }
-
-            if (j < len && sanitizedSql[j] == '.')
-            {
-                j++;
-                while (j < len && char.IsWhiteSpace(sanitizedSql[j]))
-                {
-                    j++;
-                }
-
-                if (TryReadIdentifierToken(sanitizedSql, ref j, out var second))
-                {
-                    ids.Add(first);
-                    ids.Add($"{first}.{second}");
+                    prevWasTypeCast = false;
+                    inDdlObjectContext = false;
                     i = j;
                     continue;
                 }
             }
 
-            ids.Add(first);
+            if (needObjects)
+            {
+                if (prevWasTypeCast)
+                {
+                    objectRefs!.Add(first);
+                    prevWasTypeCast = false;
+                    inDdlObjectContext = false;
+                }
+                else if (IsDdlObjectContextKeyword(first))
+                {
+                    inDdlObjectContext = true;
+                }
+                else if (inDdlObjectContext)
+                {
+                    if (!IsIfExistsModifier(first))
+                    {
+                        objectRefs!.Add(first);
+                        inDdlObjectContext = false;
+                    }
+                }
+            }
         }
 
-        return ids;
+        return (tableRefs, objectRefs);
     }
+
+    private static bool IsDdlObjectContextKeyword(string token) =>
+        string.Equals(token, "SEQUENCE", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(token, "TYPE", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(token, "DOMAIN", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(token, "EXTENSION", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(token, "RETURNS", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsIfExistsModifier(string token) =>
+        string.Equals(token, "IF", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(token, "NOT", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(token, "EXISTS", StringComparison.OrdinalIgnoreCase);
+
+    [GeneratedRegex($"""\b(?:FROM|JOIN|INTO|UPDATE|TRUNCATE(?:\s+TABLE)?)\s+(?:ONLY\s+)?{SqlDdlPatterns.Qualified}""", RegexOptions.IgnoreCase)]
+    private static partial Regex DmlTableReferenceRegex();
 
     private static bool TryReadIdentifierToken(string sql, ref int index, out string ident)
     {
@@ -797,7 +936,7 @@ internal sealed partial class MigrationUndoService
         return false;
     }
 
-    private async Task<HashSet<Guid>> ReadAppliedIdsIfReachableAsync(CancellationToken ct)
+    private async Task<HashSet<Guid>> ReadAppliedIdsIfReachableAsync(bool allowOffline, CancellationToken ct)
     {
         if (_options.ConnectionFactory is null)
         {
@@ -815,9 +954,37 @@ internal sealed partial class MigrationUndoService
             var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
             return applied.Select(a => a.ScriptId).ToHashSet();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (allowOffline && ex is not OperationCanceledException)
         {
             return [];
+        }
+    }
+
+    private static async Task VerifyLiveSnapshotChecksumAsync(
+        UndoSnapshotPatch patch,
+        string snapshotsDir,
+        string scriptLabel,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(patch.PostSnapshotChecksum))
+        {
+            return;
+        }
+
+        var snapshotPath = Path.Combine(snapshotsDir, $"{patch.SnapshotName}.json");
+        if (!File.Exists(snapshotPath))
+        {
+            throw new InvalidOperationException(
+                $"Expected snapshot '{patch.SnapshotName}.json' is missing; cannot safely apply undo patch for '{scriptLabel}'.");
+        }
+
+        var liveJson = await File.ReadAllTextAsync(snapshotPath, ct).ConfigureAwait(false);
+        var liveChecksum = SnapshotJsonSerializer.ComputeSha256(liveJson);
+        if (!string.Equals(liveChecksum, patch.PostSnapshotChecksum, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Snapshot '{patch.SnapshotName}.json' has drifted from the state recorded by '{scriptLabel}' " +
+                "(expected checksum mismatch). Restore the snapshot or resolve drift before undoing.");
         }
     }
 
@@ -829,10 +996,19 @@ internal sealed partial class MigrationUndoService
             Directory.CreateDirectory(dir);
         }
 
-        var json = JsonSerializer.Serialize(state, SnapshotJsonSerializer.Options);
-        using var fs = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        using var writer = new StreamWriter(fs);
-        writer.Write(json);
+        var jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, SnapshotJsonSerializer.Options));
+        using var stream = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            stream.Write(jsonBytes, 0, jsonBytes.Length);
+            stream.Flush(flushToDisk: true);
+        }
+        catch
+        {
+            stream.Dispose();
+            DeleteFileIfExists(lockPath);
+            throw;
+        }
     }
 
     private static void UpdateLockState(string lockPath, UndoLockState state)
@@ -873,10 +1049,14 @@ internal sealed partial class MigrationUndoService
         return string.IsNullOrWhiteSpace(s) ? n : $"{s}.{n}";
     }
 
-    private static bool ContainsIdentifierReference(HashSet<string> referencedIds, string qualifiedOrBareName) =>
+    private static bool ContainsIdentifierReference(
+        HashSet<string> referencedIds,
+        string qualifiedOrBareName,
+        string defaultSchema) =>
         referencedIds.Contains(qualifiedOrBareName) ||
-        (qualifiedOrBareName.StartsWith("public.", StringComparison.OrdinalIgnoreCase) &&
-         referencedIds.Contains(qualifiedOrBareName["public.".Length..]));
+        (!string.IsNullOrWhiteSpace(defaultSchema) &&
+         qualifiedOrBareName.StartsWith($"{defaultSchema}.", StringComparison.OrdinalIgnoreCase) &&
+         referencedIds.Contains(qualifiedOrBareName[(defaultSchema.Length + 1)..]));
 
     [GeneratedRegex(@"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?""?[^""\s]+""?\s+""?([^""\s.(]+)""?\s*\.\s*""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase)]
     private static partial Regex AddColumnTypeRegex();

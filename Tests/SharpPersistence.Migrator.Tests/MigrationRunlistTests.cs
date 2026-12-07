@@ -456,4 +456,63 @@ public sealed class MigrationRunlistTests : IDisposable
         var orderedFromJsonc = runlist.ResolveEffectiveOrder();
         Assert.Equal([second, first], orderedFromJsonc.Select(e => e.Id).ToArray());
     }
+
+    [Fact]
+    public async Task SyncAsync_Prune_DetectsAndClearsStaleUndoSnapshots_UnlessUndoLockIsActive()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager();
+        await manager.GenerateAsync("Initial", ct: ct);
+
+        var runlist = manager.CreateRunlistManager();
+        var entries = runlist.ResolveEffectiveOrder();
+        var validId = entries[0].Id;
+
+        var snapshotsDir = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(runlist.RunlistPath)!)!, DbMigratorConsts.SnapshotsDirectoryName);
+        var undoDir = Path.Combine(snapshotsDir, DbMigratorConsts.UndoSnapshotsDirectoryName);
+        Directory.CreateDirectory(undoDir);
+
+        var validUndoPath = Path.Combine(undoDir, $"{validId:N}.undo.json");
+        var staleId = Guid.CreateVersion7();
+        var staleUndoPath = Path.Combine(undoDir, $"{staleId:N}.undo.json");
+        await File.WriteAllTextAsync(validUndoPath, "{}", ct);
+        await File.WriteAllTextAsync(staleUndoPath, "{}", ct);
+
+        // 1. Without --prune: detects stale undo snapshot and warns in Validate(), does not delete
+        var noPruneResult = await runlist.SyncAsync(prune: false, dryRun: false, ct: ct);
+        Assert.Equal([staleUndoPath], noPruneResult.StaleUndoSnapshotFiles);
+        Assert.Empty(noPruneResult.PrunedUndoSnapshotFiles ?? []);
+        Assert.True(File.Exists(staleUndoPath));
+        Assert.True(File.Exists(validUndoPath));
+
+        var doctorChecks = runlist.Validate();
+        Assert.Contains(doctorChecks, c =>
+            c.Severity == DoctorSeverity.Warning &&
+            c.Message.Contains("orphaned undo snapshot(s)", StringComparison.Ordinal));
+
+        // 2. With --prune --dry-run: previews deletion without deleting
+        var dryRunResult = await runlist.SyncAsync(prune: true, dryRun: true, ct: ct);
+        Assert.Equal([staleUndoPath], dryRunResult.PrunedUndoSnapshotFiles);
+        Assert.True(File.Exists(staleUndoPath));
+
+        // 3. With active .undo.lock: SyncAsync throws and preserves stale undo snapshot
+        var baseDir = Path.GetDirectoryName(Path.GetDirectoryName(runlist.RunlistPath)!)!;
+        var lockPath = Path.Combine(baseDir, DbMigratorConsts.UndoLockFileName);
+        await File.WriteAllTextAsync(lockPath, "{}", ct);
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runlist.SyncAsync(prune: true, dryRun: false, ct: ct));
+            Assert.True(File.Exists(staleUndoPath));
+        }
+        finally
+        {
+            File.Delete(lockPath);
+        }
+
+        // 4. With --prune (no lock): deletes stale undo snapshot while keeping valid one
+        var pruneResult = await runlist.SyncAsync(prune: true, dryRun: false, ct: ct);
+        Assert.Equal([staleUndoPath], pruneResult.PrunedUndoSnapshotFiles);
+        Assert.False(File.Exists(staleUndoPath));
+        Assert.True(File.Exists(validUndoPath));
+    }
 }

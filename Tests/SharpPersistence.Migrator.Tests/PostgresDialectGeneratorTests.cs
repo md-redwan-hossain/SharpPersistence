@@ -666,7 +666,7 @@ public sealed class PostgresDialectGeneratorTests
     [Fact]
     public void PostgresMigrationDialect_CheckServerFeatureCompatibility_FlagsPg17ForNotNullNotValidAndPg14ForNullsNotDistinct()
     {
-        var model = new DatabaseModel
+        var model = new DbMigratorModel
         {
             Tables =
             [
@@ -748,7 +748,7 @@ public sealed class PostgresDialectGeneratorTests
     public void EntityUseConcurrentIndexDropStrategy_AndPerIndexIsDroppedConcurrently_EmitDropIndexConcurrently()
     {
         // Case 1: Entity-level UseConcurrentIndexDropStrategy drops an old unmarked index concurrently
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -764,7 +764,7 @@ public sealed class PostgresDialectGeneratorTests
         };
         var initialDiff = StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        var newModelWithStrategy = new DatabaseModel
+        var newModelWithStrategy = new DbMigratorModel
         {
             Tables =
             [
@@ -783,7 +783,7 @@ public sealed class PostgresDialectGeneratorTests
         Assert.Contains("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_legacy";""", strategyDropDiff.SqlScript);
 
         // Case 2: Index-level IsDroppedConcurrently persisted in snapshot emits DROP INDEX CONCURRENTLY when removed
-        var markedModel = new DatabaseModel
+        var markedModel = new DbMigratorModel
         {
             Tables =
             [
@@ -800,7 +800,7 @@ public sealed class PostgresDialectGeneratorTests
         var markedInit = StandaloneSchemaDiffer.GenerateDiff(markedModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
         Assert.Contains("isDroppedConcurrently", markedInit.UpdatedSnapshotJson);
 
-        var removedMarkedModel = new DatabaseModel
+        var removedMarkedModel = new DbMigratorModel
         {
             Tables =
             [
@@ -821,7 +821,7 @@ public sealed class PostgresDialectGeneratorTests
     [Fact]
     public void ConcurrentIndexDrop_DuringTableSchemaMove_TargetsOldSchemaBeforeBegin()
     {
-        var initialModel = new DatabaseModel
+        var initialModel = new DbMigratorModel
         {
             Tables =
             [
@@ -837,7 +837,7 @@ public sealed class PostgresDialectGeneratorTests
         };
         var init = StandaloneSchemaDiffer.GenerateDiff(initialModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        var movedModel = new DatabaseModel
+        var movedModel = new DbMigratorModel
         {
             Tables =
             [

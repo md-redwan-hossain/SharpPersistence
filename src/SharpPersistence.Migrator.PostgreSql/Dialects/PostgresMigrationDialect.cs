@@ -464,8 +464,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             cmd.Parameters.Add(p);
             await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            TryClearPool(conn);
+            throw;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
+            TryClearPool(conn);
             throw new InvalidOperationException(
                 $"Timed out or failed while acquiring PostgreSQL migration advisory lock (lockId={lockId}). " +
                 "Another deployment or migration process may still hold the lock.",
@@ -480,18 +486,27 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         DbMigratorOptions options,
         CancellationToken ct)
     {
-        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
-        var schemaCreate = !string.IsNullOrWhiteSpace(options.HistorySchema)
-            ? $"CREATE SCHEMA IF NOT EXISTS {Quote(options.HistorySchema)};{Environment.NewLine}"
-            : string.Empty;
+        if (!string.IsNullOrWhiteSpace(options.HistorySchema))
+        {
+            var schemaBody = $"""
+                BEGIN
+                    CREATE SCHEMA IF NOT EXISTS {Quote(options.HistorySchema)};
+                EXCEPTION
+                    WHEN unique_violation OR duplicate_schema THEN
+                        NULL;
+                END
+                """;
+            var schemaTag = PickDollarQuoteTag(schemaBody);
+            await using var schemaCmd = conn.CreateCommand();
+            schemaCmd.CommandTimeout = options.CommandTimeoutSeconds;
+            schemaCmd.CommandText = $"DO {schemaTag}{Environment.NewLine}{schemaBody}{Environment.NewLine}{schemaTag};";
+            await schemaCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
 
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandTimeout = options.CommandTimeoutSeconds;
-        cmd.CommandText =
-            $"""
-            DO $$
+        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        var tableBody = $"""
             BEGIN
-                {schemaCreate}CREATE TABLE IF NOT EXISTS {table} (
+                CREATE TABLE IF NOT EXISTS {table} (
                     "script_id" uuid NOT NULL,
                     "script_name" varchar(512) NOT NULL,
                     "checksum_sha256" varchar(64) NOT NULL,
@@ -499,11 +514,32 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                     CONSTRAINT "pk_{DbMigratorConsts.HistoryTableName}" PRIMARY KEY ("script_id")
                 );
             EXCEPTION
-                WHEN unique_violation OR duplicate_table OR duplicate_schema THEN
+                WHEN unique_violation OR duplicate_table THEN
                     NULL;
-            END $$;
+            END
             """;
+        var tableTag = PickDollarQuoteTag(tableBody);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
+        cmd.CommandText = $"DO {tableTag}{Environment.NewLine}{tableBody}{Environment.NewLine}{tableTag};";
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static string PickDollarQuoteTag(string body)
+    {
+        if (!body.Contains("$$", StringComparison.Ordinal))
+        {
+            return "$$";
+        }
+
+        for (var i = 0; ; i++)
+        {
+            var tag = i == 0 ? "$sp$" : $"$sp{i}$";
+            if (!body.Contains(tag, StringComparison.Ordinal))
+            {
+                return tag;
+            }
+        }
     }
 
     public async Task<bool> HistoryTableExistsAsync(
@@ -619,22 +655,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         }
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo?> ClearPoolMethodCache = new();
-
-    private static void TryClearPool(DbConnection conn)
-    {
-        try
-        {
-            var clearPool = ClearPoolMethodCache.GetOrAdd(
-                conn.GetType(),
-                static t => t.GetMethod("ClearPool", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, [t]));
-            clearPool?.Invoke(null, [conn]);
-        }
-        catch
-        {
-            // Best-effort pool eviction when session cleanup fails.
-        }
-    }
+    private static void TryClearPool(DbConnection conn) => SqlFormatHelper.TryClearPool(conn);
 
     internal static string NormalizeTypeName(string sqlType)
     {
@@ -887,7 +908,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(
         string? serverVersion,
-        IReadOnlyList<(IEntityRegistry Registry, DatabaseModel Model)> models)
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models)
     {
         if (!TryParseMajorVersion(serverVersion, out var major))
         {

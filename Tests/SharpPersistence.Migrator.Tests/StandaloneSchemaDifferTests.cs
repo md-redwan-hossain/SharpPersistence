@@ -1,4 +1,4 @@
-﻿using SharpPersistence.Migrator.PostgreSql;
+using SharpPersistence.Migrator.PostgreSql;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Dialects;
@@ -40,10 +40,58 @@ public sealed class StandaloneSchemaDifferTests
                 b.ToTable("profiles");
                 b.HasForeignKey(x => x.AccountId)
                     .References<Account>(a => a.Id)
-                    .IsOneToOne()
+                    .HasUniqueIndex()
                     .OnDelete(DbReferentialAction.Cascade);
             });
         }
+    }
+
+    private sealed class FkIndexChild
+    {
+        public Guid Id { get; set; }
+        public Guid AccountId { get; set; }
+        public Guid BackupAccountId { get; set; }
+        public Guid UniqueAccountId { get; set; }
+    }
+
+    private sealed class FkIndexRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Entity<Account>(b => b.ToTable("accounts"));
+            registry.Entity<FkIndexChild>(b =>
+            {
+                b.ToTable("fk_children");
+                b.HasForeignKey(x => x.AccountId)
+                    .References<Account>(a => a.Id)
+                    .HasIndex();
+                b.HasForeignKey(x => x.BackupAccountId)
+                    .References<Account>(a => a.Id)
+                    .HasIndex("ix_custom_backup_acc")
+                    .OnDelete(DbReferentialAction.SetNull);
+                b.HasForeignKey(x => x.UniqueAccountId)
+                    .References<Account>(a => a.Id)
+                    .HasUniqueIndex("uk_unique_acc");
+            });
+        }
+    }
+
+    [Fact]
+    public void ForeignKeyHasIndex_SupportsAutoNamedCustomNamedAndUniqueChaining()
+    {
+        var registry = new FkIndexRegistry();
+        var schema = SchemaScanner.ScanRegistry(
+            registry,
+            SqlDialect.PostgreSql,
+            SqlIdentifierCase.LowerSnakeCase,
+            [registry]);
+
+        var child = schema.Tables.Single(t => t.TableName == "fk_children");
+        Assert.Contains(child.Indexes, ix => !ix.IsUnique && ix.Name == "ix_fk_children_account_id" && ix.Keys.Select(k => k.ColumnName).SequenceEqual(["account_id"]));
+        Assert.Contains(child.Indexes, ix => !ix.IsUnique && ix.Name == "ix_custom_backup_acc" && ix.Keys.Select(k => k.ColumnName).SequenceEqual(["backup_account_id"]));
+        Assert.Contains(child.Indexes, ix => ix.IsUnique && ix.Name == "uk_unique_acc" && ix.Keys.Select(k => k.ColumnName).SequenceEqual(["unique_account_id"]));
+        Assert.Equal(3, child.Indexes.Count);
+        Assert.Contains(child.ForeignKeys, fk => fk.DependentColumns.SequenceEqual(["backup_account_id"]) && fk.OnDelete == DbReferentialAction.SetNull);
     }
 
     [Fact]
@@ -320,7 +368,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void DdlOrdering_FixesFkBeforeDropTable_DropBeforeRenameColumn_AndBaseBeforeComputed()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -354,7 +402,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -447,7 +495,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_NormalizesNullAndPublicSchema_PreservesPkOnPropertyRename_AndDropsComputedBeforeBaseTypeChange()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -473,7 +521,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -518,7 +566,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_ChainedComputedColumns_DropAndReAddDependentChecksAndIndexes_AndIgnoreStringLiterals()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -546,7 +594,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -602,7 +650,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_DropsAndReAddsForeignKey_WhenPrincipalColumnSqlTypeChanges()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -643,7 +691,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [
@@ -696,7 +744,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_PostgresClearsTablespace_EmitsPgDefault()
     {
-        var oldModel = new DatabaseModel
+        var oldModel = new DbMigratorModel
         {
             Tables =
             [
@@ -712,7 +760,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DatabaseModel
+        var newModel = new DbMigratorModel
         {
             Tables =
             [

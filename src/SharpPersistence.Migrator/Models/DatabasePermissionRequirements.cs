@@ -31,6 +31,31 @@ internal sealed class DatabasePermissionRequirements
     public HashSet<string> IndexDropSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public HashSet<string> TypeSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> TypeCreateSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> TypeAlterSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> TypeDropSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> ViewCreateSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> ViewDropSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> ProcedureCreateSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> ProcedureAlterSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> ProcedureDropSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> TriggerCreateSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> TriggerAlterSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> TriggerDropSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> SynonymCreateSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> SynonymDropSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> DmlSelectSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> DmlInsertSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> DmlUpdateSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> DmlDeleteSchemas { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<QualifiedObjectName> DmlInsertTables { get; } = [];
+    public HashSet<QualifiedObjectName> DmlUpdateTables { get; } = [];
+    public HashSet<QualifiedObjectName> DmlDeleteTables { get; } = [];
 
     public HashSet<ForeignKeyReferenceRequirement> ForeignKeyReferences { get; } = [];
     public HashSet<ObjectGrantRequirement> ObjectGrants { get; } = [];
@@ -54,6 +79,23 @@ internal sealed class DatabasePermissionRequirements
         IndexCreateTables.Count > 0 ||
         IndexDropSchemas.Count > 0 ||
         TypeSchemas.Count > 0 ||
+        TypeCreateSchemas.Count > 0 ||
+        TypeAlterSchemas.Count > 0 ||
+        TypeDropSchemas.Count > 0 ||
+        ViewCreateSchemas.Count > 0 ||
+        ViewDropSchemas.Count > 0 ||
+        ProcedureCreateSchemas.Count > 0 ||
+        ProcedureAlterSchemas.Count > 0 ||
+        ProcedureDropSchemas.Count > 0 ||
+        TriggerCreateSchemas.Count > 0 ||
+        TriggerAlterSchemas.Count > 0 ||
+        TriggerDropSchemas.Count > 0 ||
+        SynonymCreateSchemas.Count > 0 ||
+        SynonymDropSchemas.Count > 0 ||
+        DmlSelectSchemas.Count > 0 ||
+        DmlInsertSchemas.Count > 0 ||
+        DmlUpdateSchemas.Count > 0 ||
+        DmlDeleteSchemas.Count > 0 ||
         ForeignKeyReferences.Count > 0 ||
         ObjectGrants.Count > 0 ||
         Extensions.Count > 0 ||

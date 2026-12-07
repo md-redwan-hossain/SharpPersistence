@@ -22,6 +22,12 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var concurrentDropIndexOps = new List<DropIndexOp>();
         var transactionalOps = new List<SchemaOperation>(ops.Count);
         var concurrentIndexOps = new List<CreateIndexOp>();
+        var hasConstraintOrTableDrop = false;
+        var tablesWithColumnMutation = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var transactionalIndexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static string MakeKey(string? schema, string name) => $"{schema ?? string.Empty}\0{name}";
+
         foreach (var op in ops)
         {
             if (op is DropIndexOp { IsConcurrent: true } dropIx)
@@ -35,11 +41,49 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             else
             {
                 transactionalOps.Add(op);
+                switch (op)
+                {
+                    case DropForeignKeyOp:
+                    case DropTableOp:
+                        hasConstraintOrTableDrop = true;
+                        break;
+                    case AlterColumnOp ac:
+                        tablesWithColumnMutation.Add(MakeKey(ac.Schema, ac.TableName));
+                        break;
+                    case DropColumnOp dc:
+                        tablesWithColumnMutation.Add(MakeKey(dc.Schema, dc.TableName));
+                        break;
+                    case CreateIndexOp txIx:
+                        transactionalIndexNames.Add(MakeKey(txIx.Schema, txIx.Index.Name));
+                        break;
+                    case RenameIndexOp rx:
+                        transactionalIndexNames.Add(MakeKey(rx.Schema, rx.OldName));
+                        transactionalIndexNames.Add(MakeKey(rx.Schema, rx.NewName));
+                        break;
+                }
+            }
+        }
+
+        var preTxConcurrentDrops = new List<DropIndexOp>();
+        var postTxConcurrentDrops = new List<DropIndexOp>();
+        foreach (var dropIx in concurrentDropIndexOps)
+        {
+            var tableKey = MakeKey(dropIx.Schema, dropIx.TableName);
+            var indexKey = MakeKey(dropIx.Schema, dropIx.Name);
+            if (hasConstraintOrTableDrop
+                && !tablesWithColumnMutation.Contains(tableKey)
+                && !transactionalIndexNames.Contains(indexKey))
+            {
+                postTxConcurrentDrops.Add(dropIx);
+            }
+            else
+            {
+                preTxConcurrentDrops.Add(dropIx);
             }
         }
 
         var sb = new StringBuilder();
-        foreach (var dropIx in concurrentDropIndexOps)
+        foreach (var dropIx in preTxConcurrentDrops)
         {
             var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
                 ? Quote(dropIx.Name)
@@ -336,9 +380,26 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             sb.AppendLine("COMMIT;");
         }
 
-        if (concurrentIndexOps.Count > 0)
+        if (postTxConcurrentDrops.Count > 0)
         {
             if (transactionalOps.Count > 0)
+            {
+                sb.AppendLine();
+            }
+
+            foreach (var dropIx in postTxConcurrentDrops)
+            {
+                var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
+                    ? Quote(dropIx.Name)
+                    : $"{Quote(dropIx.Schema)}.{Quote(dropIx.Name)}";
+                sb.AppendLine($"DROP INDEX CONCURRENTLY IF EXISTS {qualifiedDropIx};");
+                sb.AppendLine();
+            }
+        }
+
+        if (concurrentIndexOps.Count > 0)
+        {
+            if (transactionalOps.Count > 0 && postTxConcurrentDrops.Count == 0)
             {
                 sb.AppendLine();
             }

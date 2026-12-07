@@ -172,10 +172,13 @@ internal static partial class StandaloneSchemaDiffer
 
         var supportsComputedStorageMode = MigrationDialectRegistry.Get(sqlDialect).SupportsComputedStorageMode;
         var recreatedComputedCols = ComputeRecreatedComputedColumns(columnPlan, supportsComputedStorageMode);
+        var dependentDroppedCols = columnPlan.TypeChangedColumns.Count == 0
+            ? recreatedComputedCols
+            : new HashSet<string>(recreatedComputedCols.Concat(columnPlan.TypeChangedColumns), StringComparer.Ordinal);
 
-        var addedCks = DiffCheckConstraintsDropAndRename(oldTable, newTable, recreatedComputedCols, ops);
-        var addedExs = DiffExclusionConstraintsDropAndRename(oldTable, newTable, recreatedComputedCols, ops);
-        var addedIndexes = DiffIndexesDropAndRename(oldTable, newTable, columnPlan.RenameMap, recreatedComputedCols, ops, sqlDialect);
+        var addedCks = DiffCheckConstraintsDropAndRename(oldTable, newTable, dependentDroppedCols, ops);
+        var addedExs = DiffExclusionConstraintsDropAndRename(oldTable, newTable, dependentDroppedCols, ops);
+        var addedIndexes = DiffIndexesDropAndRename(oldTable, newTable, columnPlan.RenameMap, dependentDroppedCols, ops, sqlDialect);
         DiffColumns(newTable, columnPlan, recreatedComputedCols, supportsComputedStorageMode, ops);
 
         if (addPk && newTable.PrimaryKey is not null)

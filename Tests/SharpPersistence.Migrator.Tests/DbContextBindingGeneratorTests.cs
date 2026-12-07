@@ -159,12 +159,15 @@ public sealed class DbContextBindingGeneratorTests
             .Single(t => t.FilePath.EndsWith("Billing_BillingDbContext.DbContextBinding.g.cs", StringComparison.Ordinal));
         var generated = bindingTree.GetText(TestContext.Current.CancellationToken).ToString();
 
-        // Generated constructor + scoped OnModelCreating + OnModelCreatingPartial
+        // Generated single non-nullable constructor + scoped OnModelCreating + OnModelCreatingPartial
         Assert.Contains("public BillingDbContext(", generated);
         Assert.Contains("using SharpPersistence.Migrator.EfCore.PostgreSql;", generated);
-        Assert.Contains("private readonly global::SharpPersistence.Migrator.Models.DatabaseModel? ____dbModel;", generated);
-        Assert.Contains(": this(options)", generated);
-        Assert.Contains("if (____dbModel is not null)", generated);
+        Assert.Contains("private readonly global::SharpPersistence.Migrator.Models.DbMigratorModel ____dbModel;", generated);
+        Assert.Contains("global::SharpPersistence.Migrator.Models.DbMigratorModel dbModel)", generated);
+        Assert.Contains(": base(options)", generated);
+        Assert.Contains("global::System.ArgumentNullException.ThrowIfNull(dbModel);", generated);
+        Assert.DoesNotContain(": this(options)", generated);
+        Assert.DoesNotContain("if (____dbModel is not null)", generated);
         Assert.Contains("modelBuilder.ApplyDatabaseModelForPostgreSql(____dbModel, ____boundEntityTypes);", generated);
         Assert.Contains("partial void OnModelCreatingPartial(global::Microsoft.EntityFrameworkCore.ModelBuilder modelBuilder);", generated);
 
@@ -210,9 +213,9 @@ public sealed class DbContextBindingGeneratorTests
             [BindEntityRegistry<AppRegistry>]
             public sealed partial class AppDbContext : DbContext
             {
-                private readonly DatabaseModel _mySchema;
+                private readonly DbMigratorModel _mySchema;
 
-                public AppDbContext(DbContextOptions<AppDbContext> options, DatabaseModel schema, string tenant)
+                public AppDbContext(DbContextOptions<AppDbContext> options, DbMigratorModel schema, string tenant)
                     : base(options)
                 {
                     _mySchema = schema;
@@ -350,7 +353,7 @@ public sealed class DbContextBindingGeneratorTests
                 public void Configure(IEntityRegistryBuilder registry) { }
             }
 
-            public abstract class AppBaseDbContext<TContext>(DbContextOptions<TContext> options, DatabaseModel schema)
+            public abstract class AppBaseDbContext<TContext>(DbContextOptions<TContext> options, DbMigratorModel schema)
                 : DbContext(options) where TContext : DbContext
             {
                 protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -361,7 +364,7 @@ public sealed class DbContextBindingGeneratorTests
             }
 
             [BindEntityRegistry<BillingRegistry>]
-            public sealed partial class BillingDbContext(DbContextOptions<BillingDbContext> options, DatabaseModel schema)
+            public sealed partial class BillingDbContext(DbContextOptions<BillingDbContext> options, DbMigratorModel schema)
                 : AppBaseDbContext<BillingDbContext>(options, schema);
             """;
 
@@ -418,7 +421,7 @@ public sealed class DbContextBindingGeneratorTests
                 {
                     public static void ApplyDatabaseModelForOracle(
                         this ModelBuilder modelBuilder,
-                        DatabaseModel schema,
+                        DbMigratorModel schema,
                         System.Collections.Generic.IEnumerable<System.Type>? includedEntityTypes = null) { }
                 }
             }
@@ -470,7 +473,7 @@ public sealed class DbContextBindingGeneratorTests
                 {
                     public static void ApplyDatabaseModelForOracle(
                         this ModelBuilder modelBuilder,
-                        DatabaseModel schema,
+                        DbMigratorModel schema,
                         System.Collections.Generic.IEnumerable<System.Type>? includedEntityTypes = null) { }
                 }
             }
@@ -523,9 +526,9 @@ public sealed class DbContextBindingGeneratorTests
 
                 public abstract class BaseAppDbContext : DbContext
                 {
-                    private readonly DatabaseModel _schema;
+                    private readonly DbMigratorModel _schema;
 
-                    protected BaseAppDbContext(DbContextOptions options, DatabaseModel schema)
+                    protected BaseAppDbContext(DbContextOptions options, DbMigratorModel schema)
                         : base(options)
                     {
                         _schema = schema;
@@ -543,7 +546,7 @@ public sealed class DbContextBindingGeneratorTests
                 [BindEntityRegistry<@default>(Pluralize = false)]
                 public sealed partial class @record : BaseAppDbContext
                 {
-                    public @record(DbContextOptions<@record> options, DatabaseModel schema)
+                    public @record(DbContextOptions<@record> options, DbMigratorModel schema)
                         : base(options, schema)
                     {
                     }
@@ -694,5 +697,408 @@ public sealed class DbContextBindingGeneratorTests
         Assert.DoesNotContain("typeof(global::ManualTwinDemo.UnmarkedDto)", generatedText);
         Assert.DoesNotContain("public DbSet<global::ManualTwinDemo.AcmUser>", generatedText);
         Assert.DoesNotContain("public DbSet<global::ManualTwinDemo.RefPolicy>", generatedText);
+    }
+
+    [Fact]
+    public void ReplaceEntity_OmitsStubOnOwningDbContext_KeepsStubOnConsumerDbContext_AndEmitsReplaceEntityTypes()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            [assembly: EntityRegistryRoot]
+
+            namespace ReplaceDemo.Common
+            {
+                public readonly record struct LookupGroup : IEntityGroup;
+
+                [Entity<LookupGroup>]
+                public sealed class AppFeature { public long Id { get; set; } }
+
+                [Entity<LookupGroup>(ReadOnly = true)]
+                public sealed class AcmUser { public long Id { get; set; } }
+
+                [Entity<LookupGroup>(ReadOnly = true)]
+                public sealed class User { public long Id { get; set; } }
+
+                [EntityRegistry<LookupGroup>]
+                public sealed partial class LookupRegistry : IEntityRegistry;
+
+                [BindEntityRegistry<LookupRegistry>]
+                public sealed partial class LookupDbContext : DbContext;
+            }
+
+            namespace ReplaceDemo.Acm
+            {
+                using ReplaceDemo.Common;
+
+                public readonly record struct AcmGroup : IEntityGroup;
+
+                [Entity<AcmGroup>]
+                public sealed class User { public long Id { get; set; } }
+
+                [EntityRegistry<AcmGroup>]
+                [ReplaceEntity<AcmUser, User>]
+                [ReplaceEntity<ReplaceDemo.Common.User, User>]
+                public sealed partial class AcmRegistry : IEntityRegistry;
+
+                [BindEntityRegistry<AcmRegistry>]
+                [BindEntityRegistry<LookupRegistry>(ReadOnly = true)]
+                [EntityRegistryItem<AcmUser>(Exclude = true)]
+                public sealed partial class AcmDbContext : DbContext;
+            }
+            """;
+
+        var (_, diagnostics, runResult) = RunGenerators("ReplaceDemoAsm", source);
+        Assert.Empty(diagnostics);
+
+        var acmCtxText = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("ReplaceDemo_Acm_AcmDbContext.DbContextBinding.g.cs", StringComparison.Ordinal))
+            .GetText(TestContext.Current.CancellationToken)
+            .ToString();
+
+        Assert.Contains("typeof(global::ReplaceDemo.Acm.User)", acmCtxText);
+        Assert.Contains("typeof(global::ReplaceDemo.Common.AppFeature)", acmCtxText);
+        Assert.DoesNotContain("AcmUser", acmCtxText);
+        Assert.DoesNotContain("ReplaceDemo.Common.User", acmCtxText);
+
+        var lookupCtxText = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("ReplaceDemo_Common_LookupDbContext.DbContextBinding.g.cs", StringComparison.Ordinal))
+            .GetText(TestContext.Current.CancellationToken)
+            .ToString();
+
+        Assert.Contains("typeof(global::ReplaceDemo.Common.AcmUser)", lookupCtxText);
+        Assert.Contains("AcmUsers", lookupCtxText);
+
+        var rootText = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("SharpPersistence.Migrator.GeneratedEntityRegistries.g.cs", StringComparison.Ordinal))
+            .GetText(TestContext.Current.CancellationToken)
+            .ToString();
+
+        Assert.Contains("builder.ReplaceEntityTypes(r => r", rootText);
+        Assert.Contains(".Replace<global::ReplaceDemo.Common.AcmUser, global::ReplaceDemo.Acm.User>()", rootText);
+        Assert.Contains(".Replace<global::ReplaceDemo.Common.User, global::ReplaceDemo.Acm.User>()", rootText);
+    }
+
+    [Fact]
+    public void ReplaceEntity_DoesNotOmitStubWhenOwnerIsExcludedOnDbContext()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            namespace ExcludeOwnerDemo
+            {
+                public readonly record struct LookupGroup : IEntityGroup;
+                public readonly record struct AcmGroup : IEntityGroup;
+
+                [Entity<LookupGroup>(ReadOnly = true)]
+                public sealed class AcmUser { public long Id { get; set; } }
+
+                [Entity<AcmGroup>]
+                public sealed class User { public long Id { get; set; } }
+
+                [EntityRegistry<LookupGroup>]
+                public sealed partial class LookupRegistry : IEntityRegistry;
+
+                [EntityRegistry<AcmGroup>]
+                [ReplaceEntity<AcmUser, User>]
+                public sealed partial class AcmRegistry : IEntityRegistry;
+
+                [BindEntityRegistry<AcmRegistry>]
+                [BindEntityRegistry<LookupRegistry>(ReadOnly = true)]
+                [EntityRegistryItem<User>(Exclude = true)]
+                public sealed partial class CustomDbContext : DbContext;
+            }
+            """;
+
+        var (_, diagnostics, runResult) = RunGenerators("ExcludeOwnerDemo", source);
+        Assert.Empty(diagnostics);
+
+        var ctxText = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("ExcludeOwnerDemo_CustomDbContext.DbContextBinding.g.cs", StringComparison.Ordinal))
+            .GetText(TestContext.Current.CancellationToken)
+            .ToString();
+
+        Assert.DoesNotContain("typeof(global::ExcludeOwnerDemo.User)", ctxText);
+        Assert.Contains("typeof(global::ExcludeOwnerDemo.AcmUser)", ctxText);
+    }
+
+    [Fact]
+    public void ReplaceEntity_ReportsSpm015_OnInvalidOrConflictingReplacements()
+    {
+        const string source = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+
+            namespace InvalidReplaceDemo
+            {
+                public readonly record struct GroupA : IEntityGroup;
+                public readonly record struct GroupB : IEntityGroup;
+
+                [Entity<GroupA>(ReadOnly = true)]
+                public sealed class ReadOnlyStub { public long Id { get; set; } }
+
+                [Entity<GroupA>]
+                public sealed class OwnerOne { public long Id { get; set; } }
+
+                [Entity<GroupB>]
+                public sealed class OwnerTwo { public long Id { get; set; } }
+
+                [EntityRegistry<GroupA>]
+                [ReplaceEntity<OwnerOne, OwnerOne>]
+                [ReplaceEntity<OwnerOne, ReadOnlyStub>]
+                [ReplaceEntity<ReadOnlyStub, OwnerOne>]
+                public sealed partial class RegA : IEntityRegistry;
+
+                [EntityRegistry<GroupB>]
+                [ReplaceEntity<ReadOnlyStub, OwnerTwo>]
+                public sealed partial class RegB : IEntityRegistry;
+            }
+            """;
+
+        var (_, diagnostics, _) = RunGenerators("InvalidReplaceDemo", source);
+        var spm015 = diagnostics.Where(d => d.Id == "SPM015").ToList();
+        Assert.Equal(3, spm015.Count);
+    }
+
+    [Fact]
+    public void ReplaceEntity_InternalTypesOnPublicRegistry_ReportsSpm015()
+    {
+        const string source = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+
+            namespace InternalReplaceDemo
+            {
+                public readonly record struct InternalGroup : IEntityGroup;
+
+                [Entity<InternalGroup>(ReadOnly = true)]
+                internal sealed class InternalStub { public long Id { get; set; } }
+
+                [Entity<InternalGroup>]
+                public sealed class PublicOwner { public long Id { get; set; } }
+
+                [EntityRegistry<InternalGroup>]
+                [ReplaceEntity<InternalStub, PublicOwner>]
+                public sealed partial class PublicRegistry : IEntityRegistry;
+            }
+            """;
+
+        var (_, diagnostics, _) = RunGenerators("InternalReplaceDemo", source);
+        var spm015 = diagnostics.Where(d => d.Id == "SPM015").ToList();
+        Assert.Single(spm015);
+    }
+
+    [Fact]
+    public void ReplaceEntity_CrossAssemblyConflict_ReportsSpm015InRootAndDbContext()
+    {
+        const string sharedSource = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+
+            namespace SharedStubs
+            {
+                public readonly record struct SharedGroup : IEntityGroup;
+
+                [Entity<SharedGroup>(ReadOnly = true)]
+                public sealed class AcmUser { public long Id { get; set; } }
+            }
+            """;
+
+        var (sharedComp, sharedDiags, _) = RunGenerators("SharedStubsAsm", sharedSource);
+        Assert.Empty(sharedDiags);
+        var sharedRef = sharedComp.ToMetadataReference();
+
+        const string modASource = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharedStubs;
+
+            namespace ModuleA
+            {
+                public readonly record struct GroupA : IEntityGroup;
+
+                [Entity<GroupA>]
+                public sealed class OwnerA { public long Id { get; set; } }
+
+                [EntityRegistry<GroupA>]
+                [ReplaceEntity<AcmUser, OwnerA>]
+                public sealed partial class RegistryA : IEntityRegistry;
+            }
+            """;
+
+        var (modAComp, modADiags, _) = RunGenerators("ModuleAAsm", modASource, [sharedRef]);
+        Assert.Empty(modADiags);
+        var modARef = modAComp.ToMetadataReference();
+
+        const string modBSource = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharedStubs;
+
+            namespace ModuleB
+            {
+                public readonly record struct GroupB : IEntityGroup;
+
+                [Entity<GroupB>]
+                public sealed class OwnerB { public long Id { get; set; } }
+
+                [EntityRegistry<GroupB>]
+                [ReplaceEntity<AcmUser, OwnerB>]
+                public sealed partial class RegistryB : IEntityRegistry;
+            }
+            """;
+
+        var (modBComp, modBDiags, _) = RunGenerators("ModuleBAsm", modBSource, [sharedRef]);
+        Assert.Empty(modBDiags);
+        var modBRef = modBComp.ToMetadataReference();
+
+        const string rootSource = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+            using ModuleA;
+            using ModuleB;
+
+            [assembly: EntityRegistryRoot]
+
+            namespace RootHost
+            {
+                [BindEntityRegistry<RegistryA>]
+                [BindEntityRegistry<RegistryB>]
+                public sealed partial class UnifiedDbContext : DbContext;
+            }
+            """;
+
+        var (_, rootDiags, _) = RunGenerators("RootHostAsm", rootSource, [sharedRef, modARef, modBRef]);
+        var spm015 = rootDiags.Where(d => d.Id == "SPM015").ToList();
+        Assert.Equal(2, spm015.Count);
+        Assert.Contains(spm015, d => d.GetMessage().Contains("Conflicting [ReplaceEntity] mappings for 'AcmUser'", StringComparison.Ordinal));
+        Assert.Contains(spm015, d => d.GetMessage().Contains("on 'UnifiedDbContext'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ReplaceEntity_ManualOwnerDbSet_SuppressesReplacedStub()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            namespace ManualOwnerDemo
+            {
+                public readonly record struct LookupGroup : IEntityGroup;
+
+                [Entity<LookupGroup>(ReadOnly = true)]
+                public sealed class AcmUser { public long Id { get; set; } }
+
+                [Entity<LookupGroup>]
+                public sealed class User { public long Id { get; set; } }
+
+                [EntityRegistry<LookupGroup>]
+                [ReplaceEntity<AcmUser, User>]
+                public sealed partial class LookupRegistry : IEntityRegistry;
+
+                [BindEntityRegistry<LookupRegistry>(ReadOnly = true)]
+                public sealed partial class HybridDbContext : DbContext
+                {
+                    public DbSet<User> Users => Set<User>();
+                }
+            }
+            """;
+
+        var (_, diagnostics, runResult) = RunGenerators("ManualOwnerDemo", source);
+        Assert.Empty(diagnostics);
+
+        var ctxText = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("ManualOwnerDemo_HybridDbContext.DbContextBinding.g.cs", StringComparison.Ordinal))
+            .GetText(TestContext.Current.CancellationToken)
+            .ToString();
+
+        Assert.DoesNotContain("AcmUsers", ctxText);
+        Assert.DoesNotContain("typeof(global::ManualOwnerDemo.AcmUser)", ctxText);
+        Assert.Contains("typeof(global::ManualOwnerDemo.User)", ctxText);
+    }
+
+    [Fact]
+    public void ReplaceEntity_ReportsSpm015_WhenOwnerDoesNotBelongToDeclaringRegistry()
+    {
+        const string domainSource = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+
+            namespace OwnerCheckDomain
+            {
+                public readonly record struct AcmGroup : IEntityGroup;
+                public readonly record struct BillingGroup : IEntityGroup;
+
+                [Entity<AcmGroup>]
+                public sealed class AcmAccount { public long Id { get; set; } }
+
+                [Entity<BillingGroup>]
+                public sealed class BillingInvoice { public long Id { get; set; } }
+
+                public sealed class PlainDto { public long Id { get; set; } }
+            }
+            """;
+
+        var (domainComp, domainDiags, _) = RunGenerators("OwnerCheckDomainAsm", domainSource);
+        Assert.Empty(domainDiags);
+        var domainRef = domainComp.ToMetadataReference();
+
+        const string infraSource = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using OwnerCheckDomain;
+
+            namespace OwnerCheckInfra
+            {
+                public readonly record struct StubGroup : IEntityGroup;
+
+                [Entity<StubGroup>(ReadOnly = true)]
+                public sealed class StubOne { public long Id { get; set; } }
+
+                [Entity<StubGroup>(ReadOnly = true)]
+                public sealed class StubTwo { public long Id { get; set; } }
+
+                [Entity<StubGroup>(ReadOnly = true)]
+                public sealed class StubThree { public long Id { get; set; } }
+
+                [EntityRegistry<AcmGroup>]
+                [ReplaceEntity<StubOne, AcmAccount>]
+                [ReplaceEntity<StubTwo, BillingInvoice>]
+                [ReplaceEntity<StubThree, PlainDto>]
+                public sealed partial class AcmRegistry : IEntityRegistry;
+            }
+            """;
+
+        var (_, infraDiags, _) = RunGenerators("OwnerCheckInfraAsm", infraSource, [domainRef]);
+        var spm015 = infraDiags.Where(d => d.Id == "SPM015").ToList();
+        Assert.Equal(2, spm015.Count);
+        Assert.Contains(spm015, d => d.GetMessage().Contains("BillingInvoice", StringComparison.Ordinal));
+        Assert.Contains(spm015, d => d.GetMessage().Contains("PlainDto", StringComparison.Ordinal));
+        Assert.DoesNotContain(spm015, d => d.GetMessage().Contains("AcmAccount", StringComparison.Ordinal));
     }
 }

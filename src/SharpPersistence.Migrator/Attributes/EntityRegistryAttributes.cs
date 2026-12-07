@@ -35,6 +35,17 @@ public sealed class EntityConfigurationAttribute<TEntity> : Attribute
 public sealed class EntityRegistryRootAttribute : Attribute;
 
 /// <summary>
+/// Declares that cross-module read-only stub <typeparamref name="TStub"/> represents owning entity
+/// <typeparamref name="TOwner"/> on this registry. <c>AddGeneratedEntityRegistries()</c> automatically
+/// registers the replacement via <c>ReplaceEntityTypes(...)</c>, and <c>[BindEntityRegistry]</c>
+/// omits <typeparamref name="TStub"/> on any <c>DbContext</c> that already binds <typeparamref name="TOwner"/>.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
+public sealed class ReplaceEntityAttribute<TStub, TOwner> : Attribute
+    where TStub : class
+    where TOwner : class;
+
+/// <summary>
 /// Records discovered entity registry types on a compiler-generated entity registry index class.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]

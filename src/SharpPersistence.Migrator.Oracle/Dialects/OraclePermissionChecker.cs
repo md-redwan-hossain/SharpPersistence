@@ -60,7 +60,7 @@ internal static class OraclePermissionChecker
             }
         }
 
-        CheckSystemPrivileges(currentUser, privs, req, ResolveSchema, checks);
+        CheckSystemPrivileges(currentUser, privs, req, ResolveSchema, otherSchemas.Count > 0, checks);
 
         if (!privs.Contains("UNLIMITED TABLESPACE") &&
             (req.TableCreateSchemas.Count > 0 || req.IndexCreateTables.Count > 0 || req.Tablespaces.Count > 0))
@@ -90,11 +90,12 @@ internal static class OraclePermissionChecker
         return checks;
     }
 
-    private static void CheckSystemPrivileges(
+    internal static void CheckSystemPrivileges(
         string currentUser,
         HashSet<string> privs,
         DatabasePermissionRequirements req,
         Func<string?, string> resolveSchema,
+        bool touchesOtherSchemas,
         List<DoctorCheckItem> checks)
     {
         bool IsOwn(string? s) => string.Equals(resolveSchema(s), currentUser, StringComparison.OrdinalIgnoreCase);
@@ -106,63 +107,171 @@ internal static class OraclePermissionChecker
                 checks.Add(new DoctorCheckItem(
                     DoctorSeverity.Error,
                     $"Oracle user '{currentUser}' lacks {privilege} privilege ({reason}).",
-                    Hint: $"""GRANT {privilege} TO "{currentUser}";"""));
+                    Hint: $"""GRANT {privilege} TO "{currentUser}"; (or run 'db-migrator sql migrator-user --dialect oracle')"""));
             }
         }
 
-        if (req.TableCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE TABLE") && !privs.Contains("CREATE ANY TABLE"))
+        void RequireGroup(string category, string reason, params string[] requiredPrivileges)
         {
-            Require("CREATE TABLE", "required to create tables in own schema");
+            var missing = requiredPrivileges.Where(p => !privs.Contains(p)).ToList();
+            if (missing.Count > 0)
+            {
+                var list = string.Join(", ", missing);
+                checks.Add(new DoctorCheckItem(
+                    DoctorSeverity.Error,
+                    $"Oracle user '{currentUser}' lacks {category} privilege(s): {list} ({reason}).",
+                    Hint: $"""GRANT {list} TO "{currentUser}"; (or run 'db-migrator sql migrator-user --dialect oracle')"""));
+            }
         }
 
-        if (req.TableCreateSchemas.Any(s => !IsOwn(s)))
+        if (touchesOtherSchemas)
         {
-            Require("CREATE ANY TABLE", "required to create tables in another schema");
+            // Core cross-schema DDL baseline: always verified so implicit Oracle requirements
+            // (such as IDENTITY columns creating system sequences or COMMENT ON) never fail at runtime.
+            RequireGroup(
+                "cross-schema table",
+                "required to create, alter, and drop tables in other schemas",
+                "CREATE ANY TABLE", "ALTER ANY TABLE", "DROP ANY TABLE");
+
+            RequireGroup(
+                "cross-schema index",
+                "required to create, alter, and drop indexes in other schemas",
+                "CREATE ANY INDEX", "ALTER ANY INDEX", "DROP ANY INDEX");
+
+            RequireGroup(
+                "cross-schema sequence",
+                "required for sequences and IDENTITY columns in other schemas",
+                "CREATE ANY SEQUENCE", "ALTER ANY SEQUENCE", "DROP ANY SEQUENCE", "SELECT ANY SEQUENCE");
+
+            Require("COMMENT ANY TABLE", "required for table and column comments in other schemas");
+        }
+        else
+        {
+            if (req.TableCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE TABLE") && !privs.Contains("CREATE ANY TABLE"))
+            {
+                Require("CREATE TABLE", "required to create tables in own schema");
+            }
+
+            if (req.SequenceCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE SEQUENCE") && !privs.Contains("CREATE ANY SEQUENCE"))
+            {
+                Require("CREATE SEQUENCE", "required for sequences and IDENTITY columns in own schema");
+            }
         }
 
-        if (req.TableAlters.Any(t => !IsOwn(t.Schema)))
-        {
-            Require("ALTER ANY TABLE", "required to alter tables in another schema");
-        }
-
-        if (req.TableDrops.Any(t => !IsOwn(t.Schema)))
-        {
-            Require("DROP ANY TABLE", "required to drop tables in another schema");
-        }
-
-        if (req.SequenceCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE SEQUENCE") && !privs.Contains("CREATE ANY SEQUENCE"))
-        {
-            Require("CREATE SEQUENCE", "required to create sequences in own schema");
-        }
-
-        if (req.SequenceCreateSchemas.Any(s => !IsOwn(s)))
-        {
-            Require("CREATE ANY SEQUENCE", "required to create sequences in another schema");
-        }
-
-        if (req.SequenceAlterSchemas.Any(s => !IsOwn(s)))
-        {
-            Require("ALTER ANY SEQUENCE", "required to alter sequences in another schema");
-        }
-
-        if (req.SequenceDropSchemas.Any(s => !IsOwn(s)))
-        {
-            Require("DROP ANY SEQUENCE", "required to drop sequences in another schema");
-        }
-
-        if (req.IndexCreateTables.Any(t => !IsOwn(t.Schema)))
-        {
-            Require("CREATE ANY INDEX", "required to create indexes in another schema");
-        }
-
-        if (req.IndexDropSchemas.Any(s => !IsOwn(s)))
-        {
-            Require("DROP ANY INDEX", "required to drop indexes in another schema");
-        }
-
+        // Script-driven checks: only required when pending scripts actually use these operations.
         if (req.ObjectGrants.Any(g => !IsOwn(g.ObjectSchema)))
         {
             Require("GRANT ANY OBJECT PRIVILEGE", "required to grant object privileges on tables in another schema");
+        }
+
+        if (req.ViewCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE VIEW") && !privs.Contains("CREATE ANY VIEW"))
+        {
+            Require("CREATE VIEW", "required to create views in own schema");
+        }
+
+        if (req.ViewCreateSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("CREATE ANY VIEW", "required to create views in another schema");
+        }
+
+        if (req.ViewDropSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("DROP ANY VIEW", "required to drop views in another schema");
+        }
+
+        if (req.ProcedureCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE PROCEDURE") && !privs.Contains("CREATE ANY PROCEDURE"))
+        {
+            Require("CREATE PROCEDURE", "required to create procedures/functions/packages in own schema");
+        }
+
+        if (req.ProcedureCreateSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("CREATE ANY PROCEDURE", "required to create procedures/functions/packages in another schema");
+        }
+
+        if (req.ProcedureAlterSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("ALTER ANY PROCEDURE", "required to alter procedures/functions/packages in another schema");
+        }
+
+        if (req.ProcedureDropSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("DROP ANY PROCEDURE", "required to drop procedures/functions/packages in another schema");
+        }
+
+        if (req.TriggerCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE TRIGGER") && !privs.Contains("CREATE ANY TRIGGER"))
+        {
+            Require("CREATE TRIGGER", "required to create triggers in own schema");
+        }
+
+        if (req.TriggerCreateSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("CREATE ANY TRIGGER", "required to create triggers in another schema");
+        }
+
+        if (req.TriggerAlterSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("ALTER ANY TRIGGER", "required to alter triggers in another schema");
+        }
+
+        if (req.TriggerDropSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("DROP ANY TRIGGER", "required to drop triggers in another schema");
+        }
+
+        if (req.TypeCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE TYPE") && !privs.Contains("CREATE ANY TYPE"))
+        {
+            Require("CREATE TYPE", "required to create types in own schema");
+        }
+
+        if (req.TypeCreateSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("CREATE ANY TYPE", "required to create types in another schema");
+        }
+
+        if (req.TypeAlterSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("ALTER ANY TYPE", "required to alter types in another schema");
+        }
+
+        if (req.TypeDropSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("DROP ANY TYPE", "required to drop types in another schema");
+        }
+
+        if (req.SynonymCreateSchemas.Any(IsOwn) && !privs.Contains("CREATE SYNONYM") && !privs.Contains("CREATE ANY SYNONYM"))
+        {
+            Require("CREATE SYNONYM", "required to create synonyms in own schema");
+        }
+
+        if (req.SynonymCreateSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("CREATE ANY SYNONYM", "required to create synonyms in another schema");
+        }
+
+        if (req.SynonymDropSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("DROP ANY SYNONYM", "required to drop synonyms in another schema");
+        }
+
+        if (req.DmlSelectSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("SELECT ANY TABLE", "required to query/update/delete tables in another schema");
+        }
+
+        if (req.DmlInsertSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("INSERT ANY TABLE", "required to insert rows into tables in another schema");
+        }
+
+        if (req.DmlUpdateSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("UPDATE ANY TABLE", "required to update rows in tables in another schema");
+        }
+
+        if (req.DmlDeleteSchemas.Any(s => !IsOwn(s)))
+        {
+            Require("DELETE ANY TABLE", "required to delete rows from tables in another schema");
         }
     }
 
@@ -319,16 +428,23 @@ internal static class OraclePermissionChecker
         if (crossRefs.Count == 0) return;
 
         var targetSchemas = crossRefs.Select(x => x.PrincipalSchema).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var targetTableSet = crossRefs.Select(x => x.PrincipalTable).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var existingTables = new HashSet<(string Owner, string Table)>();
-        await using (var cmd = conn.CreateCommand())
+        foreach (var ownerBatch in targetSchemas.Chunk(SqlFormatHelper.OracleMaxInListSize))
         {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = 120;
             OracleCommandHelper.EnableBindByName(cmd);
-            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "o", targetSchemas);
-            cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE {inPredicate}";
+            var ownerPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "o", ownerBatch);
+            cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE {ownerPredicate}";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
-                existingTables.Add((reader.GetString(0).ToUpperInvariant(), reader.GetString(1).ToUpperInvariant()));
+                var tableName = reader.GetString(1);
+                if (targetTableSet.Contains(tableName))
+                {
+                    existingTables.Add((reader.GetString(0).ToUpperInvariant(), tableName.ToUpperInvariant()));
+                }
             }
         }
 
@@ -342,21 +458,24 @@ internal static class OraclePermissionChecker
         {
             try
             {
-                await using var cmd = conn.CreateCommand();
-                OracleCommandHelper.EnableBindByName(cmd);
-                var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "d", targetSchemas);
-                cmd.CommandText = $"""
-                    SELECT GRANTEE, OWNER, TABLE_NAME
-                    FROM DBA_TAB_PRIVS
-                    WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
-                    """;
-                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                foreach (var schemaBatch in targetSchemas.Chunk(SqlFormatHelper.OracleMaxInListSize))
                 {
-                    grantedRefs.Add((
-                        reader.GetString(0).ToUpperInvariant(),
-                        reader.GetString(1).ToUpperInvariant(),
-                        reader.GetString(2).ToUpperInvariant()));
+                    await using var cmd = conn.CreateCommand();
+                    OracleCommandHelper.EnableBindByName(cmd);
+                    var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "OWNER", "d", schemaBatch);
+                    cmd.CommandText = $"""
+                        SELECT GRANTEE, OWNER, TABLE_NAME
+                        FROM DBA_TAB_PRIVS
+                        WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
+                        """;
+                    await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        grantedRefs.Add((
+                            reader.GetString(0).ToUpperInvariant(),
+                            reader.GetString(1).ToUpperInvariant(),
+                            reader.GetString(2).ToUpperInvariant()));
+                    }
                 }
 
                 usedDbaTabPrivs = true;
@@ -369,21 +488,24 @@ internal static class OraclePermissionChecker
 
         if (!usedDbaTabPrivs)
         {
-            await using var cmd = conn.CreateCommand();
-            OracleCommandHelper.EnableBindByName(cmd);
-            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "TABLE_SCHEMA", "g", targetSchemas);
-            cmd.CommandText = $"""
-                SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME
-                FROM ALL_TAB_PRIVS
-                WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
-                """;
-            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            foreach (var schemaBatch in targetSchemas.Chunk(SqlFormatHelper.OracleMaxInListSize))
             {
-                grantedRefs.Add((
-                    reader.GetString(0).ToUpperInvariant(),
-                    reader.GetString(1).ToUpperInvariant(),
-                    reader.GetString(2).ToUpperInvariant()));
+                await using var cmd = conn.CreateCommand();
+                OracleCommandHelper.EnableBindByName(cmd);
+                var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "TABLE_SCHEMA", "g", schemaBatch);
+                cmd.CommandText = $"""
+                    SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME
+                    FROM ALL_TAB_PRIVS
+                    WHERE PRIVILEGE = 'REFERENCES' AND {inPredicate}
+                    """;
+                await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    grantedRefs.Add((
+                        reader.GetString(0).ToUpperInvariant(),
+                        reader.GetString(1).ToUpperInvariant(),
+                        reader.GetString(2).ToUpperInvariant()));
+                }
             }
         }
 
@@ -452,14 +574,17 @@ internal static class OraclePermissionChecker
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (schemas.Count == 0) return found;
 
-        await using var cmd = conn.CreateCommand();
-        OracleCommandHelper.EnableBindByName(cmd);
-        var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "USERNAME", "u", schemas);
-        cmd.CommandText = $"SELECT USERNAME FROM ALL_USERS WHERE {inPredicate}";
-        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        foreach (var schemaBatch in schemas.Chunk(SqlFormatHelper.OracleMaxInListSize))
         {
-            found.Add(reader.GetString(0).ToUpperInvariant());
+            await using var cmd = conn.CreateCommand();
+            OracleCommandHelper.EnableBindByName(cmd);
+            var inPredicate = SqlFormatHelper.BuildOracleChunkedInPredicate(cmd, "USERNAME", "u", schemaBatch);
+            cmd.CommandText = $"SELECT USERNAME FROM ALL_USERS WHERE {inPredicate}";
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                found.Add(reader.GetString(0).ToUpperInvariant());
+            }
         }
 
         return found;

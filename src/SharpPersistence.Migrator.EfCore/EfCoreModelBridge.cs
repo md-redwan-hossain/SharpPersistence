@@ -1,5 +1,5 @@
-using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -11,12 +11,12 @@ namespace SharpPersistence.Migrator.EfCore;
 
 internal static class EfCoreModelBridge
 {
-    private static readonly ConcurrentDictionary<Type, string[]> OwnedClrPropertyCache = new();
-    private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PublicInstancePropertyCache = new();
+    private static readonly ConditionalWeakTable<Type, string[]> OwnedClrPropertyCache = new();
+    private static readonly ConditionalWeakTable<Type, PropertyInfo[]> PublicInstancePropertyCache = new();
 
     internal static void ApplyDatabaseModel(
         this ModelBuilder modelBuilder,
-        DatabaseModel schema,
+        DbMigratorModel schema,
         IEfCoreProviderBridge providerBridge,
         IEnumerable<Type>? includedEntityTypes = null)
     {
@@ -109,7 +109,7 @@ internal static class EfCoreModelBridge
     }
 
     private static bool TryResolveReplacementTarget(
-        DatabaseModel schema,
+        DbMigratorModel schema,
         Type clrType,
         out Type owningClrType,
         out TableSchema owningTable)
@@ -190,7 +190,7 @@ internal static class EfCoreModelBridge
             return false;
         }
 
-        var props = PublicInstancePropertyCache.GetOrAdd(
+        var props = PublicInstancePropertyCache.GetValue(
             clrType,
             static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
 
@@ -229,7 +229,7 @@ internal static class EfCoreModelBridge
         {
             entity.ToTable(owningTable.TableName, owningTable.Schema, static tb => tb.ExcludeFromMigrations());
 
-            var props = PublicInstancePropertyCache.GetOrAdd(
+            var props = PublicInstancePropertyCache.GetValue(
                 clrType,
                 static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
             var propNames = new HashSet<string>(props.Length, StringComparer.Ordinal);
@@ -367,7 +367,7 @@ internal static class EfCoreModelBridge
         {
             if (ReferenceEquals(node.Expression, oldParam))
             {
-                var props = PublicInstancePropertyCache.GetOrAdd(
+                var props = PublicInstancePropertyCache.GetValue(
                     targetClrType,
                     static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
                 PropertyInfo? targetProp = null;
@@ -504,7 +504,7 @@ internal static class EfCoreModelBridge
 
             if (includedSet is not null)
             {
-                var props = PublicInstancePropertyCache.GetOrAdd(
+                var props = PublicInstancePropertyCache.GetValue(
                     clrType,
                     static t => t.GetProperties(BindingFlags.Public | BindingFlags.Instance));
                 IgnoreUnboundNavigations(
@@ -661,6 +661,14 @@ internal static class EfCoreModelBridge
                 genDef == typeof(System.Collections.ObjectModel.ReadOnlyCollection<>))
             {
                 return propertyType.GetGenericArguments()[0];
+            }
+        }
+
+        foreach (var iface in propertyType.GetInterfaces())
+        {
+            if (iface.IsGenericType && iface.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+            {
+                return iface.GetGenericArguments()[0];
             }
         }
 
@@ -827,9 +835,9 @@ internal static class EfCoreModelBridge
 
         // Ignore any unconfigured CLR properties on the owned type (e.g. an unconfigured nested owned type
         // that is configured on another sibling OwnsOne of the same CLR type) so EF Core does not throw.
-        var clrPropNames = OwnedClrPropertyCache.GetOrAdd(owned.OwnedClrType, static t =>
+        var clrPropNames = OwnedClrPropertyCache.GetValue(owned.OwnedClrType, static t =>
             t.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(static p => p.GetIndexParameters().Length == 0 && p.CanRead && p.CanWrite)
+                .Where(static p => p.GetIndexParameters().Length == 0 && p.CanRead)
                 .Select(static p => p.Name)
                 .ToArray());
 
@@ -853,7 +861,8 @@ internal static class EfCoreModelBridge
                 if (ix.IncludedPropertyNames is { Count: > 0 } incProps)
                 {
                     var localInc = incProps
-                        .Select(p => p.StartsWith(prefixWithDot, StringComparison.Ordinal) ? p[prefixWithDot.Length..] : p)
+                        .Where(p => p.StartsWith(prefixWithDot, StringComparison.Ordinal))
+                        .Select(p => p[prefixWithDot.Length..])
                         .ToList();
                     effectiveIx = new IndexSchema
                     {
@@ -866,7 +875,7 @@ internal static class EfCoreModelBridge
                         AreNullsDistinct = ix.AreNullsDistinct,
                         FilterSql = ix.FilterSql,
                         IncludedColumnNames = ix.IncludedColumnNames,
-                        IncludedPropertyNames = localInc,
+                        IncludedPropertyNames = localInc.Count > 0 ? localInc : null,
                         Method = ix.Method,
                         Tablespace = ix.Tablespace,
                         StorageParameters = ix.StorageParameters,

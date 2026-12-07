@@ -6,7 +6,7 @@ namespace SharpPersistence.Migrator.EfCore;
 
 internal interface IEfCoreProviderBridge
 {
-    void ConfigureModel(ModelBuilder modelBuilder, DatabaseModel schema) { }
+    void ConfigureModel(ModelBuilder modelBuilder, DbMigratorModel schema) { }
 
     void ConfigureTable(EntityTypeBuilder entityBuilder, TableBuilder tableBuilder, TableSchema table) { }
 

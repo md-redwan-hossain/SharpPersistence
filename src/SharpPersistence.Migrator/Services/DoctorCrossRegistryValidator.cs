@@ -98,12 +98,6 @@ internal sealed class DoctorCrossRegistryValidator(
                 {
                     TrackConstraint(NamingFormatter.TruncateIdentifier(fk.ConstraintName, tb.Dialect));
                 }
-
-                var autoIxName = tb.TryResolveAutoForeignKeyIndexName(fk);
-                if (autoIxName is not null)
-                {
-                    TrackIndex(autoIxName);
-                }
             }
 
             foreach (var ckName in tb.CheckConstraints.Keys)

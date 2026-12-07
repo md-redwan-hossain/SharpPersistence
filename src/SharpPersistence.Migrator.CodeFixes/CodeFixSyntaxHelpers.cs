@@ -36,7 +36,10 @@ internal static class CodeFixSyntaxHelpers
 
         if (makeSealed)
         {
-            existing.RemoveAll(m => m.IsKind(SyntaxKind.AbstractKeyword) || m.IsKind(SyntaxKind.StaticKeyword));
+            existing.RemoveAll(m =>
+                m.IsKind(SyntaxKind.AbstractKeyword) ||
+                m.IsKind(SyntaxKind.StaticKeyword) ||
+                m.IsKind(SyntaxKind.FileKeyword));
             if (!existing.Any(m => m.IsKind(SyntaxKind.SealedKeyword)))
             {
                 var partialIdx = existing.FindIndex(m => m.IsKind(SyntaxKind.PartialKeyword));
@@ -166,7 +169,9 @@ internal static class CodeFixSyntaxHelpers
 
         if (compilationUnit.DescendantNodes()
             .OfType<UsingDirectiveSyntax>()
-            .Any(u => string.Equals(u.Name?.ToString(), namespaceName, StringComparison.Ordinal)))
+            .Any(u => u.Alias is null &&
+                      u.StaticKeyword.IsKind(SyntaxKind.None) &&
+                      string.Equals(u.Name?.ToString(), namespaceName, StringComparison.Ordinal)))
         {
             return root;
         }

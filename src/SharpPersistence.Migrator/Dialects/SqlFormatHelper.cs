@@ -38,13 +38,15 @@ internal static class SqlFormatHelper
         return string.Join(", ", names);
     }
 
+    public const int OracleMaxInListSize = 1000;
+
     public static string BuildOracleChunkedInPredicate(
         DbCommand cmd,
         string columnExpression,
         string prefix,
         IReadOnlyCollection<string> values,
         bool uppercaseValues = true,
-        int chunkSize = 1000)
+        int chunkSize = OracleMaxInListSize)
     {
         if (values.Count == 0)
         {
@@ -141,5 +143,21 @@ internal static class SqlFormatHelper
         return new EfCoreHistoryReadResult(
             discoveredNames,
             ids.OrderBy(id => id, StringComparer.Ordinal).ToList());
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.MethodInfo?> ClearPoolCache = new();
+
+    public static void TryClearPool(DbConnection conn)
+    {
+        try
+        {
+            var method = ClearPoolCache.GetOrAdd(conn.GetType(), static type =>
+                type.GetMethod("ClearPool", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static, [type]));
+            method?.Invoke(null, [conn]);
+        }
+        catch
+        {
+            // Best-effort pool eviction.
+        }
     }
 }

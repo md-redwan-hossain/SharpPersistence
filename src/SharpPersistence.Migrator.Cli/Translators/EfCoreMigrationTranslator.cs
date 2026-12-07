@@ -63,7 +63,9 @@ internal static partial class EfCoreMigrationTranslator
             return [];
         }
 
-        var assemblies = (searchAssemblies ?? AppDomain.CurrentDomain.GetAssemblies()).Distinct().ToList();
+        var assemblies = (searchAssemblies ?? AppDomain.CurrentDomain.GetAssemblies().Where(IsCandidateMigrationAssembly))
+            .Distinct()
+            .ToList();
         var compiledById = new Dictionary<string, (Type MigrationType, Type MigrationBaseType)>(StringComparer.Ordinal);
 
         foreach (var asm in assemblies)
@@ -149,6 +151,26 @@ internal static partial class EfCoreMigrationTranslator
         }
 
         return results;
+    }
+
+    private static bool IsCandidateMigrationAssembly(Assembly assembly)
+    {
+        if (assembly.IsDynamic)
+        {
+            return false;
+        }
+
+        var name = assembly.GetName().Name;
+        if (string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+
+        return !name.Equals("System", StringComparison.OrdinalIgnoreCase) &&
+               !name.StartsWith("System.", StringComparison.OrdinalIgnoreCase) &&
+               !name.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) &&
+               !name.Equals("netstandard", StringComparison.OrdinalIgnoreCase) &&
+               !name.Equals("mscorlib", StringComparison.OrdinalIgnoreCase);
     }
 
     private static Type? FindEfCoreMigrationBaseType(Type type)
@@ -448,6 +470,27 @@ internal static partial class EfCoreMigrationTranslator
 
                 case "DropCheckConstraintOperation":
                     pendingSchemaOps.Add(new DropCheckConstraintOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        GetRequiredString(op, "Name")));
+                    break;
+
+                case "AddUniqueConstraintOperation":
+                    var aucCols = GetStringArray(op, "Columns");
+                    pendingSchemaOps.Add(new CreateIndexOp(
+                        GetProp<string>(op, "Schema"),
+                        GetRequiredString(op, "Table"),
+                        new IndexSchema
+                        {
+                            Name = GetRequiredString(op, "Name"),
+                            Keys = aucCols.Select(static c => new IndexKeySchema { ColumnName = c }).ToList(),
+                            PropertyNames = [.. aucCols],
+                            IsUnique = true
+                        }));
+                    break;
+
+                case "DropUniqueConstraintOperation":
+                    pendingSchemaOps.Add(new DropIndexOp(
                         GetProp<string>(op, "Schema"),
                         GetRequiredString(op, "Table"),
                         GetRequiredString(op, "Name")));

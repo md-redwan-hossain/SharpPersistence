@@ -545,7 +545,7 @@ internal static partial class ScriptRepairService
 
     private static bool IsAlreadyIdempotent(string sql, SqlDialect dialect)
     {
-        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql).TrimStart();
+        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql, stripDollarQuoted: dialect != SqlDialect.PostgreSql).TrimStart();
         if (dialect == SqlDialect.PostgreSql)
         {
             if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase) ||
@@ -696,28 +696,43 @@ internal static partial class ScriptRepairService
             ? trimmed.TrimEnd('/').TrimEnd()
             : trimmed.TrimEnd(';').TrimEnd();
         var escapedInner = EscapeSqlLiteral(inner);
-        var schema = EscapeSqlLiteral((stmt.Schema ?? string.Empty).Trim());
-        var table = EscapeSqlLiteral((stmt.TableName ?? string.Empty).Trim());
-        var obj = EscapeSqlLiteral(stmt.ObjectName.Trim());
+        static string OracleMatch(string column, string rawValue)
+        {
+            var trimmed = rawValue.Trim();
+            var upper = trimmed.ToUpperInvariant();
+            if (string.Equals(trimmed, upper, StringComparison.Ordinal))
+            {
+                return $"{column} = '{EscapeSqlLiteral(trimmed)}'";
+            }
 
-        var ownerClause = string.IsNullOrEmpty(schema)
+            return $"{column} IN ('{EscapeSqlLiteral(trimmed)}', '{EscapeSqlLiteral(upper)}')";
+        }
+
+        var rawSchema = stmt.Schema?.Trim() ?? string.Empty;
+        var rawTable = stmt.TableName?.Trim() ?? string.Empty;
+        var rawObj = stmt.ObjectName.Trim();
+
+        var ownerClause = string.IsNullOrEmpty(rawSchema)
             ? "OWNER = USER"
-            : $"OWNER = '{schema}'";
+            : OracleMatch("OWNER", rawSchema);
+        var seqOwnerClause = string.IsNullOrEmpty(rawSchema)
+            ? "SEQUENCE_OWNER = USER"
+            : OracleMatch("SEQUENCE_OWNER", rawSchema);
 
         var countQuery = stmt.ObjectType switch
         {
             "Table" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TABLES WHERE {ownerClause} AND TABLE_NAME = '{obj}'",
+                $"SELECT COUNT(*) INTO v_count FROM ALL_TABLES WHERE {ownerClause} AND {OracleMatch("TABLE_NAME", rawObj)}",
             "Column" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TAB_COLUMNS WHERE {ownerClause} AND TABLE_NAME = '{table}' AND COLUMN_NAME = '{obj}'",
+                $"SELECT COUNT(*) INTO v_count FROM ALL_TAB_COLUMNS WHERE {ownerClause} AND {OracleMatch("TABLE_NAME", rawTable)} AND {OracleMatch("COLUMN_NAME", rawObj)}",
             "Constraint" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_CONSTRAINTS WHERE {ownerClause} AND CONSTRAINT_NAME = '{obj}'",
+                $"SELECT COUNT(*) INTO v_count FROM ALL_CONSTRAINTS WHERE {ownerClause} AND {OracleMatch("CONSTRAINT_NAME", rawObj)}",
             "Index" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_INDEXES WHERE {ownerClause} AND INDEX_NAME = '{obj}'",
+                $"SELECT COUNT(*) INTO v_count FROM ALL_INDEXES WHERE {ownerClause} AND {OracleMatch("INDEX_NAME", rawObj)}",
             "Sequence" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_SEQUENCES WHERE {(string.IsNullOrEmpty(schema) ? "SEQUENCE_OWNER = USER" : $"SEQUENCE_OWNER = '{schema}'")} AND SEQUENCE_NAME = '{obj}'",
+                $"SELECT COUNT(*) INTO v_count FROM ALL_SEQUENCES WHERE {seqOwnerClause} AND {OracleMatch("SEQUENCE_NAME", rawObj)}",
             "Type" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TYPES WHERE {ownerClause} AND TYPE_NAME = '{obj}'",
+                $"SELECT COUNT(*) INTO v_count FROM ALL_TYPES WHERE {ownerClause} AND {OracleMatch("TYPE_NAME", rawObj)}",
             _ => null,
         };
 

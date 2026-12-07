@@ -241,27 +241,6 @@ internal sealed class DoctorEntityValidator(
             return null;
         }
 
-        foreach (var fk in tb.ForeignKeys)
-        {
-            if (!fk.DependentProps.All(tb.ColumnsByProp.ContainsKey))
-            {
-                continue;
-            }
-
-            var depCols = fk.DependentProps.Select(p => tb.ColumnsByProp[p].ColumnName).ToList();
-            var autoIxName = tb.TryResolveAutoForeignKeyIndexName(fk, depCols);
-            if (autoIxName is not null)
-            {
-                resolvedIndexes.Add(new IndexSchema
-                {
-                    Name = autoIxName,
-                    Keys = depCols.Select(static c => new IndexKeySchema { ColumnName = c }).ToList(),
-                    PropertyNames = [.. fk.DependentProps],
-                    IsUnique = true
-                });
-            }
-        }
-
         List<string>? pkCols = null;
         string? pkName = null;
         if (tb.PkProperties.Count > 0 && tb.PkProperties.All(tb.ColumnsByProp.ContainsKey))

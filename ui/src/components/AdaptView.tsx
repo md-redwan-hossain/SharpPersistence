@@ -129,12 +129,15 @@ function formatAdaptExport(dialect: string, tables: UiAdaptTable[], markdown: bo
   return [...header, ...targets.map((t) => formatTableExport(t, markdown))].join(markdown ? "\n" : "\n\n");
 }
 
-function CopyInlineButton({ text, label }: { text: string; label?: string }) {
+const ADAPT_PAGE_SIZE = 100;
+
+function CopyInlineButton({ text, label }: { text: string | (() => string); label?: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
     if (!navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(text).then(
+    const value = typeof text === "function" ? text() : text;
+    void navigator.clipboard.writeText(value).then(
       () => {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
@@ -350,7 +353,14 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
   const [selectedIssueType, setSelectedIssueType] = useState<IssueTypeFilter | "all">("all");
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [visibleCount, setVisibleCount] = useState(ADAPT_PAGE_SIZE);
+  const [otherVisibleCounts, setOtherVisibleCounts] = useState<Record<string, number>>({});
   const [copiedAllMode, setCopiedAllMode] = useState<"markdown" | "text" | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(ADAPT_PAGE_SIZE);
+    setOtherVisibleCounts({});
+  }, [filterMode, selectedIssueType, search, report]);
 
   const [selectedOther, setSelectedOther] = useState<{ schema: string; table: string } | null>(null);
   const [otherInspection, setOtherInspection] = useState<UiAdaptOtherTableInspection | null>(null);
@@ -804,36 +814,59 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                 <div className="lg:col-span-4 rounded-lg border border-border bg-card divide-y divide-border overflow-hidden self-start">
-                  {filteredOtherSchemas.map((group) => (
-                    <div key={group.schema || "(default)"} className="p-3 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs font-semibold text-foreground">
-                          {group.schema || "(default)"}
-                        </span>
-                        <span className="text-[11px] text-muted-foreground">{group.tableNames.length}</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {group.tableNames.map((tbl) => {
-                          const isSelected =
-                            selectedOther?.schema === group.schema && selectedOther?.table === tbl;
-                          return (
-                            <button
-                              key={tbl}
-                              type="button"
-                              onClick={() => void inspectOtherTable(group.schema, tbl)}
-                              className={`px-2 py-1 rounded font-mono text-[11px] border transition cursor-pointer ${
-                                isSelected
-                                  ? "bg-accent text-accent-foreground border-foreground/40 font-semibold"
-                                  : "bg-muted/60 border-border/80 text-foreground hover:bg-muted"
-                              }`}
+                  {filteredOtherSchemas.map((group) => {
+                    const schemaKey = group.schema || "(default)";
+                    const cap = otherVisibleCounts[schemaKey] ?? ADAPT_PAGE_SIZE;
+                    const visibleTableNames = group.tableNames.slice(0, cap);
+                    const remaining = group.tableNames.length - visibleTableNames.length;
+                    return (
+                      <div key={schemaKey} className="p-3 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-xs font-semibold text-foreground">
+                            {schemaKey}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">{group.tableNames.length}</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {visibleTableNames.map((tbl) => {
+                            const isSelected =
+                              selectedOther?.schema === group.schema && selectedOther?.table === tbl;
+                            return (
+                              <button
+                                key={tbl}
+                                type="button"
+                                onClick={() => void inspectOtherTable(group.schema, tbl)}
+                                className={`px-2 py-1 rounded font-mono text-[11px] border transition cursor-pointer ${
+                                  isSelected
+                                    ? "bg-accent text-accent-foreground border-foreground/40 font-semibold"
+                                    : "bg-muted/60 border-border/80 text-foreground hover:bg-muted"
+                                }`}
+                              >
+                                {tbl}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {remaining > 0 && (
+                          <div className="pt-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px] w-full"
+                              onClick={() =>
+                                setOtherVisibleCounts((prev) => ({
+                                  ...prev,
+                                  [schemaKey]: (prev[schemaKey] ?? ADAPT_PAGE_SIZE) + ADAPT_PAGE_SIZE,
+                                }))
+                              }
                             >
-                              {tbl}
-                            </button>
-                          );
-                        })}
+                              Show {Math.min(ADAPT_PAGE_SIZE, remaining)} more ({remaining} remaining)
+                            </Button>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className="lg:col-span-8 rounded-lg border border-border bg-card min-h-[260px]">
                   <OtherTableInspector
@@ -861,7 +894,7 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60 text-xs">
-                  {filteredTables.map((t) => (
+                  {filteredTables.slice(0, visibleCount).map((t) => (
                     <tr key={`${t.registryName}:${t.qualifiedName}`} className="hover:bg-muted/20">
                       <td className="px-3.5 py-2 font-semibold text-foreground">{t.entityName}</td>
                       <td className="px-3.5 py-2 font-mono text-[11px] text-muted-foreground">{t.qualifiedName}</td>
@@ -875,13 +908,24 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                   ))}
                 </tbody>
               </table>
+              {filteredTables.length > visibleCount && (
+                <div className="p-2.5 border-t border-border bg-muted/20 flex items-center justify-center">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setVisibleCount((c) => c + ADAPT_PAGE_SIZE)}
+                  >
+                    Show more ({filteredTables.length - visibleCount} remaining)
+                  </Button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredTables.map((t) => {
+              {filteredTables.slice(0, visibleCount).map((t) => {
                 const key = `${t.registryName}:${t.qualifiedName}`;
-                const isOpen = !t.isAligned && (expanded[key] ?? true);
-                const allUnmappedProps = t.unmappedColumns.map((u) => u.propertySnippet).join("\n");
+                const isOpen = !t.isAligned && (expanded[key] ?? filteredTables.length <= 25);
+                const allUnmappedProps = isOpen ? t.unmappedColumns.map((u) => u.propertySnippet).join("\n") : "";
 
                 return (
                   <div key={key} className="rounded-lg border border-border bg-card overflow-hidden">
@@ -930,11 +974,11 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                               </span>
                             )}
                             <CopyInlineButton
-                              text={formatAdaptExport(report.dialect, [t], false)}
+                              text={() => formatAdaptExport(report.dialect, [t], false)}
                               label="Copy Text"
                             />
                             <CopyInlineButton
-                              text={formatAdaptExport(report.dialect, [t], true)}
+                              text={() => formatAdaptExport(report.dialect, [t], true)}
                               label="Copy Markdown"
                             />
                           </>
@@ -1074,6 +1118,17 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                   </div>
                 );
               })}
+              {filteredTables.length > visibleCount && (
+                <div className="flex items-center justify-center pt-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setVisibleCount((c) => c + ADAPT_PAGE_SIZE)}
+                  >
+                    Show more ({filteredTables.length - visibleCount} remaining)
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </>

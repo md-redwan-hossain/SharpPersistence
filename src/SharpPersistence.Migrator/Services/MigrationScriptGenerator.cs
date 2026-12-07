@@ -215,7 +215,8 @@ internal sealed class MigrationScriptGenerator(
                         mainPostSnapshotJson,
                         options.Dialect,
                         options.Oracle.Compatibility,
-                        result.Operations);
+                        result.Operations,
+                        options.Oracle);
                     await File.WriteAllTextAsync(GetUndoSqlPath(mainPath), undoSql, ct).ConfigureAwait(false);
 
                     var patch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
@@ -251,7 +252,7 @@ internal sealed class MigrationScriptGenerator(
                         .ToList();
                     var deferredUndoSql = circularFkDrops.Count > 0
                         ? dialect.CreateDdlGenerator().GenerateSql(circularFkDrops)
-                        : UndoSnapshotPatchBuilder.BuildUndoSql(previousJson, result.UpdatedSnapshotJson, options.Dialect, options.Oracle.Compatibility);
+                        : UndoSnapshotPatchBuilder.BuildUndoSql(previousJson, result.UpdatedSnapshotJson, options.Dialect, options.Oracle.Compatibility, oracleOptions: options.Oracle);
                     await File.WriteAllTextAsync(GetUndoSqlPath(deferredPath), deferredUndoSql, ct).ConfigureAwait(false);
 
                     UndoSnapshotPatch deferredPatch;
@@ -369,7 +370,7 @@ internal sealed class MigrationScriptGenerator(
             ? await File.ReadAllTextAsync(globalSnapshotPath, ct).ConfigureAwait(false)
             : null;
 
-        var globalSchema = new DatabaseModel
+        var globalSchema = new DbMigratorModel
         {
             Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
             Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null
@@ -561,12 +562,12 @@ internal sealed class MigrationScriptGenerator(
         return (FormatPartition(preStatements), FormatPartition(dropStatements));
     }
 
-    private static async Task<Dictionary<string, (string FilePath, string Json, DatabaseModel Model)>> LoadOrphanedSnapshotsAsync(
+    private static async Task<Dictionary<string, (string FilePath, string Json, DbMigratorModel Model)>> LoadOrphanedSnapshotsAsync(
         string stateDir,
         IReadOnlyList<IEntityRegistry> activeRegistries,
         CancellationToken ct)
     {
-        var result = new Dictionary<string, (string, string, DatabaseModel)>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, (string, string, DbMigratorModel)>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(stateDir))
         {
             return result;
@@ -599,8 +600,8 @@ internal sealed class MigrationScriptGenerator(
     }
 
     private static (string RegistryName, string FilePath, string Json, List<string> MatchedTables)? FindMatchingOrphanSnapshot(
-        Dictionary<string, (string FilePath, string Json, DatabaseModel Model)> orphans,
-        DatabaseModel currentSchema)
+        Dictionary<string, (string FilePath, string Json, DbMigratorModel Model)> orphans,
+        DbMigratorModel currentSchema)
     {
         var currentQualified = currentSchema.Tables.Select(t => t.QualifiedName).ToHashSet(StringComparer.Ordinal);
         var currentEntities = currentSchema.Tables.Select(t => t.EntityName).ToHashSet(StringComparer.Ordinal);

@@ -5,21 +5,12 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 internal static class PostgresDdlCatalogReader
 {
     private const int BatchSize = 2000;
-    private const int CatalogCommandTimeoutSeconds = 120;
-
-    private static void ApplyCatalogCommandTimeout(DbCommand cmd)
-    {
-        if (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
-        {
-            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
-        }
-    }
 
     public static async Task<bool> CheckExistsAsync(DbConnection conn, UiDdlCheckRequestDto req, CancellationToken ct)
     {
         var schema = string.IsNullOrWhiteSpace(req.Schema) ? "public" : req.Schema;
         await using var cmd = conn.CreateCommand();
-        ApplyCatalogCommandTimeout(cmd);
+        UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
 
         switch (req.ObjectType)
         {
@@ -90,7 +81,7 @@ internal static class PostgresDdlCatalogReader
         foreach (var chunk in schemaNames.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
             UiDdlCatalogChecker.AddParam(cmd, "@sn", chunk);
             cmd.CommandText = "SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = ANY(@sn)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -105,7 +96,7 @@ internal static class PostgresDdlCatalogReader
         foreach (var chunk in relPairs.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
             UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
             UiDdlCatalogChecker.AddParam(cmd, "@rl", chunk.Select(p => p.Name).ToArray());
             cmd.CommandText = """
@@ -127,7 +118,7 @@ internal static class PostgresDdlCatalogReader
         foreach (var chunk in colTriples.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
             UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
             UiDdlCatalogChecker.AddParam(cmd, "@tb", chunk.Select(p => p.Table).ToArray());
             UiDdlCatalogChecker.AddParam(cmd, "@cl", chunk.Select(p => p.Col).ToArray());
@@ -151,7 +142,7 @@ internal static class PostgresDdlCatalogReader
         foreach (var chunk in conTriples.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
             UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
             UiDdlCatalogChecker.AddParam(cmd, "@tb", chunk.Select(p => p.Table).ToArray());
             UiDdlCatalogChecker.AddParam(cmd, "@cn", chunk.Select(p => p.Name).ToArray());
@@ -170,7 +161,7 @@ internal static class PostgresDdlCatalogReader
         foreach (var chunk in extNames.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
             UiDdlCatalogChecker.AddParam(cmd, "@ex", chunk);
             cmd.CommandText = "SELECT extname FROM pg_catalog.pg_extension WHERE extname = ANY(@ex)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -185,7 +176,7 @@ internal static class PostgresDdlCatalogReader
         foreach (var chunk in typePairs.Chunk(BatchSize))
         {
             await using var cmd = conn.CreateCommand();
-            ApplyCatalogCommandTimeout(cmd);
+            UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
             UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
             UiDdlCatalogChecker.AddParam(cmd, "@ty", chunk.Select(p => p.Name).ToArray());
             cmd.CommandText = """

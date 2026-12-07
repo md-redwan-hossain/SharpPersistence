@@ -64,6 +64,12 @@ internal readonly record struct ItemOverrideSnapshot
     public required SourceLocationInfo? Location { get; init; }
 }
 
+internal readonly record struct EntityReplacementPair
+{
+    public required string StubFullTypeName { get; init; }
+    public required string OwnerFullTypeName { get; init; }
+}
+
 internal sealed record BoundDbContextSnapshot
 {
     public required string HintName { get; init; }
@@ -72,6 +78,7 @@ internal sealed record BoundDbContextSnapshot
     public required SourceLocationInfo? TypeLocation { get; init; }
     public required EquatableArray<string> ContainingTypeDeclarations { get; init; }
     public required EquatableArray<BoundRegistryGroupInfo> BoundGroups { get; init; }
+    public required EquatableArray<EntityReplacementPair> DeclaredReplacements { get; init; }
     public required EquatableArray<ItemOverrideSnapshot> ItemOverrides { get; init; }
     public required EquatableArray<string> ExistingEntityPropertyTypes { get; init; }
     public required EquatableArray<string> ExistingMemberNames { get; init; }

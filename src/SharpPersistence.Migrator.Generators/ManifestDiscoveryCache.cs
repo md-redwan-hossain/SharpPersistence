@@ -9,6 +9,17 @@ namespace SharpPersistence.Migrator.Generators;
 /// manifest attributes per <see cref="IAssemblySymbol"/> so unchanged referenced assemblies
 /// are O(1) cache hits on every IDE keystroke in large solutions.
 /// </summary>
+internal readonly record struct RegistryReplacementEntry
+{
+    public required string RegistryFullTypeName { get; init; }
+    public required string StubFullTypeName { get; init; }
+    public required string StubSimpleName { get; init; }
+    public required string OwnerFullTypeName { get; init; }
+    public required string OwnerSimpleName { get; init; }
+    public required bool OwnerMarkedReadOnly { get; init; }
+    public required bool BothAccessibleFromRoot { get; init; }
+}
+
 internal static class ManifestDiscoveryCache
 {
     private sealed class AssemblyManifestSnapshot
@@ -16,6 +27,7 @@ internal static class ManifestDiscoveryCache
         public ImmutableArray<LocalDiscoveredEntity> EntityEntries;
         public int HasEntityEntries;
         public ImmutableArray<string> AggregatorRegistries;
+        public ImmutableArray<RegistryReplacementEntry> AggregatorReplacements;
         public int HasAggregatorRegistries;
     }
 
@@ -28,11 +40,16 @@ internal static class ManifestDiscoveryCache
         public required bool IncludeAggregators { get; init; }
         public required EquatableArray<EquatableArray<LocalDiscoveredEntity>> ManifestEntries { get; init; }
         public required EquatableArray<EquatableArray<string>> AggregatorRegistries { get; init; }
+        public required EquatableArray<EquatableArray<RegistryReplacementEntry>> AggregatorReplacements { get; init; }
     }
 
+    private const int SetCacheSize = 1024;
+    private const int SetCacheMask = SetCacheSize - 1;
+    private const int ProbeWindow = 4;
+
     private static readonly ConditionalWeakTable<IAssemblySymbol, AssemblyManifestSnapshot> Cache = new();
-    private static readonly ReferencedSetCacheEntry?[] SetCache = new ReferencedSetCacheEntry?[32];
-    private static int _nextSlot;
+    private static readonly ReferencedSetCacheEntry?[] SetCache = new ReferencedSetCacheEntry?[SetCacheSize];
+    private static int _evictCounter;
 
     public static (
         EquatableArray<EquatableArray<LocalDiscoveredEntity>> ManifestEntries,
@@ -43,50 +60,97 @@ internal static class ManifestDiscoveryCache
             bool includeAggregators,
             CancellationToken cancellationToken)
     {
+        var (manifests, regs, _) = GetReferencedDiscoveryWithReplacements(compilation, includeManifests, includeAggregators, cancellationToken);
+        return (manifests, regs);
+    }
+
+    public static (
+        EquatableArray<EquatableArray<LocalDiscoveredEntity>> ManifestEntries,
+        EquatableArray<EquatableArray<string>> AggregatorRegistries,
+        EquatableArray<EquatableArray<RegistryReplacementEntry>> AggregatorReplacements)
+        GetReferencedDiscoveryWithReplacements(
+            Compilation compilation,
+            bool includeManifests,
+            bool includeAggregators,
+            CancellationToken cancellationToken)
+    {
         if (!includeManifests && !includeAggregators)
         {
             return (
                 EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty,
-                EquatableArray<EquatableArray<string>>.Empty);
+                EquatableArray<EquatableArray<string>>.Empty,
+                EquatableArray<EquatableArray<RegistryReplacementEntry>>.Empty);
         }
 
         var refAsms = compilation.SourceModule.ReferencedAssemblySymbols;
         var refHashCode = ComputeReferenceHashCode(refAsms);
         var assemblyName = compilation.Assembly.Name;
 
-        for (var i = 0; i < SetCache.Length; i++)
+        var baseSlot = refHashCode & SetCacheMask;
+        var matchSlot = -1;
+        var emptySlot = -1;
+        ReferencedSetCacheEntry? existingMatch = null;
+
+        for (var probe = 0; probe < ProbeWindow; probe++)
         {
-            var entry = Volatile.Read(ref SetCache[i]);
-            if (entry is not null &&
-                entry.RefHashCode == refHashCode &&
+            var idx = (baseSlot + probe) & SetCacheMask;
+            var entry = Volatile.Read(ref SetCache[idx]);
+            if (entry is null)
+            {
+                if (emptySlot < 0)
+                {
+                    emptySlot = idx;
+                }
+
+                continue;
+            }
+
+            if (entry.RefHashCode == refHashCode &&
                 entry.Refs.Length == refAsms.Length &&
-                (!includeManifests || entry.IncludeManifests) &&
-                (!includeAggregators || entry.IncludeAggregators) &&
                 string.Equals(entry.AssemblyName, assemblyName, StringComparison.Ordinal) &&
                 RefsMatch(entry.Refs, refAsms))
             {
-                return (
-                    includeManifests ? entry.ManifestEntries : EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty,
-                    includeAggregators ? entry.AggregatorRegistries : EquatableArray<EquatableArray<string>>.Empty);
+                if ((!includeManifests || entry.IncludeManifests) &&
+                    (!includeAggregators || entry.IncludeAggregators))
+                {
+                    return (
+                        includeManifests ? entry.ManifestEntries : EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty,
+                        includeAggregators ? entry.AggregatorRegistries : EquatableArray<EquatableArray<string>>.Empty,
+                        includeAggregators ? entry.AggregatorReplacements : EquatableArray<EquatableArray<RegistryReplacementEntry>>.Empty);
+                }
+
+                matchSlot = idx;
+                existingMatch = entry;
+                break;
             }
         }
 
-        var manifestEntryAttr = includeManifests
+        var needManifests = includeManifests && (existingMatch is null || !existingMatch.IncludeManifests);
+        var needAggregators = includeAggregators && (existingMatch is null || !existingMatch.IncludeAggregators);
+
+        var manifestEntryAttr = needManifests
             ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityIndexAttributeMetadataName)
             : null;
-        var aggEntryAttr = includeAggregators
+        var aggEntryAttr = needAggregators
             ? compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryIndexAttributeMetadataName)
             : null;
 
-        var manifestEntries = EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty;
-        var aggRegistries = EquatableArray<EquatableArray<string>>.Empty;
+        var manifestEntries = existingMatch is { IncludeManifests: true }
+            ? existingMatch.ManifestEntries
+            : EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty;
+        var aggRegistries = existingMatch is { IncludeAggregators: true }
+            ? existingMatch.AggregatorRegistries
+            : EquatableArray<EquatableArray<string>>.Empty;
+        var aggReplacements = existingMatch is { IncludeAggregators: true }
+            ? existingMatch.AggregatorReplacements
+            : EquatableArray<EquatableArray<RegistryReplacementEntry>>.Empty;
 
         if (manifestEntryAttr is not null || aggEntryAttr is not null)
         {
-            var defaultEntityAttr = includeManifests
+            var defaultEntityAttr = needManifests
                 ? compilation.GetTypeByMetadataName(GeneratorConstants.DefaultEntityAttributeMetadataName)
                 : null;
-            var genericEntityAttr = includeManifests
+            var genericEntityAttr = needManifests
                 ? compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityAttributeMetadataName)
                 : null;
 
@@ -95,6 +159,9 @@ internal static class ManifestDiscoveryCache
                 : null;
             var aggBuilder = aggEntryAttr is not null
                 ? ImmutableArray.CreateBuilder<EquatableArray<string>>()
+                : null;
+            var repBuilder = aggEntryAttr is not null
+                ? ImmutableArray.CreateBuilder<EquatableArray<RegistryReplacementEntry>>()
                 : null;
 
             foreach (var refAsm in refAsms)
@@ -118,12 +185,17 @@ internal static class ManifestDiscoveryCache
                     }
                 }
 
-                if (aggBuilder is not null && aggEntryAttr is not null)
+                if (aggBuilder is not null && repBuilder is not null && aggEntryAttr is not null)
                 {
-                    var cachedRegs = GetAggregatorRegistries(refAsm, aggEntryAttr);
+                    var (cachedRegs, cachedReps) = GetAggregatorRegistriesAndReplacements(refAsm);
                     if (cachedRegs.Length > 0)
                     {
                         aggBuilder.Add(cachedRegs);
+                    }
+
+                    if (cachedReps.Length > 0)
+                    {
+                        repBuilder.Add(cachedReps);
                     }
                 }
             }
@@ -137,28 +209,62 @@ internal static class ManifestDiscoveryCache
             {
                 aggRegistries = new EquatableArray<EquatableArray<string>>(aggBuilder.ToImmutable());
             }
+
+            if (repBuilder is not null)
+            {
+                aggReplacements = new EquatableArray<EquatableArray<RegistryReplacementEntry>>(repBuilder.ToImmutable());
+            }
         }
 
-        var weakRefs = new WeakReference<IAssemblySymbol>[refAsms.Length];
-        for (var i = 0; i < refAsms.Length; i++)
+        WeakReference<IAssemblySymbol>[] weakRefs;
+        if (existingMatch is not null)
         {
-            weakRefs[i] = new WeakReference<IAssemblySymbol>(refAsms[i]);
+            weakRefs = existingMatch.Refs;
         }
+        else
+        {
+            weakRefs = new WeakReference<IAssemblySymbol>[refAsms.Length];
+            for (var i = 0; i < refAsms.Length; i++)
+            {
+                weakRefs[i] = new WeakReference<IAssemblySymbol>(refAsms[i]);
+            }
+        }
+
+        var mergedManifests = includeManifests || (existingMatch?.IncludeManifests ?? false);
+        var mergedAggregators = includeAggregators || (existingMatch?.IncludeAggregators ?? false);
 
         var newEntry = new ReferencedSetCacheEntry
         {
             AssemblyName = assemblyName,
             RefHashCode = refHashCode,
             Refs = weakRefs,
-            IncludeManifests = includeManifests,
-            IncludeAggregators = includeAggregators,
+            IncludeManifests = mergedManifests,
+            IncludeAggregators = mergedAggregators,
             ManifestEntries = manifestEntries,
-            AggregatorRegistries = aggRegistries
+            AggregatorRegistries = aggRegistries,
+            AggregatorReplacements = aggReplacements
         };
-        var slot = (int)((uint)Interlocked.Increment(ref _nextSlot) % (uint)SetCache.Length);
+
+        int slot;
+        if (matchSlot >= 0)
+        {
+            slot = matchSlot;
+        }
+        else if (emptySlot >= 0)
+        {
+            slot = emptySlot;
+        }
+        else
+        {
+            slot = (baseSlot + (Interlocked.Increment(ref _evictCounter) & (ProbeWindow - 1))) & SetCacheMask;
+        }
+
         Volatile.Write(ref SetCache[slot], newEntry);
 
-        return (manifestEntries, aggRegistries);
+        return (
+            includeManifests ? manifestEntries : EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty,
+            includeAggregators ? aggRegistries : EquatableArray<EquatableArray<string>>.Empty,
+            includeAggregators ? aggReplacements : EquatableArray<EquatableArray<RegistryReplacementEntry>>.Empty);
     }
 
     private static int ComputeReferenceHashCode(ImmutableArray<IAssemblySymbol> refAsms)
@@ -208,34 +314,38 @@ internal static class ManifestDiscoveryCache
         return new EquatableArray<LocalDiscoveredEntity>(computed);
     }
 
-    public static EquatableArray<string> GetAggregatorRegistries(
-        IAssemblySymbol refAsm,
-        INamedTypeSymbol aggEntryAttr)
+    public static (EquatableArray<string> Registries, EquatableArray<RegistryReplacementEntry> Replacements) GetAggregatorRegistriesAndReplacements(
+        IAssemblySymbol refAsm)
     {
-        _ = aggEntryAttr;
-
         var snapshot = Cache.GetOrCreateValue(refAsm);
         if (Volatile.Read(ref snapshot.HasAggregatorRegistries) == 1)
         {
-            return new EquatableArray<string>(snapshot.AggregatorRegistries);
+            return (
+                new EquatableArray<string>(snapshot.AggregatorRegistries),
+                new EquatableArray<RegistryReplacementEntry>(snapshot.AggregatorReplacements));
         }
 
-        var computed = ReadAggregatorRegistries(refAsm);
-        snapshot.AggregatorRegistries = computed;
+        var (regs, reps) = ReadAggregatorRegistriesAndReplacements(refAsm);
+        snapshot.AggregatorRegistries = regs;
+        snapshot.AggregatorReplacements = reps;
         Volatile.Write(ref snapshot.HasAggregatorRegistries, 1);
-        return new EquatableArray<string>(computed);
+        return (
+            new EquatableArray<string>(regs),
+            new EquatableArray<RegistryReplacementEntry>(reps));
     }
 
     private static bool IsAttributeMetadataName(INamedTypeSymbol? attrClass, string expectedName, string expectedNamespace) =>
         attrClass is not null &&
         string.Equals(attrClass.Name, expectedName, StringComparison.Ordinal) &&
-        string.Equals(attrClass.ContainingNamespace?.ToDisplayString(), expectedNamespace, StringComparison.Ordinal);
+        RoslynSymbolHelper.NamespaceEquals(attrClass.ContainingNamespace, expectedNamespace);
 
     private static ImmutableArray<LocalDiscoveredEntity> ReadEntityEntries(IAssemblySymbol refAsm)
     {
-        var manifestMetadataName =
-            $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityIndexPrefix}{GeneratorConstants.SanitizeAssemblyName(refAsm.Name)}";
-        var manifestType = refAsm.GetTypeByMetadataName(manifestMetadataName);
+        var manifestType =
+            refAsm.GetTypeByMetadataName(
+                $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityIndexPrefix}{SharedRoslynHelpers.SanitizeAssemblyNameWithHash(refAsm.Name)}")
+            ?? refAsm.GetTypeByMetadataName(
+                $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityIndexPrefix}{GeneratorConstants.SanitizeAssemblyName(refAsm.Name)}");
         if (manifestType is null)
         {
             return ImmutableArray<LocalDiscoveredEntity>.Empty;
@@ -276,17 +386,20 @@ internal static class ManifestDiscoveryCache
         return builder.ToImmutable();
     }
 
-    private static ImmutableArray<string> ReadAggregatorRegistries(IAssemblySymbol refAsm)
+    private static (ImmutableArray<string> Registries, ImmutableArray<RegistryReplacementEntry> Replacements) ReadAggregatorRegistriesAndReplacements(IAssemblySymbol refAsm)
     {
-        var aggMetadataName =
-            $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityRegistryIndexPrefix}{GeneratorConstants.SanitizeAssemblyName(refAsm.Name)}";
-        var aggType = refAsm.GetTypeByMetadataName(aggMetadataName);
+        var aggType =
+            refAsm.GetTypeByMetadataName(
+                $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityRegistryIndexPrefix}{SharedRoslynHelpers.SanitizeAssemblyNameWithHash(refAsm.Name)}")
+            ?? refAsm.GetTypeByMetadataName(
+                $"{GeneratorConstants.GeneratedNamespace}.{GeneratorConstants.EntityRegistryIndexPrefix}{GeneratorConstants.SanitizeAssemblyName(refAsm.Name)}");
         if (aggType is null)
         {
-            return ImmutableArray<string>.Empty;
+            return (ImmutableArray<string>.Empty, ImmutableArray<RegistryReplacementEntry>.Empty);
         }
 
         var builder = ImmutableArray.CreateBuilder<string>();
+        var repBuilder = ImmutableArray.CreateBuilder<RegistryReplacementEntry>();
         foreach (var entryAttr in aggType.GetAttributes())
         {
             if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityRegistryIndexAttribute", "SharpPersistence.Migrator.Attributes") ||
@@ -305,11 +418,63 @@ internal static class ManifestDiscoveryCache
             {
                 if (tc.Value is INamedTypeSymbol regSym)
                 {
-                    builder.Add(regSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    var regFullName = regSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                    builder.Add(regFullName);
+                    ExtractRegistryReplacements(regSym, regFullName, crossAssemblyOnly: true, repBuilder);
                 }
             }
         }
 
-        return builder.ToImmutable();
+        return (builder.ToImmutable(), repBuilder.ToImmutable());
+    }
+
+    internal static void ExtractRegistryReplacements(
+        INamedTypeSymbol regSym,
+        string regFullName,
+        bool crossAssemblyOnly,
+        ImmutableArray<RegistryReplacementEntry>.Builder repBuilder)
+    {
+        foreach (var attr in regSym.GetAttributes())
+        {
+            if (attr.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 2 } ac ||
+                !IsAttributeMetadataName(ac, "ReplaceEntityAttribute", "SharpPersistence.Migrator.Attributes") ||
+                ac.TypeArguments[0] is not INamedTypeSymbol stubSym ||
+                ac.TypeArguments[1] is not INamedTypeSymbol ownerSym ||
+                stubSym.TypeKind == TypeKind.Error ||
+                ownerSym.TypeKind == TypeKind.Error)
+            {
+                continue;
+            }
+
+            var bothAccessible = crossAssemblyOnly
+                ? SharedRoslynHelpers.IsPubliclyAccessible(stubSym) && SharedRoslynHelpers.IsPubliclyAccessible(ownerSym)
+                : SharedRoslynHelpers.IsAccessibleFromGeneratedSource(stubSym) && SharedRoslynHelpers.IsAccessibleFromGeneratedSource(ownerSym);
+
+            var ownerReadOnly = IsMarkedReadOnlyAnyEntityAttribute(ownerSym);
+            repBuilder.Add(new RegistryReplacementEntry
+            {
+                RegistryFullTypeName = regFullName,
+                StubFullTypeName = stubSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                StubSimpleName = stubSym.Name,
+                OwnerFullTypeName = ownerSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                OwnerSimpleName = ownerSym.Name,
+                OwnerMarkedReadOnly = ownerReadOnly,
+                BothAccessibleFromRoot = bothAccessible
+            });
+        }
+    }
+
+    private static bool IsMarkedReadOnlyAnyEntityAttribute(INamedTypeSymbol entitySym)
+    {
+        foreach (var attr in entitySym.GetAttributes())
+        {
+            if (IsAttributeMetadataName(attr.AttributeClass, "EntityAttribute", "SharpPersistence.Abstractions.Attributes") &&
+                RoslynSymbolHelper.GetNamedBool(attr, "ReadOnly", out _))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

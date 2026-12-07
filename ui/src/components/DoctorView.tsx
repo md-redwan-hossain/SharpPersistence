@@ -172,6 +172,14 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   }, [registryTabs, activeRegistryTab]);
 
   const activeTab = registryTabs.find((t) => t.registryName === activeRegistryTab) ?? registryTabs[0] ?? null;
+  const DOCTOR_PAGE_SIZE = 100;
+  const [visibleUngrouped, setVisibleUngrouped] = useState(DOCTOR_PAGE_SIZE);
+  const [visibleGroups, setVisibleGroups] = useState(DOCTOR_PAGE_SIZE);
+
+  useEffect(() => {
+    setVisibleUngrouped(DOCTOR_PAGE_SIZE);
+    setVisibleGroups(DOCTOR_PAGE_SIZE);
+  }, [activeRegistryTab, severityFilter, selectedIssueType, missingSourceFilter, search, doctor]);
 
   const { activeSeverityCounts, issueTypeCounts, missingSourceCounts } = useMemo(() => {
     const sevCounts = { total: 0, Error: 0, Warning: 0, Info: 0 };
@@ -675,13 +683,24 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                       </div>
                     ) : (
                       <>
-                        {filteredActiveTab.ungroupedItems.map((item, idx) => (
+                        {filteredActiveTab.ungroupedItems.slice(0, visibleUngrouped).map((item, idx) => (
                           <div key={`ungrouped-${idx}`} className="rounded-lg border border-border/70 p-3">
                             <DiagnosticDetailRow item={item} />
                           </div>
                         ))}
+                        {filteredActiveTab.ungroupedItems.length > visibleUngrouped && (
+                          <div className="flex items-center justify-center">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setVisibleUngrouped((c) => c + DOCTOR_PAGE_SIZE)}
+                            >
+                              Show more general issues ({filteredActiveTab.ungroupedItems.length - visibleUngrouped} remaining)
+                            </Button>
+                          </div>
+                        )}
 
-                        {filteredActiveTab.entityGroups.map((group) => (
+                        {filteredActiveTab.entityGroups.slice(0, visibleGroups).map((group) => (
                       <div
                         key={group.entityKey}
                         className="rounded-lg border border-border/80 bg-muted/20 overflow-hidden"
@@ -729,6 +748,17 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
                         </div>
                       </div>
                     ))}
+                        {filteredActiveTab.entityGroups.length > visibleGroups && (
+                          <div className="flex items-center justify-center pt-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setVisibleGroups((c) => c + DOCTOR_PAGE_SIZE)}
+                            >
+                              Show more entities ({filteredActiveTab.entityGroups.length - visibleGroups} remaining)
+                            </Button>
+                          </div>
+                        )}
                       </>
                     )}
                   </>

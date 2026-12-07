@@ -399,12 +399,14 @@ internal static class TargetAssemblyLoader
                     tfmProc.WaitForExit();
                     if (tfmProc.ExitCode == 0)
                     {
-                        var firstTfm = tfmOut.Result
-                            .Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                            .FirstOrDefault();
-                        if (!string.IsNullOrWhiteSpace(firstTfm))
+                        var tfms = tfmOut.Result
+                            .Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                        var runtimeTfm = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
+                        var chosenTfm = tfms.FirstOrDefault(t => string.Equals(t, runtimeTfm, StringComparison.OrdinalIgnoreCase))
+                            ?? tfms.FirstOrDefault();
+                        if (!string.IsNullOrWhiteSpace(chosenTfm))
                         {
-                            return TryResolveTargetPathViaMsBuild(csprojPath, firstTfm);
+                            return TryResolveTargetPathViaMsBuild(csprojPath, chosenTfm);
                         }
                     }
                 }

@@ -166,7 +166,8 @@ public sealed class SqlStorageExtensionGeneratorTests
         Assert.Contains("public static string GetInsertOrderSql(this global::SharpPersistence.Abstractions.IParsedSqlStorage storage)", generatedCode);
         Assert.Contains("public static string GetBalanceSql(this global::SharpPersistence.Abstractions.IParsedSqlStorage storage)", generatedCode);
         Assert.Contains("public static string GetMonthlyRevenueSql(this global::SharpPersistence.Abstractions.IParsedSqlStorage storage)", generatedCode);
-        Assert.Contains("Queries/Billing.sql", generatedCode);
+        Assert.DoesNotContain("/// <summary>", generatedCode);
+        Assert.DoesNotContain("Queries/Billing.sql", generatedCode);
         Assert.DoesNotContain("SqlTags", generatedCode);
     }
 

@@ -166,8 +166,8 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     : Results.Json(diff, UiDataService.JsonOptions);
             });
 
-            app.MapGet("/api/erd", (string? registry) =>
-                Results.Json(dataService.BuildErd(registry), UiDataService.JsonOptions));
+            app.MapGet("/api/erd", (string? registry, string? q) =>
+                Results.Json(dataService.BuildErd(registry, q), UiDataService.JsonOptions));
 
             app.MapGet("/api/dependencies", () =>
                 Results.Json(dataService.BuildDependencies(), UiDataService.JsonOptions));
@@ -278,9 +278,9 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 return Results.Json(result, UiDataService.JsonOptions);
             });
 
-            app.MapGet("/api/adapt/report", async (string? registry, CancellationToken ct) =>
+            app.MapGet("/api/adapt/report", async (string? registry, int? limit, int? offset, CancellationToken ct) =>
             {
-                var result = await dataService.GetAdaptReportAsync(registry, ct);
+                var result = await dataService.GetAdaptReportAsync(registry, ct, limit, offset ?? 0);
                 return Results.Json(result, UiDataService.JsonOptions);
             });
 

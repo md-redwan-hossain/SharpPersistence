@@ -67,10 +67,46 @@ internal static class SharedRoslynHelpers
                 return false;
             }
 
+            if (current.IsGenericType)
+            {
+                foreach (var typeArg in current.TypeArguments)
+                {
+                    if (!IsTypeSymbolPubliclyAccessible(typeArg))
+                    {
+                        return false;
+                    }
+                }
+            }
+
             current = current.ContainingType;
         }
 
         return true;
+    }
+
+    private static bool IsTypeSymbolPubliclyAccessible(ITypeSymbol typeSymbol)
+    {
+        while (true)
+        {
+            if (typeSymbol is INamedTypeSymbol named)
+            {
+                return IsPubliclyAccessible(named);
+            }
+
+            if (typeSymbol is IArrayTypeSymbol array)
+            {
+                typeSymbol = array.ElementType;
+                continue;
+            }
+
+            if (typeSymbol is IPointerTypeSymbol pointer)
+            {
+                typeSymbol = pointer.PointedAtType;
+                continue;
+            }
+
+            return true;
+        }
     }
 
     public static bool HasFileLocalModifier(INamedTypeSymbol symbol)
@@ -121,10 +157,11 @@ internal static class SharedRoslynHelpers
             return "Unknown";
         }
 
-        var sb = new StringBuilder(assemblyName!.Length);
-        for (var i = 0; i < assemblyName.Length; i++)
+        var raw = assemblyName!;
+        var sb = new StringBuilder(raw.Length + 9);
+        for (var i = 0; i < raw.Length; i++)
         {
-            var c = assemblyName[i];
+            var c = raw[i];
             if (char.IsLetterOrDigit(c) || c == '_')
             {
                 if (i == 0 && char.IsDigit(c))
@@ -140,6 +177,45 @@ internal static class SharedRoslynHelpers
             }
         }
 
-        return sb.Length == 0 ? "Unknown" : sb.ToString();
+        if (sb.Length == 0)
+        {
+            return "Unknown";
+        }
+
+        return sb.ToString();
+    }
+
+    public static string SanitizeAssemblyNameWithHash(string? assemblyName)
+    {
+        var sanitized = SanitizeAssemblyName(assemblyName);
+        if (string.IsNullOrWhiteSpace(assemblyName))
+        {
+            return sanitized;
+        }
+
+        return $"{sanitized}_{ComputeFnv1a32Hex(assemblyName!)}";
+    }
+
+    private static string ComputeFnv1a32Hex(string value)
+    {
+        unchecked
+        {
+            const uint offsetBasis = 2166136261u;
+            const uint prime = 16777619u;
+            var hash = offsetBasis;
+            for (var i = 0; i < value.Length; i++)
+            {
+                var c = value[i];
+                hash ^= (byte)(c & 0xFF);
+                hash *= prime;
+                if (c > 0xFF)
+                {
+                    hash ^= (byte)(c >> 8);
+                    hash *= prime;
+                }
+            }
+
+            return hash.ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
+        }
     }
 }

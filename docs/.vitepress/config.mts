@@ -31,7 +31,7 @@ export default defineConfig({
       {
         text: 'Getting Started',
         items: [
-          { text: 'Installation & Packages', link: '/' },
+          { text: 'Installation & Packages', link: '/getting-started/installation' },
           { text: 'Quick Start: Database Migrator', link: '/getting-started/quick-start-migrator' },
           { text: 'Quick Start: SQL Expressions', link: '/getting-started/quick-start-expressions' },
           { text: 'Quick Start: Repositories & Unit of Work', link: '/getting-started/quick-start-repositories' }

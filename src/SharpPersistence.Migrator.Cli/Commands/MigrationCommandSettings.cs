@@ -104,13 +104,6 @@ internal sealed class TranslateEfSettings : SharedSettings
             : ValidationResult.Success();
 }
 
-internal sealed class DryRunSettings : SharedSettings
-{
-    [CommandOption("--dry-run")]
-    [Description("Preview without writing changes.")]
-    public bool DryRun { get; init; }
-}
-
 internal sealed class SyncEfCoreHistorySettings : SharedSettings
 {
     [CommandOption("--dry-run")]
@@ -146,6 +139,11 @@ internal sealed class RunlistShowSettings : SharedSettings
     [CommandOption("--recent <COUNT>")]
     [Description("Show only the N most recent entries of the effective runlist.")]
     public int? Recent { get; init; }
+
+    public override ValidationResult Validate() =>
+        Recent is <= 0
+            ? ValidationResult.Error("--recent must be greater than 0.")
+            : ValidationResult.Success();
 }
 
 internal sealed class RunlistSyncSettings : SharedSettings
@@ -180,6 +178,40 @@ internal sealed class UndoSettings : SharedSettings
     [CommandOption("--resume")]
     [Description("Resume an interrupted undo operation recorded in DbMigrator/.undo.lock.")]
     public bool Resume { get; init; }
+
+    public override ValidationResult Validate()
+    {
+        if (!Resume)
+        {
+            if (string.IsNullOrWhiteSpace(Registry))
+            {
+                return ValidationResult.Error("--registry <REGISTRY> is required (unless --resume is specified).");
+            }
+
+            if (Steps.HasValue && !string.IsNullOrWhiteSpace(ToScriptId))
+            {
+                return ValidationResult.Error("Cannot specify both --steps <COUNT> and --to <SCRIPT_ID>.");
+            }
+
+            if (Steps is <= 0)
+            {
+                return ValidationResult.Error("--steps must be greater than 0.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(ToScriptId) &&
+                (!Guid.TryParse(ToScriptId, out var parsed) || parsed == Guid.Empty))
+            {
+                return ValidationResult.Error($"Invalid --to script ID '{ToScriptId}'.");
+            }
+        }
+
+        if (NonInteractive && !DryRun)
+        {
+            return ValidationResult.Error("'db-migrator undo' is a dev-time interactive command and cannot execute in --ci/--non-interactive mode (use --dry-run to preview).");
+        }
+
+        return ValidationResult.Success();
+    }
 }
 
 internal sealed class TranslateEfConfigsSettings : CommandSettings
@@ -203,6 +235,10 @@ internal sealed class TranslateEfConfigsSettings : CommandSettings
     [CommandOption("--dry-run")]
     [Description("Preview translated files without writing to disk.")]
     public bool DryRun { get; init; }
+
+    [CommandOption("-f|--force")]
+    [Description("Overwrite existing translated files in the output directory.")]
+    public bool Force { get; init; }
 
     public override ValidationResult Validate() =>
         string.IsNullOrWhiteSpace(SourcePath)

@@ -11,45 +11,15 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
         int? steps = settings.Steps;
         if (!settings.Resume)
         {
-            if (string.IsNullOrWhiteSpace(settings.Registry))
-            {
-                AnsiConsole.MarkupLine("[red]Error:[/] --registry <REGISTRY> is required (unless --resume is specified).");
-                return 1;
-            }
-
-            if (steps.HasValue && !string.IsNullOrWhiteSpace(settings.ToScriptId))
-            {
-                AnsiConsole.MarkupLine("[red]Error:[/] Cannot specify both --steps <COUNT> and --to <SCRIPT_ID>.");
-                return 1;
-            }
-
             if (!steps.HasValue && string.IsNullOrWhiteSpace(settings.ToScriptId))
             {
                 steps = 1;
             }
 
-            if (steps is <= 0)
-            {
-                AnsiConsole.MarkupLine("[red]Error:[/] --steps must be greater than 0.");
-                return 1;
-            }
-
             if (!string.IsNullOrWhiteSpace(settings.ToScriptId))
             {
-                if (!Guid.TryParse(settings.ToScriptId, out var parsed) || parsed == Guid.Empty)
-                {
-                    AnsiConsole.MarkupLine($"[red]Error:[/] Invalid --to script ID '{Markup.Escape(settings.ToScriptId)}'.");
-                    return 1;
-                }
-
-                toScriptId = parsed;
+                toScriptId = Guid.Parse(settings.ToScriptId);
             }
-        }
-
-        if (settings.NonInteractive && !settings.DryRun)
-        {
-            AnsiConsole.MarkupLine("[red]Error:[/] 'db-migrator undo' is a dev-time interactive command and cannot execute in --ci/--non-interactive mode (use --dry-run to preview).");
-            return 1;
         }
 
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
@@ -113,10 +83,16 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                 return 0;
             }
 
+            if (plan.Items.Count == 0)
+            {
+                AnsiConsole.MarkupLine("[grey]Nothing to undo.[/]");
+                return 0;
+            }
+
             var cancelChoice = "Cancel (do nothing)";
             var confirmChoice = plan.IsResume
-                ? $"Yes, resume undoing '{plan.Items[0].ScriptName}' in {plan.RegistryName}"
-                : $"Yes, undo {plan.Items.Count} migration(s) in {plan.RegistryName}";
+                ? $"Yes, resume undoing '{Markup.Escape(plan.Items[0].ScriptName)}' in {Markup.Escape(plan.RegistryName)}"
+                : $"Yes, undo {plan.Items.Count} migration(s) in {Markup.Escape(plan.RegistryName)}";
 
             var choice = AnsiConsole.Prompt(
                 new SelectionPrompt<string>()
