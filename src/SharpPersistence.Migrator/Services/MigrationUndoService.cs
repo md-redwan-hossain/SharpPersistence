@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using SharpPersistence.Migrator.Configuration;
@@ -355,10 +356,19 @@ internal sealed partial class MigrationUndoService
         {
             if (plan.IsResume)
             {
-                var resumeLockPath = lockPath + ".resume";
+                var canonicalLock = Path.GetFullPath(lockPath);
+                if (OperatingSystem.IsWindows())
+                {
+                    canonicalLock = canonicalLock.ToLowerInvariant();
+                }
+
+                var resumeHash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonicalLock));
+                var resumeLockPath = Path.Combine(
+                    Path.GetTempPath(),
+                    $"sp-undo-resume-{Convert.ToHexStringLower(resumeHash.AsSpan(0, 16))}.lock");
                 try
                 {
-                    resumeLockStream = new FileStream(resumeLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                    resumeLockStream = new FileStream(resumeLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
                 }
                 catch (IOException ex)
                 {
@@ -380,7 +390,7 @@ internal sealed partial class MigrationUndoService
                         appliedIds = applied.Select(a => a.ScriptId).ToHashSet();
                     }
                 }
-                catch (Exception) when (allowOffline && !needsDb)
+                catch (Exception ex) when (allowOffline && !needsDb && ex is not OperationCanceledException)
                 {
                     // Explicit offline undo opt-in when no scripts were detected as applied during planning and DB is unreachable.
                     if (dbLock is not null)
@@ -820,6 +830,12 @@ internal sealed partial class MigrationUndoService
                         {
                             objectRefs.Add(second);
                         }
+
+                        if (string.Equals(second, "NEXTVAL", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(second, "CURRVAL", StringComparison.OrdinalIgnoreCase))
+                        {
+                            objectRefs.Add(first);
+                        }
                     }
 
                     prevWasTypeCast = false;
@@ -980,16 +996,17 @@ internal sealed partial class MigrationUndoService
             Directory.CreateDirectory(dir);
         }
 
-        var json = JsonSerializer.Serialize(state, SnapshotJsonSerializer.Options);
-        var tempPath = $"{lockPath}.{Guid.NewGuid():N}.tmp";
+        var jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(state, SnapshotJsonSerializer.Options));
+        using var stream = new FileStream(lockPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
         {
-            File.WriteAllText(tempPath, json);
-            File.Move(tempPath, lockPath, overwrite: false);
+            stream.Write(jsonBytes, 0, jsonBytes.Length);
+            stream.Flush(flushToDisk: true);
         }
         catch
         {
-            DeleteFileIfExists(tempPath);
+            stream.Dispose();
+            DeleteFileIfExists(lockPath);
             throw;
         }
     }

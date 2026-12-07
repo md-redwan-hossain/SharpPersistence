@@ -100,11 +100,10 @@ internal static class EfCoreConfigTranslator
 
         var newline = sourceCode.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var candidateNamespaces = ExtractCandidateNamespaces(root);
-        var resolvedPropertyTypes = ScopeEntityPropertyTypes(entityPropertyTypes, candidateNamespaces);
         var rewriter = new EfCoreConfigSyntaxRewriter(
             addEntityConfigurationAttribute,
             newline,
-            resolvedPropertyTypes,
+            entityPropertyTypes,
             candidateNamespaces);
         var rewrittenRoot = (CompilationUnitSyntax)rewriter.Visit(root);
         if (namespaceTransform is not null)
@@ -121,37 +120,6 @@ internal static class EfCoreConfigTranslator
             rewrittenRoot.ToFullString(),
             rewriter.Warnings,
             rewriter.CustomMetadataHints);
-    }
-
-    private static IReadOnlyDictionary<(string EntityName, string PropertyName), string>? ScopeEntityPropertyTypes(
-        IReadOnlyDictionary<(string EntityName, string PropertyName), string>? entityPropertyTypes,
-        IReadOnlyList<string> candidateNamespaces)
-    {
-        if (entityPropertyTypes is null || entityPropertyTypes.Count == 0 || candidateNamespaces.Count == 0)
-        {
-            return entityPropertyTypes;
-        }
-
-        var scoped = new Dictionary<(string EntityName, string PropertyName), string>(entityPropertyTypes);
-        // Resolve namespace-qualified keys via candidateNamespaces in priority order (enclosing namespace first, then usings)
-        // so cross-module short-name collisions always resolve to the local module's entity.
-        for (var i = candidateNamespaces.Count - 1; i >= 0; i--)
-        {
-            var nsPrefix = candidateNamespaces[i] + ".";
-            foreach (var (key, value) in entityPropertyTypes)
-            {
-                if (key.EntityName.StartsWith(nsPrefix, StringComparison.Ordinal))
-                {
-                    var remainder = key.EntityName[nsPrefix.Length..];
-                    if (remainder.Length > 0 && !remainder.Contains('.', StringComparison.Ordinal))
-                    {
-                        scoped[(remainder, key.PropertyName)] = value;
-                    }
-                }
-            }
-        }
-
-        return scoped;
     }
 
     public static string ResolveOutputDirectory(string inputDirectory, string? outputDirectory = null)

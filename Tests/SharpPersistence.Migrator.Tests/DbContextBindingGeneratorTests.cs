@@ -1008,12 +1008,11 @@ public sealed class DbContextBindingGeneratorTests
             namespace ManualOwnerDemo
             {
                 public readonly record struct LookupGroup : IEntityGroup;
-                public readonly record struct AcmGroup : IEntityGroup;
 
                 [Entity<LookupGroup>(ReadOnly = true)]
                 public sealed class AcmUser { public long Id { get; set; } }
 
-                [Entity<AcmGroup>]
+                [Entity<LookupGroup>]
                 public sealed class User { public long Id { get; set; } }
 
                 [EntityRegistry<LookupGroup>]
@@ -1039,5 +1038,67 @@ public sealed class DbContextBindingGeneratorTests
         Assert.DoesNotContain("AcmUsers", ctxText);
         Assert.DoesNotContain("typeof(global::ManualOwnerDemo.AcmUser)", ctxText);
         Assert.Contains("typeof(global::ManualOwnerDemo.User)", ctxText);
+    }
+
+    [Fact]
+    public void ReplaceEntity_ReportsSpm015_WhenOwnerDoesNotBelongToDeclaringRegistry()
+    {
+        const string domainSource = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+
+            namespace OwnerCheckDomain
+            {
+                public readonly record struct AcmGroup : IEntityGroup;
+                public readonly record struct BillingGroup : IEntityGroup;
+
+                [Entity<AcmGroup>]
+                public sealed class AcmAccount { public long Id { get; set; } }
+
+                [Entity<BillingGroup>]
+                public sealed class BillingInvoice { public long Id { get; set; } }
+
+                public sealed class PlainDto { public long Id { get; set; } }
+            }
+            """;
+
+        var (domainComp, domainDiags, _) = RunGenerators("OwnerCheckDomainAsm", domainSource);
+        Assert.Empty(domainDiags);
+        var domainRef = domainComp.ToMetadataReference();
+
+        const string infraSource = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using OwnerCheckDomain;
+
+            namespace OwnerCheckInfra
+            {
+                public readonly record struct StubGroup : IEntityGroup;
+
+                [Entity<StubGroup>(ReadOnly = true)]
+                public sealed class StubOne { public long Id { get; set; } }
+
+                [Entity<StubGroup>(ReadOnly = true)]
+                public sealed class StubTwo { public long Id { get; set; } }
+
+                [Entity<StubGroup>(ReadOnly = true)]
+                public sealed class StubThree { public long Id { get; set; } }
+
+                [EntityRegistry<AcmGroup>]
+                [ReplaceEntity<StubOne, AcmAccount>]
+                [ReplaceEntity<StubTwo, BillingInvoice>]
+                [ReplaceEntity<StubThree, PlainDto>]
+                public sealed partial class AcmRegistry : IEntityRegistry;
+            }
+            """;
+
+        var (_, infraDiags, _) = RunGenerators("OwnerCheckInfraAsm", infraSource, [domainRef]);
+        var spm015 = infraDiags.Where(d => d.Id == "SPM015").ToList();
+        Assert.Equal(2, spm015.Count);
+        Assert.Contains(spm015, d => d.GetMessage().Contains("BillingInvoice", StringComparison.Ordinal));
+        Assert.Contains(spm015, d => d.GetMessage().Contains("PlainDto", StringComparison.Ordinal));
+        Assert.DoesNotContain(spm015, d => d.GetMessage().Contains("AcmAccount", StringComparison.Ordinal));
     }
 }

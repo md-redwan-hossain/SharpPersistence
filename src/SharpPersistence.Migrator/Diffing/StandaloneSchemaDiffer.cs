@@ -839,10 +839,24 @@ internal static partial class StandaloneSchemaDiffer
                 break;
             }
 
-            // Cycle (e.g. A -> B and B -> A): break by moving the next un-emitted item to a short temporary name.
-            while (items[nextCycleIdx].Emitted)
+            // Cycle (e.g. A -> B and B -> A): break by moving the next un-emitted item that actually blocks a waiter.
+            while (nextCycleIdx < count &&
+                   (items[nextCycleIdx].Emitted || !blockedByOldKey.ContainsKey(items[nextCycleIdx].OldKey)))
             {
                 nextCycleIdx++;
+            }
+
+            if (nextCycleIdx >= count)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    if (!items[i].Emitted)
+                    {
+                        items[i].Emitted = true;
+                        ordered.Add(items[i].Op);
+                    }
+                }
+                break;
             }
 
             var first = items[nextCycleIdx];

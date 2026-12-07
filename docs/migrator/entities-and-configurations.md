@@ -95,7 +95,7 @@ public sealed partial class BillingRegistry : IEntityRegistry;
 | `SPM012` | Error | Generated `DbSet<T>` / `IQueryable<T>` property name collides with an existing member on the `DbContext` |
 | `SPM013` | Error | Manual `OnModelCreating` or constructor on a bound `DbContext` is missing `DbMigratorModel` / `ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle` wiring |
 | `SPM014` | Error | `.IsRequired()` cannot be called inside an optional `OwnsOne(...)` navigation |
-| `SPM015` | Error | `ReplaceEntityTypes` / `[ReplaceEntity<TStub, TOwner>]` cannot replace a type with itself, target a `ReadOnly = true` or inaccessible type, or declare conflicting owners |
+| `SPM015` | Error | `ReplaceEntityTypes` / `[ReplaceEntity<TStub, TOwner>]` cannot replace a type with itself, target a `ReadOnly = true`, inaccessible, or non-member `TOwner`, or declare conflicting/cyclic owners |
 | `SPM016` | Error | Concrete entity type referenced in `[EntityRegistry]` `Configure(...)` does not belong to that registry |
 | `SPM017` | Error | `[BindEntityRegistry]` requires referencing either `SharpPersistence.Migrator.EfCore.PostgreSql` or `.Oracle` (not neither or both) |
 | `SPM099` | Error | Both `SharpPersistence.Migrator.PostgreSql` and `SharpPersistence.Migrator.Oracle` are referenced in the same project (set `<SharpPersistenceAllowMultipleDialects>true</SharpPersistenceAllowMultipleDialects>` to opt in) |

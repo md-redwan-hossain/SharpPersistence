@@ -1010,6 +1010,16 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                     continue;
                 }
 
+                if (!entitiesByGroup.TryGetValue(reg.GroupFullName, out var regEntities) ||
+                    !regEntities.Contains(rep.OwnerFullTypeName))
+                {
+                    spc.ReportDiagnostic(Diagnostic.Create(
+                        GeneratorConstants.InvalidEntityReplacement,
+                        loc,
+                        $"ReplaceEntity<{rep.StubSimpleName}, {rep.OwnerSimpleName}> on '{reg.SimpleName}' requires owner entity '{rep.OwnerSimpleName}' to belong to '{reg.SimpleName}'."));
+                    continue;
+                }
+
                 if (localOwnerByStub.TryGetValue(rep.StubFullTypeName, out var existing) &&
                     !string.Equals(existing.OwnerFullTypeName, rep.OwnerFullTypeName, StringComparison.Ordinal))
                 {

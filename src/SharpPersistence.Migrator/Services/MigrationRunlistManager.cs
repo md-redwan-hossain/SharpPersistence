@@ -384,9 +384,16 @@ internal sealed class MigrationRunlistManager
             Directory.CreateDirectory(dir);
         }
 
-        var lockPath = string.IsNullOrWhiteSpace(dir)
-            ? "db-migrator-runlist.lock"
-            : Path.Combine(dir, "db-migrator-runlist.lock");
+        var canonicalRunlist = Path.GetFullPath(RunlistPath);
+        if (OperatingSystem.IsWindows())
+        {
+            canonicalRunlist = canonicalRunlist.ToLowerInvariant();
+        }
+
+        var hashBytes = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonicalRunlist));
+        var lockPath = Path.Combine(
+            Path.GetTempPath(),
+            $"sp-runlist-{Convert.ToHexStringLower(hashBytes.AsSpan(0, 16))}.lock");
 
         const int maxAttempts = 50;
         var delayMs = 25;
@@ -401,7 +408,7 @@ internal sealed class MigrationRunlistManager
                     FileAccess.ReadWrite,
                     FileShare.None,
                     bufferSize: 1,
-                    FileOptions.DeleteOnClose);
+                    FileOptions.None);
                 return new RunlistFileLock(stream);
             }
             catch (IOException) when (attempt < maxAttempts)

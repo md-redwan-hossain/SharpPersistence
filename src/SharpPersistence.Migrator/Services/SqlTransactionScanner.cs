@@ -47,6 +47,12 @@ internal static class SqlTransactionScanner
             var stmtStart = i;
             while (i < span.Length && span[i] != ';')
             {
+                if (span[i] == '"')
+                {
+                    SkipDoubleQuotedIdentifier(span, ref i);
+                    continue;
+                }
+
                 i++;
             }
 
@@ -191,6 +197,12 @@ internal static class SqlTransactionScanner
             var stmtStart = i;
             while (i < span.Length && span[i] != ';')
             {
+                if (span[i] == '"')
+                {
+                    SkipDoubleQuotedIdentifier(span, ref i);
+                    continue;
+                }
+
                 i++;
             }
 

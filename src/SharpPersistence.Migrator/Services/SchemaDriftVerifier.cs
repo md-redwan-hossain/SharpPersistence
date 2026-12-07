@@ -659,9 +659,15 @@ internal sealed class SchemaDriftVerifier
 
         for (var i = 0; i < expectedKeys.Count; i++)
         {
+            var liveKey = liveKeys[i];
+            if (IsOpaqueLiveExpressionPlaceholder(liveKey))
+            {
+                continue;
+            }
+
             if (!string.Equals(
                     NormalizeSqlExpression(expectedKeys[i]),
-                    NormalizeSqlExpression(liveKeys[i]),
+                    NormalizeSqlExpression(liveKey),
                     StringComparison.OrdinalIgnoreCase))
             {
                 return false;
@@ -670,6 +676,12 @@ internal sealed class SchemaDriftVerifier
 
         return true;
     }
+
+    private static bool IsOpaqueLiveExpressionPlaceholder(string liveKey) =>
+        string.IsNullOrWhiteSpace(liveKey) ||
+        liveKey.StartsWith("SYS_NC", StringComparison.OrdinalIgnoreCase) ||
+        liveKey.Equals("<expr>", StringComparison.OrdinalIgnoreCase) ||
+        liveKey.Equals("(expression)", StringComparison.OrdinalIgnoreCase);
 
     internal static string NormalizeSqlExpression(string sql)
     {

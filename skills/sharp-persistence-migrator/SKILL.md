@@ -154,7 +154,7 @@ public sealed partial class SalesRegistry : IEntityRegistry
   - `SPM001`-`SPM003`, `SPM005`-`SPM007`: registry/configuration declaration (including duplicate `[EntityRegistry]` attributes), duplicate config, duplicate entity across registries, non-public entity/marker (including generic type arguments), orphan config warning (`SPM006` ships in `SharpPersistence.Abstractions`).
   - `SPM008`-`SPM013`: `[BindEntityRegistry<TRegistry>]` / `[EntityRegistryItem<TEntity>]` validation (`sealed partial DbContext`, `SPM009` invalid `Exclude`+`ReadOnly`/`Pluralize` combination, duplicate bindings/items, unknown item, property collision, `DbMigratorModel`/`ApplyDatabaseModelForPostgreSql`/`ApplyDatabaseModelForOracle` wiring). Most `SPM` diagnostics include bundled IDE Roslyn CodeFixes.
   - `SPM014`: `.IsRequired()` inside an optional `OwnsOne(...)`.
-  - `SPM015`: invalid `[ReplaceEntity<TStub, TOwner>]` or `ReplaceEntityTypes(...)` mapping (self-replacement, `ReadOnly = true` target, conflicting owners, inaccessible types, or replacement cycles).
+  - `SPM015`: invalid `[ReplaceEntity<TStub, TOwner>]` or `ReplaceEntityTypes(...)` mapping (self-replacement, `ReadOnly = true` target, `TOwner` not belonging to the declaring `[EntityRegistry]`, conflicting owners, inaccessible types, or replacement cycles).
   - `SPM016`: concrete entity type referenced in `[EntityRegistry]` `Configure(...)` (`registry.Map<T>()` or `m.Entity<T>(...)` inside `registry.ConfigureEntities(...)`) does not belong to that registry.
   - `SPM017`: `[BindEntityRegistry<TRegistry>]` cannot auto-generate `OnModelCreating` because neither (or both) `SharpPersistence.Migrator.EfCore.PostgreSql` and `SharpPersistence.Migrator.EfCore.Oracle` are referenced.
 
