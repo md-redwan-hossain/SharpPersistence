@@ -8,8 +8,16 @@ internal static class OracleDdlCatalogReader
 {
     private static string AddOracleMatchPredicate(DbCommand cmd, string columnExpr, string paramPrefix, string value)
     {
-        UiDdlCatalogChecker.AddParam(cmd, paramPrefix, value);
-        return $"{columnExpr} = :{paramPrefix}";
+        var upper = value.ToUpperInvariant();
+        if (string.Equals(value, upper, StringComparison.Ordinal))
+        {
+            UiDdlCatalogChecker.AddParam(cmd, paramPrefix, value);
+            return $"{columnExpr} = :{paramPrefix}";
+        }
+
+        UiDdlCatalogChecker.AddParam(cmd, $"{paramPrefix}_raw", value);
+        UiDdlCatalogChecker.AddParam(cmd, $"{paramPrefix}_up", upper);
+        return $"{columnExpr} IN (:{paramPrefix}_raw, :{paramPrefix}_up)";
     }
 
     public static async Task<bool> CheckExistsAsync(DbConnection conn, UiDdlCheckRequestDto req, CancellationToken ct)
@@ -97,12 +105,63 @@ internal static class OracleDdlCatalogReader
         var existingAllTypes = new HashSet<(string Owner, string Name)>();
         var existingUserTypes = new HashSet<string>(StringComparer.Ordinal);
 
+        static IEnumerable<string> Expand1(IEnumerable<string> values)
+        {
+            foreach (var v in values)
+            {
+                yield return v;
+                var up = v.ToUpperInvariant();
+                if (!string.Equals(v, up, StringComparison.Ordinal))
+                {
+                    yield return up;
+                }
+            }
+        }
+
+        static IEnumerable<(string K1, string K2)> Expand2(IEnumerable<(string K1, string K2)> pairs)
+        {
+            foreach (var (k1, k2) in pairs)
+            {
+                var u1 = k1.ToUpperInvariant();
+                var u2 = k2.ToUpperInvariant();
+                var d1 = !string.Equals(k1, u1, StringComparison.Ordinal);
+                var d2 = !string.Equals(k2, u2, StringComparison.Ordinal);
+
+                yield return (k1, k2);
+                if (d1) yield return (u1, k2);
+                if (d2) yield return (k1, u2);
+                if (d1 && d2) yield return (u1, u2);
+            }
+        }
+
+        static IEnumerable<(string K1, string K2, string K3)> Expand3(IEnumerable<(string K1, string K2, string K3)> triples)
+        {
+            foreach (var (k1, k2, k3) in triples)
+            {
+                var u1 = k1.ToUpperInvariant();
+                var u2 = k2.ToUpperInvariant();
+                var u3 = k3.ToUpperInvariant();
+                var d1 = !string.Equals(k1, u1, StringComparison.Ordinal);
+                var d2 = !string.Equals(k2, u2, StringComparison.Ordinal);
+                var d3 = !string.Equals(k3, u3, StringComparison.Ordinal);
+
+                yield return (k1, k2, k3);
+                if (d1) yield return (u1, k2, k3);
+                if (d2) yield return (k1, u2, k3);
+                if (d3) yield return (k1, k2, u3);
+                if (d1 && d2) yield return (u1, u2, k3);
+                if (d1 && d3) yield return (u1, k2, u3);
+                if (d2 && d3) yield return (k1, u2, u3);
+                if (d1 && d2 && d3) yield return (u1, u2, u3);
+            }
+        }
+
         async Task QuerySingleKeyChunksAsync(
             IEnumerable<string> values,
             Func<string, string> sqlFactory,
             Action<DbDataReader> onRow)
         {
-            foreach (var chunk in values.Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
+            foreach (var chunk in Expand1(values).Distinct(StringComparer.Ordinal).Chunk(OracleInChunkSize))
             {
                 await using var cmd = conn.CreateCommand();
                 UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
@@ -120,7 +179,7 @@ internal static class OracleDdlCatalogReader
             Action<DbDataReader> onRow)
         {
             const int Tuple2ChunkSize = OracleInChunkSize / 2;
-            foreach (var chunk in pairs.Distinct().Chunk(Tuple2ChunkSize))
+            foreach (var chunk in Expand2(pairs).Distinct().Chunk(Tuple2ChunkSize))
             {
                 await using var cmd = conn.CreateCommand();
                 UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
@@ -145,7 +204,7 @@ internal static class OracleDdlCatalogReader
             Action<DbDataReader> onRow)
         {
             const int Tuple3ChunkSize = OracleInChunkSize / 3;
-            foreach (var chunk in triples.Distinct().Chunk(Tuple3ChunkSize))
+            foreach (var chunk in Expand3(triples).Distinct().Chunk(Tuple3ChunkSize))
             {
                 await using var cmd = conn.CreateCommand();
                 UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
@@ -247,19 +306,45 @@ internal static class OracleDdlCatalogReader
             inClause => $"SELECT TYPE_NAME FROM USER_TYPES WHERE TYPE_NAME IN ({inClause})",
             r => existingUserTypes.Add(r.GetString(0))).ConfigureAwait(false);
 
+        static bool Has1(HashSet<string> set, string v) =>
+            set.Contains(v) || set.Contains(v.ToUpperInvariant());
+
+        static bool Has2(HashSet<(string, string)> set, string a, string b)
+        {
+            if (set.Contains((a, b))) return true;
+            var ua = a.ToUpperInvariant();
+            var ub = b.ToUpperInvariant();
+            return set.Contains((ua, b)) || set.Contains((a, ub)) || set.Contains((ua, ub));
+        }
+
+        static bool Has3(HashSet<(string, string, string)> set, string a, string b, string c)
+        {
+            if (set.Contains((a, b, c))) return true;
+            var ua = a.ToUpperInvariant();
+            var ub = b.ToUpperInvariant();
+            var uc = c.ToUpperInvariant();
+            return set.Contains((ua, b, c)) ||
+                   set.Contains((a, ub, c)) ||
+                   set.Contains((a, b, uc)) ||
+                   set.Contains((ua, ub, c)) ||
+                   set.Contains((ua, b, uc)) ||
+                   set.Contains((a, ub, uc)) ||
+                   set.Contains((ua, ub, uc));
+        }
+
         var results = new List<UiDdlCheckResultDto>(statements.Count);
         foreach (var s in statements)
         {
             var hasSchema = !string.IsNullOrWhiteSpace(s.Schema);
             var exists = s.ObjectType switch
             {
-                "Schema" => existingSchemas.Contains(s.ObjectName),
-                "Table" => hasSchema ? existingAllTables.Contains((s.Schema!, s.ObjectName)) : existingUserTables.Contains(s.ObjectName),
-                "Column" => hasSchema ? existingAllColumns.Contains((s.Schema!, s.TableName ?? string.Empty, s.ObjectName)) : existingUserColumns.Contains((s.TableName ?? string.Empty, s.ObjectName)),
-                "Index" => hasSchema ? existingAllIndexes.Contains((s.Schema!, s.ObjectName)) : existingUserIndexes.Contains(s.ObjectName),
-                "Constraint" => hasSchema ? existingAllConstraints.Contains((s.Schema!, s.TableName ?? string.Empty, s.ObjectName)) : existingUserConstraints.Contains((s.TableName ?? string.Empty, s.ObjectName)),
-                "Sequence" => hasSchema ? existingAllSequences.Contains((s.Schema!, s.ObjectName)) : existingUserSequences.Contains(s.ObjectName),
-                "Type" => hasSchema ? existingAllTypes.Contains((s.Schema!, s.ObjectName)) : existingUserTypes.Contains(s.ObjectName),
+                "Schema" => Has1(existingSchemas, s.ObjectName),
+                "Table" => hasSchema ? Has2(existingAllTables, s.Schema!, s.ObjectName) : Has1(existingUserTables, s.ObjectName),
+                "Column" => hasSchema ? Has3(existingAllColumns, s.Schema!, s.TableName ?? string.Empty, s.ObjectName) : Has2(existingUserColumns, s.TableName ?? string.Empty, s.ObjectName),
+                "Index" => hasSchema ? Has2(existingAllIndexes, s.Schema!, s.ObjectName) : Has1(existingUserIndexes, s.ObjectName),
+                "Constraint" => hasSchema ? Has3(existingAllConstraints, s.Schema!, s.TableName ?? string.Empty, s.ObjectName) : Has2(existingUserConstraints, s.TableName ?? string.Empty, s.ObjectName),
+                "Sequence" => hasSchema ? Has2(existingAllSequences, s.Schema!, s.ObjectName) : Has1(existingUserSequences, s.ObjectName),
+                "Type" => hasSchema ? Has2(existingAllTypes, s.Schema!, s.ObjectName) : Has1(existingUserTypes, s.ObjectName),
                 _ => false
             };
 

@@ -13,15 +13,23 @@ Conventions and explicit configurations always run in a predictable order:
 3. **`ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)`** — Applies global, then registry-level, default entity rules before per-entity configs.
 4. **Per-entity `IEntityConfiguration<T>`** — Overrides any `BeforeEntityConfigClass` rule without creating duplicates, and can attach custom annotations via `SetAnnotation(...)`.
 5. **`ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`** — Runs global, then registry-level, post-config rules that can inspect annotations (`GetAnnotation<T>`, `TryGetAnnotation<T>`, `HasAnnotation`) set by `IEntityConfiguration<T>`.
+6. **`ConfigureProperties<TProperty>(ModelCreationPhase.AfterEntityConfigClass, ...)`** - Runs global, then registry-level, post-config property rules across all non-ignored columns (including owned columns), seeing defaults and annotations set by `IEntityConfiguration<T>` and `ConfigureEntities`.
 
 ## Property Conventions (`ConfigureProperties<T>`)
 
 Apply defaults by CLR type across all entities (or override per registry via `registry.ConfigureProperties<T>`):
 
 ```csharp
-opt.ConfigureProperties<string>(c => c.HasMaxLength(200))
-   .ConfigureProperties<decimal>(c => c.HasPrecision(18, 4))
-   .ConfigureProperties<Enum>(c => c.HasMaxLength(50));
+opt.ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(200))
+   .ConfigureProperties<decimal>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasPrecision(18, 4))
+   .ConfigureProperties<Enum>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(50))
+   .ConfigureProperties<bool>(ModelCreationPhase.AfterEntityConfigClass, col =>
+   {
+       if (!col.IsNullable && col.DefaultValue is bool b)
+       {
+           col.Ef.HasSentinel(b);
+       }
+   });
 ```
 
 ## Entity Rules (`ConfigureEntities`)

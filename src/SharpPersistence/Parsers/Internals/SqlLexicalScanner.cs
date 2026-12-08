@@ -201,8 +201,7 @@ internal static class SqlLexicalScanner
             }
             else if (c == '[')
             {
-                var isSubscriptOrArray = i > start && (IsIdentifierChar(source[i - 1]) || source[i - 1] is ')' or ']');
-                if (isSubscriptOrArray)
+                if (IsSubscriptOrArrayStart(source, start, i))
                 {
                     bracketDepth = 1;
                 }
@@ -211,7 +210,9 @@ internal static class SqlLexicalScanner
                     dollarTag = BracketIdentifierTag;
                 }
             }
-            else if (c == '$' && TryReadDollarTag(source, i, end, out var tag))
+            else if (c == '$' &&
+                     (i == start || !IsIdentifierChar(source[i - 1])) &&
+                     TryReadDollarTag(source, i, end, out var tag))
             {
                 dollarTag = tag;
                 i += tag.Length - 1;
@@ -291,6 +292,52 @@ internal static class SqlLexicalScanner
 
         return source[qIndex - 1] is 'n' or 'N' &&
                (qIndex - 1 == start || !IsIdentifierChar(source[qIndex - 2]));
+    }
+
+    private static bool IsSubscriptOrArrayStart(string source, int start, int bracketIndex)
+    {
+        if (bracketIndex <= start)
+        {
+            return false;
+        }
+
+        var prev = source[bracketIndex - 1];
+        if (IsIdentifierChar(prev) || prev is ')' or ']')
+        {
+            return true;
+        }
+
+        if (!char.IsWhiteSpace(prev))
+        {
+            return false;
+        }
+
+        var j = bracketIndex - 1;
+        while (j >= start && char.IsWhiteSpace(source[j]))
+        {
+            j--;
+        }
+
+        if (j < start)
+        {
+            return false;
+        }
+
+        if (source[j] is ')' or ']')
+        {
+            return true;
+        }
+
+        // PostgreSQL: ARRAY [ ... ] with whitespace between ARRAY and '['
+        var wordEnd = j;
+        while (j >= start && IsIdentifierChar(source[j]))
+        {
+            j--;
+        }
+
+        var wordStart = j + 1;
+        return wordEnd - wordStart + 1 == 5 &&
+               string.Compare(source, wordStart, "ARRAY", 0, 5, StringComparison.OrdinalIgnoreCase) == 0;
     }
 
     private static bool IsIdentifierChar(char c) =>

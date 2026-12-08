@@ -548,8 +548,7 @@ internal static partial class ScriptRepairService
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql, stripDollarQuoted: dialect != SqlDialect.PostgreSql).TrimStart();
         if (dialect == SqlDialect.PostgreSql)
         {
-            if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase) ||
-                sanitized.Contains("IF EXISTS", StringComparison.OrdinalIgnoreCase))
+            if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -595,7 +594,7 @@ internal static partial class ScriptRepairService
         return false;
     }
 
-    private static string EnsureTerminator(string sql, SqlDialect dialect)
+    internal static string EnsureTerminator(string sql, SqlDialect dialect)
     {
         var trimmed = sql.TrimEnd();
         if (dialect == SqlDialect.Oracle)
@@ -603,12 +602,14 @@ internal static partial class ScriptRepairService
             var noComments = SqlDdlPatterns.StripComments(trimmed).TrimStart();
             var isPlSql = noComments.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase) ||
                           noComments.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase);
-            if (isPlSql && !trimmed.EndsWith("/", StringComparison.Ordinal))
+            if (isPlSql)
             {
-                return trimmed + "\n/";
+                return Translators.EfCoreMigrationTranslator.HasStandaloneSlashTerminator(trimmed)
+                    ? trimmed
+                    : trimmed + "\n/";
             }
 
-            return trimmed;
+            return trimmed.EndsWith(';') ? trimmed : trimmed + ";";
         }
 
         return trimmed.EndsWith(';') ? trimmed : trimmed + ";";
@@ -686,14 +687,16 @@ internal static partial class ScriptRepairService
             """;
     }
 
-    private static string WrapOracleIdempotent(UiDdlStatementDto stmt, string rawSql)
+    internal static string WrapOracleIdempotent(UiDdlStatementDto stmt, string rawSql)
     {
         var trimmed = rawSql.TrimEnd();
         var sanitizedHead = SqlDdlPatterns.StripComments(trimmed).TrimStart();
         var isPlSql = sanitizedHead.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) ||
                       sanitizedHead.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase);
         var inner = isPlSql
-            ? trimmed.TrimEnd('/').TrimEnd()
+            ? (Translators.EfCoreMigrationTranslator.HasStandaloneSlashTerminator(trimmed)
+                ? trimmed[..^1].TrimEnd()
+                : trimmed)
             : trimmed.TrimEnd(';').TrimEnd();
         var escapedInner = EscapeSqlLiteral(inner);
         static string OracleMatch(string column, string rawValue)
@@ -741,17 +744,54 @@ internal static partial class ScriptRepairService
             return EnsureTerminator(rawSql, SqlDialect.Oracle);
         }
 
-        return $$"""
-            DECLARE
-                v_count NUMBER;
-            BEGIN
-                {{countQuery}};
-                IF v_count = 0 THEN
-                    EXECUTE IMMEDIATE '{{escapedInner}}';
-                END IF;
-            END;
-            /
-            """;
+        if (Encoding.UTF8.GetByteCount(escapedInner) <= 30000)
+        {
+            return $$"""
+                DECLARE
+                    v_count NUMBER;
+                BEGIN
+                    {{countQuery}};
+                    IF v_count = 0 THEN
+                        EXECUTE IMMEDIATE '{{escapedInner}}';
+                    END IF;
+                END;
+                /
+                """;
+        }
+
+        // Chunk >30 KB UTF-8 DDL via CLOB to stay under Oracle's 32,767-byte PLS-00172 string literal limit.
+        var sb = new StringBuilder();
+        sb.AppendLine("DECLARE");
+        sb.AppendLine("    v_count NUMBER;");
+        sb.AppendLine("    v_sql CLOB := EMPTY_CLOB();");
+        sb.AppendLine("BEGIN");
+        sb.Append("    ").Append(countQuery).AppendLine(";");
+        sb.AppendLine("    IF v_count = 0 THEN");
+        var raw = inner;
+        const int maxChunkChars = 7500; // Worst-case 4 UTF-8 bytes/char = 30,000 bytes < 32,767
+        for (var offset = 0; offset < raw.Length;)
+        {
+            var len = Math.Min(maxChunkChars, raw.Length - offset);
+            if (offset + len < raw.Length && char.IsHighSurrogate(raw[offset + len - 1]))
+            {
+                len--;
+            }
+
+            if (len <= 0)
+            {
+                len = 1;
+            }
+
+            var chunk = raw.Substring(offset, len).Replace("'", "''");
+            sb.Append("        v_sql := v_sql || TO_CLOB('").Append(chunk).AppendLine("');");
+            offset += len;
+        }
+
+        sb.AppendLine("        EXECUTE IMMEDIATE v_sql;");
+        sb.AppendLine("    END IF;");
+        sb.AppendLine("END;");
+        sb.Append('/');
+        return sb.ToString();
     }
 
     private static string BuildObjectKey(UiDdlStatementDto stmt, SqlDialect dialect)

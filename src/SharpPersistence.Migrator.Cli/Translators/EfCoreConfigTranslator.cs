@@ -1098,6 +1098,64 @@ internal static class EfCoreConfigTranslator
             return result;
         }
 
+        private readonly HashSet<string> _ownedBuilderParams = new(StringComparer.Ordinal);
+
+        public override SyntaxNode? VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node)
+        {
+            var isOwnsOneBody = IsOwnsOneLambda(node);
+            var paramName = node.Parameter.Identifier.ValueText;
+            var added = isOwnsOneBody && _ownedBuilderParams.Add(paramName);
+            try
+            {
+                var visited = (SimpleLambdaExpressionSyntax)base.VisitSimpleLambdaExpression(node)!;
+                if (isOwnsOneBody &&
+                    visited.ExpressionBody is InvocationExpressionSyntax inv &&
+                    TryRewriteEfOnlyFluentChain(inv, out var rewritten))
+                {
+                    return visited.WithExpressionBody(rewritten);
+                }
+
+                return visited;
+            }
+            finally
+            {
+                if (added)
+                {
+                    _ownedBuilderParams.Remove(paramName);
+                }
+            }
+        }
+
+        public override SyntaxNode? VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node)
+        {
+            var isOwnsOneBody = IsOwnsOneLambda(node) && node.ParameterList.Parameters.Count == 1;
+            var paramName = isOwnsOneBody ? node.ParameterList.Parameters[0].Identifier.ValueText : string.Empty;
+            var added = isOwnsOneBody && _ownedBuilderParams.Add(paramName);
+            try
+            {
+                var visited = (ParenthesizedLambdaExpressionSyntax)base.VisitParenthesizedLambdaExpression(node)!;
+                if (isOwnsOneBody &&
+                    visited.ExpressionBody is InvocationExpressionSyntax inv &&
+                    TryRewriteEfOnlyFluentChain(inv, out var rewritten))
+                {
+                    return visited.WithExpressionBody(rewritten);
+                }
+
+                return visited;
+            }
+            finally
+            {
+                if (added)
+                {
+                    _ownedBuilderParams.Remove(paramName);
+                }
+            }
+        }
+
+        private static bool IsOwnsOneLambda(LambdaExpressionSyntax node) =>
+            node.Parent is ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax ma } } } &&
+            string.Equals(ma.Name.Identifier.ValueText, "OwnsOne", StringComparison.Ordinal);
+
         private bool TryRewriteEfOnlyFluentChain(
             InvocationExpressionSyntax invocation,
             out InvocationExpressionSyntax rewritten)
@@ -1120,24 +1178,36 @@ internal static class EfCoreConfigTranslator
                 current = ma.Expression;
             }
 
-            if (steps.Count == 0)
+            if (steps.Count == 0 || !IsKnownBuilderRoot(current))
             {
                 return false;
             }
 
             steps.Reverse();
 
-            var hasEfCall = false;
+            var hasEfColumnCall = false;
+            var hasEfEntityCall = false;
             for (var i = 0; i < steps.Count; i++)
             {
-                if (IsEfOnlyMethod(steps[i].Member.Name.Identifier.ValueText, steps[i].Args.Arguments.Count))
+                var name = steps[i].Member.Name.Identifier.ValueText;
+                var argc = steps[i].Args.Arguments.Count;
+                if (IsEfOnlyColumnMethod(name, argc))
                 {
-                    hasEfCall = true;
-                    break;
+                    hasEfColumnCall = true;
+                }
+                else if (IsEfOnlyEntityMethod(name, argc))
+                {
+                    hasEfEntityCall = true;
                 }
             }
 
-            if (!hasEfCall)
+            if (!hasEfColumnCall && !hasEfEntityCall)
+            {
+                return false;
+            }
+
+            // Never mix entity-level HasQueryFilter with a chain that transitions to a child builder (e.g. .Property(...)).
+            if (hasEfEntityCall && (hasEfColumnCall || steps.Any(s => TransitionsOffEntityBuilder(s.Member.Name.Identifier.ValueText))))
             {
                 return false;
             }
@@ -1146,7 +1216,8 @@ internal static class EfCoreConfigTranslator
             var efSteps = new List<(MemberAccessExpressionSyntax Member, ArgumentListSyntax Args)>(steps.Count);
             foreach (var step in steps)
             {
-                if (IsEfOnlyMethod(step.Member.Name.Identifier.ValueText, step.Args.Arguments.Count))
+                if (IsEfOnlyColumnMethod(step.Member.Name.Identifier.ValueText, step.Args.Arguments.Count) ||
+                    IsEfOnlyEntityMethod(step.Member.Name.Identifier.ValueText, step.Args.Arguments.Count))
                 {
                     efSteps.Add(step);
                 }
@@ -1177,10 +1248,20 @@ internal static class EfCoreConfigTranslator
             return true;
         }
 
-        private static bool IsEfOnlyMethod(string methodName, int argCount) =>
+        private bool IsKnownBuilderRoot(ExpressionSyntax expr) =>
+            expr is IdentifierNameSyntax id &&
+            ((_activeBuilderParam is not null && string.Equals(id.Identifier.ValueText, _activeBuilderParam, StringComparison.Ordinal)) ||
+             _ownedBuilderParams.Contains(id.Identifier.ValueText));
+
+        private static bool IsEfOnlyColumnMethod(string methodName, int argCount) =>
             (string.Equals(methodName, "IsConcurrencyToken", StringComparison.Ordinal) && argCount <= 1) ||
-            (string.Equals(methodName, "HasSentinel", StringComparison.Ordinal) && argCount == 1) ||
-            (string.Equals(methodName, "HasQueryFilter", StringComparison.Ordinal) && argCount is 1 or 2);
+            (string.Equals(methodName, "HasSentinel", StringComparison.Ordinal) && argCount == 1);
+
+        private static bool IsEfOnlyEntityMethod(string methodName, int argCount) =>
+            string.Equals(methodName, "HasQueryFilter", StringComparison.Ordinal) && argCount is 1 or 2;
+
+        private static bool TransitionsOffEntityBuilder(string methodName) =>
+            methodName is "Property" or "HasKey" or "HasIndex" or "HasFunctionalIndex" or "HasForeignKey" or "HasCheckConstraint" or "OwnsOne";
 
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node)
         {

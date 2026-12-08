@@ -497,7 +497,7 @@ public sealed class MigrationRunlistTests : IDisposable
 
         // 3. With active .undo.lock: SyncAsync throws and preserves stale undo snapshot
         var baseDir = Path.GetDirectoryName(Path.GetDirectoryName(runlist.RunlistPath)!)!;
-        var lockPath = Path.Combine(baseDir, DbMigratorConsts.UndoLockFileName);
+        var lockPath = Path.Combine(baseDir, DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.UndoLockFileName);
         await File.WriteAllTextAsync(lockPath, "{}", ct);
         try
         {
@@ -793,11 +793,11 @@ public sealed class MigrationRunlistTests : IDisposable
         Assert.True(File.Exists(moveSrc));
         Assert.False(File.Exists(moveDst));
         Assert.True(File.Exists(deleteTarget));
-        Assert.False(File.Exists(Path.Combine(baseDir, DbMigratorConsts.IoTrxLockFileName)));
-        Assert.False(Directory.Exists(Path.Combine(baseDir, DbMigratorConsts.IoTrxBackupDirectoryName)));
+        Assert.False(File.Exists(Path.Combine(baseDir, DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.IoTrxLockFileName)));
+        Assert.False(Directory.Exists(Path.Combine(baseDir, DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.IoTrxBackupDirectoryName)));
 
         // 2. Simulated hard crash (abandoned .io-trx.lock + .io-trx.bak/) is auto-recovered
-        var bakDir = Path.Combine(baseDir, DbMigratorConsts.IoTrxBackupDirectoryName);
+        var bakDir = Path.Combine(baseDir, DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.IoTrxBackupDirectoryName);
         Directory.CreateDirectory(bakDir);
         var bakFile = Path.Combine(bakDir, "0.bak");
         await File.WriteAllTextAsync(bakFile, "original-content", ct);
@@ -814,13 +814,13 @@ public sealed class MigrationRunlistTests : IDisposable
                 new { kind = "Overwrite", path = existingFile, backupPath = bakFile }
             }
         });
-        await File.WriteAllTextAsync(Path.Combine(baseDir, DbMigratorConsts.IoTrxLockFileName), abandonedJournal, ct);
+        await File.WriteAllTextAsync(Path.Combine(baseDir, DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.IoTrxLockFileName), abandonedJournal, ct);
 
         var recovered = await FileOperationJournal.RecoverIfNeededAsync(store, ct);
         Assert.True(recovered);
         Assert.False(File.Exists(newFile));
         Assert.Equal("original-content", await File.ReadAllTextAsync(existingFile, ct));
-        Assert.False(File.Exists(Path.Combine(baseDir, DbMigratorConsts.IoTrxLockFileName)));
+        Assert.False(File.Exists(Path.Combine(baseDir, DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.IoTrxLockFileName)));
         Assert.False(Directory.Exists(bakDir));
     }
 
@@ -925,7 +925,7 @@ public sealed class MigrationRunlistTests : IDisposable
 
         // Resume at DbPending also blocks if marker is present
         var baseDir = FileOperationJournal.ResolveBaseDir(manager.ScriptStore);
-        var lockPath = Path.Combine(baseDir, DbMigratorConsts.UndoLockFileName);
+        var lockPath = Path.Combine(baseDir, DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.UndoLockFileName);
         await File.WriteAllTextAsync(
             undoSqlPath,
             $"{DbMigratorConsts.UndoNotSupportedMarker}{Environment.NewLine}{DbMigratorConsts.UndoCorrelationPrefix}{markerId}{Environment.NewLine}{originalUndoSql}",

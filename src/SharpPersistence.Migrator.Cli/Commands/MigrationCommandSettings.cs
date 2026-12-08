@@ -176,7 +176,7 @@ internal sealed class UndoSettings : SharedSettings
     public bool DryRun { get; init; }
 
     [CommandOption("--resume")]
-    [Description("Resume an interrupted undo operation recorded in DbMigrator/.undo.lock.")]
+    [Description("Resume an interrupted undo operation recorded in DbMigrator/.db-migrator-runtime-state/.undo.lock.")]
     public bool Resume { get; init; }
 
     public override ValidationResult Validate()

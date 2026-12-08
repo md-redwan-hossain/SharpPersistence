@@ -219,7 +219,7 @@ internal static class DbContextBindingAnalyzer
             isPartial &&
             inheritsDbContext &&
             !dbContextSymbol.IsAbstract &&
-            !dbContextSymbol.IsGenericType &&
+            !SharedRoslynHelpers.HasGenericTypeInHierarchy(dbContextSymbol) &&
             !dbContextSymbol.IsRecord &&
             !SharedRoslynHelpers.HasFileLocalModifier(dbContextSymbol))
         {
@@ -974,7 +974,7 @@ internal static class DbContextBindingAnalyzer
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.IsGenericType ||
+            SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) ||
             !SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol))
         {
             return null;
@@ -997,7 +997,7 @@ internal static class DbContextBindingAnalyzer
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.IsGenericType ||
+            SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) ||
             !SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol))
         {
             return EquatableArray<LocalDiscoveredEntity>.Empty;

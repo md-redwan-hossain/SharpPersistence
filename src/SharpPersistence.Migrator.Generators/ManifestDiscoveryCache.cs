@@ -450,7 +450,7 @@ internal static class ManifestDiscoveryCache
                 ? SharedRoslynHelpers.IsPubliclyAccessible(stubSym) && SharedRoslynHelpers.IsPubliclyAccessible(ownerSym)
                 : SharedRoslynHelpers.IsAccessibleFromGeneratedSource(stubSym) && SharedRoslynHelpers.IsAccessibleFromGeneratedSource(ownerSym);
 
-            var ownerReadOnly = IsMarkedReadOnlyAnyEntityAttribute(ownerSym);
+            var ownerReadOnly = AreAllEntityAttributesReadOnly(ownerSym);
             repBuilder.Add(new RegistryReplacementEntry
             {
                 RegistryFullTypeName = regFullName,
@@ -464,7 +464,7 @@ internal static class ManifestDiscoveryCache
         }
     }
 
-    private static bool IsMarkedReadOnlyAnyEntityAttribute(INamedTypeSymbol entitySym)
+    private static bool AreAllEntityAttributesReadOnly(INamedTypeSymbol entitySym)
     {
         var hasEntityAttr = false;
         foreach (var attr in entitySym.GetAttributes())

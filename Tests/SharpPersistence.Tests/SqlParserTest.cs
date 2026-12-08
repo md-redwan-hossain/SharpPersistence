@@ -224,4 +224,28 @@ public class SqlParserTest
         parsed["PostgresEscapeString"].ShouldContain(@"E'It\'s fine -- #end# Fake'");
         parsed["SqlServerBrackets"].ShouldContain("[col[1], [col[1]]], [can't]");
     }
+
+    [Fact]
+    public void ParseFromString_HandlesDoubleDollarOracleIdentifiers_AndPostgresArrayWithWhitespace()
+    {
+        const string sql = """
+            -- #start# OracleDollarIdent
+            SELECT SYS$USERS$TEMP, A$B$C FROM dual;
+            -- #end# OracleDollarIdent
+
+            -- #start# PostgresArrayWithSpace
+            SELECT ARRAY ['a]b', 'c]d'];
+            -- #end# PostgresArrayWithSpace
+
+            -- #start# TrailingQuery
+            SELECT 1;
+            -- #end# TrailingQuery
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql);
+        parsed.Count().ShouldBe(3);
+        parsed["OracleDollarIdent"].ShouldContain("SYS$USERS$TEMP");
+        parsed["PostgresArrayWithSpace"].ShouldContain("ARRAY ['a]b', 'c]d']");
+        parsed["TrailingQuery"].ShouldContain("SELECT 1;");
+    }
 }

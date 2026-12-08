@@ -96,4 +96,8 @@ internal sealed record SchemaDiffResult(
     string SqlScript,
     string DeferredSqlScript,
     string UpdatedSnapshotJson,
-    IReadOnlyList<SchemaOperation>? Operations = null);
+    IReadOnlyList<SchemaOperation>? Operations = null)
+{
+    public DbMigratorModel? PreviousModel { get; init; }
+    public DbMigratorModel? UpdatedModel { get; init; }
+}

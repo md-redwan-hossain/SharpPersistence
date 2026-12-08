@@ -211,7 +211,7 @@ Every per-registry snapshot (`DbMigrator/Snapshots/<Registry>.json`) and `_globa
 
 ## Crash-Proof Disk Transactions (`.io-trx.lock`)
 
-File-mutating commands (`generate`, `runlist sync`, and `translate-ef-migrations`) stage all writes, moves, and deletes through an all-or-nothing `FileOperationJournal` backed by an OS-level mutex and a recovery journal (`DbMigrator/.io-trx.lock` + `DbMigrator/.io-trx.bak/`):
+File-mutating commands (`generate`, `runlist sync`, and `translate-ef-migrations`) stage all writes, moves, and deletes through an all-or-nothing `FileOperationJournal` backed by an OS-level mutex and a recovery journal (`DbMigrator/.db-migrator-runtime-state/.io-trx.lock` + `DbMigrator/.db-migrator-runtime-state/.io-trx.bak/`):
 
 - All SQL, undo SQL, undo patches, and snapshots are computed in memory before touching disk.
 - On normal completion, `.io-trx.lock` and `.io-trx.bak/` are deleted automatically.

@@ -224,6 +224,7 @@ internal static class SchemaScanner
             sequences.AddRange(BuildSequenceSchemas(evaluated, dialect));
             var registrySchema = string.IsNullOrWhiteSpace(evaluated.DefaultSchema) ? null : evaluated.DefaultSchema;
             var effectivePropConventions = CombineConventions(propertyConventions, evaluated.PropertyConventions);
+            var (beforePropConventions, afterPropConventions) = SplitPropertyConventionsByPhase(effectivePropConventions);
             var effectiveEntityConventions = CombineConventions(entityConventions, evaluated.EntityConventions);
 
             foreach (var (entityType, configType) in evaluated.Mappings)
@@ -246,12 +247,13 @@ internal static class SchemaScanner
                     registrySchema,
                     dialect,
                     identifierCase,
-                    effectivePropConventions,
+                    beforePropConventions,
                     sqlExpressionOptions,
                     nullabilityContext,
                     pluralizeTableNames,
                     effectiveEntityConventions,
-                    tableNameConventions);
+                    tableNameConventions,
+                    afterPropConventions);
 
                 buildersByType[entityType] = tableBuilder;
             }
@@ -313,7 +315,8 @@ internal static class SchemaScanner
         NullabilityInfoContext? nullabilityContext = null,
         bool pluralizeTableNames = false,
         IReadOnlyList<EntityConventionRule>? entityConventions = null,
-        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null)
+        IReadOnlyList<Func<TableNameContext, string>>? tableNameConventions = null,
+        IReadOnlyList<PropertyConventionRule>? afterPropertyConventions = null)
     {
         nullabilityContext ??= new NullabilityInfoContext();
         var rawTableName = pluralizeTableNames
@@ -367,6 +370,8 @@ internal static class SchemaScanner
 
         ApplyGlobalEntityConventions(tableBuilder, entityConventions, ModelCreationPhase.AfterEntityConfigClass);
 
+        ApplyAfterEntityConfigPropertyConventions(tableBuilder, afterPropertyConventions ?? propertyConventions);
+
         return tableBuilder;
     }
 
@@ -419,10 +424,78 @@ internal static class SchemaScanner
         }
     }
 
+    private static (IReadOnlyList<PropertyConventionRule> Before, IReadOnlyList<PropertyConventionRule> After)
+        SplitPropertyConventionsByPhase(IReadOnlyList<PropertyConventionRule>? conventions)
+    {
+        if (conventions is null or { Count: 0 })
+        {
+            return ([], []);
+        }
+
+        List<PropertyConventionRule>? before = null;
+        List<PropertyConventionRule>? after = null;
+        for (var i = 0; i < conventions.Count; i++)
+        {
+            var rule = conventions[i];
+            if (rule.Phase == ModelCreationPhase.BeforeEntityConfigClass)
+            {
+                (before ??= []).Add(rule);
+            }
+            else if (rule.Phase == ModelCreationPhase.AfterEntityConfigClass)
+            {
+                (after ??= []).Add(rule);
+            }
+        }
+
+        return (before is not null ? before : [], after is not null ? after : []);
+    }
+
+    private static void ApplyAfterEntityConfigPropertyConventions(
+        TableDefinition tableBuilder,
+        IReadOnlyList<PropertyConventionRule>? conventions)
+    {
+        if (conventions is null or { Count: 0 })
+        {
+            return;
+        }
+
+        var hasAfterRule = false;
+        for (var i = 0; i < conventions.Count; i++)
+        {
+            if (conventions[i].Phase == ModelCreationPhase.AfterEntityConfigClass)
+            {
+                hasAfterRule = true;
+                break;
+            }
+        }
+
+        if (!hasAfterRule)
+        {
+            return;
+        }
+
+        foreach (var col in tableBuilder.ColumnsByProp.Values)
+        {
+            if (tableBuilder.IgnoredProperties.Count > 0 &&
+                tableBuilder.IgnoredProperties.Contains(col.PropertyName))
+            {
+                continue;
+            }
+
+            var wasNullable = col.IsNullable;
+            ApplyGlobalPropertyConventions(col, col.ClrType, conventions, ModelCreationPhase.AfterEntityConfigClass);
+            if (wasNullable && col.RequiresNullableColumn)
+            {
+                col.IsNullable = true;
+            }
+        }
+    }
+
     internal static void ApplyGlobalPropertyConventions(
         ColumnDefinition col,
         Type clrType,
-        IReadOnlyList<PropertyConventionRule>? conventions)
+        IReadOnlyList<PropertyConventionRule>? conventions,
+        ModelCreationPhase phase = ModelCreationPhase.BeforeEntityConfigClass)
     {
         if (conventions is null or { Count: 0 })
         {
@@ -434,6 +507,11 @@ internal static class SchemaScanner
 
         foreach (var rule in conventions)
         {
+            if (rule.Phase != phase)
+            {
+                continue;
+            }
+
             var matches = rule.TargetClrType == clrType
                           || rule.TargetClrType == unwrapped
                           || (rule.TargetClrType == typeof(Enum) && unwrapped.IsEnum);
@@ -454,13 +532,27 @@ internal static class SchemaScanner
     private static readonly MethodInfo CreateGenericConfigInvokerMethod = typeof(SchemaScanner)
         .GetMethod(nameof(CreateGenericConfigInvoker), BindingFlags.Static | BindingFlags.NonPublic)!;
 
-    private static bool IsEntityReadOnly(Type entityType) =>
+    internal static bool IsEntityReadOnly(Type entityType) =>
         ReferenceEquals(
             ReadOnlyEntityCache.GetValue(
                 entityType,
-                static t => t.GetCustomAttributes(inherit: false).OfType<IEntityAttributeMetadata>().Any(static a => a.ReadOnly)
-                    ? BoxedTrue
-                    : BoxedFalse),
+                static t =>
+                {
+                    var hasAttr = false;
+                    foreach (var attr in t.GetCustomAttributes(inherit: false))
+                    {
+                        if (attr is IEntityAttributeMetadata meta)
+                        {
+                            hasAttr = true;
+                            if (!meta.ReadOnly)
+                            {
+                                return BoxedFalse;
+                            }
+                        }
+                    }
+
+                    return hasAttr ? BoxedTrue : BoxedFalse;
+                }),
             BoxedTrue);
 
     internal static PropertyInfo[] GetScalarProperties(Type entityType) =>

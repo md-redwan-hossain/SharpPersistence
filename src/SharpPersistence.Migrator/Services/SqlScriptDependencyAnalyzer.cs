@@ -58,16 +58,7 @@ internal static partial class SqlScriptDependencyAnalyzer
 
         if (allCreatedObjects.Any(static o => o.StartsWith("type:", StringComparison.OrdinalIgnoreCase)))
         {
-            var sanitizedByScript = new Dictionary<Guid, string>(orderedScripts.Count);
-            foreach (var script in orderedScripts)
-            {
-                if (profiles.ContainsKey(script.Id) && File.Exists(script.FullPath))
-                {
-                    sanitizedByScript[script.Id] = SanitizeForDdlAnalysis(File.ReadAllText(script.FullPath), out _);
-                }
-            }
-
-            PopulateTypeUsage(profiles, sanitizedByScript, allCreatedObjects);
+            PopulateTypeUsage(profiles, orderedScripts, allCreatedObjects);
         }
 
         var activeTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -176,7 +167,6 @@ internal static partial class SqlScriptDependencyAnalyzer
             .ToList();
 
         var profiles = new Dictionary<Guid, ScriptDdlProfile>(orderedByTimestamp.Count);
-        var sanitizedByScript = new Dictionary<Guid, string>(orderedByTimestamp.Count);
         var creatorsByTable = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         var creatorByObject = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -186,7 +176,6 @@ internal static partial class SqlScriptDependencyAnalyzer
             var s = orderedByTimestamp[i];
             var sql = File.Exists(s.FullPath) ? File.ReadAllText(s.FullPath) : string.Empty;
             var sanitized = SanitizeForDdlAnalysis(sql, out var nextValDeps);
-            sanitizedByScript[s.Id] = sanitized;
             var profile = AnalyzeStripped(sanitized, nextValDeps);
             profiles[s.Id] = profile;
 
@@ -208,7 +197,10 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
         }
 
-        PopulateTypeUsage(profiles, sanitizedByScript, allCreatedObjects);
+        if (allCreatedObjects.Any(static o => o.StartsWith("type:", StringComparison.OrdinalIgnoreCase)))
+        {
+            PopulateTypeUsage(profiles, orderedByTimestamp, allCreatedObjects);
+        }
 
         var n = orderedByTimestamp.Count;
         var adj = new HashSet<int>[n];
@@ -468,7 +460,7 @@ internal static partial class SqlScriptDependencyAnalyzer
 
     private static void PopulateTypeUsage(
         Dictionary<Guid, ScriptDdlProfile> profiles,
-        Dictionary<Guid, string> sanitizedByScript,
+        IReadOnlyList<RunlistScriptEntry> orderedScripts,
         HashSet<string> allCreatedObjects)
     {
         var keysByShortName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -511,42 +503,71 @@ internal static partial class SqlScriptDependencyAnalyzer
             $@"){typeRef}";
         var combinedTypeRegex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Multiline, TimeSpan.FromSeconds(5));
 
-        foreach (var (scriptId, profile) in profiles)
+        var shortNames = keysByShortName.Keys.ToArray();
+        foreach (var script in orderedScripts)
         {
-            if (!sanitizedByScript.TryGetValue(scriptId, out var sanitized) || sanitized.Length == 0)
+            if (!profiles.TryGetValue(script.Id, out var profile) || !File.Exists(script.FullPath))
             {
                 continue;
             }
 
-            foreach (Match match in combinedTypeRegex.Matches(sanitized))
+            var sanitized = SanitizeForDdlAnalysis(File.ReadAllText(script.FullPath), out _);
+            if (sanitized.Length == 0)
             {
-                var name = match.Groups["name"].Value;
-                if (!keysByShortName.TryGetValue(name, out var keys))
+                continue;
+            }
+
+            var hasCandidate = false;
+            for (var i = 0; i < shortNames.Length; i++)
+            {
+                if (sanitized.IndexOf(shortNames[i], StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    continue;
+                    hasCandidate = true;
+                    break;
                 }
+            }
 
-                var schemaGroup = match.Groups["schema"];
-                var matchedSchema = schemaGroup.Success ? schemaGroup.Value : null;
+            if (!hasCandidate)
+            {
+                continue;
+            }
 
-                foreach (var key in keys)
+            try
+            {
+                foreach (Match match in combinedTypeRegex.Matches(sanitized))
                 {
-                    if (matchedSchema is not null)
+                    var name = match.Groups["name"].Value;
+                    if (!keysByShortName.TryGetValue(name, out var keys))
                     {
-                        var expectedKey = string.Equals(matchedSchema, "public", StringComparison.OrdinalIgnoreCase)
-                            ? $"type:{name}"
-                            : $"type:{matchedSchema}.{name}";
-                        if (!string.Equals(key, expectedKey, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    }
+
+                    var schemaGroup = match.Groups["schema"];
+                    var matchedSchema = schemaGroup.Success ? schemaGroup.Value : null;
+
+                    foreach (var key in keys)
+                    {
+                        if (matchedSchema is not null)
                         {
-                            continue;
+                            var expectedKey = string.Equals(matchedSchema, "public", StringComparison.OrdinalIgnoreCase)
+                                ? $"type:{name}"
+                                : $"type:{matchedSchema}.{name}";
+                            if (!string.Equals(key, expectedKey, StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+                        }
+
+                        if (!profile.ProvidesObjects.Contains(key))
+                        {
+                            profile.RequiresObjects.Add(key);
                         }
                     }
-
-                    if (!profile.ProvidesObjects.Contains(key))
-                    {
-                        profile.RequiresObjects.Add(key);
-                    }
                 }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // Best-effort: skip type-usage scan for pathological script rather than crashing doctor --runlist.
             }
         }
     }

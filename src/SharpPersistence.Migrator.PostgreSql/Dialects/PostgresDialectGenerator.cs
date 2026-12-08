@@ -66,6 +66,9 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     case DropColumnOp dc:
                         tablesWithColumnMutation.Add(MakeKey(dc.Schema, dc.TableName));
                         break;
+                    case RenameTableOp rt:
+                        tablesWithColumnMutation.Add(MakeKey(rt.OldSchema, rt.OldTableName));
+                        break;
                     case CreateIndexOp txIx:
                         transactionalIndexNames.Add(MakeKey(txIx.Schema, txIx.Index.Name));
                         break;
@@ -74,6 +77,45 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                         transactionalIndexNames.Add(MakeKey(rx.Schema, rx.NewName));
                         break;
                 }
+            }
+        }
+
+        List<AddForeignKeyOp>? postConcurrentFkOps = null;
+        if (concurrentIndexOps.Count > 0)
+        {
+            static string MakeUniqueColsKey(string? schema, string table, IReadOnlyList<string> cols) =>
+                $"{schema ?? string.Empty}\0{table}\0{string.Join('\u001f', cols)}";
+
+            HashSet<string>? concurrentUniqueKeys = null;
+            foreach (var ci in concurrentIndexOps)
+            {
+                if (ci.Index.IsUnique &&
+                    string.IsNullOrWhiteSpace(ci.Index.FilterSql) &&
+                    ci.Index.Keys.Count > 0 &&
+                    ci.Index.Keys.All(k => !k.IsExpression && !string.IsNullOrWhiteSpace(k.ColumnName)))
+                {
+                    var keyCols = ci.Index.Keys.Select(k => k.ColumnName!).ToArray();
+                    (concurrentUniqueKeys ??= new HashSet<string>(StringComparer.Ordinal))
+                        .Add(MakeUniqueColsKey(ci.Schema, ci.TableName, keyCols));
+                }
+            }
+
+            if (concurrentUniqueKeys is not null)
+            {
+                for (var idx = transactionalOps.Count - 1; idx >= 0; idx--)
+                {
+                    if (transactionalOps[idx] is AddForeignKeyOp fkOp &&
+                        concurrentUniqueKeys.Contains(MakeUniqueColsKey(
+                            fkOp.ForeignKey.PrincipalSchema,
+                            fkOp.ForeignKey.PrincipalTable,
+                            fkOp.ForeignKey.PrincipalColumns)))
+                    {
+                        (postConcurrentFkOps ??= []).Add(fkOp);
+                        transactionalOps.RemoveAt(idx);
+                    }
+                }
+
+                postConcurrentFkOps?.Reverse();
             }
         }
 
@@ -424,6 +466,21 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             {
                 AppendLeadingComment(sb, ci, leadingComments);
                 AppendCreateIndex(sb, ci);
+                sb.AppendLine();
+            }
+        }
+
+        if (postConcurrentFkOps is { Count: > 0 })
+        {
+            foreach (var afk in postConcurrentFkOps)
+            {
+                AppendLeadingComment(sb, afk, leadingComments);
+                AppendAddConstraintIdempotent(
+                    sb,
+                    afk.Schema,
+                    afk.TableName,
+                    afk.ForeignKey.Name,
+                    FormatForeignKeyConstraint(afk.ForeignKey));
                 sb.AppendLine();
             }
         }

@@ -162,7 +162,7 @@ Applied migrations are recorded in `__db_migrator_logs` (schema configurable via
 
 Reverts recent dev-time migrations for a **required** target `--registry` (including `_global` or `_deferred`), executing each script's companion `.undo.sql` against the database (when applied), deleting the row from `__db_migrator_logs`, restoring the registry snapshot via `DbMigrator/Snapshots/_undo/<id>.undo.json`, removing the script ID from `db-migrator-runlist.jsonc`, and deleting the undone files. If neither `--steps` nor `--to` is specified, `--steps` defaults to `1`.
 
-Requires `opt.AllowMigrationUndoIf(...)` to return `true` (fail-closed by default) and always prompts for interactive confirmation (defaults to `No`, blocked in `--ci` unless `--dry-run`). Uses `DbMigrator/.undo.lock` for mutual exclusion and crash recovery via `--resume`. Long-running commands (`doctor`, `migrate`, `undo`, `ui`, etc.) render live progress spinners on `stderr` so `stdout` output (including `--json`) stays clean.
+Requires `opt.AllowMigrationUndoIf(...)` to return `true` (fail-closed by default) and always prompts for interactive confirmation (defaults to `No`, blocked in `--ci` unless `--dry-run`). Uses `DbMigrator/.db-migrator-runtime-state/.undo.lock` for mutual exclusion and crash recovery via `--resume`. Long-running commands (`doctor`, `migrate`, `undo`, `ui`, etc.) render live progress spinners on `stderr` so `stdout` output (including `--json`) stays clean.
 
 ```bash
 # Undo the last 2 migrations in SalesRegistry
@@ -174,7 +174,7 @@ db-migrator undo --registry SalesRegistry --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01
 # Preview undo plan, DB status, warnings, and .undo.sql without modifying DB or files
 db-migrator undo --registry SalesRegistry --steps 2 --dry-run
 
-# Resume an interrupted undo recorded in DbMigrator/.undo.lock
+# Resume an interrupted undo recorded in DbMigrator/.db-migrator-runtime-state/.undo.lock
 db-migrator undo --resume
 ```
 

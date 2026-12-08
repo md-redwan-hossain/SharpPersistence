@@ -1,4 +1,4 @@
-﻿using SharpPersistence.Enums;
+using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
@@ -303,7 +303,7 @@ public sealed class EntityConventionTests
     {
         public void Configure(IEntityRegistryBuilder registry)
         {
-            registry.ConfigureProperties<string>(c => c.HasMaxLength(75));
+            registry.ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(75));
             registry.Map<ProductWithAutoCodeIndex>();
             registry.Map<ProductSkippingCodeIndex, ProductSkippingCodeIndexConfig>();
         }
@@ -316,7 +316,7 @@ public sealed class EntityConventionTests
         optionsBuilder
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
-            .ConfigureProperties<string>(c => c.HasMaxLength(200))
+            .ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(200))
             .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
             {
                 m.Entity<IOptionalCode>(e =>
@@ -345,7 +345,7 @@ public sealed class EntityConventionTests
             options.EntityReplacements,
             [.. options.Registries]);
 
-        // Registry ConfigureProperties<string>(75) overrides global 200 for CodeAnnotationRegistry only
+        // Registry ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, 75) overrides global 200 for CodeAnnotationRegistry only
         var autoTable = schema.Tables.Single(t => t.TableName == "product_with_auto_code_index");
         Assert.Equal(75, autoTable.Columns.Single(c => c.PropertyName == nameof(IOptionalCode.Code)).MaxLength);
         var autoIdx = Assert.Single(autoTable.Indexes);

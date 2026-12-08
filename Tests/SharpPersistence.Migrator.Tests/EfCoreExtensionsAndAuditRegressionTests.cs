@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Enums;
 using Microsoft.EntityFrameworkCore;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
@@ -75,15 +76,11 @@ public sealed class EfCoreExtensionsAndAuditRegressionTests
         {
             registry.Map<PolicyEntity, PolicyEntityConfig>();
             registry.Map<AuditLogEntity, AuditLogEntityConfig>();
-            registry.ConfigureProperties<bool>(col =>
+            registry.ConfigureProperties<bool>(ModelCreationPhase.AfterEntityConfigClass, col =>
             {
-                if (col.Name == nameof(PolicyEntity.IsOverridable))
+                if (!col.IsNullable && col.DefaultValue is bool b)
                 {
-                    col.HasDefaultValue(true);
-                    if (col.DefaultValue is true)
-                    {
-                        col.Ef.HasSentinel(true);
-                    }
+                    col.Ef.HasSentinel(b);
                 }
             });
         }

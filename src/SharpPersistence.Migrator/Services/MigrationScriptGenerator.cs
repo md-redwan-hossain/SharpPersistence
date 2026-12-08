@@ -222,6 +222,7 @@ internal sealed class MigrationScriptGenerator(
                 var registrySqlDir = Path.Combine(sqlRootDir, registryName);
                 mainPath = Path.Combine(registrySqlDir, MigrationScriptHeader.FormatScriptFileName(activeMainId, timestamp, migrationName));
 
+                var preloadedMainUpdated = deferredId is null ? result.UpdatedModel : null;
                 var (undoSql, annotatedMainSql) = UndoSnapshotPatchBuilder.BuildUndoSqlWithCorrelation(
                     previousJson,
                     mainPostSnapshotJson,
@@ -229,7 +230,9 @@ internal sealed class MigrationScriptGenerator(
                     options.Dialect,
                     options.Oracle.Compatibility,
                     result.Operations,
-                    options.Oracle);
+                    options.Oracle,
+                    preloadedPreviousModel: result.PreviousModel,
+                    preloadedUpdatedModel: preloadedMainUpdated);
                 mainSql = annotatedMainSql;
 
                 if (!dryRun)
@@ -243,7 +246,9 @@ internal sealed class MigrationScriptGenerator(
                         renamedFromName,
                         dialect,
                         pairedDeferredScriptId: deferredId,
-                        forwardOperations: result.Operations);
+                        forwardOperations: result.Operations,
+                        preloadedPreviousModel: result.PreviousModel,
+                        preloadedUpdatedModel: preloadedMainUpdated);
 
                     pendingFileWrites.Add((mainPath, mainSql));
                     pendingFileWrites.Add((GetUndoSqlPath(mainPath), undoSql));
