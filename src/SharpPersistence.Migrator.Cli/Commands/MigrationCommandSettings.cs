@@ -28,21 +28,73 @@ internal sealed class DiffSettings : SharedSettings
     public string MigrationName { get; init; } = string.Empty;
 
     [CommandOption("-r|--registry <REGISTRY>")]
-    [Description("Optional registry class name to filter.")]
-    public string? RegistryFilter { get; init; }
+    [Description("Target registry class name (repeatable). Required when multiple registries exist unless --all is specified.")]
+    public string[]? RegistryFilters { get; init; }
+
+    [CommandOption("--all")]
+    [Description("Generate migrations across all registered entity registries.")]
+    public bool AllRegistries { get; init; }
 
     [CommandOption("--allow-empty")]
-    [Description("Generate an empty migration script when no schema changes are detected.")]
+    [Description("Generate an empty migration script when no schema changes are detected (requires a single target registry).")]
     public bool AllowEmpty { get; init; }
 
     [CommandOption("--dry-run")]
     [Description("Preview generated SQL without writing files or updating snapshots.")]
     public bool DryRun { get; init; }
 
-    public override ValidationResult Validate() =>
-        string.IsNullOrWhiteSpace(MigrationName)
-            ? ValidationResult.Error("Missing required option: --name <NAME>.")
-            : ValidationResult.Success();
+    internal IReadOnlyList<string> GetNormalizedRegistryFilters()
+    {
+        if (RegistryFilters is null || RegistryFilters.Length == 0)
+        {
+            return [];
+        }
+
+        var normalized = new List<string>(RegistryFilters.Length);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in RegistryFilters)
+        {
+            var trimmed = raw?.Trim();
+            if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed))
+            {
+                normalized.Add(trimmed);
+            }
+        }
+
+        return normalized;
+    }
+
+    public override ValidationResult Validate()
+    {
+        if (string.IsNullOrWhiteSpace(MigrationName))
+        {
+            return ValidationResult.Error("Missing required option: --name <NAME>.");
+        }
+
+        if (RegistryFilters is { Length: > 0 } && RegistryFilters.Any(string.IsNullOrWhiteSpace))
+        {
+            return ValidationResult.Error("--registry <REGISTRY> cannot be empty.");
+        }
+
+        var normalized = GetNormalizedRegistryFilters();
+
+        if (AllRegistries && normalized.Count > 0)
+        {
+            return ValidationResult.Error("--registry and --all cannot be used together.");
+        }
+
+        if (AllowEmpty && AllRegistries)
+        {
+            return ValidationResult.Error("--allow-empty cannot be used with --all. Specify a single --registry <NAME>.");
+        }
+
+        if (AllowEmpty && normalized.Count > 1)
+        {
+            return ValidationResult.Error("--allow-empty can only be used with a single --registry <NAME>.");
+        }
+
+        return ValidationResult.Success();
+    }
 }
 
 internal sealed class MigrateSettings : SharedSettings

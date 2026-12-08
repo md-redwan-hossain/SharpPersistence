@@ -8,21 +8,140 @@ namespace SharpPersistence.Migrator.Cli;
 
 internal sealed class DiffCommand : AsyncCommand<DiffSettings>
 {
+    internal sealed record RegistryChoice(string? FilterToken, string DisplayName, bool IsAll);
+
+    internal sealed record RegistryResolutionResult(
+        bool IsSuccess,
+        IReadOnlyCollection<string>? SelectedFilters,
+        string? ErrorMessage);
+
+    internal static RegistryResolutionResult ResolveTargetRegistries(
+        IReadOnlyList<Type> registeredRegistryTypes,
+        DiffSettings settings,
+        bool isInteractive,
+        Func<IReadOnlyList<RegistryChoice>, RegistryChoice>? promptSelector = null)
+    {
+        if (registeredRegistryTypes.Count == 0)
+        {
+            return new RegistryResolutionResult(
+                false,
+                null,
+                "No entity registries are registered. Register at least one IEntityRegistry in your DbMigrator configuration.");
+        }
+
+        var duplicateSimpleNames = registeredRegistryTypes
+            .GroupBy(static t => t.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(static g => g.Count() > 1)
+            .Select(static g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var choices = registeredRegistryTypes
+            .Select(t =>
+            {
+                var label = duplicateSimpleNames.Contains(t.Name) ? (t.FullName ?? t.Name) : t.Name;
+                return new RegistryChoice(label, label, IsAll: false);
+            })
+            .OrderBy(static c => c.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var availableList = string.Join(", ", choices.Select(static c => c.DisplayName));
+        var requested = settings.GetNormalizedRegistryFilters();
+        if (requested.Count > 0)
+        {
+            var (isSuccess, matchedIndices, errorMessage) =
+                SharpPersistence.Migrator.Services.MigrationScriptGenerator.TryResolveRegistryFilters(
+                    registeredRegistryTypes,
+                    requested);
+            if (!isSuccess)
+            {
+                return new RegistryResolutionResult(false, null, errorMessage);
+            }
+
+            var resolved = matchedIndices
+                .Select(idx =>
+                {
+                    var t = registeredRegistryTypes[idx];
+                    return duplicateSimpleNames.Contains(t.Name) ? (t.FullName ?? t.Name) : t.Name;
+                })
+                .ToList();
+            return new RegistryResolutionResult(true, resolved, null);
+        }
+
+        if (settings.AllRegistries)
+        {
+            return new RegistryResolutionResult(true, null, null);
+        }
+
+        if (choices.Count == 1)
+        {
+            // Keep unfiltered (null) so single-registry PostgreSQL projects still generate _global extensions/enums.
+            return new RegistryResolutionResult(true, null, null);
+        }
+
+        if (!isInteractive)
+        {
+            var hint = settings.AllowEmpty
+                ? "Specify a single --registry <NAME>."
+                : "Specify --registry <NAME> (repeatable) or --all to target all registries.";
+            return new RegistryResolutionResult(
+                false,
+                null,
+                $"Multiple entity registries are registered ({availableList}). {hint}");
+        }
+
+        var promptChoices = new List<RegistryChoice>(choices.Count + 1);
+        promptChoices.AddRange(choices);
+        if (!settings.AllowEmpty)
+        {
+            // Keep "All registries" at the bottom so typing a module name never accidentally pre-selects it.
+            promptChoices.Add(new RegistryChoice(null, "* All registries", IsAll: true));
+        }
+
+        var selected = promptSelector is not null
+            ? promptSelector(promptChoices)
+            : AnsiConsole.Prompt(
+                new SelectionPrompt<RegistryChoice>()
+                    .Title($"Multiple entity registries found. Select target registry for [cyan]{Markup.Escape(settings.MigrationName)}[/]:")
+                    .PageSize(10)
+                    .EnableSearch()
+                    .SearchPlaceholderText("[grey](Type to filter registries)[/]")
+                    .MoreChoicesText("[grey](Move up/down or type to filter)[/]")
+                    .HighlightStyle(Style.Parse("cyan"))
+                    .UseConverter(static c => Markup.Escape(c.DisplayName))
+                    .AddChoices(promptChoices));
+
+        return selected.IsAll
+            ? new RegistryResolutionResult(true, null, null)
+            : new RegistryResolutionResult(true, [selected.FilterToken!], null);
+    }
+
     public override async Task<int> ExecuteAsync(CommandContext context, DiffSettings settings)
     {
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
         try
         {
-            Func<string, bool>? confirmRename = settings.NonInteractive
+            var isInteractive = !settings.NonInteractive &&
+                                AnsiConsole.Profile.Capabilities.Interactive &&
+                                !Console.IsInputRedirected;
+
+            var registryTypes = manager.Options.Registries.Select(static r => r.GetType()).ToList();
+            var resolution = ResolveTargetRegistries(registryTypes, settings, isInteractive);
+            if (!resolution.IsSuccess)
+            {
+                AnsiConsole.MarkupLine($"[red]Error:[/] {Markup.Escape(resolution.ErrorMessage!)}");
+                return 1;
+            }
+
+            Func<string, bool>? confirmRename = !isInteractive
                 ? null
                 : prompt => AnsiConsole.Confirm($"[yellow]{Markup.Escape(prompt)}[/]", defaultValue: false);
 
-            var generated = settings.NonInteractive
+            var generated = !isInteractive
                 ? await CliStatus.RunAsync(
                     "Scanning registries and computing schema diff...",
                     () => manager.GenerateAsync(
                         settings.MigrationName,
-                        settings.RegistryFilter,
+                        resolution.SelectedFilters,
                         settings.AllowEmpty,
                         interactiveRenamePrompt: false,
                         dryRun: settings.DryRun,
@@ -34,7 +153,7 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
                 CliStatus.WritePhase("Scanning registries and computing schema diff...");
                 return manager.GenerateAsync(
                     settings.MigrationName,
-                    settings.RegistryFilter,
+                    resolution.SelectedFilters,
                     settings.AllowEmpty,
                     interactiveRenamePrompt: true,
                     dryRun: settings.DryRun,

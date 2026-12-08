@@ -38,7 +38,9 @@ internal static class CliAppFactory
 
             config.AddCommand<DiffCommand>("generate")
                 .WithDescription("Compare entity configurations against your latest migration scripts and generate SQL.")
-                .WithExample("generate", "--name", "Initial", "--project", "DbMigrator/DbMigrator.csproj");
+                .WithExample("generate", "--name", "Initial", "--project", "DbMigrator/DbMigrator.csproj")
+                .WithExample("generate", "--name", "AddOrders", "--registry", "SalesRegistry")
+                .WithExample("generate", "--name", "AddAuditColumns", "--all");
 
             config.AddCommand<MigrateCommand>("migrate")
                 .WithDescription("Apply all pending SQL migration scripts to the target database (or stop after --steps / --to).")

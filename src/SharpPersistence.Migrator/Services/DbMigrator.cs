@@ -41,8 +41,23 @@ internal sealed class DbMigrator : IDbMigrator
         Func<string, bool>? confirmRename = null,
         CancellationToken ct = default)
     {
+        IReadOnlyCollection<string>? filters = string.IsNullOrWhiteSpace(registryFilter)
+            ? null
+            : [registryFilter];
+        return GenerateAsync(migrationName, filters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, ct);
+    }
+
+    internal Task<IReadOnlyList<GeneratedMigrationItem>> GenerateAsync(
+        string migrationName,
+        IReadOnlyCollection<string>? registryFilters,
+        bool allowEmpty = false,
+        bool interactiveRenamePrompt = true,
+        bool dryRun = false,
+        Func<string, bool>? confirmRename = null,
+        CancellationToken ct = default)
+    {
         var generator = new MigrationScriptGenerator(_options, _dialect, _scriptStore);
-        return generator.GenerateAsync(migrationName, registryFilter, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, ct);
+        return generator.GenerateAsync(migrationName, registryFilters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, ct);
     }
 
     public async Task EnsureHistoryTableAsync(CancellationToken cancellationToken = default)

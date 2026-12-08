@@ -298,4 +298,246 @@ public sealed class ModelCreationPhaseAndReviewRegressionTests
         largeWrapped.ShouldContain("NULL; END;");
         largeWrapped.ShouldNotContain("NULL; END;\n/");
     }
+
+    private sealed class FakeAlphaRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder) { }
+    }
+
+    private sealed class FakeBetaRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder) { }
+    }
+
+    [Fact]
+    public void DiffSettings_Validate_EnforcesRegistryAllAndAllowEmptyCombinations()
+    {
+        new DiffSettings { MigrationName = "Init", RegistryFilters = ["FakeAlphaRegistry"], AllRegistries = true }
+            .Validate().Successful.ShouldBeFalse();
+
+        new DiffSettings { MigrationName = "Seed", AllowEmpty = true, AllRegistries = true }
+            .Validate().Successful.ShouldBeFalse();
+
+        new DiffSettings { MigrationName = "Seed", AllowEmpty = true, RegistryFilters = ["FakeAlphaRegistry", "FakeBetaRegistry"] }
+            .Validate().Successful.ShouldBeFalse();
+
+        new DiffSettings { MigrationName = "Seed", AllowEmpty = true, RegistryFilters = ["FakeAlphaRegistry", "fakealpharegistry"] }
+            .Validate().Successful.ShouldBeTrue();
+
+        new DiffSettings { MigrationName = "Init", RegistryFilters = ["   "] }
+            .Validate().Successful.ShouldBeFalse();
+
+        new DiffSettings { MigrationName = "Init", AllRegistries = true }
+            .Validate().Successful.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void DiffCommand_ResolveTargetRegistries_HandlesSingleMultiInteractiveCiAndErrors()
+    {
+        var single = new[] { typeof(FakeAlphaRegistry) };
+        var multi = new[] { typeof(FakeBetaRegistry), typeof(FakeAlphaRegistry) };
+
+        // 0 registries fails fast
+        var emptyResult = DiffCommand.ResolveTargetRegistries([], new DiffSettings { MigrationName = "Init" }, isInteractive: true);
+        emptyResult.IsSuccess.ShouldBeFalse();
+
+        // 1 registry auto-selects without prompting even when non-interactive (unfiltered so _global still runs)
+        var singleResult = DiffCommand.ResolveTargetRegistries(single, new DiffSettings { MigrationName = "Init" }, isInteractive: false);
+        singleResult.IsSuccess.ShouldBeTrue();
+        singleResult.SelectedFilters.ShouldBeNull();
+
+        // 2+ registries in non-interactive mode fails with available list
+        var ciResult = DiffCommand.ResolveTargetRegistries(multi, new DiffSettings { MigrationName = "Init", NonInteractive = true }, isInteractive: false);
+        ciResult.IsSuccess.ShouldBeFalse();
+        ciResult.ErrorMessage.ShouldNotBeNull();
+        ciResult.ErrorMessage.ShouldContain("FakeAlphaRegistry");
+        ciResult.ErrorMessage.ShouldContain("FakeBetaRegistry");
+
+        // 2+ registries with --all succeeds with null (all)
+        var allResult = DiffCommand.ResolveTargetRegistries(multi, new DiffSettings { MigrationName = "Init", AllRegistries = true }, isInteractive: false);
+        allResult.IsSuccess.ShouldBeTrue();
+        allResult.SelectedFilters.ShouldBeNull();
+
+        // Typo fails fast
+        var typoResult = DiffCommand.ResolveTargetRegistries(multi, new DiffSettings { MigrationName = "Init", RegistryFilters = ["MissingRegistry"] }, isInteractive: false);
+        typoResult.IsSuccess.ShouldBeFalse();
+        typoResult.ErrorMessage!.ShouldContain("Unknown registry 'MissingRegistry'");
+
+        // Virtual folder _global / _deferred gives explicit message
+        var globalResult = DiffCommand.ResolveTargetRegistries(multi, new DiffSettings { MigrationName = "Init", RegistryFilters = ["_global"] }, isInteractive: false);
+        globalResult.IsSuccess.ShouldBeFalse();
+        globalResult.ErrorMessage!.ShouldContain("virtual script folder");
+
+        // Interactive mode puts "* All registries" at the bottom when --allow-empty is false
+        IReadOnlyList<DiffCommand.RegistryChoice>? captured = null;
+        var interactiveAll = DiffCommand.ResolveTargetRegistries(
+            multi,
+            new DiffSettings { MigrationName = "Init" },
+            isInteractive: true,
+            promptSelector: choices =>
+            {
+                captured = choices;
+                return choices[^1];
+            });
+        interactiveAll.IsSuccess.ShouldBeTrue();
+        interactiveAll.SelectedFilters.ShouldBeNull();
+        captured.ShouldNotBeNull();
+        captured!.Select(static c => c.DisplayName).ToArray()
+            .ShouldBe(["FakeAlphaRegistry", "FakeBetaRegistry", "* All registries"]);
+
+        // Interactive mode omits "* All registries" when --allow-empty is true
+        IReadOnlyList<DiffCommand.RegistryChoice>? capturedEmpty = null;
+        var interactiveAllowEmpty = DiffCommand.ResolveTargetRegistries(
+            multi,
+            new DiffSettings { MigrationName = "Seed", AllowEmpty = true },
+            isInteractive: true,
+            promptSelector: choices =>
+            {
+                capturedEmpty = choices;
+                return choices[0];
+            });
+        interactiveAllowEmpty.IsSuccess.ShouldBeTrue();
+        interactiveAllowEmpty.SelectedFilters.ShouldBe(["FakeAlphaRegistry"]);
+        capturedEmpty!.Any(static c => c.IsAll).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task MigrationScriptGenerator_GenerateAsync_ThrowsOnUnknownOrVirtualRegistryFilter()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp_gen_filter_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var options = new DbMigratorOptions
+            {
+                Dialect = SqlDialect.PostgreSql,
+                RootPath = tempRoot,
+                Registries = [new FakeAlphaRegistry(), new FakeBetaRegistry()]
+            };
+
+            var migrator = new DbMigrator(options, new DummyServiceProvider());
+
+            await Should.ThrowAsync<InvalidOperationException>(() =>
+                migrator.GenerateAsync("Init", ["DoesNotExist"], dryRun: true));
+
+            await Should.ThrowAsync<InvalidOperationException>(() =>
+                migrator.GenerateAsync("Init", ["_deferred"], dryRun: true));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private sealed class TopoParentEntity { public int Id { get; set; } }
+    private sealed class TopoChildEntity { public int Id { get; set; } public int ParentId { get; set; } }
+
+    private sealed class TopoParentRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder)
+        {
+            builder.Entity<TopoParentEntity>(e =>
+            {
+                e.ToTable("topo_parents");
+                e.HasKey(x => x.Id);
+            });
+        }
+    }
+
+    private sealed class TopoChildRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder builder)
+        {
+            builder.Entity<TopoChildEntity>(e =>
+            {
+                e.ToTable("topo_children");
+                e.HasKey(x => x.Id);
+                e.HasForeignKey(x => x.ParentId).References<TopoParentEntity>(p => p.Id);
+            });
+        }
+    }
+
+    [Fact]
+    public async Task MigrationScriptGenerator_GenerateAsync_RepeatableRegistryFilterPreservesTopologicalOrder()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp_gen_topo_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var options = new DbMigratorOptions
+            {
+                Dialect = SqlDialect.PostgreSql,
+                RootPath = tempRoot,
+                Registries = [new TopoChildRegistry(), new TopoParentRegistry()]
+            };
+
+            var migrator = new DbMigrator(options, new DummyServiceProvider());
+            // Pass child BEFORE parent in CLI filter order; generator must still emit parent first.
+            var generated = await migrator.GenerateAsync(
+                "InitTopo",
+                ["TopoChildRegistry", "TopoParentRegistry"],
+                dryRun: true,
+                ct: TestContext.Current.CancellationToken);
+
+            generated.Select(static g => g.RegistryName).ToArray()
+                .ShouldBe(["TopoParentRegistry", "TopoChildRegistry"]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private sealed class DummyServiceProvider : IServiceProvider
+    {
+        public object? GetService(Type serviceType) => null;
+    }
+
+    private static class CollisionHolderA
+    {
+        public sealed class SharedNameRegistry : IEntityRegistry
+        {
+            public void Configure(IEntityRegistryBuilder builder) { }
+        }
+    }
+
+    private static class CollisionHolderB
+    {
+        public sealed class SharedNameRegistry : IEntityRegistry
+        {
+            public void Configure(IEntityRegistryBuilder builder) { }
+        }
+    }
+
+    [Fact]
+    public void DiffCommand_ResolveTargetRegistries_DisambiguatesCollidingSimpleNamesWithFullName()
+    {
+        var colliding = new[]
+        {
+            typeof(CollisionHolderA.SharedNameRegistry),
+            typeof(CollisionHolderB.SharedNameRegistry)
+        };
+
+        var ambiguous = DiffCommand.ResolveTargetRegistries(
+            colliding,
+            new DiffSettings { MigrationName = "Init", RegistryFilters = ["SharedNameRegistry"] },
+            isInteractive: false);
+        ambiguous.IsSuccess.ShouldBeFalse();
+        ambiguous.ErrorMessage.ShouldNotBeNull();
+        ambiguous.ErrorMessage.ShouldContain("ambiguous");
+
+        var fullNameA = typeof(CollisionHolderA.SharedNameRegistry).FullName!;
+        var exact = DiffCommand.ResolveTargetRegistries(
+            colliding,
+            new DiffSettings { MigrationName = "Init", RegistryFilters = [fullNameA] },
+            isInteractive: false);
+        exact.IsSuccess.ShouldBeTrue();
+        exact.SelectedFilters.ShouldBe([fullNameA]);
+    }
 }
