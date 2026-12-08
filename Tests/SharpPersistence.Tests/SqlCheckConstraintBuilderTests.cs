@@ -661,6 +661,19 @@ public class SqlCheckConstraintBuilderTests
         ((string)half.Column(x => x.Score).GreaterThan((Half)1.5)).ShouldBe("\"score\" > 1.5");
         Should.Throw<ArgumentOutOfRangeException>(() => (string)half.Column(x => x.Score).GreaterThan(Half.NaN));
     }
+
+    private sealed class DurationEntity { public TimeSpan Offset { get; set; } }
+
+    [Fact]
+    public void SqlCheckRenderer_PostgresNegativeMultiDayTimeSpan_SignsBothDaysAndTimePart()
+    {
+        var pg = CreateBuilder(SqlDialect.PostgreSql, delimitIdentifiers: true);
+        var entity = pg.For<DurationEntity>();
+        ((string)entity.Column(x => x.Offset).GreaterThan(TimeSpan.FromHours(-25)))
+            .ShouldBe("\"offset\" > '-1 -01:00:00'");
+        ((string)entity.Column(x => x.Offset).GreaterThan(TimeSpan.FromHours(25)))
+            .ShouldBe("\"offset\" > '1 01:00:00'");
+    }
 }
 
 internal static class SqlBuiltExpressionTestExtensions

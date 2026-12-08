@@ -87,19 +87,6 @@ public sealed class EntityBuilder<TEntity> where TEntity : class
         return this;
     }
 
-    public EntityBuilder<TEntity> HasQueryFilter(Expression<Func<TEntity, bool>>? filter)
-    {
-        Definition.QueryFilter = filter;
-        return this;
-    }
-
-    public EntityBuilder<TEntity> HasQueryFilter(string filterKey, Expression<Func<TEntity, bool>>? filter)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(filterKey);
-        Definition.NamedQueryFilters[filterKey] = filter;
-        return this;
-    }
-
     public KeyBuilder<TEntity> HasKey(Expression<Func<TEntity, object?>> keyExpression)
     {
         var propNames = ExpressionHelper.ExtractPropertyNames(keyExpression);

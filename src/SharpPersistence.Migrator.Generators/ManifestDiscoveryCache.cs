@@ -466,15 +466,19 @@ internal static class ManifestDiscoveryCache
 
     private static bool IsMarkedReadOnlyAnyEntityAttribute(INamedTypeSymbol entitySym)
     {
+        var hasEntityAttr = false;
         foreach (var attr in entitySym.GetAttributes())
         {
-            if (IsAttributeMetadataName(attr.AttributeClass, "EntityAttribute", "SharpPersistence.Abstractions.Attributes") &&
-                RoslynSymbolHelper.GetNamedBool(attr, "ReadOnly", out _))
+            if (IsAttributeMetadataName(attr.AttributeClass, "EntityAttribute", "SharpPersistence.Abstractions.Attributes"))
             {
-                return true;
+                hasEntityAttr = true;
+                if (!RoslynSymbolHelper.GetNamedBool(attr, "ReadOnly", out _))
+                {
+                    return false;
+                }
             }
         }
 
-        return false;
+        return hasEntityAttr;
     }
 }

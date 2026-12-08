@@ -919,7 +919,6 @@ internal static class DbContextBindingAnalyzer
             foreach (var member in current.GetMembers())
             {
                 if (member.IsImplicitlyDeclared ||
-                    member.IsStatic ||
                     !compilation.IsSymbolAccessibleWithin(member, dbContextSymbol))
                 {
                     continue;

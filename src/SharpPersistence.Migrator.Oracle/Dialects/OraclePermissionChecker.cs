@@ -324,15 +324,15 @@ internal static class OraclePermissionChecker
             if (IsPrivilegeOrMissingViewError(ex))
             {
                 checks.Add(new DoctorCheckItem(
-                    DoctorSeverity.Error,
-                    $"Oracle user '{currentUser}' lacks SELECT privilege on SYS.V_$PARAMETER (required to verify Oracle compatibility and MAX_STRING_SIZE).",
+                    DoctorSeverity.Warning,
+                    $"Oracle user '{currentUser}' lacks SELECT privilege on SYS.V_$PARAMETER (optional; only needed for 'doctor --check-db' Oracle compatibility and MAX_STRING_SIZE checks).",
                     Hint: $"""GRANT SELECT ON SYS.V_$PARAMETER TO "{currentUser}";"""));
             }
             else
             {
                 checks.Add(new DoctorCheckItem(
-                    DoctorSeverity.Error,
-                    $"Failed to query Oracle V$PARAMETER for user '{currentUser}': {ex.Message}"));
+                    DoctorSeverity.Warning,
+                    $"Could not query Oracle V$PARAMETER for user '{currentUser}': {ex.Message}"));
             }
         }
     }

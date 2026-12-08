@@ -129,7 +129,16 @@ builder.Services.AddDbMigrator(opt =>
 });
 ```
 
-With `ReplaceEntityTypes` in place:
+You can also declare replacements directly on your registry class with **`[ReplaceEntity<TStub, TOwner>]`**, and the source generator automatically emits them inside `AddGeneratedEntityRegistries()`:
+
+```csharp
+[EntityRegistry("AccessControl")]
+[ReplaceEntity<RefUser, User>]
+[ReplaceEntity<RefCompany, Company>]
+public partial class AccessControlRegistry : IEntityRegistry;
+```
+
+With `ReplaceEntityTypes` or `[ReplaceEntity<TStub, TOwner>]` in place:
 
 * **Accurate topological ordering** — `AccessControlRegistry` (owning `User`) is automatically ordered before `BillingRegistry`.
 * **Clean SQL constraint names** — `billing.invoices` gets `fk_invoices_users_approved_by_user_id` referencing `access_control.users(id)` (never `ref_users`).

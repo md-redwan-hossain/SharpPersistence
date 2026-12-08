@@ -392,16 +392,13 @@ internal sealed partial class MigrationUndoService
         {
             if (plan.IsResume)
             {
-                var canonicalLock = Path.GetFullPath(lockPath);
-                if (OperatingSystem.IsWindows())
+                var resumeLockDir = Path.GetDirectoryName(lockPath);
+                if (!string.IsNullOrEmpty(resumeLockDir))
                 {
-                    canonicalLock = canonicalLock.ToLowerInvariant();
+                    Directory.CreateDirectory(resumeLockDir);
                 }
 
-                var resumeHash = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonicalLock));
-                var resumeLockPath = Path.Combine(
-                    Path.GetTempPath(),
-                    $"sp-undo-resume-{Convert.ToHexStringLower(resumeHash.AsSpan(0, 16))}.lock");
+                var resumeLockPath = $"{lockPath}.resume";
                 try
                 {
                     resumeLockStream = new FileStream(resumeLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
@@ -413,41 +410,15 @@ internal sealed partial class MigrationUndoService
                 }
             }
 
-            if (needsDb || hasDbConfigured)
+            if (needsDb || (hasDbConfigured && !allowOffline))
             {
-                try
+                progress?.Report("Connecting to database and acquiring migration lock...");
+                conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
+                dbLock = await _dialect.AcquireLockAsync(conn, _options, ct).ConfigureAwait(false);
+                if (await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
                 {
-                    progress?.Report("Connecting to database and acquiring migration lock...");
-                    conn = await new MigrationConnectionOpener(_options, _serviceProvider).OpenAsync(ct).ConfigureAwait(false);
-                    dbLock = await _dialect.AcquireLockAsync(conn, _options, ct).ConfigureAwait(false);
-                    if (await _historyStore.HistoryTableExistsAsync(conn, ct).ConfigureAwait(false))
-                    {
-                        var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
-                        appliedIds = applied.Select(a => a.ScriptId).ToHashSet();
-                    }
-                }
-                catch (Exception ex) when (allowOffline && !needsDb && ex is not OperationCanceledException)
-                {
-                    // Explicit offline undo opt-in when no scripts were detected as applied during planning and DB is unreachable.
-                    if (dbLock is not null)
-                    {
-                        try
-                        {
-                            await dbLock.DisposeAsync().ConfigureAwait(false);
-                        }
-                        catch
-                        {
-                            // Best-effort lock release before closing connection.
-                        }
-
-                        dbLock = null;
-                    }
-
-                    if (conn is not null)
-                    {
-                        await conn.DisposeAsync().ConfigureAwait(false);
-                        conn = null;
-                    }
+                    var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
+                    appliedIds = applied.Select(a => a.ScriptId).ToHashSet();
                 }
             }
 
@@ -487,11 +458,30 @@ internal sealed partial class MigrationUndoService
                     }
                 }
 
-                // Stage 1: DB execution + history deletion
+                UndoSnapshotPatch? verifiedPatch = null;
+
+                // Stage 1: Verify live snapshot checksum BEFORE rolling back the live DB
                 if (lockState.Stage == UndoLockStage.DbPending)
                 {
+                    if (File.Exists(item.PatchPath))
+                    {
+                        var patchJson = await File.ReadAllTextAsync(item.PatchPath, ct).ConfigureAwait(false);
+                        verifiedPatch = UndoSnapshotPatchBuilder.DeserializePatch(patchJson);
+                        await VerifyLiveSnapshotChecksumAsync(
+                            verifiedPatch,
+                            snapshotsDir,
+                            $"{item.RegistryName}/{item.ScriptName}",
+                            ct).ConfigureAwait(false);
+                    }
+
                     if (conn is not null && appliedIds.Contains(item.ScriptId))
                     {
+                        if (!item.IsAppliedInDatabase)
+                        {
+                            throw new InvalidOperationException(
+                                $"Migration '{item.RegistryName}/{item.ScriptName}' was applied to the database after the undo plan was created. Re-run 'undo' to plan a live database rollback.");
+                        }
+
                         try
                         {
                             await ExecuteUndoSqlOnDbAsync(conn, item.ScriptId, item.UndoSql, ct).ConfigureAwait(false);
@@ -510,10 +500,14 @@ internal sealed partial class MigrationUndoService
                     UpdateLockState(lockPath, lockState);
                 }
 
-                // Stage 2: Restore snapshot atomically (re-verify live snapshot checksum against TOCTOU drift)
+                // Stage 2: Restore snapshot atomically (re-verify if resuming directly at DbCommitted)
                 if (lockState.Stage == UndoLockStage.DbCommitted)
                 {
-                    if (File.Exists(item.PatchPath))
+                    if (verifiedPatch is not null)
+                    {
+                        UndoSnapshotPatchBuilder.ApplyPatch(verifiedPatch, snapshotsDir, _dialect);
+                    }
+                    else if (File.Exists(item.PatchPath))
                     {
                         var patchJson = await File.ReadAllTextAsync(item.PatchPath, ct).ConfigureAwait(false);
                         var patch = UndoSnapshotPatchBuilder.DeserializePatch(patchJson);

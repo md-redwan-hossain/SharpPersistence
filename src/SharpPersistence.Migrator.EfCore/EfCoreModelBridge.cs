@@ -412,7 +412,7 @@ internal static class EfCoreModelBridge
                 continue;
             }
 
-            if (ignoredProperties.Contains(propInfo.Name))
+            if (ignoredProperties.Count > 0 && ignoredProperties.Contains(propInfo.Name))
             {
                 if (ignoreListedProperties)
                 {
@@ -632,6 +632,13 @@ internal static class EfCoreModelBridge
         });
     }
 
+    private sealed class NavigationTargetCacheEntry(Type? targetType)
+    {
+        public Type? TargetType { get; } = targetType;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, NavigationTargetCacheEntry> NavigationTargetTypeCache = new();
+
     private static Type? UnwrapNavigationTargetType(Type propertyType)
     {
         if (propertyType == typeof(string) || propertyType.IsValueType)
@@ -639,6 +646,11 @@ internal static class EfCoreModelBridge
             return null;
         }
 
+        return NavigationTargetTypeCache.GetValue(propertyType, static type => new NavigationTargetCacheEntry(UnwrapNavigationTargetTypeUncached(type))).TargetType;
+    }
+
+    private static Type? UnwrapNavigationTargetTypeUncached(Type propertyType)
+    {
         if (propertyType.IsArray)
         {
             return propertyType.GetElementType();
@@ -727,7 +739,7 @@ internal static class EfCoreModelBridge
                 var principalEntity = principalEntityBuilder.Metadata;
 
                 if (isReplacedProjectionPrincipal &&
-                    ((fk.PrincipalProperties.Count > 0 && fk.PrincipalProperties.Any(p => principalEntity.FindProperty(p) is null)) ||
+                    ((fk.PrincipalProperties.Count > 0 && fk.PrincipalProperties.Any(p => (principalEntity.FindProperty(p) ?? FindOwnedProperty(principalEntity, p)) is null)) ||
                      (fk.PrincipalProperties.Count == 0 && principalEntity.FindPrimaryKey() is null)))
                 {
                     continue;
@@ -744,9 +756,30 @@ internal static class EfCoreModelBridge
                 if (fk.PrincipalProperties.Count > 0)
                 {
                     var prinProps = new List<IMutableProperty>(fk.PrincipalProperties.Count);
+                    var targetsOwnedPrincipal = false;
                     foreach (var p in fk.PrincipalProperties)
                     {
-                        prinProps.Add(principalEntity.FindProperty(p) ?? principalEntityBuilder.Property(p).Metadata);
+                        var directProp = principalEntity.FindProperty(p);
+                        if (directProp is not null)
+                        {
+                            prinProps.Add(directProp);
+                        }
+                        else if (FindOwnedProperty(principalEntity, p) is not null)
+                        {
+                            // EF Core forbids owned entity types on the principal side of a non-ownership FK;
+                            // the physical FK is still enforced by the database DDL migration.
+                            targetsOwnedPrincipal = true;
+                            break;
+                        }
+                        else
+                        {
+                            prinProps.Add(principalEntityBuilder.Property(p).Metadata);
+                        }
+                    }
+
+                    if (targetsOwnedPrincipal)
+                    {
+                        continue;
                     }
 
                     principalKey = principalEntity.FindKey(prinProps) ?? principalEntity.AddKey(prinProps);
@@ -863,6 +896,7 @@ internal static class EfCoreModelBridge
                     var localInc = incProps
                         .Where(p => p.StartsWith(prefixWithDot, StringComparison.Ordinal))
                         .Select(p => p[prefixWithDot.Length..])
+                        .Where(p => !p.Contains('.', StringComparison.Ordinal))
                         .ToList();
                     effectiveIx = new IndexSchema
                     {
@@ -978,6 +1012,11 @@ internal static class EfCoreModelBridge
         else if (col.IsConcurrencyToken)
         {
             prop.IsConcurrencyToken();
+        }
+
+        if (col.HasSentinel)
+        {
+            prop.HasSentinel(col.SentinelValue);
         }
 
         if (col.ValueGenerated == ValueGenerationMode.Never)

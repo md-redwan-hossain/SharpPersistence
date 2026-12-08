@@ -355,7 +355,7 @@ internal static class SqlCheckRenderer
         {
             SqlDialect.Oracle => string.Create(CultureInfo.InvariantCulture, $"INTERVAL '{sign}{days} {timePart}' DAY(9) TO SECOND(7)"),
             SqlDialect.PostgreSql => days > 0
-                ? string.Create(CultureInfo.InvariantCulture, $"'{sign}{days} {timePart}'")
+                ? string.Create(CultureInfo.InvariantCulture, $"'{sign}{days} {sign}{timePart}'")
                 : $"'{sign}{timePart}'",
             _ => $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'"
         };

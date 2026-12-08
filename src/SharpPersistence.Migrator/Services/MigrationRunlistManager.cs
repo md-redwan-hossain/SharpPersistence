@@ -393,16 +393,7 @@ internal sealed class MigrationRunlistManager
             Directory.CreateDirectory(dir);
         }
 
-        var canonicalRunlist = Path.GetFullPath(RunlistPath);
-        if (OperatingSystem.IsWindows())
-        {
-            canonicalRunlist = canonicalRunlist.ToLowerInvariant();
-        }
-
-        var hashBytes = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonicalRunlist));
-        var lockPath = Path.Combine(
-            Path.GetTempPath(),
-            $"sp-runlist-{Convert.ToHexStringLower(hashBytes.AsSpan(0, 16))}.lock");
+        var lockPath = $"{RunlistPath}.lock";
 
         const int maxAttempts = 50;
         var delayMs = 25;

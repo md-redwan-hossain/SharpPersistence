@@ -203,7 +203,7 @@ public sealed class DatabasePermissionCheckerTests
         var checks = await OraclePermissionChecker.CheckAsync(conn, req, TestContext.Current.CancellationToken);
 
         Assert.Contains(checks, c =>
-            c.Severity == DoctorSeverity.Error &&
+            c.Severity == DoctorSeverity.Warning &&
             c.Message.Contains("SYS.V_$PARAMETER", StringComparison.Ordinal) &&
             c.Hint is not null &&
             c.Hint.Contains("""GRANT SELECT ON SYS.V_$PARAMETER TO "APP_USER";""", StringComparison.Ordinal));
@@ -322,7 +322,7 @@ public sealed class DatabasePermissionCheckerTests
 
         var deniedChecks = await OraclePermissionChecker.CheckAsync(deniedConn, emptyReq, TestContext.Current.CancellationToken);
         Assert.Contains(deniedChecks, c =>
-            c.Severity == DoctorSeverity.Error &&
+            c.Severity == DoctorSeverity.Warning &&
             c.Hint is not null &&
             c.Hint.Contains("""GRANT SELECT ON SYS.V_$PARAMETER TO "APP_USER";""", StringComparison.Ordinal));
 
@@ -337,7 +337,7 @@ public sealed class DatabasePermissionCheckerTests
 
         var netChecks = await OraclePermissionChecker.CheckAsync(netErrConn, emptyReq, TestContext.Current.CancellationToken);
         Assert.Contains(netChecks, c =>
-            c.Severity == DoctorSeverity.Error &&
+            c.Severity == DoctorSeverity.Warning &&
             c.Message.Contains("ORA-03113", StringComparison.Ordinal) &&
             c.Hint is null);
 

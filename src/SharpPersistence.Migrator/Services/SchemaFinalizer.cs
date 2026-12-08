@@ -222,6 +222,8 @@ internal static class SchemaFinalizer
                 Comment = cb.Comment,
                 IsConcurrencyToken = cb.IsConcurrencyToken,
                 IsRowVersion = cb.IsRowVersion,
+                HasSentinel = cb.HasSentinel,
+                SentinelValue = cb.SentinelValue,
                 IsSystemColumn = isPgXmin || cb.IsSystemColumn,
                 ProviderClrType = cb.ProviderClrType,
                 ValueConverter = cb.ValueConverter,

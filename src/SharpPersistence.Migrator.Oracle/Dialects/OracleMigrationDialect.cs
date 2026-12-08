@@ -799,7 +799,9 @@ internal sealed class OracleMigrationDialect(
     {
         for (var current = ex; current is not null; current = current.InnerException)
         {
-            if (current.Message.Contains("ORA-00054", StringComparison.OrdinalIgnoreCase))
+            if (current.Message.Contains("ORA-00054", StringComparison.OrdinalIgnoreCase) ||
+                current.Message.Contains("ORA-04021", StringComparison.OrdinalIgnoreCase) ||
+                current.Message.Contains("ORA-30006", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }

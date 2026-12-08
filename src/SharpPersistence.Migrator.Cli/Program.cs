@@ -9,7 +9,12 @@ try
     var app = CliAppFactory.Create();
     return await app.RunAsync(args);
 }
-catch (Exception ex) when (ex is CommandAppException or InvalidOperationException or NotSupportedException or ArgumentException or FileNotFoundException or DirectoryNotFoundException)
+catch (OperationCanceledException)
+{
+    Console.Error.WriteLine("Operation cancelled.");
+    return 130;
+}
+catch (Exception ex) when (ex is CommandAppException or InvalidOperationException or NotSupportedException or ArgumentException or FileNotFoundException or DirectoryNotFoundException or TimeoutException)
 {
     Console.Error.WriteLine($"Error: {ex.Message}");
     return 1;

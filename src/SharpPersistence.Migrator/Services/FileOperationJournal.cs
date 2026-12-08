@@ -229,11 +229,14 @@ internal sealed class FileOperationJournal : IAsyncDisposable
         var tmpPath = $"{fullPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         try
         {
-            var bytes = Utf8NoBom.GetBytes(content);
-            await using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true))
+            await using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 16384, useAsync: true))
             {
-                await fs.WriteAsync(bytes, ct).ConfigureAwait(false);
-                await fs.FlushAsync(ct).ConfigureAwait(false);
+                await using (var writer = new StreamWriter(fs, Utf8NoBom, bufferSize: 16384, leaveOpen: true))
+                {
+                    await writer.WriteAsync(content.AsMemory(), ct).ConfigureAwait(false);
+                    await writer.FlushAsync(ct).ConfigureAwait(false);
+                }
+
                 fs.Flush(flushToDisk: true);
             }
 
@@ -468,12 +471,8 @@ internal sealed class FileOperationJournal : IAsyncDisposable
 
     private static async Task<FileStream> AcquireMutexAsync(string baseDir, CancellationToken ct)
     {
-        var normalized = Path.GetFullPath(baseDir)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            .ToUpperInvariant();
-        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
-        var hashHex = Convert.ToHexString(hashBytes.AsSpan(0, 8)).ToLowerInvariant();
-        var lockPath = Path.Combine(Path.GetTempPath(), $"sharp-persistence-io-trx-{hashHex}.lock");
+        Directory.CreateDirectory(baseDir);
+        var lockPath = Path.Combine(baseDir, $"{DbMigratorConsts.IoTrxLockFileName}.mutex");
 
         var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
         var delayMs = 25;

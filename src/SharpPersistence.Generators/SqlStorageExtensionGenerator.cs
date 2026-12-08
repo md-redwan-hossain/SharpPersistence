@@ -266,7 +266,7 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             validMethods.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.MethodName, b.MethodName));
             return new SqlEmitModel(
                 ResolveNamespace(opts.RootNamespace, meta.AssemblyName),
-                $"ParsedSqlStorageExtensions_{SharedRoslynHelpers.SanitizeAssemblyName(meta.AssemblyName)}",
+                $"ParsedSqlStorageExtensions_{SharedRoslynHelpers.SanitizeAssemblyNameWithHash(meta.AssemblyName)}",
                 new EquatableArray<SqlEmitMethod>([.. validMethods]));
         });
 

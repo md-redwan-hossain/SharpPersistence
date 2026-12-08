@@ -1086,8 +1086,101 @@ internal static class EfCoreConfigTranslator
                 return null;
             }
 
-            return base.VisitExpressionStatement(node);
+            var result = base.VisitExpressionStatement(node);
+            if (_activeBuilderParam is not null &&
+                result is ExpressionStatementSyntax stmt &&
+                stmt.Expression is InvocationExpressionSyntax visitedInv &&
+                TryRewriteEfOnlyFluentChain(visitedInv, out var efRewritten))
+            {
+                return stmt.WithExpression(efRewritten);
+            }
+
+            return result;
         }
+
+        private bool TryRewriteEfOnlyFluentChain(
+            InvocationExpressionSyntax invocation,
+            out InvocationExpressionSyntax rewritten)
+        {
+            rewritten = invocation;
+
+            var steps = new List<(MemberAccessExpressionSyntax Member, ArgumentListSyntax Args)>();
+            ExpressionSyntax current = invocation;
+            while (current is InvocationExpressionSyntax inv &&
+                   inv.Expression is MemberAccessExpressionSyntax ma &&
+                   ma.IsKind(SyntaxKind.SimpleMemberAccessExpression))
+            {
+                if (ma.Expression is MemberAccessExpressionSyntax prevMa &&
+                    string.Equals(prevMa.Name.Identifier.ValueText, "Ef", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                steps.Add((ma, inv.ArgumentList));
+                current = ma.Expression;
+            }
+
+            if (steps.Count == 0)
+            {
+                return false;
+            }
+
+            steps.Reverse();
+
+            var hasEfCall = false;
+            for (var i = 0; i < steps.Count; i++)
+            {
+                if (IsEfOnlyMethod(steps[i].Member.Name.Identifier.ValueText, steps[i].Args.Arguments.Count))
+                {
+                    hasEfCall = true;
+                    break;
+                }
+            }
+
+            if (!hasEfCall)
+            {
+                return false;
+            }
+
+            var normalSteps = new List<(MemberAccessExpressionSyntax Member, ArgumentListSyntax Args)>(steps.Count);
+            var efSteps = new List<(MemberAccessExpressionSyntax Member, ArgumentListSyntax Args)>(steps.Count);
+            foreach (var step in steps)
+            {
+                if (IsEfOnlyMethod(step.Member.Name.Identifier.ValueText, step.Args.Arguments.Count))
+                {
+                    efSteps.Add(step);
+                }
+                else
+                {
+                    normalSteps.Add(step);
+                }
+            }
+
+            ExpressionSyntax expr = current;
+            foreach (var (member, args) in normalSteps)
+            {
+                expr = SyntaxFactory.InvocationExpression(member.WithExpression(expr), args);
+            }
+
+            expr = SyntaxFactory.MemberAccessExpression(
+                SyntaxKind.SimpleMemberAccessExpression,
+                expr,
+                SyntaxFactory.IdentifierName("Ef"));
+
+            foreach (var (member, args) in efSteps)
+            {
+                expr = SyntaxFactory.InvocationExpression(member.WithExpression(expr), args);
+            }
+
+            UsesEfCoreExtensions = true;
+            rewritten = (InvocationExpressionSyntax)expr;
+            return true;
+        }
+
+        private static bool IsEfOnlyMethod(string methodName, int argCount) =>
+            (string.Equals(methodName, "IsConcurrencyToken", StringComparison.Ordinal) && argCount <= 1) ||
+            (string.Equals(methodName, "HasSentinel", StringComparison.Ordinal) && argCount == 1) ||
+            (string.Equals(methodName, "HasQueryFilter", StringComparison.Ordinal) && argCount is 1 or 2);
 
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node)
         {

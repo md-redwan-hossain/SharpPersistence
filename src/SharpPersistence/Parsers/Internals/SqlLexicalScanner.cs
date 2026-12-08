@@ -2,6 +2,9 @@ namespace SharpPersistence.Parsers.Internals;
 
 internal static class SqlLexicalScanner
 {
+    private const string EscapeStringTag = "E'";
+    private const string BracketIdentifierTag = "]";
+
     internal static void Advance(
         string source,
         int start,
@@ -36,6 +39,55 @@ internal static class SqlLexicalScanner
 
             if (dollarTag is not null)
             {
+                if (ReferenceEquals(dollarTag, EscapeStringTag) || dollarTag == EscapeStringTag)
+                {
+                    if (c == '\\' && i + 1 < end)
+                    {
+                        i++;
+                    }
+                    else if (c == '\'')
+                    {
+                        if (i + 1 < end && source[i + 1] == '\'')
+                        {
+                            i++;
+                        }
+                        else
+                        {
+                            dollarTag = null;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (ReferenceEquals(dollarTag, BracketIdentifierTag) || dollarTag == BracketIdentifierTag)
+                {
+                    if (c == ']')
+                    {
+                        if (i + 1 < end && source[i + 1] == ']')
+                        {
+                            i++;
+                        }
+                        else
+                        {
+                            dollarTag = null;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (dollarTag.Length == 3 && dollarTag[0] == 'Q')
+                {
+                    if (c == dollarTag[1] && i + 1 < end && source[i + 1] == '\'')
+                    {
+                        i++;
+                        dollarTag = null;
+                    }
+
+                    continue;
+                }
+
                 if (c == '$' &&
                     i + dollarTag.Length <= end &&
                     string.CompareOrdinal(source, i, dollarTag, 0, dollarTag.Length) == 0)
@@ -109,6 +161,11 @@ internal static class SqlLexicalScanner
                     blockCommentDepth = 1;
                     i++;
                 }
+                else if (TryStartEscapeOrOracleQString(source, start, i, end, out var nestedTag, out var advanceBy))
+                {
+                    dollarTag = nestedTag;
+                    i += advanceBy;
+                }
                 else if (c == '\'' && (i == start || source[i - 1] is '[' or ',' or '(' or '|' or '+' or '=' or ':' or '<' or '>' or '!' || char.IsWhiteSpace(source[i - 1])))
                 {
                     inSingleQuote = true;
@@ -119,20 +176,18 @@ internal static class SqlLexicalScanner
                 }
                 else if (c == ']')
                 {
-                    if (bracketDepth == 1 && i + 1 < end && source[i + 1] == ']')
-                    {
-                        i++;
-                    }
-                    else
-                    {
-                        bracketDepth--;
-                    }
+                    bracketDepth--;
                 }
 
                 continue;
             }
 
-            if (c == '\'')
+            if (TryStartEscapeOrOracleQString(source, start, i, end, out var specialTag, out var specialAdvance))
+            {
+                dollarTag = specialTag;
+                i += specialAdvance;
+            }
+            else if (c == '\'')
             {
                 inSingleQuote = true;
             }
@@ -146,7 +201,15 @@ internal static class SqlLexicalScanner
             }
             else if (c == '[')
             {
-                bracketDepth = 1;
+                var isSubscriptOrArray = i > start && (IsIdentifierChar(source[i - 1]) || source[i - 1] is ')' or ']');
+                if (isSubscriptOrArray)
+                {
+                    bracketDepth = 1;
+                }
+                else
+                {
+                    dollarTag = BracketIdentifierTag;
+                }
             }
             else if (c == '$' && TryReadDollarTag(source, i, end, out var tag))
             {
@@ -164,6 +227,74 @@ internal static class SqlLexicalScanner
             }
         }
     }
+
+    private static bool TryStartEscapeOrOracleQString(
+        string source,
+        int start,
+        int index,
+        int end,
+        out string tag,
+        out int advanceBy)
+    {
+        var c = source[index];
+
+        // PostgreSQL escape string literal: E'...' or e'...'
+        if ((c is 'e' or 'E') &&
+            index + 1 < end &&
+            source[index + 1] == '\'' &&
+            (index == start || !IsIdentifierChar(source[index - 1])))
+        {
+            tag = EscapeStringTag;
+            advanceBy = 1;
+            return true;
+        }
+
+        // Oracle alternative quoting: q'<delim>...<close>' or nq'<delim>...<close>'
+        if ((c is 'q' or 'Q') &&
+            index + 2 < end &&
+            source[index + 1] == '\'' &&
+            !char.IsWhiteSpace(source[index + 2]) &&
+            IsValidOracleQPrefix(source, start, index))
+        {
+            var closeDelim = source[index + 2] switch
+            {
+                '[' => ']',
+                '(' => ')',
+                '{' => '}',
+                '<' => '>',
+                var other => other
+            };
+
+            tag = closeDelim switch
+            {
+                ']' => "Q]'",
+                ')' => "Q)'",
+                '}' => "Q}'",
+                '>' => "Q>'",
+                _ => string.Concat("Q", closeDelim, "'")
+            };
+            advanceBy = 2;
+            return true;
+        }
+
+        tag = string.Empty;
+        advanceBy = 0;
+        return false;
+    }
+
+    private static bool IsValidOracleQPrefix(string source, int start, int qIndex)
+    {
+        if (qIndex == start || !IsIdentifierChar(source[qIndex - 1]))
+        {
+            return true;
+        }
+
+        return source[qIndex - 1] is 'n' or 'N' &&
+               (qIndex - 1 == start || !IsIdentifierChar(source[qIndex - 2]));
+    }
+
+    private static bool IsIdentifierChar(char c) =>
+        char.IsLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
 
     private static bool TryReadDollarTag(string source, int startIndex, int end, out string tag)
     {

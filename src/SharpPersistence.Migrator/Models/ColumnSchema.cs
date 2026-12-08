@@ -83,6 +83,12 @@ internal sealed class ColumnSchema
     [JsonIgnore]
     public bool IsRowVersion { get; set; }
 
+    [JsonIgnore]
+    public bool HasSentinel { get; set; }
+
+    [JsonIgnore]
+    public object? SentinelValue { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsSystemColumn { get; set; }
 
