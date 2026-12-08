@@ -95,6 +95,14 @@ internal sealed class RunlistSyncCommand : AsyncCommand<RunlistSyncSettings>
                     "Run 'db-migrator runlist sync --prune' to clean them up.");
             }
 
+            if (result.DanglingSnapshotLastScriptIds is { Count: > 0 })
+            {
+                AnsiConsole.MarkupLine(
+                    $"[yellow]Warning:[/] Snapshot file(s) still reference pruned script ID(s): " +
+                    $"{Markup.Escape(string.Join(", ", result.DanglingSnapshotLastScriptIds))}. " +
+                    "Use 'db-migrator undo' instead of deleting migration scripts manually, or repair the snapshot file.");
+            }
+
             if (result.StaleOverrideIds is { Count: > 0 })
             {
                 AnsiConsole.MarkupLine(

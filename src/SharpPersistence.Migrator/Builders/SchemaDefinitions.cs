@@ -578,6 +578,8 @@ internal sealed class ColumnDefinition
     public string? Comment { get; set; }
     public bool IsConcurrencyToken { get; set; }
     public bool IsRowVersion { get; set; }
+    public bool HasSentinel { get; set; }
+    public object? SentinelValue { get; set; }
     public bool IsSystemColumn { get; set; }
     public Type? ProviderClrType { get; set; }
     public object? ValueConverter { get; set; }

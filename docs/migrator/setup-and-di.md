@@ -204,6 +204,10 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 | `DbMigratorConsts.UndoScriptSuffix` | `".undo.sql"` |
 | `DbMigratorConsts.UndoSnapshotsDirectoryName` | `"_undo"` |
 | `DbMigratorConsts.UndoLockFileName` | `".undo.lock"` |
+| `DbMigratorConsts.UndoNotSupportedMarker` | `"-- UNDO_NOT_SUPPORTED_OR_DETERMINISTIC"` |
+| `DbMigratorConsts.UndoCorrelationPrefix` | `"-- undo: "` |
+| `DbMigratorConsts.IoTrxLockFileName` | `".io-trx.lock"` |
+| `DbMigratorConsts.IoTrxBackupDirectoryName` | `".io-trx.bak"` |
 
 See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for a detailed guide and examples of reordering scripts with `db-migrator-runlist.overrides.jsonc`.
 

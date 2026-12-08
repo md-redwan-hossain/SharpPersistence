@@ -70,8 +70,8 @@ public sealed class AppDbContext(
 
 * Table names, schemas, comments, ignored properties, and sequences
 * Inline owned value objects (`OwnsOne`, including nested `OwnsOne` and owned indexes)
-* Global and named query filters (`HasQueryFilter(...)`)
-* Primary keys, column names, types, nullability, max length, precision/scale, defaults, computed columns, concurrency tokens (`IsRowVersion`), and `ValueConverter`s
+* Global and named query filters (`builder.Ef.HasQueryFilter(...)`)
+* Primary keys, column names, types, nullability, max length, precision/scale, defaults, computed columns, EF runtime options (`col.Ef.HasSentinel(...)`, `col.Ef.IsConcurrencyToken()`), row versions (`IsRowVersion`), and `ValueConverter`s
 * **Provider-native identity columns:** `UseIdentityByDefaultColumn()` / `UseIdentityAlwaysColumn()` + `HasIdentityOptions(...)` on PostgreSQL; `UseIdentityColumn()` on Oracle
 * Foreign keys (with `OnDelete` behavior), indexes (unique, filtered, included columns), and check constraints
 

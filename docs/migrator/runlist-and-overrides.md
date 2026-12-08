@@ -197,3 +197,36 @@ In `db-migrator ui`, open **Migrations → Runlist** to inspect the resolved exe
 - **Comment every GUID:** Add `// script_name` next to every ID so code reviewers can verify the dependency at a glance.
 - **Verify in CI:** Run `db-migrator doctor --runlist` in pull request checks to catch typos, missing IDs, or conflicting override cycles before merging.
 - **Clean up stale IDs if you delete unapplied local scripts:** If you discard an unapplied local migration script before pushing, remove its ID from `db-migrator-runlist.overrides.jsonc` and run `db-migrator runlist sync --prune`.
+
+## Snapshot Branch-Divergence Guard (`lastScriptId`)
+
+Every per-registry snapshot (`DbMigrator/Snapshots/<Registry>.json`) and `_global.json` records a top-level `"lastScriptId"` property right before `"tables"`.
+
+- **Git merge conflict protection:** When two developers generate migrations for the **same** registry on separate branches, both branches update `"lastScriptId"` on the same line, forcing a Git merge conflict so divergent trees are caught immediately. Developers editing **different** registries never conflict on snapshots.
+- **Validation (`db-migrator doctor`):**
+  - Emits an **Error** if a snapshot contains invalid/merge-conflicted JSON, references a missing or untracked `lastScriptId`, or points to a script owned by a different registry.
+  - Emits a **Warning** if `lastScriptId` is behind the registry's latest script in base `db-migrator-runlist.jsonc` order (unaffected by `overrides.jsonc`).
+  - Legacy snapshots without `"lastScriptId"` remain valid until the next `generate` backfills them.
+- **Prune safety:** `db-migrator runlist sync --prune` never silently overwrites `lastScriptId`; it warns if a pruned script leaves a snapshot's `lastScriptId` dangling (use `db-migrator undo` instead of deleting `.sql` files manually).
+
+## Crash-Proof Disk Transactions (`.io-trx.lock`)
+
+File-mutating commands (`generate`, `runlist sync`, and `translate-ef-migrations`) stage all writes, moves, and deletes through an all-or-nothing `FileOperationJournal` backed by an OS-level mutex and a recovery journal (`DbMigrator/.io-trx.lock` + `DbMigrator/.io-trx.bak/`):
+
+- All SQL, undo SQL, undo patches, and snapshots are computed in memory before touching disk.
+- On normal completion, `.io-trx.lock` and `.io-trx.bak/` are deleted automatically.
+- If a process fails or is hard-killed mid-write (power loss / `Ctrl+C`), the next `generate`, `migrate`, `undo`, or `runlist sync` run automatically rolls back the incomplete disk transaction so no half-written untracked `.sql` files remain on disk.
+
+## Irreversible Undo Operations (`-- UNDO_NOT_SUPPORTED_OR_DETERMINISTIC`)
+
+When a valid forward DDL operation cannot be reversed automatically by the target dialect (for example, Oracle `DROP IDENTITY`, because Oracle does not allow adding `IDENTITY` back via `ALTER TABLE MODIFY`), `db-migrator generate` still succeeds:
+
+- Reversible operations in the same migration still get their generated reverse SQL in `.undo.sql`.
+- Each irreversible operation is linked with a 32-char UUIDv7 comment in both files:
+  - In UP `.sql`: `-- undo: <32-char-uuidv7>` directly above the matching statement.
+  - In `.undo.sql`:
+    ```sql
+    -- UNDO_NOT_SUPPORTED_OR_DETERMINISTIC
+    -- undo: <32-char-uuidv7>
+    ```
+- `db-migrator undo` unconditionally blocks whenever `.undo.sql` still contains `-- UNDO_NOT_SUPPORTED_OR_DETERMINISTIC` (protecting against Oracle partial DDL auto-commits). Replace the block with manual reverse SQL (or verify DB state) and remove the `-- UNDO_NOT_SUPPORTED_OR_DETERMINISTIC` line(s) before running `undo`.

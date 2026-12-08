@@ -50,6 +50,7 @@ internal static class RoslynSymbolHelper
             return false;
         }
 
+        var hasEntityAttr = false;
         foreach (var attr in entitySym.GetAttributes())
         {
             var attrClass = attr.AttributeClass;
@@ -63,13 +64,17 @@ internal static class RoslynSymbolHelper
                 (genericEntityAttr is not null && attrClass.IsGenericType &&
                  SymbolEqualityComparer.Default.Equals(attrClass.OriginalDefinition, genericEntityAttr));
 
-            if (isEntityAttr && GetNamedBool(attr, KnownNames.AttributeProperties.ReadOnly, out _))
+            if (isEntityAttr)
             {
-                return true;
+                hasEntityAttr = true;
+                if (!GetNamedBool(attr, KnownNames.AttributeProperties.ReadOnly, out _))
+                {
+                    return false;
+                }
             }
         }
 
-        return false;
+        return hasEntityAttr;
     }
 
     public static bool NamespaceEquals(INamespaceSymbol? ns, string expectedNamespace)

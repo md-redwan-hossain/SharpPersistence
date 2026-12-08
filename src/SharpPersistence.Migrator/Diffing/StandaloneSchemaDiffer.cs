@@ -115,6 +115,7 @@ internal static partial class StandaloneSchemaDiffer
         {
             SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
             Dialect = dialect,
+            LastScriptId = schema.LastScriptId,
             Extensions = schema.Extensions is { Count: > 0 }
                 ? schema.Extensions.OrderBy(e => e.Name, StringComparer.Ordinal).ToList()
                 : null,
@@ -190,7 +191,7 @@ internal static partial class StandaloneSchemaDiffer
         return sorted;
     }
 
-    private static List<SchemaOperation> ComputeOperations(
+    internal static List<SchemaOperation> ComputeOperations(
         DbMigratorModel? oldSchema,
         DbMigratorModel newSchema,
         Func<string, bool>? confirmRename,

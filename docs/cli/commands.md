@@ -72,6 +72,9 @@ Validates DI wiring, entity registries, configs, foreign key type compatibility,
 # Offline check (CI-safe)
 db-migrator doctor --project DbMigrator/DbMigrator.csproj
 
+# Include runlist and snapshot LastScriptId validation
+db-migrator doctor --runlist --project DbMigrator/DbMigrator.csproj
+
 # Single registry + live DB check
 db-migrator doctor --registry SalesRegistry --check-db --project DbMigrator/DbMigrator.csproj
 ```
@@ -273,7 +276,7 @@ db-migrator translate-ef-configs --source-path Infrastructure/Configurations --o
 db-migrator translate-ef-configs --source-path Infrastructure/Configurations --namespace MyApp.Infrastructure.MigratorConfigs
 ```
 
-Options: `--source-path <DIR>` (required), `--output-path <DIR>` (optional, defaults to `<source-path>/TranslatedEfConfigs`), `--namespace <NAMESPACE>` (optional root namespace override), `--no-attribute`, `--dry-run`.
+Options: `--source-path <DIR>` (required), `--output-path <DIR>` (optional, defaults to `<source-path>/TranslatedEfConfigs`), `--namespace <NAMESPACE>` (optional root namespace override), `--no-attribute`, `--force`, `--dry-run`.
 
 The translator also upgrades two common raw-SQL patterns to the type-safe `ISqlPredicateBuilder<TEntity>` (`expr => ...`) API when unambiguous, removing the now-unused local variable declarations automatically:
 - Interpolated or concatenated `HasFilter(...)` expressions referencing `nameof(...)`-derived column locals (e.g., `HasFilter($"{processedAtUtc} IS NULL")` -> `HasFilter(expr => expr.Column(x => x.ProcessedAtUtc).IsNull())`), supporting `IS [NOT] NULL`, comparisons, `IN`/`NOT IN`, `BETWEEN`/`NOT BETWEEN`, `AND`, `OR`, and `NOT`. No-op `HasFilter(null)`, `HasFilter(default)`, and `HasFilter("")` calls (both chained and standalone) are stripped automatically because `SharpPersistence.Migrator` has no default unique-index filter.

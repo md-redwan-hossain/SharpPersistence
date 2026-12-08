@@ -200,4 +200,28 @@ public class SqlParserTest
         parsed["PostgresJsonSubscript"].ShouldContain("payload['a]b']");
         parsed["MultilineArray"].ShouldContain("'second]item'");
     }
+
+    [Fact]
+    public void ParseFromString_HandlesOracleQQuotesPostgresEscapeStringsAndSqlServerBrackets()
+    {
+        const string sql = """
+            -- #start# OracleQQuote
+            SELECT q'[It's fine -- #end# Fake]' AS a, nq'(Also 'ok')' AS b FROM dual;
+            -- #end# OracleQQuote
+
+            -- #start# PostgresEscapeString
+            SELECT E'It\'s fine -- #end# Fake' AS a, e'Line\\\'s end' AS b;
+            -- #end# PostgresEscapeString
+
+            -- #start# SqlServerBrackets
+            SELECT [col[1], [col[1]]], [can't] FROM [dbo].[items];
+            -- #end# SqlServerBrackets
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql);
+        parsed.Count().ShouldBe(3);
+        parsed["OracleQQuote"].ShouldContain("q'[It's fine -- #end# Fake]'");
+        parsed["PostgresEscapeString"].ShouldContain(@"E'It\'s fine -- #end# Fake'");
+        parsed["SqlServerBrackets"].ShouldContain("[col[1], [col[1]]], [can't]");
+    }
 }

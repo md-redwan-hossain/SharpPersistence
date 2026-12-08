@@ -29,6 +29,7 @@ internal sealed class DbMigrator : IDbMigrator
     }
 
     internal DbMigratorOptions Options => _options;
+    internal MigrationScriptStore ScriptStore => _scriptStore;
     internal MigrationConnectionOpener ConnectionOpener => _connectionOpener;
 
     public Task<IReadOnlyList<GeneratedMigrationItem>> GenerateAsync(
@@ -149,6 +150,7 @@ internal sealed class DbMigrator : IDbMigrator
         Guid? toScriptId = null)
     {
         ValidateMigrationTarget(steps, toScriptId);
+        await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
 
         if (dryRun)
         {

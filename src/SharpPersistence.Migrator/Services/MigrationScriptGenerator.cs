@@ -27,10 +27,9 @@ internal sealed class MigrationScriptGenerator(
 
         if (!dryRun)
         {
+            await FileOperationJournal.RecoverIfNeededAsync(scriptStore, ct).ConfigureAwait(false);
             MigrationUndoService.EnsureNoActiveUndoLock(scriptStore);
             new MigrationRunlistManager(options, scriptStore).EnsureReadyForAppend();
-            Directory.CreateDirectory(stateDir);
-            Directory.CreateDirectory(sqlRootDir);
         }
 
         var sortedScanned = RegistryDependencyResolver.SortAndScanTopologically(options);
@@ -104,12 +103,13 @@ internal sealed class MigrationScriptGenerator(
         DetectCrossRegistryTableMoves(planned, dialect);
 
         var undoPatchesDir = Path.Combine(stateDir, DbMigratorConsts.UndoSnapshotsDirectoryName);
+        var pendingFileWrites = new List<(string Path, string Content)>();
         var pendingSnapshotWrites = new List<(string SnapshotPath, string Json, string? RenamedFromPath)>();
         var pendingSnapshotMoves = new List<(string FromPath, string ToPath)>();
 
         if (dialect.SupportsGlobalExtensionsAndEnums && string.IsNullOrWhiteSpace(registryFilter))
         {
-            var globalItem = await GenerateGlobalObjectsAsync(migrationName, timestamp, stateDir, undoPatchesDir, sqlRootDir, deferredDir, dryRun, ct).ConfigureAwait(false);
+            var globalItem = await GenerateGlobalObjectsAsync(migrationName, timestamp, stateDir, undoPatchesDir, sqlRootDir, deferredDir, dryRun, pendingFileWrites, ct).ConfigureAwait(false);
             if (globalItem is { } g)
             {
                 if (g.GlobalItem is not null)
@@ -166,18 +166,26 @@ internal sealed class MigrationScriptGenerator(
 
                 if (!dryRun)
                 {
-                    Directory.CreateDirectory(emptyDir);
-                    await File.WriteAllTextAsync(emptySqlPath, emptySql, ct).ConfigureAwait(false);
-
                     var emptyUndoSql = $"-- Empty/custom migration '{migrationName}': add reverse SQL here if needed.{Environment.NewLine}";
-                    await File.WriteAllTextAsync(GetUndoSqlPath(emptySqlPath), emptyUndoSql, ct).ConfigureAwait(false);
+                    string? updatedEmptySnapshotJson = null;
+                    if (previousJson is not null)
+                    {
+                        updatedEmptySnapshotJson = SnapshotJsonSerializer.WithLastScriptId(previousJson, emptyId.ToString("N"));
+                        pendingSnapshotWrites.Add((snapshotPath, updatedEmptySnapshotJson, null));
+                    }
 
-                    var emptyPatch = UndoSnapshotPatchBuilder.BuildEmptyPatch(emptyId, registryName, previousJson, emptySql);
-                    Directory.CreateDirectory(undoPatchesDir);
-                    await File.WriteAllTextAsync(
+                    var emptyPatch = UndoSnapshotPatchBuilder.BuildEmptyPatch(
+                        emptyId,
+                        registryName,
+                        previousJson,
+                        emptySql,
+                        updatedEmptySnapshotJson);
+
+                    pendingFileWrites.Add((emptySqlPath, emptySql));
+                    pendingFileWrites.Add((GetUndoSqlPath(emptySqlPath), emptyUndoSql));
+                    pendingFileWrites.Add((
                         Path.Combine(undoPatchesDir, $"{emptyId:N}.undo.json"),
-                        UndoSnapshotPatchBuilder.SerializePatch(emptyPatch),
-                        ct).ConfigureAwait(false);
+                        UndoSnapshotPatchBuilder.SerializePatch(emptyPatch)));
                 }
 
                 generated.Add(new GeneratedMigrationItem(registryName, emptySqlPath, null, emptySql, string.Empty, true));
@@ -190,37 +198,44 @@ internal sealed class MigrationScriptGenerator(
             var mainSql = result.SqlScript;
             var deferredSql = result.DeferredSqlScript;
             var renamedFromName = renamedFromPath is not null ? Path.GetFileNameWithoutExtension(renamedFromPath) : null;
+            var hasMainSql = !string.IsNullOrWhiteSpace(mainSql);
+            Guid? mainId = hasMainSql ? Guid.CreateVersion7() : null;
             Guid? deferredId = !string.IsNullOrWhiteSpace(deferredSql) ? Guid.CreateVersion7() : null;
             var circularFkOps = (result.Operations ?? [])
                 .OfType<AddForeignKeyOp>()
                 .Where(static op => op.ForeignKey.IsCircular)
                 .ToList();
-            var hasMainSql = !string.IsNullOrWhiteSpace(mainSql);
-            var mainPostSnapshotJson = hasMainSql && deferredId is not null && circularFkOps.Count > 0
-                ? UndoSnapshotPatchBuilder.RemoveForeignKeysFromSnapshot(result.UpdatedSnapshotJson, circularFkOps, dialect)
+            var finalScriptId = deferredId ?? mainId;
+            var finalSnapshotJson = finalScriptId is { } resolvedFinalId
+                ? SnapshotJsonSerializer.WithLastScriptId(result.UpdatedSnapshotJson, resolvedFinalId.ToString("N"))
                 : result.UpdatedSnapshotJson;
+            var mainPostSnapshotJson = mainId is { } resolvedMainId
+                ? SnapshotJsonSerializer.WithLastScriptId(
+                    deferredId is not null && circularFkOps.Count > 0
+                        ? UndoSnapshotPatchBuilder.RemoveForeignKeysFromSnapshot(result.UpdatedSnapshotJson, circularFkOps, dialect)
+                        : result.UpdatedSnapshotJson,
+                    resolvedMainId.ToString("N"))
+                : finalSnapshotJson;
 
-            if (hasMainSql)
+            if (mainId is { } activeMainId)
             {
-                var mainId = Guid.CreateVersion7();
                 var registrySqlDir = Path.Combine(sqlRootDir, registryName);
-                mainPath = Path.Combine(registrySqlDir, MigrationScriptHeader.FormatScriptFileName(mainId, timestamp, migrationName));
+                mainPath = Path.Combine(registrySqlDir, MigrationScriptHeader.FormatScriptFileName(activeMainId, timestamp, migrationName));
+
+                var (undoSql, annotatedMainSql) = UndoSnapshotPatchBuilder.BuildUndoSqlWithCorrelation(
+                    previousJson,
+                    mainPostSnapshotJson,
+                    mainSql,
+                    options.Dialect,
+                    options.Oracle.Compatibility,
+                    result.Operations,
+                    options.Oracle);
+                mainSql = annotatedMainSql;
+
                 if (!dryRun)
                 {
-                    Directory.CreateDirectory(registrySqlDir);
-                    await File.WriteAllTextAsync(mainPath, mainSql, ct).ConfigureAwait(false);
-
-                    var undoSql = UndoSnapshotPatchBuilder.BuildUndoSql(
-                        previousJson,
-                        mainPostSnapshotJson,
-                        options.Dialect,
-                        options.Oracle.Compatibility,
-                        result.Operations,
-                        options.Oracle);
-                    await File.WriteAllTextAsync(GetUndoSqlPath(mainPath), undoSql, ct).ConfigureAwait(false);
-
                     var patch = UndoSnapshotPatchBuilder.BuildRegistryPatch(
-                        mainId,
+                        activeMainId,
                         registryName,
                         previousJson,
                         mainPostSnapshotJson,
@@ -229,14 +244,15 @@ internal sealed class MigrationScriptGenerator(
                         dialect,
                         pairedDeferredScriptId: deferredId,
                         forwardOperations: result.Operations);
-                    Directory.CreateDirectory(undoPatchesDir);
-                    await File.WriteAllTextAsync(
-                        Path.Combine(undoPatchesDir, $"{mainId:N}.undo.json"),
-                        UndoSnapshotPatchBuilder.SerializePatch(patch),
-                        ct).ConfigureAwait(false);
+
+                    pendingFileWrites.Add((mainPath, mainSql));
+                    pendingFileWrites.Add((GetUndoSqlPath(mainPath), undoSql));
+                    pendingFileWrites.Add((
+                        Path.Combine(undoPatchesDir, $"{activeMainId:N}.undo.json"),
+                        UndoSnapshotPatchBuilder.SerializePatch(patch)));
                 }
 
-                generatedScriptIds.Add(mainId);
+                generatedScriptIds.Add(activeMainId);
             }
 
             if (deferredId is { } resolvedDeferredId)
@@ -244,16 +260,12 @@ internal sealed class MigrationScriptGenerator(
                 deferredPath = Path.Combine(deferredDir, MigrationScriptHeader.FormatScriptFileName(resolvedDeferredId, timestamp, migrationName));
                 if (!dryRun)
                 {
-                    Directory.CreateDirectory(deferredDir);
-                    await File.WriteAllTextAsync(deferredPath, deferredSql, ct).ConfigureAwait(false);
-
                     var circularFkDrops = circularFkOps
                         .Select(static op => (SchemaOperation)new DropForeignKeyOp(op.Schema, op.TableName, op.ForeignKey.Name))
                         .ToList();
                     var deferredUndoSql = circularFkDrops.Count > 0
                         ? dialect.CreateDdlGenerator().GenerateSql(circularFkDrops)
-                        : UndoSnapshotPatchBuilder.BuildUndoSql(previousJson, result.UpdatedSnapshotJson, options.Dialect, options.Oracle.Compatibility, oracleOptions: options.Oracle);
-                    await File.WriteAllTextAsync(GetUndoSqlPath(deferredPath), deferredUndoSql, ct).ConfigureAwait(false);
+                        : UndoSnapshotPatchBuilder.BuildUndoSql(previousJson, finalSnapshotJson, options.Dialect, options.Oracle.Compatibility, oracleOptions: options.Oracle);
 
                     UndoSnapshotPatch deferredPatch;
                     if (!hasMainSql)
@@ -262,7 +274,7 @@ internal sealed class MigrationScriptGenerator(
                             resolvedDeferredId,
                             registryName,
                             previousJson,
-                            result.UpdatedSnapshotJson,
+                            finalSnapshotJson,
                             deferredSql,
                             renamedFromName,
                             dialect,
@@ -274,7 +286,7 @@ internal sealed class MigrationScriptGenerator(
                             resolvedDeferredId,
                             registryName,
                             mainPostSnapshotJson,
-                            result.UpdatedSnapshotJson,
+                            finalSnapshotJson,
                             deferredSql,
                             renamedFromSnapshot: null,
                             dialect,
@@ -283,13 +295,14 @@ internal sealed class MigrationScriptGenerator(
                     else
                     {
                         deferredPatch = UndoSnapshotPatchBuilder.BuildEmptyPatch(
-                            resolvedDeferredId, registryName, result.UpdatedSnapshotJson, deferredSql);
+                            resolvedDeferredId, registryName, mainPostSnapshotJson, deferredSql, finalSnapshotJson);
                     }
-                    Directory.CreateDirectory(undoPatchesDir);
-                    await File.WriteAllTextAsync(
+
+                    pendingFileWrites.Add((deferredPath, deferredSql));
+                    pendingFileWrites.Add((GetUndoSqlPath(deferredPath), deferredUndoSql));
+                    pendingFileWrites.Add((
                         Path.Combine(undoPatchesDir, $"{resolvedDeferredId:N}.undo.json"),
-                        UndoSnapshotPatchBuilder.SerializePatch(deferredPatch),
-                        ct).ConfigureAwait(false);
+                        UndoSnapshotPatchBuilder.SerializePatch(deferredPatch)));
                 }
 
                 deferredScriptIds.Add(resolvedDeferredId);
@@ -297,7 +310,7 @@ internal sealed class MigrationScriptGenerator(
 
             if (!dryRun)
             {
-                pendingSnapshotWrites.Add((snapshotPath, result.UpdatedSnapshotJson, renamedFromPath));
+                pendingSnapshotWrites.Add((snapshotPath, finalSnapshotJson, renamedFromPath));
             }
 
             generated.Add(new GeneratedMigrationItem(
@@ -311,22 +324,30 @@ internal sealed class MigrationScriptGenerator(
                 renamedFromPath));
         }
 
-        if (!dryRun)
+        if (!dryRun && (pendingFileWrites.Count > 0 || pendingSnapshotMoves.Count > 0 || pendingSnapshotWrites.Count > 0))
         {
+            await using var trx = await FileOperationJournal.BeginAsync(scriptStore, "generate", checkUndoLock: true, ct)
+                .ConfigureAwait(false);
+
+            foreach (var (path, content) in pendingFileWrites)
+            {
+                await trx.WriteFileAsync(path, content, ct).ConfigureAwait(false);
+            }
+
             if (generatedScriptIds.Count > 0 || deferredScriptIds.Count > 0)
             {
                 var runlist = new MigrationRunlistManager(options, scriptStore);
                 var allNewIds = new List<Guid>(generatedScriptIds.Count + deferredScriptIds.Count);
                 allNewIds.AddRange(generatedScriptIds);
                 allNewIds.AddRange(deferredScriptIds);
-                await runlist.AppendNewScriptsAsync(allNewIds, ct).ConfigureAwait(false);
+                await runlist.AppendNewScriptsAsync(allNewIds, ct, trx).ConfigureAwait(false);
             }
 
             foreach (var (fromPath, toPath) in pendingSnapshotMoves)
             {
                 if (!string.Equals(Path.GetFullPath(fromPath), Path.GetFullPath(toPath), StringComparison.Ordinal))
                 {
-                    File.Move(fromPath, toPath, overwrite: true);
+                    trx.MoveFile(fromPath, toPath);
                 }
             }
 
@@ -336,14 +357,16 @@ internal sealed class MigrationScriptGenerator(
 
             foreach (var (snapshotPath, snapshotJson, renamedFromPath) in pendingSnapshotWrites)
             {
-                await File.WriteAllTextAsync(snapshotPath, snapshotJson, ct).ConfigureAwait(false);
+                await trx.WriteFileAsync(snapshotPath, snapshotJson, ct).ConfigureAwait(false);
                 if (renamedFromPath is not null &&
                     !pathComparer.Equals(Path.GetFullPath(renamedFromPath), Path.GetFullPath(snapshotPath)) &&
                     File.Exists(renamedFromPath))
                 {
-                    File.Delete(renamedFromPath);
+                    trx.DeleteFile(renamedFromPath);
                 }
             }
+
+            trx.Commit();
         }
 
         return generated;
@@ -363,6 +386,7 @@ internal sealed class MigrationScriptGenerator(
         string sqlRootDir,
         string deferredDir,
         bool dryRun,
+        List<(string Path, string Content)> pendingFileWrites,
         CancellationToken ct)
     {
         var globalSnapshotPath = Path.Combine(stateDir, "_global.json");
@@ -395,42 +419,46 @@ internal sealed class MigrationScriptGenerator(
         }
 
         var (preRegistrySql, deferredDropSql) = PartitionGlobalSql(globalDiff.SqlScript);
-        var hasBoth = !string.IsNullOrWhiteSpace(preRegistrySql) && !string.IsNullOrWhiteSpace(deferredDropSql);
+        var hasPreRegistry = !string.IsNullOrWhiteSpace(preRegistrySql);
+        var hasDeferredDrop = !string.IsNullOrWhiteSpace(deferredDropSql);
+        var hasBoth = hasPreRegistry && hasDeferredDrop;
+
+        var globalId = hasPreRegistry ? Guid.CreateVersion7() : Guid.Empty;
+        var deferredDropId = hasDeferredDrop ? Guid.CreateVersion7() : Guid.Empty;
+        var finalGlobalScriptId = deferredDropId != Guid.Empty ? deferredDropId : globalId;
+        var finalGlobalSnapshotJson = finalGlobalScriptId != Guid.Empty
+            ? SnapshotJsonSerializer.WithLastScriptId(globalDiff.UpdatedSnapshotJson, finalGlobalScriptId.ToString("N"))
+            : globalDiff.UpdatedSnapshotJson;
 
         GeneratedMigrationItem? globalItem = null;
-        var globalId = Guid.Empty;
-        if (!string.IsNullOrWhiteSpace(preRegistrySql))
+        if (hasPreRegistry)
         {
-            globalId = Guid.CreateVersion7();
             var globalDir = Path.Combine(sqlRootDir, "_global");
             var globalSqlPath = Path.Combine(globalDir, MigrationScriptHeader.FormatScriptFileName(globalId, timestamp, migrationName));
             if (!dryRun)
             {
-                Directory.CreateDirectory(globalDir);
-                await File.WriteAllTextAsync(globalSqlPath, preRegistrySql, ct).ConfigureAwait(false);
-
                 var globalUndoSql = UndoSnapshotPatchBuilder.BuildGlobalUndoSql(
                     prevGlobalJson,
-                    globalDiff.UpdatedSnapshotJson,
+                    finalGlobalSnapshotJson,
                     isDeferredDropScript: false,
                     options.Dialect,
                     options.Oracle.Compatibility,
                     dialect);
-                await File.WriteAllTextAsync(GetUndoSqlPath(globalSqlPath), globalUndoSql, ct).ConfigureAwait(false);
 
                 var globalPatch = UndoSnapshotPatchBuilder.BuildGlobalObjectsPatch(
                     globalId,
                     prevGlobalJson,
-                    globalDiff.UpdatedSnapshotJson,
+                    finalGlobalSnapshotJson,
                     preRegistrySql,
                     isDeferredDropScript: false,
                     pairedWithOtherGlobalScript: hasBoth,
                     dialect);
-                Directory.CreateDirectory(undoPatchesDir);
-                await File.WriteAllTextAsync(
+
+                pendingFileWrites.Add((globalSqlPath, preRegistrySql));
+                pendingFileWrites.Add((GetUndoSqlPath(globalSqlPath), globalUndoSql));
+                pendingFileWrites.Add((
                     Path.Combine(undoPatchesDir, $"{globalId:N}.undo.json"),
-                    UndoSnapshotPatchBuilder.SerializePatch(globalPatch),
-                    ct).ConfigureAwait(false);
+                    UndoSnapshotPatchBuilder.SerializePatch(globalPatch)));
             }
 
             globalItem = new GeneratedMigrationItem(
@@ -444,40 +472,36 @@ internal sealed class MigrationScriptGenerator(
         }
 
         GeneratedMigrationItem? deferredDropItem = null;
-        var deferredDropId = Guid.Empty;
-        if (!string.IsNullOrWhiteSpace(deferredDropSql))
+        if (hasDeferredDrop)
         {
-            deferredDropId = Guid.CreateVersion7();
             var deferredSqlPath = Path.Combine(
                 deferredDir,
                 MigrationScriptHeader.FormatScriptFileName(deferredDropId, timestamp, $"{migrationName}_drop_global"));
             if (!dryRun)
             {
-                Directory.CreateDirectory(deferredDir);
-                await File.WriteAllTextAsync(deferredSqlPath, deferredDropSql, ct).ConfigureAwait(false);
-
                 var deferredUndoSql = UndoSnapshotPatchBuilder.BuildGlobalUndoSql(
                     prevGlobalJson,
-                    globalDiff.UpdatedSnapshotJson,
+                    finalGlobalSnapshotJson,
                     isDeferredDropScript: true,
                     options.Dialect,
                     options.Oracle.Compatibility,
                     dialect);
-                await File.WriteAllTextAsync(GetUndoSqlPath(deferredSqlPath), deferredUndoSql, ct).ConfigureAwait(false);
 
                 var deferredPatch = UndoSnapshotPatchBuilder.BuildGlobalObjectsPatch(
                     deferredDropId,
                     prevGlobalJson,
-                    globalDiff.UpdatedSnapshotJson,
+                    finalGlobalSnapshotJson,
                     deferredDropSql,
                     isDeferredDropScript: true,
                     pairedWithOtherGlobalScript: hasBoth,
-                    dialect);
-                Directory.CreateDirectory(undoPatchesDir);
-                await File.WriteAllTextAsync(
+                    dialect,
+                    pairedPreGlobalScriptId: hasBoth ? globalId : null);
+
+                pendingFileWrites.Add((deferredSqlPath, deferredDropSql));
+                pendingFileWrites.Add((GetUndoSqlPath(deferredSqlPath), deferredUndoSql));
+                pendingFileWrites.Add((
                     Path.Combine(undoPatchesDir, $"{deferredDropId:N}.undo.json"),
-                    UndoSnapshotPatchBuilder.SerializePatch(deferredPatch),
-                    ct).ConfigureAwait(false);
+                    UndoSnapshotPatchBuilder.SerializePatch(deferredPatch)));
             }
 
             deferredDropItem = new GeneratedMigrationItem(
@@ -490,7 +514,7 @@ internal sealed class MigrationScriptGenerator(
                 globalItem is null ? globalSnapshotPath : null);
         }
 
-        return (globalItem, globalId, deferredDropItem, deferredDropId, globalSnapshotPath, globalDiff.UpdatedSnapshotJson);
+        return (globalItem, globalId, deferredDropItem, deferredDropId, globalSnapshotPath, finalGlobalSnapshotJson);
     }
 
     internal static string GetUndoSqlPath(string upSqlPath) =>

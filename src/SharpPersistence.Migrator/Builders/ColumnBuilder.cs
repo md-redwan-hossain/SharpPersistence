@@ -157,12 +157,6 @@ public abstract class ColumnBuilderBase<TBuilder>
         return Self;
     }
 
-    public TBuilder IsConcurrencyToken(bool concurrencyToken = true)
-    {
-        Definition.IsConcurrencyToken = concurrencyToken;
-        return Self;
-    }
-
     public TBuilder IsRowVersion()
     {
         Definition.IsRowVersion = true;
@@ -173,6 +167,9 @@ public abstract class ColumnBuilderBase<TBuilder>
 
     public string Name => Definition.PropertyName;
     public Type ClrType => Definition.ClrType;
+    public bool IsNullable => Definition.IsNullable;
+    public object? DefaultValue => Definition.DefaultValue;
+    public string? DefaultValueSql => Definition.DefaultValueSql;
 
     public TBuilder SetAnnotation<TValue>(string name, TValue? value)
     {

@@ -12,11 +12,24 @@ namespace SharpPersistence.Migrator.Dialects;
 
 internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 {
-    public string GenerateSql(IReadOnlyList<SchemaOperation> ops)
+    public string GenerateSql(IReadOnlyList<SchemaOperation> ops) =>
+        GenerateSql(ops, leadingComments: null);
+
+    public string GenerateSql(
+        IReadOnlyList<SchemaOperation> ops,
+        IReadOnlyDictionary<SchemaOperation, string>? leadingComments)
     {
         if (ops.Count == 0)
         {
             return string.Empty;
+        }
+
+        static void AppendLeadingComment(StringBuilder sb, SchemaOperation op, IReadOnlyDictionary<SchemaOperation, string>? comments)
+        {
+            if (comments is not null && comments.TryGetValue(op, out var comment) && !string.IsNullOrWhiteSpace(comment))
+            {
+                sb.AppendLine(comment);
+            }
         }
 
         var concurrentDropIndexOps = new List<DropIndexOp>();
@@ -85,6 +98,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var sb = new StringBuilder();
         foreach (var dropIx in preTxConcurrentDrops)
         {
+            AppendLeadingComment(sb, dropIx, leadingComments);
             var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
                 ? Quote(dropIx.Name)
                 : $"{Quote(dropIx.Schema)}.{Quote(dropIx.Name)}";
@@ -101,6 +115,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         for (var i = 0; i < transactionalOps.Count; i++)
         {
             var op = transactionalOps[i];
+            AppendLeadingComment(sb, op, leadingComments);
             switch (op)
             {
                 case EnsureExtensionOp ext:
@@ -389,6 +404,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
             foreach (var dropIx in postTxConcurrentDrops)
             {
+                AppendLeadingComment(sb, dropIx, leadingComments);
                 var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
                     ? Quote(dropIx.Name)
                     : $"{Quote(dropIx.Schema)}.{Quote(dropIx.Name)}";
@@ -406,6 +422,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
             foreach (var ci in concurrentIndexOps)
             {
+                AppendLeadingComment(sb, ci, leadingComments);
                 AppendCreateIndex(sb, ci);
                 sb.AppendLine();
             }

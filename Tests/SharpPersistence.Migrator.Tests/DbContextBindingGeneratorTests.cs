@@ -1101,4 +1101,79 @@ public sealed class DbContextBindingGeneratorTests
         Assert.Contains(spm015, d => d.GetMessage().Contains("PlainDto", StringComparison.Ordinal));
         Assert.DoesNotContain(spm015, d => d.GetMessage().Contains("AcmAccount", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void DbContextBindingGenerator_AllowsStaticDbMigratorModelMember_ForDbContextPooling()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+            using SharpPersistence.Migrator.Models;
+
+            namespace PoolingSample
+            {
+                public readonly record struct PoolGroup : IEntityGroup;
+
+                [Entity<PoolGroup>]
+                public sealed class PoolItem { public int Id { get; set; } }
+
+                [EntityRegistry<PoolGroup>]
+                public sealed partial class PoolRegistry : IEntityRegistry;
+
+                [BindEntityRegistry<PoolRegistry>]
+                public sealed partial class PooledDbContext : DbContext
+                {
+                    public static DbMigratorModel? SharedModel { get; set; }
+
+                    public PooledDbContext(DbContextOptions<PooledDbContext> options)
+                        : base(options)
+                    {
+                    }
+                }
+            }
+            """;
+
+        var (outputComp, diagnostics, runResult) = RunGenerators("PoolingSampleAsm", source);
+        Assert.DoesNotContain(diagnostics, d => d.Id == "SPDB015");
+        var compileErrors = outputComp.GetDiagnostics(TestContext.Current.CancellationToken).Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error).ToList();
+        Assert.Empty(compileErrors);
+        Assert.Contains(runResult.GeneratedTrees, t => t.ToString().Contains("ApplyDatabaseModelForPostgreSql(SharedModel", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ReplaceEntity_AllowsOwnerMarkedWritableInOneGroupAndReadOnlyInAnother()
+    {
+        const string source = """
+            using SharpPersistence.Abstractions;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+
+            namespace MultiGroupReplaceDemo
+            {
+                public readonly record struct OwnerGroup : IEntityGroup;
+                public readonly record struct ReaderGroup : IEntityGroup;
+                public readonly record struct StubGroup : IEntityGroup;
+
+                [Entity<OwnerGroup>]
+                [Entity<ReaderGroup>(ReadOnly = true)]
+                public sealed class SharedUser { public int Id { get; set; } }
+
+                [Entity<StubGroup>(ReadOnly = true)]
+                public sealed class RefUser { public int Id { get; set; } }
+
+                [EntityRegistry<OwnerGroup>]
+                [ReplaceEntity<RefUser, SharedUser>]
+                public sealed partial class OwnerRegistry : IEntityRegistry;
+            }
+            """;
+
+        var (_, diagnostics, _) = RunGenerators("MultiGroupReplaceAsm", source);
+        Assert.DoesNotContain(diagnostics, d => d.Id == "SPM015");
+    }
 }

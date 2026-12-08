@@ -12,8 +12,16 @@ internal sealed class UiLiveDbService
     private const int MaxInlineRepairSqlChars = 512 * 1024;
     private const int MaxAdaptTables = 500;
     private const int MaxOtherTablesPerSchema = 2000;
+    private static readonly TimeSpan AdaptReportCacheTtl = TimeSpan.FromSeconds(120);
 
     private readonly LoadedMigrationContext _loaded;
+    private CachedAdaptReport? _cachedAdaptReport;
+
+    private sealed record CachedAdaptReport(
+        string RegistryKey,
+        DateTimeOffset CachedAtUtc,
+        AdaptationReport Report,
+        IReadOnlyList<AdaptedTableReport> SortedTables);
 
     public UiLiveDbService(LoadedMigrationContext loaded)
     {
@@ -155,15 +163,36 @@ internal sealed class UiLiveDbService
         System.Data.Common.DbConnection? conn = null;
         try
         {
-            conn = await _loaded.Manager.ConnectionOpener.OpenAsync(ct).ConfigureAwait(false);
-            var analyzer = new SchemaAdaptationAnalyzer(_loaded.Manager.Options);
-            var report = await analyzer.AnalyzeAsync(conn, registryFilter, ct).ConfigureAwait(false);
-            sw.Stop();
-
             var effectiveLimit = limit is > 0 ? Math.Min(limit.Value, MaxAdaptTables) : MaxAdaptTables;
             var effectiveOffset = Math.Max(0, offset);
-            var selectedTables = report.Tables
-                .OrderBy(t => t.IsAligned)
+            var registryKey = registryFilter ?? string.Empty;
+
+            var cached = Volatile.Read(ref _cachedAdaptReport);
+            AdaptationReport report;
+            IReadOnlyList<AdaptedTableReport> sortedTables;
+
+            if (effectiveOffset > 0 &&
+                cached is not null &&
+                string.Equals(cached.RegistryKey, registryKey, StringComparison.Ordinal) &&
+                DateTimeOffset.UtcNow - cached.CachedAtUtc <= AdaptReportCacheTtl)
+            {
+                report = cached.Report;
+                sortedTables = cached.SortedTables;
+            }
+            else
+            {
+                conn = await _loaded.Manager.ConnectionOpener.OpenAsync(ct).ConfigureAwait(false);
+                var analyzer = new SchemaAdaptationAnalyzer(_loaded.Manager.Options);
+                report = await analyzer.AnalyzeAsync(conn, registryFilter, ct).ConfigureAwait(false);
+                sortedTables = report.Tables.OrderBy(t => t.IsAligned).ToList();
+                Volatile.Write(
+                    ref _cachedAdaptReport,
+                    new CachedAdaptReport(registryKey, DateTimeOffset.UtcNow, report, sortedTables));
+            }
+
+            sw.Stop();
+
+            var selectedTables = sortedTables
                 .Skip(effectiveOffset)
                 .Take(effectiveLimit);
 
