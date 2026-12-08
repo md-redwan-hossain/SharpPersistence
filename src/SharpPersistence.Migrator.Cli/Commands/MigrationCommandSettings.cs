@@ -6,7 +6,14 @@ using Spectre.Console.Cli;
 
 namespace SharpPersistence.Migrator.Cli;
 
-internal class SharedSettings : CommandSettings
+internal class CliSettingsBase : CommandSettings
+{
+    [CommandOption("--verbose")]
+    [Description("Show full stack traces and diagnostic details on errors.")]
+    public bool Verbose { get; init; }
+}
+
+internal class SharedSettings : CliSettingsBase
 {
     [CommandOption("--project <PATH>")]
     [Description("Migrator .csproj file or directory containing IDesignTimeDbMigratorFactory and DbMigrator/ (resolved from db-migrator-config.json if omitted).")]
@@ -19,10 +26,17 @@ internal class SharedSettings : CommandSettings
     [CommandOption("--ci|--non-interactive")]
     [Description("Disable interactive prompts (project pickers and rename prompts).")]
     public bool NonInteractive { get; init; }
+
+    [CommandOption("--ignore-version-mismatch")]
+    [Description("Bypass the CLI vs. project SharpPersistence.Migrator version check.")]
+    public bool IgnoreVersionMismatch { get; init; }
+
+    internal virtual bool IsMutatingCommand => false;
 }
 
 internal sealed class DiffSettings : SharedSettings
 {
+    internal override bool IsMutatingCommand => true;
     [CommandOption("-n|--name <NAME>")]
     [Description("Migration name (required).")]
     public string MigrationName { get; init; } = string.Empty;
@@ -66,9 +80,10 @@ internal sealed class DiffSettings : SharedSettings
 
     public override ValidationResult Validate()
     {
-        if (string.IsNullOrWhiteSpace(MigrationName))
+        var nameError = CliEnvironment.ValidateScriptLabel(MigrationName, "--name <NAME>");
+        if (nameError is not null)
         {
-            return ValidationResult.Error("Missing required option: --name <NAME>.");
+            return ValidationResult.Error(nameError);
         }
 
         if (RegistryFilters is { Length: > 0 } && RegistryFilters.Any(string.IsNullOrWhiteSpace))
@@ -99,6 +114,8 @@ internal sealed class DiffSettings : SharedSettings
 
 internal sealed class MigrateSettings : SharedSettings
 {
+    internal override bool IsMutatingCommand => true;
+
     [CommandOption("--steps <COUNT>")]
     [Description("Apply at most COUNT pending migration scripts in runlist order, then stop.")]
     public int? Steps { get; init; }
@@ -142,6 +159,8 @@ internal sealed class MigrateSettings : SharedSettings
 
 internal sealed class TranslateEfSettings : SharedSettings
 {
+    internal override bool IsMutatingCommand => true;
+
     [CommandOption("--source-path <DIR>")]
     [Description("Path to the EF Core Migrations folder containing *.cs migration files (required).")]
     public string SourcePath { get; init; } = string.Empty;
@@ -158,6 +177,8 @@ internal sealed class TranslateEfSettings : SharedSettings
 
 internal sealed class SyncEfCoreHistorySettings : SharedSettings
 {
+    internal override bool IsMutatingCommand => true;
+
     [CommandOption("--dry-run")]
     [Description("Preview without writing changes.")]
     public bool DryRun { get; init; }
@@ -200,6 +221,8 @@ internal sealed class RunlistShowSettings : SharedSettings
 
 internal sealed class RunlistSyncSettings : SharedSettings
 {
+    internal override bool IsMutatingCommand => true;
+
     [CommandOption("--prune")]
     [Description("Remove orphaned script IDs from db-migrator-runlist.jsonc whose .sql files were deleted.")]
     public bool Prune { get; init; }
@@ -211,6 +234,8 @@ internal sealed class RunlistSyncSettings : SharedSettings
 
 internal sealed class UndoSettings : SharedSettings
 {
+    internal override bool IsMutatingCommand => true;
+
     [CommandOption("-r|--registry <REGISTRY>")]
     [Description("Target registry name (or '_global' / '_deferred') to undo (required unless --resume is specified).")]
     public string? Registry { get; init; }
@@ -235,7 +260,7 @@ internal sealed class UndoSettings : SharedSettings
     {
         if (!Resume)
         {
-            if (string.IsNullOrWhiteSpace(Registry))
+            if (NonInteractive && string.IsNullOrWhiteSpace(Registry))
             {
                 return ValidationResult.Error("--registry <REGISTRY> is required (unless --resume is specified).");
             }
@@ -266,7 +291,7 @@ internal sealed class UndoSettings : SharedSettings
     }
 }
 
-internal sealed class TranslateEfConfigsSettings : CommandSettings
+internal sealed class TranslateEfConfigsSettings : CliSettingsBase
 {
     [CommandOption("-s|--source-path <DIR>")]
     [Description("Directory containing EF Core IEntityTypeConfiguration<T> .cs files (required).")]
@@ -322,6 +347,8 @@ internal sealed class PendingModelChangesSettings : SharedSettings
 
 internal sealed class RepairSettings : SharedSettings
 {
+    internal override bool IsMutatingCommand => true;
+
     [CommandOption("-n|--name <NAME>")]
     [Description("Optional label included in the repair filename ({yyyyMMddHHmmss}_{name}_{hash8}.sql).")]
     public string? Name { get; init; }
@@ -333,6 +360,20 @@ internal sealed class RepairSettings : SharedSettings
     [CommandOption("--dry-run")]
     [Description("Preview the generated repair SQL in the console without writing a file.")]
     public bool DryRun { get; init; }
+
+    public override ValidationResult Validate()
+    {
+        if (!string.IsNullOrWhiteSpace(Name))
+        {
+            var err = CliEnvironment.ValidateScriptLabel(Name, "--name <NAME>");
+            if (err is not null)
+            {
+                return ValidationResult.Error(err);
+            }
+        }
+
+        return ValidationResult.Success();
+    }
 }
 
 internal sealed class AdaptSettings : SharedSettings

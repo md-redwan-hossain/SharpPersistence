@@ -16,19 +16,34 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, AdaptSettings settings)
     {
-        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         try
         {
+            if (!string.IsNullOrWhiteSpace(settings.RegistryFilter))
+            {
+                var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
+                var (ok, _, err) = MigrationScriptGenerator.TryResolveRegistryFilters(
+                    regTypes,
+                    [settings.RegistryFilter.Trim()],
+                    allowVirtualFolders: false);
+                if (!ok)
+                {
+                    CliEnvironment.WriteError(err!);
+                    return 1;
+                }
+            }
+
             var report = await CliStatus.RunAsync(
                 "Inspecting live database schema for adaptation...",
                 async () =>
                 {
                     await using var conn = await loaded.Manager.ConnectionOpener
-                        .OpenAsync(CancellationToken.None)
+                        .OpenAsync(ct)
                         .ConfigureAwait(false);
                     var analyzer = new SchemaAdaptationAnalyzer(loaded.Manager.Options);
                     return await analyzer
-                        .AnalyzeAsync(conn, settings.RegistryFilter, CancellationToken.None)
+                        .AnalyzeAsync(conn, settings.RegistryFilter, ct)
                         .ConfigureAwait(false);
                 }).ConfigureAwait(false);
 

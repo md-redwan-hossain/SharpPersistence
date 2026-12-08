@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -14,9 +16,8 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 internal sealed class UiSettings : SharedSettings
 {
     [CommandOption("-p|--port <PORT>")]
-    [Description("Local port to serve the UI on (default: 5077).")]
-    [DefaultValue(5077)]
-    public int Port { get; init; } = 5077;
+    [Description("Local port to serve the UI on (default: 5077; auto-probes 5077-5087 if omitted).")]
+    public int? Port { get; init; }
 
     [CommandOption("--no-open")]
     [Description("Do not automatically open the browser.")]
@@ -30,11 +31,55 @@ internal sealed class UiSettings : SharedSettings
 
 internal sealed class UiCommand : AsyncCommand<UiSettings>
 {
+    private const int DefaultPort = 5077;
+    private const int MaxAutoProbePort = 5087;
     private const string EmbeddedHtmlResourceName = "SharpPersistence.Migrator.Cli.Ui.index.html";
+
+    internal static int ResolvePort(int? requestedPort, Func<int, bool>? isPortFree = null)
+    {
+        var probe = isPortFree ?? IsLoopbackPortAvailable;
+        if (requestedPort is { } explicitPort)
+        {
+            if (!probe(explicitPort))
+            {
+                throw new InvalidOperationException(
+                    $"Port {explicitPort} is already in use. Close the other process or re-run with --port <PORT>.");
+            }
+
+            return explicitPort;
+        }
+
+        for (var candidate = DefaultPort; candidate <= MaxAutoProbePort; candidate++)
+        {
+            if (probe(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"Ports {DefaultPort}-{MaxAutoProbePort} are all in use. Re-run with --port <PORT>.");
+    }
+
+    private static bool IsLoopbackPortAvailable(int port)
+    {
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
 
     public override async Task<int> ExecuteAsync(CommandContext context, UiSettings settings)
     {
-        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var htmlTemplate = LoadEmbeddedHtml();
@@ -46,7 +91,13 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     return (svc, svc.BuildOverview());
                 });
 
-            var url = $"http://127.0.0.1:{settings.Port}";
+            var port = ResolvePort(settings.Port);
+            if (settings.Port is null && port != DefaultPort)
+            {
+                CliEnvironment.WriteWarning($"Default port {DefaultPort} is in use; switched to port {port}.");
+            }
+
+            var url = $"http://127.0.0.1:{port}";
             var builder = WebApplication.CreateSlimBuilder();
             builder.WebHost.UseUrls(url);
             builder.Logging.ClearProviders();
@@ -58,12 +109,12 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             var app = builder.Build();
             app.UseResponseCompression();
 
-            var allowedHost1 = $"127.0.0.1:{settings.Port}";
-            var allowedHost2 = $"localhost:{settings.Port}";
+            var allowedHost1 = $"127.0.0.1:{port}";
+            var allowedHost2 = $"localhost:{port}";
             var allowViteDev = string.Equals(Environment.GetEnvironmentVariable("SHARPPERSISTENCE_UI_DEV"), "1", StringComparison.Ordinal) ||
                                string.Equals(Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT"), "Development", StringComparison.OrdinalIgnoreCase);
-            var allowedOrigin1 = $"http://127.0.0.1:{settings.Port}";
-            var allowedOrigin2 = $"http://localhost:{settings.Port}";
+            var allowedOrigin1 = $"http://127.0.0.1:{port}";
+            var allowedOrigin2 = $"http://localhost:{port}";
             const string viteDev1 = "http://127.0.0.1:5173";
             const string viteDev2 = "http://localhost:5173";
 
@@ -300,6 +351,7 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 TryOpenBrowser(url);
             }
 
+            using var stopRegistration = ct.Register(() => app.Lifetime.StopApplication());
             await app.RunAsync();
             return 0;
         }

@@ -62,6 +62,7 @@ internal static class TargetAssemblyLoader
         }
 
         var (assemblyPath, projectDir) = LocateStartupAssembly(csprojPath);
+        CliVersionGuard.Enforce(assemblyPath, settings.IsMutatingCommand, settings.IgnoreVersionMismatch);
         var rawAssemblyDir = Path.GetDirectoryName(assemblyPath) ?? projectDir;
         var assemblyDir = Path.EndsInDirectorySeparator(rawAssemblyDir)
             ? rawAssemblyDir
@@ -444,9 +445,44 @@ internal static class TargetAssemblyLoader
 
         if (process.ExitCode != 0)
         {
+            var summary = FormatBuildFailureOutput(stdoutTask.Result, stderrTask.Result, CliEnvironment.IsVerbose());
             throw new InvalidOperationException(
-                $"Building '{csprojPath}' failed (exit code {process.ExitCode}).{Environment.NewLine}{stdoutTask.Result}{stderrTask.Result}");
+                $"Building '{csprojPath}' failed (exit code {process.ExitCode}).{Environment.NewLine}{summary}");
         }
+    }
+
+    internal static string FormatBuildFailureOutput(string stdout, string stderr, bool verbose)
+    {
+        var combined = string.Concat(stdout, Environment.NewLine, stderr);
+        if (verbose)
+        {
+            return combined.Trim();
+        }
+
+        var lines = combined
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        var errorLines = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in lines)
+        {
+            if (line.Contains(": error ", StringComparison.OrdinalIgnoreCase) && seen.Add(line))
+            {
+                errorLines.Add(line);
+                if (errorLines.Count >= 25)
+                {
+                    break;
+                }
+            }
+        }
+
+        if (errorLines.Count > 0)
+        {
+            return string.Join(Environment.NewLine, errorLines);
+        }
+
+        var tailStart = Math.Max(0, lines.Length - 30);
+        return string.Join(Environment.NewLine, lines[tailStart..]);
     }
 
     private static string ResolveCsprojOrDirectory(string pathOrDir)

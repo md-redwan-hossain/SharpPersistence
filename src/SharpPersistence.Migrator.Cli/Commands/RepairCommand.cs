@@ -7,19 +7,34 @@ internal sealed class RepairCommand : AsyncCommand<RepairSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RepairSettings settings)
     {
-        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         try
         {
+            if (!string.IsNullOrWhiteSpace(settings.RegistryFilter))
+            {
+                var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
+                var (ok, _, err) = SharpPersistence.Migrator.Services.MigrationScriptGenerator.TryResolveRegistryFilters(
+                    regTypes,
+                    [settings.RegistryFilter.Trim()],
+                    allowVirtualFolders: true);
+                if (!ok)
+                {
+                    CliEnvironment.WriteError(err!);
+                    return 1;
+                }
+            }
+
             var scan = await CliStatus.RunAsync(
                 "Scanning applied migration scripts against live database...",
                 () => ScriptRepairService.ScanLiveAsync(
                     loaded.Manager,
                     settings.RegistryFilter,
-                    CancellationToken.None)).ConfigureAwait(false);
+                    ct)).ConfigureAwait(false);
 
             if (!scan.Connected || !string.IsNullOrEmpty(scan.Error))
             {
-                AnsiConsole.MarkupLine($"[red]Repair scan failed:[/] {Markup.Escape(scan.Error ?? "Could not connect to database.")}");
+                CliEnvironment.WriteError($"Repair scan failed: {scan.Error ?? "Could not connect to database."}");
                 return 1;
             }
 

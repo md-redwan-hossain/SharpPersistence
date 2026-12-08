@@ -540,4 +540,152 @@ public sealed class ModelCreationPhaseAndReviewRegressionTests
         exact.IsSuccess.ShouldBeTrue();
         exact.SelectedFilters.ShouldBe([fullNameA]);
     }
+
+    [Fact]
+    public void CliEnvironment_ValidateScriptLabel_RejectsInvalidAndAllowsSpacedNames()
+    {
+        CliEnvironment.ValidateScriptLabel("Add Trading Type", "--name").ShouldBeNull();
+        CliEnvironment.ValidateScriptLabel("Add_Order-Total_2", "--name").ShouldBeNull();
+
+        CliEnvironment.ValidateScriptLabel("   ", "--name").ShouldNotBeNull();
+        CliEnvironment.ValidateScriptLabel("../escape", "--name").ShouldNotBeNull();
+        CliEnvironment.ValidateScriptLabel("a/b", "--name").ShouldNotBeNull();
+        CliEnvironment.ValidateScriptLabel("a\\b", "--name").ShouldNotBeNull();
+        CliEnvironment.ValidateScriptLabel("---", "--name").ShouldNotBeNull();
+        CliEnvironment.ValidateScriptLabel(new string('A', 101), "--name").ShouldNotBeNull();
+    }
+
+    [Fact]
+    public void CliEnvironment_IsCiEnvironment_RespectsTruthyAndFalsyEnvValues()
+    {
+        CliEnvironment.IsCiEnvironment(k => k == "CI" ? "true" : null).ShouldBeTrue();
+        CliEnvironment.IsCiEnvironment(k => k == "GITHUB_ACTIONS" ? "1" : null).ShouldBeTrue();
+        CliEnvironment.IsCiEnvironment(k => k == "CI" ? "false" : null).ShouldBeFalse();
+        CliEnvironment.IsCiEnvironment(k => k == "CI" ? "0" : null).ShouldBeFalse();
+        CliEnvironment.IsCiEnvironment(_ => null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void CliEnvironment_TryFormatFriendlyError_UnwrapsWrappedExceptions()
+    {
+        var wrappedJson = new System.Reflection.TargetInvocationException(
+            new System.Text.Json.JsonException("Unexpected token"));
+        CliEnvironment.TryFormatFriendlyError(wrappedJson, out var jsonMsg).ShouldBeTrue();
+        jsonMsg.ShouldContain("Invalid JSON");
+
+        var wrappedIo = new AggregateException(new IOException("File locked"));
+        CliEnvironment.TryFormatFriendlyError(wrappedIo, out var ioMsg).ShouldBeTrue();
+        ioMsg.ShouldContain("I/O error");
+    }
+
+    [Fact]
+    public void MigrationScriptGenerator_FindClosestRegistryName_SuggestsPrefixAndTypoButNotShortNoise()
+    {
+        var candidates = new[] { "AccessControlRegistry", "SalesRegistry", "SewingMachineRegistry" };
+
+        MigrationScriptGenerator.FindClosestRegistryName("Sales", candidates).ShouldBe("SalesRegistry");
+        MigrationScriptGenerator.FindClosestRegistryName("SalesRegstry", candidates).ShouldBe("SalesRegistry");
+        MigrationScriptGenerator.FindClosestRegistryName("SewingMachinRegistry", candidates).ShouldBe("SewingMachineRegistry");
+        MigrationScriptGenerator.FindClosestRegistryName("Foo", ["Bar", "Baz"]).ShouldBeNull();
+
+        // Repair allows _global/_deferred while model-based commands reject them
+        var regTypes = new[] { typeof(FakeAlphaRegistry) };
+        MigrationScriptGenerator.TryResolveRegistryFilters(regTypes, ["_global"], allowVirtualFolders: true)
+            .IsSuccess.ShouldBeTrue();
+        MigrationScriptGenerator.TryResolveRegistryFilters(regTypes, ["_global"], allowVirtualFolders: false)
+            .IsSuccess.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void UiCommand_ResolvePort_AutoProbesWhenOmittedAndFailsWhenExplicitPortBusy()
+    {
+        UiCommand.ResolvePort(null, p => p == 5079).ShouldBe(5079);
+        UiCommand.ResolvePort(8080, p => p == 8080).ShouldBe(8080);
+
+        Should.Throw<InvalidOperationException>(() =>
+            UiCommand.ResolvePort(5077, _ => false))
+            .Message.ShouldContain("Port 5077 is already in use");
+
+        Should.Throw<InvalidOperationException>(() =>
+            UiCommand.ResolvePort(null, _ => false))
+            .Message.ShouldContain("5077-5087");
+    }
+
+    [Fact]
+    public void TargetAssemblyLoader_FormatBuildFailureOutput_ExtractsErrorLinesAndFallsBackToTail()
+    {
+        const string msbuildOut = """
+            Determining projects to restore...
+            All projects are up-to-date for restore.
+            D:\App\Program.cs(12,5): error CS0103: The name 'foo' does not exist
+            D:\App\App.csproj : error NU1109: Detected package downgrade
+            Build FAILED.
+            """;
+
+        var concise = TargetAssemblyLoader.FormatBuildFailureOutput(msbuildOut, string.Empty, verbose: false);
+        concise.ShouldContain("error CS0103");
+        concise.ShouldContain("error NU1109");
+        concise.ShouldNotContain("Determining projects to restore");
+
+        var fallback = TargetAssemblyLoader.FormatBuildFailureOutput("line1\nline2\nfailed without code", string.Empty, verbose: false);
+        fallback.ShouldContain("failed without code");
+    }
+
+    [Fact]
+    public void CliVersionGuard_Evaluate_EnforcesOlderCliOnMutatingCommandsAndWarnsOnReadOnly()
+    {
+        var cli = new Version(1, 6, 0, 0);
+        var newerTarget = new Version(1, 7, 2, 0);
+
+        // Older CLI + mutating command -> Error
+        var mutating = CliVersionGuard.Evaluate(cli, newerTarget, "1.4.0", isMutatingCommand: true, ignoreMismatch: false);
+        mutating.Severity.ShouldBe(VersionCheckSeverity.Error);
+        mutating.Message.ShouldNotBeNull();
+        mutating.Message.ShouldContain("dotnet tool update -g SharpPersistence.Migrator.Cli");
+        mutating.Message.ShouldContain("dotnet tool update SharpPersistence.Migrator.Cli");
+
+        // Older CLI + mutating command + bypass -> Warning
+        var bypassed = CliVersionGuard.Evaluate(cli, newerTarget, "1.4.0", isMutatingCommand: true, ignoreMismatch: true);
+        bypassed.Severity.ShouldBe(VersionCheckSeverity.Warning);
+
+        // Older CLI + read-only command -> Warning
+        var readOnly = CliVersionGuard.Evaluate(cli, newerTarget, "1.4.0", isMutatingCommand: false, ignoreMismatch: false);
+        readOnly.Severity.ShouldBe(VersionCheckSeverity.Warning);
+
+        // Exact match -> Ok
+        CliVersionGuard.Evaluate(new Version(1, 7, 2), new Version(1, 7, 2, 0), "1.4.5", isMutatingCommand: true, ignoreMismatch: false)
+            .Severity.ShouldBe(VersionCheckSeverity.Ok);
+
+        // CLI 1 patch ahead -> Ok (no nag)
+        CliVersionGuard.Evaluate(new Version(1, 7, 2), new Version(1, 7, 1), "1.4.5", isMutatingCommand: true, ignoreMismatch: false)
+            .Severity.ShouldBe(VersionCheckSeverity.Ok);
+
+        // CLI minor ahead -> Warning
+        CliVersionGuard.Evaluate(new Version(1, 8, 0), new Version(1, 7, 2), "1.5.0", isMutatingCommand: true, ignoreMismatch: false)
+            .Severity.ShouldBe(VersionCheckSeverity.Warning);
+    }
+
+    [Fact]
+    public void CliVersionGuard_TryReadVersionFromDepsJson_ParsesStandardAndPrereleaseVersions()
+    {
+        const string depsStandard = """
+            {
+              "libraries": {
+                "SharpPersistence.Migrator/1.7.2": { "type": "package" }
+              }
+            }
+            """;
+        CliVersionGuard.TryReadVersionFromDepsJson(depsStandard).ShouldBe(new Version(1, 7, 2));
+
+        const string depsPrerelease = """
+            {
+              "libraries": {
+                "SharpPersistence.Migrator/1.8.0-preview.1+abc1234": { "type": "package" }
+              }
+            }
+            """;
+        CliVersionGuard.TryReadVersionFromDepsJson(depsPrerelease).ShouldBe(new Version(1, 8, 0));
+
+        CliVersionGuard.TryReadVersionFromDepsJson("{}").ShouldBeNull();
+    }
 }

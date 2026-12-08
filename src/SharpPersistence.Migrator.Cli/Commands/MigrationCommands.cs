@@ -117,18 +117,17 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, DiffSettings settings)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
-            var isInteractive = !settings.NonInteractive &&
-                                AnsiConsole.Profile.Capabilities.Interactive &&
-                                !Console.IsInputRedirected;
+            var isInteractive = CliEnvironment.IsInteractive(settings.NonInteractive);
 
             var registryTypes = manager.Options.Registries.Select(static r => r.GetType()).ToList();
             var resolution = ResolveTargetRegistries(registryTypes, settings, isInteractive);
             if (!resolution.IsSuccess)
             {
-                AnsiConsole.MarkupLine($"[red]Error:[/] {Markup.Escape(resolution.ErrorMessage!)}");
+                CliEnvironment.WriteError(resolution.ErrorMessage!);
                 return 1;
             }
 
@@ -145,7 +144,8 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
                         settings.AllowEmpty,
                         interactiveRenamePrompt: false,
                         dryRun: settings.DryRun,
-                        confirmRename: null)).ConfigureAwait(false)
+                        confirmRename: null,
+                        ct: ct)).ConfigureAwait(false)
                 : await RunInteractiveGenerateAsync().ConfigureAwait(false);
 
             Task<IReadOnlyList<GeneratedMigrationItem>> RunInteractiveGenerateAsync()
@@ -157,7 +157,8 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
                     settings.AllowEmpty,
                     interactiveRenamePrompt: true,
                     dryRun: settings.DryRun,
-                    confirmRename: confirmRename);
+                    confirmRename: confirmRename,
+                    ct: ct);
             }
 
             if (generated.Count == 0)
@@ -316,14 +317,15 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, MigrateSettings settings)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             if (settings.SyncEfHistory)
             {
                 var synced = await CliStatus.RunAsync(
                     "Syncing EF Core migration history...",
-                    () => manager.SyncEfCoreHistoryAsync(dryRun: settings.DryRun)).ConfigureAwait(false);
+                    () => manager.SyncEfCoreHistoryAsync(dryRun: settings.DryRun, ct: ct)).ConfigureAwait(false);
                 var syncPrefix = settings.DryRun ? "[yellow][[DRY-RUN]] Would sync[/]" : "[blue]Synced[/]";
                 foreach (var entry in synced)
                 {
@@ -342,7 +344,8 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
                     skipPermissionCheck: settings.SkipPermissionCheck,
                     progress: progress,
                     steps: settings.Steps,
-                    toScriptId: toScriptId)).ConfigureAwait(false);
+                    toScriptId: toScriptId,
+                    cancellationToken: ct)).ConfigureAwait(false);
             if (applied.Count == 0)
             {
                 var emptyMsg = toScriptId.HasValue
@@ -360,12 +363,12 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
 
             if ((settings.Steps.HasValue || toScriptId.HasValue) && !settings.DryRun)
             {
-                var remaining = await manager.GetPendingMigrationsAsync().ConfigureAwait(false);
+                var remaining = await manager.GetPendingMigrationsAsync(ct).ConfigureAwait(false);
                 if (remaining.Count > 0)
                 {
                     AnsiConsole.MarkupLine(
                         $"[cyan]Paused after {applied.Count} migration(s).[/] " +
-                        $"[grey]{remaining.Count} pending migration(s) remaining — run 'db-migrator migrate' to resume.[/]");
+                        $"[grey]{remaining.Count} pending migration(s) remaining - run 'db-migrator migrate' to resume.[/]");
                 }
             }
 
@@ -373,7 +376,15 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            AnsiConsole.MarkupLine($"[red]Migration failed:[/] {Markup.Escape(ex.Message)}");
+            if (CliEnvironment.IsVerbose())
+            {
+                Console.Error.WriteLine(ex.ToString());
+            }
+            else
+            {
+                CliEnvironment.WriteError($"Migration failed: {CliEnvironment.UnwrapException(ex).Message}");
+            }
+
             return 1;
         }
         finally
@@ -387,12 +398,13 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, SharedSettings settings)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var statuses = await CliStatus.RunAsync(
                 "Checking migration status...",
-                () => manager.GetStatusAsync()).ConfigureAwait(false);
+                () => manager.GetStatusAsync(ct)).ConfigureAwait(false);
             if (statuses.Count == 0)
             {
                 AnsiConsole.MarkupLine("[grey]No migration scripts found.[/]");
@@ -433,12 +445,13 @@ internal sealed class PendingScriptsCommand : AsyncCommand<PendingScriptsSetting
 {
     public override async Task<int> ExecuteAsync(CommandContext context, PendingScriptsSettings settings)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var pending = await CliStatus.RunAsync(
                 "Checking pending migration scripts...",
-                () => manager.GetPendingMigrationsAsync()).ConfigureAwait(false);
+                () => manager.GetPendingMigrationsAsync(ct)).ConfigureAwait(false);
             if (pending.Count == 0)
             {
                 AnsiConsole.MarkupLine("[green]No pending SQL migration scripts.[/]");
@@ -465,7 +478,8 @@ internal sealed class PendingModelChangesCommand : AsyncCommand<PendingModelChan
 
     public override async Task<int> ExecuteAsync(CommandContext context, PendingModelChangesSettings settings)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var items = await CliStatus.RunAsync(
@@ -475,7 +489,8 @@ internal sealed class PendingModelChangesCommand : AsyncCommand<PendingModelChan
                     registryFilter: settings.RegistryFilter,
                     allowEmpty: false,
                     interactiveRenamePrompt: false,
-                    dryRun: true)).ConfigureAwait(false);
+                    dryRun: true,
+                    ct: ct)).ConfigureAwait(false);
 
             var changed = items
                 .Where(static i =>

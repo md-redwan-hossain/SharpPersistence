@@ -4,7 +4,7 @@ using Spectre.Console.Cli;
 
 namespace SharpPersistence.Migrator.Cli.Config;
 
-internal sealed class ConfigSettings : CommandSettings
+internal sealed class ConfigSettings : CliSettingsBase
 {
     [CommandOption("-g|--generate")]
     [Description("Scan the solution and generate or refresh db-migrator-config.json at the solution root.")]

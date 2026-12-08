@@ -76,12 +76,27 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
                 return exit;
             }
 
+            if (!string.IsNullOrWhiteSpace(settings.RegistryFilter))
+            {
+                var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
+                var (ok, _, err) = SharpPersistence.Migrator.Services.MigrationScriptGenerator.TryResolveRegistryFilters(
+                    regTypes,
+                    [settings.RegistryFilter.Trim()],
+                    allowVirtualFolders: false);
+                if (!ok)
+                {
+                    CliEnvironment.WriteError(err!);
+                    return 1;
+                }
+            }
+
             var report = await CliStatus.RunAsync(
                 settings.CheckDb ? "Running doctor checks (including live database)..." : "Running doctor checks...",
                 progress => loaded.Manager.DiagnoseAsync(
                     settings.RegistryFilter,
                     checkDatabase: settings.CheckDb,
-                    progress: progress)).ConfigureAwait(false);
+                    progress: progress,
+                    ct: CliEnvironment.CancellationToken)).ConfigureAwait(false);
 
             var modeLabel = settings.CheckDb ? "Live DB" : "Offline";
             AnsiConsole.MarkupLine("[bold]db-migrator doctor[/]");
