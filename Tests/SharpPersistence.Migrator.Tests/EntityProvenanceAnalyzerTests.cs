@@ -60,8 +60,8 @@ public sealed class EntityProvenanceAnalyzerTests
             .UsePostgreSql(() => throw new NotSupportedException())
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()
-            .ConfigureProperties<string>(c => c.HasMaxLength(255))
-            .ConfigureProperties<DateTime>(c => c.HasDefaultValueSql("NOW()"))
+            .ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(255))
+            .ConfigureProperties<DateTime>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasDefaultValueSql("NOW()"))
             .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, e =>
             {
                 if (typeof(ISoftDeletable).IsAssignableFrom(e.ClrType))
@@ -147,7 +147,7 @@ public sealed class EntityProvenanceAnalyzerTests
         optionsBuilder
             .UsePostgreSql(() => throw new NotSupportedException())
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
-            .ConfigureProperties<string>(c => c.HasMaxLength(200))
+            .ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(200))
             .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, e =>
             {
                 if (e.ClrType == typeof(ProvenanceCustomer))

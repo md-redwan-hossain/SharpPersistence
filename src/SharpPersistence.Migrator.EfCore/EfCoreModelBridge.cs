@@ -387,6 +387,13 @@ internal static class EfCoreModelBridge
                         $"Replaced entity projection '{targetClrType.Name}' is missing property '{node.Member.Name}' required by the query filter on '{owningEntityName}'.");
                 }
 
+                if (targetProp.PropertyType != node.Type)
+                {
+                    throw new InvalidOperationException(
+                        $"Replaced entity projection '{targetClrType.Name}' declares property '{node.Member.Name}' as '{targetProp.PropertyType.Name}', " +
+                        $"which does not match '{node.Type.Name}' required by the query filter on '{owningEntityName}'.");
+                }
+
                 return System.Linq.Expressions.Expression.Property(newParam, targetProp);
             }
 
@@ -739,17 +746,10 @@ internal static class EfCoreModelBridge
                 var principalEntity = principalEntityBuilder.Metadata;
 
                 if (isReplacedProjectionPrincipal &&
-                    ((fk.PrincipalProperties.Count > 0 && fk.PrincipalProperties.Any(p => (principalEntity.FindProperty(p) ?? FindOwnedProperty(principalEntity, p)) is null)) ||
+                    ((fk.PrincipalProperties.Count > 0 && fk.PrincipalProperties.Any(p => principalEntity.FindProperty(p) is null)) ||
                      (fk.PrincipalProperties.Count == 0 && principalEntity.FindPrimaryKey() is null)))
                 {
                     continue;
-                }
-
-                var depProps = new List<IMutableProperty>(fk.DependentProperties.Count);
-                foreach (var p in fk.DependentProperties)
-                {
-                    var prop = mutableEntity.FindProperty(p) ?? FindOwnedProperty(mutableEntity, p);
-                    depProps.Add(prop ?? entity.Property(p).Metadata);
                 }
 
                 IMutableKey principalKey;
@@ -791,6 +791,13 @@ internal static class EfCoreModelBridge
                             $"Principal entity '{principalClrType.Name}' has no primary key for foreign key '{fk.Name}'.");
                 }
 
+                var depProps = new List<IMutableProperty>(fk.DependentProperties.Count);
+                foreach (var p in fk.DependentProperties)
+                {
+                    var prop = mutableEntity.FindProperty(p) ?? FindOwnedProperty(mutableEntity, p);
+                    depProps.Add(prop ?? entity.Property(p).Metadata);
+                }
+
                 var fkDepKey = string.Join('\0', fk.DependentProperties);
                 var isOneToOne = string.Equals(pkKey, fkDepKey, StringComparison.Ordinal) ||
                                  uniqueIndexKeys.Contains(fkDepKey);
@@ -798,7 +805,9 @@ internal static class EfCoreModelBridge
                 var depOwnerEntity = depProps.Count > 0 ? depProps[0].DeclaringType as IMutableEntityType ?? mutableEntity : mutableEntity;
                 if (depProps.Any(dp => dp.DeclaringType != depOwnerEntity))
                 {
-                    depOwnerEntity = mutableEntity;
+                    // EF Core requires all properties of a composite FK to belong to the same entity type;
+                    // the physical FK is still enforced by the database DDL migration.
+                    continue;
                 }
 
                 var existingFk = depOwnerEntity.FindForeignKey(depProps, principalKey, principalEntity);
@@ -1016,7 +1025,15 @@ internal static class EfCoreModelBridge
 
         if (col.HasSentinel)
         {
-            prop.HasSentinel(col.SentinelValue);
+            var propClrType = prop.Metadata.ClrType;
+            var propUnderlying = Nullable.GetUnderlyingType(propClrType) ?? propClrType;
+            var sentinelCompatible = col.SentinelValue is null
+                ? !propClrType.IsValueType || Nullable.GetUnderlyingType(propClrType) is not null
+                : propUnderlying.IsAssignableFrom(col.SentinelValue.GetType());
+            if (sentinelCompatible)
+            {
+                prop.HasSentinel(col.SentinelValue);
+            }
         }
 
         if (col.ValueGenerated == ValueGenerationMode.Never)

@@ -78,10 +78,17 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
-    public DbMigratorOptionsBuilder ConfigureProperties<TProperty>(Action<ColumnBuilder> configure)
+    public DbMigratorOptionsBuilder ConfigureProperties<TProperty>(
+        ModelCreationPhase phase,
+        Action<ColumnBuilder> configure)
     {
+        if (!Enum.IsDefined(phase))
+        {
+            throw new ArgumentOutOfRangeException(nameof(phase), phase, "Invalid ModelCreationPhase value.");
+        }
+
         ArgumentNullException.ThrowIfNull(configure);
-        State.PropertyConventions.Add(new PropertyConventionRule(typeof(TProperty), configure));
+        State.PropertyConventions.Add(new PropertyConventionRule(phase, typeof(TProperty), configure));
         return this;
     }
 
@@ -89,6 +96,11 @@ public class DbMigratorOptionsBuilder
         ModelCreationPhase phase,
         Action<EntityBuilder> configure)
     {
+        if (!Enum.IsDefined(phase))
+        {
+            throw new ArgumentOutOfRangeException(nameof(phase), phase, "Invalid ModelCreationPhase value.");
+        }
+
         ArgumentNullException.ThrowIfNull(configure);
         State.EntityConventions.Add(new EntityConventionRule(
             phase,

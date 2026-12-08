@@ -37,7 +37,7 @@ internal sealed partial class MigrationUndoService
     {
         var migrationsDir = scriptStore.ResolveMigrationsDirectory();
         var baseDir = Directory.GetParent(migrationsDir)?.FullName ?? migrationsDir;
-        return Path.Combine(baseDir, DbMigratorConsts.UndoLockFileName);
+        return Path.Combine(FileOperationJournal.ResolveRuntimeStateDir(baseDir), DbMigratorConsts.UndoLockFileName);
     }
 
     public static bool HasActiveUndoLock(MigrationScriptStore scriptStore) =>
@@ -392,16 +392,13 @@ internal sealed partial class MigrationUndoService
         {
             if (plan.IsResume)
             {
-                var resumeLockDir = Path.GetDirectoryName(lockPath);
-                if (!string.IsNullOrEmpty(resumeLockDir))
-                {
-                    Directory.CreateDirectory(resumeLockDir);
-                }
+                FileOperationJournal.EnsureRuntimeStateDir(FileOperationJournal.ResolveBaseDir(_scriptStore));
 
                 var resumeLockPath = $"{lockPath}.resume";
                 try
                 {
                     resumeLockStream = new FileStream(resumeLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
+                    FileOperationJournal.TryMakeLockSharedOnUnix(resumeLockPath);
                 }
                 catch (IOException ex)
                 {
@@ -423,6 +420,7 @@ internal sealed partial class MigrationUndoService
             }
 
             var lockHeld = plan.IsResume && File.Exists(lockPath);
+            var snapshotModelCache = new Dictionary<string, DbMigratorModel>(StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < plan.Items.Count; i++)
             {
                 var item = plan.Items[i];
@@ -449,6 +447,7 @@ internal sealed partial class MigrationUndoService
                     };
                     if (!lockHeld)
                     {
+                        FileOperationJournal.EnsureRuntimeStateDir(FileOperationJournal.ResolveBaseDir(_scriptStore));
                         CreateLockExclusive(lockPath, lockState);
                         lockHeld = true;
                     }
@@ -505,7 +504,7 @@ internal sealed partial class MigrationUndoService
                 {
                     if (verifiedPatch is not null)
                     {
-                        UndoSnapshotPatchBuilder.ApplyPatch(verifiedPatch, snapshotsDir, _dialect);
+                        UndoSnapshotPatchBuilder.ApplyPatch(verifiedPatch, snapshotsDir, _dialect, snapshotModelCache);
                     }
                     else if (File.Exists(item.PatchPath))
                     {
@@ -516,7 +515,7 @@ internal sealed partial class MigrationUndoService
                             snapshotsDir,
                             $"{item.RegistryName}/{item.ScriptName}",
                             ct).ConfigureAwait(false);
-                        UndoSnapshotPatchBuilder.ApplyPatch(patch, snapshotsDir, _dialect);
+                        UndoSnapshotPatchBuilder.ApplyPatch(patch, snapshotsDir, _dialect, snapshotModelCache);
                     }
 
                     lockState.Stage = UndoLockStage.SnapshotRestored;

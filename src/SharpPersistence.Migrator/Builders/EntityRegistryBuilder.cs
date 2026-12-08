@@ -32,10 +32,17 @@ internal sealed class EntityRegistryBuilder : IEntityRegistryBuilder
         return this;
     }
 
-    public IEntityRegistryBuilder ConfigureProperties<TProperty>(Action<ColumnBuilder> configure)
+    public IEntityRegistryBuilder ConfigureProperties<TProperty>(
+        ModelCreationPhase phase,
+        Action<ColumnBuilder> configure)
     {
+        if (!Enum.IsDefined(phase))
+        {
+            throw new ArgumentOutOfRangeException(nameof(phase), phase, "Invalid ModelCreationPhase value.");
+        }
+
         ArgumentNullException.ThrowIfNull(configure);
-        PropertyConventions.Add(new PropertyConventionRule(typeof(TProperty), configure));
+        PropertyConventions.Add(new PropertyConventionRule(phase, typeof(TProperty), configure));
         return this;
     }
 
@@ -43,6 +50,11 @@ internal sealed class EntityRegistryBuilder : IEntityRegistryBuilder
         ModelCreationPhase phase,
         Action<EntityBuilder> configure)
     {
+        if (!Enum.IsDefined(phase))
+        {
+            throw new ArgumentOutOfRangeException(nameof(phase), phase, "Invalid ModelCreationPhase value.");
+        }
+
         ArgumentNullException.ThrowIfNull(configure);
         EntityConventions.Add(new EntityConventionRule(
             phase,

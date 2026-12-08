@@ -306,7 +306,7 @@ public sealed class UndoMigrationTests : IDisposable
             $"{entry.Id:N}.undo.json");
 
         // Simulate a crash right after DB commit by writing DbMigrator/.undo.lock at stage DbCommitted
-        var lockPath = Path.Combine(_tempDir, DbMigratorConsts.BaseDirectory, DbMigratorConsts.UndoLockFileName);
+        var lockPath = Path.Combine(_tempDir, DbMigratorConsts.BaseDirectory, DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.UndoLockFileName);
         var lockState = new UndoLockState
         {
             ScriptId = entry.Id.ToString("N"),
@@ -794,7 +794,7 @@ public sealed class UndoMigrationTests : IDisposable
         });
         await manager.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
 
-        var lockPath = Path.Combine(_tempDir, "DbMigrator", DbMigratorConsts.UndoLockFileName);
+        var lockPath = Path.Combine(_tempDir, "DbMigrator", DbMigratorConsts.RuntimeStateDirectoryName, DbMigratorConsts.UndoLockFileName);
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
         await File.WriteAllTextAsync(lockPath, "{}", ct);
 

@@ -21,7 +21,9 @@ internal static class UndoSnapshotPatchBuilder
         string? renamedFromSnapshot,
         IMigrationDialect dialect,
         Guid? pairedDeferredScriptId = null,
-        IReadOnlyList<SchemaOperation>? forwardOperations = null)
+        IReadOnlyList<SchemaOperation>? forwardOperations = null,
+        DbMigratorModel? preloadedPreviousModel = null,
+        DbMigratorModel? preloadedUpdatedModel = null)
     {
         var patch = new UndoSnapshotPatch
         {
@@ -39,8 +41,8 @@ internal static class UndoSnapshotPatchBuilder
             return patch;
         }
 
-        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new DbMigratorModel();
-        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new DbMigratorModel();
+        var prev = preloadedPreviousModel ?? StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new DbMigratorModel();
+        var next = preloadedUpdatedModel ?? StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new DbMigratorModel();
         patch.PreviousLastScriptId = prev.LastScriptId;
         var keyComparer = dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
         var modifiedTableKeys = CollectModifiedTableKeys(forwardOperations, dialect, keyComparer);
@@ -174,9 +176,12 @@ internal static class UndoSnapshotPatchBuilder
         SqlDialect dialect,
         OracleDbCompatibility oracleCompat,
         IReadOnlyList<SchemaOperation>? forwardOperations = null,
-        OracleMigratorOptions? oracleOptions = null)
+        OracleMigratorOptions? oracleOptions = null,
+        DbMigratorModel? preloadedPreviousModel = null,
+        DbMigratorModel? preloadedUpdatedModel = null)
     {
-        var previousModel = StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
+        var previousModel = preloadedPreviousModel
+            ?? StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
             ?? new DbMigratorModel { Dialect = dialect };
 
         ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
@@ -190,7 +195,8 @@ internal static class UndoSnapshotPatchBuilder
                 interactiveRenamePrompt: false,
                 oracleCompat,
                 serializeUpdatedSnapshot: false,
-                oracleOptions: oracleOptions);
+                oracleOptions: oracleOptions,
+                preloadedPreviousSchema: preloadedUpdatedModel);
 
             return (CombineSql(reverseDiff.SqlScript, reverseDiff.DeferredSqlScript), upSql);
         }
@@ -657,7 +663,11 @@ internal static class UndoSnapshotPatchBuilder
         return SnapshotJsonSerializer.SerializeSnapshot(model);
     }
 
-    public static void ApplyPatch(UndoSnapshotPatch patch, string snapshotsDir, IMigrationDialect dialect)
+    public static void ApplyPatch(
+        UndoSnapshotPatch patch,
+        string snapshotsDir,
+        IMigrationDialect dialect,
+        Dictionary<string, DbMigratorModel>? modelCache = null)
     {
         var snapshotPath = Path.Combine(snapshotsDir, $"{patch.SnapshotName}.json");
         var targetPath = !string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot)
@@ -670,6 +680,7 @@ internal static class UndoSnapshotPatchBuilder
             if (!patch.SnapshotExistedBefore ||
                 (!string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot) && File.Exists(targetPath)))
             {
+                modelCache?.Remove(snapshotPath);
                 return;
             }
 
@@ -677,17 +688,35 @@ internal static class UndoSnapshotPatchBuilder
                 $"Cannot restore snapshot for undo patch '{patch.ScriptId}' because expected snapshot file '{snapshotPath}' is missing.");
         }
 
-        var currentJson = File.Exists(snapshotPath) ? File.ReadAllText(snapshotPath) : null;
-        var updatedJson = ApplyPatchInMemory(patch, currentJson, dialect);
-
-        if (updatedJson is null)
+        if (!patch.SnapshotExistedBefore)
         {
+            modelCache?.Remove(snapshotPath);
             if (File.Exists(snapshotPath))
             {
                 File.Delete(snapshotPath);
             }
 
             return;
+        }
+
+        string updatedJson;
+        if (modelCache is not null)
+        {
+            if (!modelCache.TryGetValue(snapshotPath, out var model))
+            {
+                var currentJson = File.ReadAllText(snapshotPath);
+                model = StandaloneSchemaDiffer.DeserializeSnapshot(currentJson) ?? new DbMigratorModel();
+            }
+
+            ApplyPatchToModel(patch, model, dialect);
+            updatedJson = SnapshotJsonSerializer.SerializeSnapshot(model);
+            modelCache.Remove(snapshotPath);
+            modelCache[targetPath] = model;
+        }
+        else
+        {
+            var currentJson = File.ReadAllText(snapshotPath);
+            updatedJson = ApplyPatchInMemory(patch, currentJson, dialect)!;
         }
 
         Directory.CreateDirectory(snapshotsDir);

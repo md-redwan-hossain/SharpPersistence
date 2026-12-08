@@ -70,7 +70,7 @@ internal static class EntityProvenanceAnalyzer
             propertyConventions: null,
             nullabilityContext: new NullabilityInfoContext());
 
-        if (entityType.GetCustomAttributes(inherit: false).OfType<IEntityAttributeMetadata>().Any(static a => a.ReadOnly))
+        if (SchemaScanner.IsEntityReadOnly(entityType))
         {
             tb.ExcludeFromMigrations = true;
         }
@@ -86,10 +86,10 @@ internal static class EntityProvenanceAnalyzer
 
         var tracker = new ProvenanceTracker(tb, enumLookup, DefaultLabel, tableNameChain);
 
-        // 1. Property conventions (Global then Registry)
+        // 1. Property conventions (Before, Global then Registry)
         var matchedPropRules = new List<MatchedPropertyRuleProvenance>();
-        ApplyPropertyRules(tb, options.PropertyConventions, "Global", tracker, matchedPropRules);
-        ApplyPropertyRules(tb, evaluated.PropertyConventions, "Registry", tracker, matchedPropRules);
+        ApplyPropertyRules(tb, options.PropertyConventions, ModelCreationPhase.BeforeEntityConfigClass, "Global", tracker, matchedPropRules);
+        ApplyPropertyRules(tb, evaluated.PropertyConventions, ModelCreationPhase.BeforeEntityConfigClass, "Registry", tracker, matchedPropRules);
 
         // 2. Entity conventions (Before)
         var matchedEntityRules = new List<MatchedEntityRuleProvenance>();
@@ -104,27 +104,20 @@ internal static class EntityProvenanceAnalyzer
             SchemaScanner.InvokeEntityConfig(entityType, configType, tb);
             tracker.RecordDiff(label);
 
-            // Apply property conventions to any newly added owned columns, then preserve optional navigation nullability.
+            // Apply before-phase property conventions to any newly added owned columns, then preserve optional navigation nullability.
             var newOwnedCols = tb.ColumnsByProp.Values
                 .Where(c => !preConfigProps.Contains(c.PropertyName) && !string.IsNullOrEmpty(c.OwnedNavigationPath))
                 .ToList();
             if (newOwnedCols.Count > 0)
             {
-                ApplyPropertyRulesToSubset(newOwnedCols, options.PropertyConventions, "Global", tracker, matchedPropRules);
-                ApplyPropertyRulesToSubset(newOwnedCols, evaluated.PropertyConventions, "Registry", tracker, matchedPropRules);
+                ApplyPropertyRulesToSubset(newOwnedCols, options.PropertyConventions, ModelCreationPhase.BeforeEntityConfigClass, "Global", tracker, matchedPropRules);
+                ApplyPropertyRulesToSubset(newOwnedCols, evaluated.PropertyConventions, ModelCreationPhase.BeforeEntityConfigClass, "Registry", tracker, matchedPropRules);
 
-                var optionalNavPaths = tb.OwnedNavigations
-                    .Where(static n => n.IsOptional)
-                    .Select(static n => n.PropertyPathPrefix)
-                    .ToHashSet(StringComparer.Ordinal);
-                if (optionalNavPaths.Count > 0)
+                foreach (var ownedCol in newOwnedCols)
                 {
-                    foreach (var ownedCol in newOwnedCols)
+                    if (ownedCol.RequiresNullableColumn)
                     {
-                        if (ownedCol.OwnedNavigationPath is not null && optionalNavPaths.Contains(ownedCol.OwnedNavigationPath))
-                        {
-                            ownedCol.IsNullable = true;
-                        }
+                        ownedCol.IsNullable = true;
                     }
                 }
             }
@@ -133,6 +126,10 @@ internal static class EntityProvenanceAnalyzer
         // 4. Entity conventions (After)
         ApplyEntityRules(tb, options.EntityConventions, ModelCreationPhase.AfterEntityConfigClass, "Global", tracker, matchedEntityRules);
         ApplyEntityRules(tb, evaluated.EntityConventions, ModelCreationPhase.AfterEntityConfigClass, "Registry", tracker, matchedEntityRules);
+
+        // 5. Property conventions (After, Global then Registry)
+        ApplyPropertyRules(tb, options.PropertyConventions, ModelCreationPhase.AfterEntityConfigClass, "Global", tracker, matchedPropRules);
+        ApplyPropertyRules(tb, evaluated.PropertyConventions, ModelCreationPhase.AfterEntityConfigClass, "Registry", tracker, matchedPropRules);
 
         // Reverse lookup for ReplaceEntityTypes
         var replaced = new List<string>();
@@ -163,14 +160,21 @@ internal static class EntityProvenanceAnalyzer
     private static void ApplyPropertyRules(
         TableDefinition tb,
         IReadOnlyList<PropertyConventionRule>? rules,
+        ModelCreationPhase phase,
         string scope,
         ProvenanceTracker tracker,
-        List<MatchedPropertyRuleProvenance> matched) =>
-        ApplyPropertyRulesToSubset(tb.ColumnsByProp.Values.ToList(), rules, scope, tracker, matched);
+        List<MatchedPropertyRuleProvenance> matched)
+    {
+        var cols = tb.IgnoredProperties.Count > 0
+            ? tb.ColumnsByProp.Values.Where(c => !tb.IgnoredProperties.Contains(c.PropertyName)).ToList()
+            : tb.ColumnsByProp.Values.ToList();
+        ApplyPropertyRulesToSubset(cols, rules, phase, scope, tracker, matched);
+    }
 
     private static void ApplyPropertyRulesToSubset(
         IReadOnlyList<ColumnDefinition> columns,
         IReadOnlyList<PropertyConventionRule>? rules,
+        ModelCreationPhase phase,
         string scope,
         ProvenanceTracker tracker,
         List<MatchedPropertyRuleProvenance> matched)
@@ -182,8 +186,16 @@ internal static class EntityProvenanceAnalyzer
 
         foreach (var rule in rules)
         {
+            if (rule.Phase != phase)
+            {
+                continue;
+            }
+
             var typeName = FormatTypeName(rule.TargetClrType);
-            var label = $"{scope}: ConfigureProperties<{typeName}>";
+            var displayTypeName = phase == ModelCreationPhase.AfterEntityConfigClass
+                ? $"{typeName} (After)"
+                : typeName;
+            var label = $"{scope}: ConfigureProperties<{displayTypeName}>";
             var matchingCols = 0;
 
             foreach (var col in columns)
@@ -198,7 +210,12 @@ internal static class EntityProvenanceAnalyzer
                 }
 
                 matchingCols++;
+                var wasNullable = col.IsNullable;
                 rule.Configure(new ColumnBuilder(col));
+                if (phase == ModelCreationPhase.AfterEntityConfigClass && wasNullable && col.RequiresNullableColumn)
+                {
+                    col.IsNullable = true;
+                }
             }
 
             var changes = tracker.RecordDiff(label);
@@ -206,7 +223,7 @@ internal static class EntityProvenanceAnalyzer
             {
                 var existingIdx = matched.FindIndex(m =>
                     string.Equals(m.Scope, scope, StringComparison.Ordinal) &&
-                    string.Equals(m.PropertyTypeName, typeName, StringComparison.Ordinal));
+                    string.Equals(m.PropertyTypeName, displayTypeName, StringComparison.Ordinal));
                 if (existingIdx >= 0)
                 {
                     matched[existingIdx] = matched[existingIdx] with
@@ -216,7 +233,7 @@ internal static class EntityProvenanceAnalyzer
                 }
                 else
                 {
-                    matched.Add(new MatchedPropertyRuleProvenance(scope, typeName, matchingCols));
+                    matched.Add(new MatchedPropertyRuleProvenance(scope, displayTypeName, matchingCols));
                 }
             }
         }

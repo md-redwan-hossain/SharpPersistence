@@ -49,7 +49,7 @@ internal static class GeneratorConstants
     public static readonly DiagnosticDescriptor RegistryMustBeSealedPartialImplementingInterface = new(
         id: DiagnosticIds.RegistryMustBeSealedPartialImplementingInterface,
         title: "Invalid [EntityRegistry] class declaration",
-        messageFormat: "Type '{0}' decorated with [EntityRegistry] must be sealed, partial, and implement IEntityRegistry",
+        messageFormat: "Type '{0}' decorated with [EntityRegistry] must be sealed, partial, have a public parameterless constructor, and implement IEntityRegistry",
         category: DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);

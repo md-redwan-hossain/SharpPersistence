@@ -211,7 +211,7 @@ internal static partial class EfCoreMigrationTranslator
         return null;
     }
 
-    private static string TranslateOperations(
+    internal static string TranslateOperations(
         string migrationId,
         IReadOnlyList<object> operations,
         ISqlDialectGenerator dialect,
@@ -490,10 +490,11 @@ internal static partial class EfCoreMigrationTranslator
                     break;
 
                 case "DropUniqueConstraintOperation":
-                    pendingSchemaOps.Add(new DropIndexOp(
-                        GetProp<string>(op, "Schema"),
-                        GetRequiredString(op, "Table"),
-                        GetRequiredString(op, "Name")));
+                    var ducSchema = GetProp<string>(op, "Schema");
+                    var ducTable = GetRequiredString(op, "Table");
+                    var ducName = GetRequiredString(op, "Name");
+                    pendingSchemaOps.Add(new DropCheckConstraintOp(ducSchema, ducTable, ducName));
+                    pendingSchemaOps.Add(new DropIndexOp(ducSchema, ducTable, ducName));
                     break;
 
                 case "SqlOperation":
@@ -501,7 +502,34 @@ internal static partial class EfCoreMigrationTranslator
                     var rawSql = GetRequiredString(op, "Sql").Trim();
                     if (!string.IsNullOrWhiteSpace(rawSql))
                     {
-                        body.AppendLine(rawSql.EndsWith(';') ? rawSql : $"{rawSql};");
+                        if (sqlDialect == SqlDialect.Oracle)
+                        {
+                            var trimmedEnd = rawSql.TrimEnd();
+                            if (HasStandaloneSlashTerminator(trimmedEnd))
+                            {
+                                body.AppendLine(trimmedEnd);
+                            }
+                            else if (IsOraclePlSqlBlock(trimmedEnd))
+                            {
+                                body.AppendLine(trimmedEnd);
+                                body.AppendLine("/");
+                            }
+                            else
+                            {
+                                body.AppendLine(trimmedEnd.EndsWith(';') ? trimmedEnd : $"{trimmedEnd};");
+                            }
+                        }
+                        else
+                        {
+                            if (rawSql.Contains("CONCURRENTLY", StringComparison.OrdinalIgnoreCase) ||
+                                rawSql.Contains("ADD VALUE", StringComparison.OrdinalIgnoreCase))
+                            {
+                                wrapTx = false;
+                            }
+
+                            body.AppendLine(rawSql.EndsWith(';') ? rawSql : $"{rawSql};");
+                        }
+
                         body.AppendLine();
                     }
                     break;
@@ -534,6 +562,14 @@ internal static partial class EfCoreMigrationTranslator
 
         FlushSchemaOps();
 
+        var bodyText = body.ToString().TrimEnd();
+        if (wrapTx &&
+            (bodyText.Contains("CONCURRENTLY", StringComparison.OrdinalIgnoreCase) ||
+             bodyText.Contains("COMMIT;", StringComparison.OrdinalIgnoreCase)))
+        {
+            wrapTx = false;
+        }
+
         var final = new StringBuilder();
         final.AppendLine($"-- Translated from EF Core migration: {migrationId}");
         if (wrapTx)
@@ -541,9 +577,9 @@ internal static partial class EfCoreMigrationTranslator
             final.AppendLine("BEGIN;");
         }
         final.AppendLine();
-        if (body.Length > 0)
+        if (bodyText.Length > 0)
         {
-            final.Append(body.ToString().TrimEnd());
+            final.Append(bodyText);
             final.AppendLine();
             final.AppendLine();
         }
@@ -552,6 +588,27 @@ internal static partial class EfCoreMigrationTranslator
             final.AppendLine("COMMIT;");
         }
         return final.ToString();
+    }
+
+    internal static bool HasStandaloneSlashTerminator(string trimmedEnd)
+    {
+        if (trimmedEnd.Length == 0 || trimmedEnd[^1] != '/')
+        {
+            return false;
+        }
+
+        var lastNewline = trimmedEnd.LastIndexOf('\n');
+        var lastLine = lastNewline >= 0
+            ? trimmedEnd.AsSpan(lastNewline + 1).Trim()
+            : trimmedEnd.AsSpan().Trim();
+        return lastLine.Length == 1 && lastLine[0] == '/';
+    }
+
+    private static bool IsOraclePlSqlBlock(string sql)
+    {
+        var noComments = SqlDdlPatterns.StripComments(sql).TrimStart();
+        return noComments.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase) ||
+               noComments.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase);
     }
 
     private static TableSchema MapCreateTable(object ct, SqlDialect sqlDialect)

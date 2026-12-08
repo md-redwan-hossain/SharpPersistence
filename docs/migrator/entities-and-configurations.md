@@ -111,7 +111,7 @@ public void Configure(IEntityRegistryBuilder registry)
     registry.Map<Order, OrderConfiguration>();
     registry.Map<Customer>();
 
-    registry.ConfigureProperties<decimal>(c => c.HasPrecision(18, 6));
+    registry.ConfigureProperties<decimal>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasPrecision(18, 6));
     registry.ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
         m.Entity<Customer>(e => e.ToTable("customers")));
 }

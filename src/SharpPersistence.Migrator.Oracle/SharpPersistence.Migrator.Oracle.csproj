@@ -4,7 +4,7 @@
         <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>1.2.1</Version>
+        <Version>1.2.3</Version>
         <Title>SharpPersistence.Migrator.Oracle</Title>
         <PackageTags>sql database migration ddl schema-diff oracle odp</PackageTags>
         <NoWarn>CS1591</NoWarn>

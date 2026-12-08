@@ -62,10 +62,10 @@ builder.Services.AddDbMigrator(opt =>
 | `UseNamingConvention(case)` | Dialect default | `LowerSnakeCase`, `UpperSnakeCase`, `PascalCase`, `CamelCase`, `LowerCase`, or `UpperCase` |
 | `PluralizeTableNames(bool)` | `false` | Pluralizes convention-derived table names (`Order` → `orders`, `OrderCategory` → `order_categories`) |
 | `UseHistorySchema(schema)` | `public` (PG) / current user (Oracle) | Customizes the schema for the fixed `__db_migrator_logs` tracking table |
-| `MapTableNames(fn)` | — | Composable table name mapper (`ctx => ...` with `EntityType`, `CurrentTableName`, `SchemaName`, `NamingConvention`, `SatisfiesType`, `Transform`) |
+| `MapTableNames(fn)` | — | Composable table name mapper (`ctx => ...` with `EntityType`, `CurrentTableName`, `SchemaName`, `NamingConvention`, `SatisfiesType`; format via `ctx.NamingConvention.Transform(...)`) |
 | `UseCommandTimeout(seconds)` | `300` | Per-statement DDL execution timeout in seconds (`0` for unlimited) |
-| `ConfigureMigrationExecution(cfg)` | — | Lock wait timeout (`WithLockWaitTimeout` -> PG `lock_timeout` / Oracle `DDL_LOCK_TIMEOUT`), per-statement timeout (`WithStatementTimeout`, bypassed for `CONCURRENTLY` index ops), and lock-timeout retries (`WithMaxLockRetries`, `WithInitialRetryDelay` on PG `55P03` / Oracle `ORA-00054`) |
-| `ConfigureProperties<T>(action)` | — | Global CLR-type conventions (e.g. all `string` max length `255`, or `Enum`) |
+| `ConfigureMigrationExecution(cfg)` | — | Lock wait timeout (`WithLockWaitTimeout` -> PG `lock_timeout` / Oracle `DDL_LOCK_TIMEOUT`), per-statement timeout (`WithStatementTimeout`, bypassed for `CONCURRENTLY` index ops), and lock-timeout retries (`WithMaxLockRetries`, `WithInitialRetryDelay` on PG `55P03` / Oracle `ORA-00054` / `ORA-04021` / `ORA-30006`) |
+| `ConfigureProperties<T>(phase, action)` | — | Global CLR-type conventions (e.g. all `string` max length `255`, or `Enum`) |
 | `ConfigureEntities(phase, action)` | — | Global entity/interface conventions (e.g. shared audit FKs, keys, schemas) |
 | `ReplaceEntityTypes(cfg)` | — | Replaces cross-module `Ref*` types with their owning entity (`r.Replace<RefUser, User>()`) |
 | `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, `HasComputedColumnSql`, and `HasFunctionalIndex` |
@@ -74,7 +74,7 @@ builder.Services.AddDbMigrator(opt =>
 
 ## Migration Execution Timeouts & Lock Retries
 
-Prevent waiting `ALTER TABLE` statements from queueing live application traffic (PostgreSQL) or failing immediately on transient DML locks (Oracle `ORA-00054`) with `ConfigureMigrationExecution(...)`:
+Prevent waiting `ALTER TABLE` statements from queueing live application traffic (PostgreSQL) or failing immediately on transient DML locks (Oracle `ORA-00054` / `ORA-04021` / `ORA-30006`) with `ConfigureMigrationExecution(...)`:
 
 ```csharp
 builder.Services.AddDbMigrator(opt =>
@@ -119,9 +119,9 @@ builder.HasCheckConstraint("ck_orders_zip",
 Apply defaults across every entity by CLR type (including `typeof(Enum)` for all enums):
 
 ```csharp
-opt.ConfigureProperties<string>(c => c.HasMaxLength(200))
-   .ConfigureProperties<decimal>(c => c.HasPrecision(18, 4))
-   .ConfigureProperties<Enum>(c => c.HasMaxLength(50));
+opt.ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(200))
+   .ConfigureProperties<decimal>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasPrecision(18, 4))
+   .ConfigureProperties<Enum>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(50));
 ```
 
 ## Global Entity Conventions & Entity Replacements
@@ -203,6 +203,7 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 | `DbMigratorConsts.RunlistOverridesFileName` | `"db-migrator-runlist.overrides.jsonc"` |
 | `DbMigratorConsts.UndoScriptSuffix` | `".undo.sql"` |
 | `DbMigratorConsts.UndoSnapshotsDirectoryName` | `"_undo"` |
+| `DbMigratorConsts.RuntimeStateDirectoryName` | `.db-migrator-runtime-state` |
 | `DbMigratorConsts.UndoLockFileName` | `".undo.lock"` |
 | `DbMigratorConsts.UndoNotSupportedMarker` | `"-- UNDO_NOT_SUPPORTED_OR_DETERMINISTIC"` |
 | `DbMigratorConsts.UndoCorrelationPrefix` | `"-- undo: "` |

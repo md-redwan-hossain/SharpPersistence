@@ -1,7 +1,7 @@
 namespace SharpPersistence.Migrator.Enums;
 
 /// <summary>
-/// Controls whether a <c>ConfigureEntities</c> callback runs before or after per-entity <c>IEntityConfiguration&lt;T&gt;</c> classes.
+/// Controls whether a <c>ConfigureEntities</c> or <c>ConfigureProperties</c> callback runs before or after per-entity <c>IEntityConfiguration&lt;T&gt;</c> classes.
 /// </summary>
 public enum ModelCreationPhase
 {

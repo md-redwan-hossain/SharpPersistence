@@ -24,6 +24,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         public required EquatableArray<string> ContainingTypeDeclarations { get; init; }
         public required string GroupFullName { get; init; }
         public required bool IsSealed { get; init; }
+        public required bool HasPublicParameterlessCtor { get; init; }
         public required bool IsPartial { get; init; }
         public required bool ImplementsInterface { get; init; }
         public required bool HasPublicConfigure { get; init; }
@@ -472,6 +473,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 if (!seen.Add(reg.FullTypeName) ||
                     reg.HasDuplicateRegistryAttribute ||
                     !reg.IsSealed ||
+                    !reg.HasPublicParameterlessCtor ||
                     !reg.IsPartial ||
                     !reg.ImplementsInterface)
                 {
@@ -644,7 +646,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.IsGenericType ||
+            SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) ||
             !SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol))
         {
             return null;
@@ -662,7 +664,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            symbol.IsGenericType ||
+            SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) ||
             !SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol))
         {
             return EquatableArray<EntityGroupEntry>.Empty;
@@ -775,7 +777,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             Namespace = GeneratorConstants.FormatNamespace(symbol.ContainingNamespace),
             ContainingTypeDeclarations = new EquatableArray<string>(RoslynSymbolHelper.FormatContainingTypeDeclarations(symbol)),
             GroupFullName = groupFullName,
-            IsSealed = symbol.IsSealed && !symbol.IsAbstract && !symbol.IsGenericType && !symbol.IsRecord && !isFileLocal,
+            IsSealed = symbol.IsSealed && !symbol.IsAbstract && !SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) && !symbol.IsRecord && !isFileLocal,
+            HasPublicParameterlessCtor = symbol.InstanceConstructors.Any(c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public),
             IsPartial = RoslynSymbolHelper.AreAllDeclarationsPartial(symbol),
             ImplementsInterface = implementsInterface,
             HasPublicConfigure = hasPublicConfigure,
@@ -815,7 +818,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var hasAccessibleCtor = symbol.InstanceConstructors.Any(c =>
             c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public);
 
-        var isValid = symbol.IsSealed && !symbol.IsAbstract && !symbol.IsGenericType &&
+        var isValid = symbol.IsSealed && !symbol.IsAbstract && !SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) &&
                       implementsExpected && hasAccessibleCtor &&
                       SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol);
 
@@ -891,7 +894,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if (reg.HasDuplicateRegistryAttribute || !reg.IsSealed || !reg.IsPartial || !reg.ImplementsInterface)
+            if (reg.HasDuplicateRegistryAttribute || !reg.IsSealed || !reg.HasPublicParameterlessCtor || !reg.IsPartial || !reg.ImplementsInterface)
             {
                 spc.ReportDiagnostic(Diagnostic.Create(
                     GeneratorConstants.RegistryMustBeSealedPartialImplementingInterface,

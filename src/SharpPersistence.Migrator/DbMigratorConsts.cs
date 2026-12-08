@@ -47,17 +47,23 @@ public static class DbMigratorConsts
     public const string UndoSnapshotsDirectoryName = "_undo";
 
     /// <summary>
-    /// Lock and crash-recovery file name stored under <see cref="BaseDirectory"/> during an undo operation.
+    /// Directory inside <see cref="BaseDirectory"/> holding transient locks, journals, and crash-recovery state.
+    /// Automatically created with a self-ignoring <c>.gitignore</c> (<c>*</c>).
+    /// </summary>
+    public const string RuntimeStateDirectoryName = ".db-migrator-runtime-state";
+
+    /// <summary>
+    /// Lock and crash-recovery file name stored under <see cref="RuntimeStateDirectoryName"/> during an undo operation.
     /// </summary>
     public const string UndoLockFileName = ".undo.lock";
 
     /// <summary>
-    /// Crash-recovery journal file name stored under <see cref="BaseDirectory"/> during transactional file I/O operations.
+    /// Crash-recovery journal file name stored under <see cref="RuntimeStateDirectoryName"/> during transactional file I/O operations.
     /// </summary>
     public const string IoTrxLockFileName = ".io-trx.lock";
 
     /// <summary>
-    /// Temporary backup directory name stored under <see cref="BaseDirectory"/> during transactional file I/O operations.
+    /// Temporary backup directory name stored under <see cref="RuntimeStateDirectoryName"/> during transactional file I/O operations.
     /// </summary>
     public const string IoTrxBackupDirectoryName = ".io-trx.bak";
 

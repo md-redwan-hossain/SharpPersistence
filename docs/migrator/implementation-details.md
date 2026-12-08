@@ -59,7 +59,7 @@ Both `EntityRegistryGenerator` and `DbContextBindingGenerator` skip framework as
 
 ## Dev-Time Undo Artifacts & Crash Recovery
 
-Every `db-migrator generate` emits side-by-side idempotent `*.undo.sql` scripts (excluded from `bin/` and `publish/` via `SharpPersistence.Migrator.targets`) and compact, alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` patches containing only touched schema objects plus `generatedUpChecksum` and `postSnapshotChecksum`. During `db-migrator undo`, an exclusive `DbMigrator/.undo.lock` file tracks stage progress (`DbPending` → `DbCommitted` → `SnapshotRestored` → `RunlistUpdated`) so interrupted undos can be resumed cleanly with `db-migrator undo --resume`.
+Every `db-migrator generate` emits side-by-side idempotent `*.undo.sql` scripts (excluded from `bin/` and `publish/` via `SharpPersistence.Migrator.targets`) and compact, alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` patches containing only touched schema objects plus `generatedUpChecksum` and `postSnapshotChecksum`. During `db-migrator undo`, an exclusive `DbMigrator/.db-migrator-runtime-state/.undo.lock` file tracks stage progress (`DbPending` → `DbCommitted` → `SnapshotRestored` → `RunlistUpdated`) so interrupted undos can be resumed cleanly with `db-migrator undo --resume`.
 
 ## Optional `Configure(...)` on Generated Registries
 
@@ -97,7 +97,8 @@ For each entity, configuration executes in deterministic order (later steps over
 2. Global `ConfigureProperties<TProperty>(...)` → Registry `ConfigureProperties<TProperty>(...)`.
 3. Global `ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)` → Registry `ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)`.
 4. Per-entity `IEntityConfiguration<TEntity>.Configure(...)`.
-5. Global `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)` → Registry `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`.
+5. Global `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`
+6. Global `ConfigureProperties<TProperty>(ModelCreationPhase.AfterEntityConfigClass, ...)` -> Registry `ConfigureProperties<TProperty>(ModelCreationPhase.AfterEntityConfigClass, ...)`. → Registry `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`.
 
 ## Runtime Execution, Locking & Safety
 

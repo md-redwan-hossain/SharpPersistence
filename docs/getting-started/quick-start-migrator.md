@@ -290,8 +290,8 @@ Apply property defaults across your entire solution (`ConfigureProperties<T>`), 
 ```csharp
 opt.MapTableNames(ctx =>
         ctx.SatisfiesType<ILookupEntity>() ? $"{ctx.NamingConvention.Transform("lk_")}{ctx.CurrentTableName}" : ctx.CurrentTableName)
-    .ConfigureProperties<string>(c => c.HasMaxLength(255))
-    .ConfigureProperties<DateTime>(c => c.HasDefaultValueSql("NOW()"))
+    .ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(255))
+    .ConfigureProperties<DateTime>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasDefaultValueSql("NOW()"))
     .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
     {
         m.Entity<ISoftDeletable>(e =>
@@ -409,7 +409,7 @@ db-migrator undo --registry SalesRegistry --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01
 # Preview without modifying DB or files
 db-migrator undo --registry SalesRegistry --steps 2 --dry-run
 
-# Resume if a previous undo was interrupted (recovers from DbMigrator/.undo.lock)
+# Resume if a previous undo was interrupted (recovers from DbMigrator/.db-migrator-runtime-state/.undo.lock)
 db-migrator undo --resume
 ```
 

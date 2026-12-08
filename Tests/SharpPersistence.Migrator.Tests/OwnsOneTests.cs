@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Enums;
 using Microsoft.EntityFrameworkCore;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
@@ -73,7 +74,7 @@ public sealed class OwnsOneTests
         optionsBuilder
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
-            .ConfigureProperties<string>(c => c.HasMaxLength(200))
+            .ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c => c.HasMaxLength(200))
             .AddRegistry<OrderRegistry>();
 
         var options = optionsBuilder.Build();

@@ -8,7 +8,7 @@ using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Configuration;
 
-internal sealed record PropertyConventionRule(Type TargetClrType, Action<ColumnBuilder> Configure);
+internal sealed record PropertyConventionRule(ModelCreationPhase Phase, Type TargetClrType, Action<ColumnBuilder> Configure);
 
 internal sealed record EntityConventionRule(ModelCreationPhase Phase, Action<TableDefinition> Apply);
 

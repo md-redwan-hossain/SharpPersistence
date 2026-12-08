@@ -13,7 +13,9 @@ public interface IEntityRegistryBuilder
         where TEntity : class
         where TConfig : class, IEntityConfiguration<TEntity>, new();
 
-    IEntityRegistryBuilder ConfigureProperties<TProperty>(Action<ColumnBuilder> configure);
+    IEntityRegistryBuilder ConfigureProperties<TProperty>(
+        ModelCreationPhase phase,
+        Action<ColumnBuilder> configure);
 
     IEntityRegistryBuilder ConfigureEntities(
         ModelCreationPhase phase,

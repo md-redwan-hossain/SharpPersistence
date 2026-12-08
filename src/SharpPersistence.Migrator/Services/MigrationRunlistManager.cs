@@ -141,9 +141,7 @@ internal sealed class MigrationRunlistManager
             return;
         }
 
-        using var _ = trx is null
-            ? await AcquireRunlistLockAsync(ct).ConfigureAwait(false)
-            : null;
+        using var _ = await AcquireRunlistLockAsync(ct).ConfigureAwait(false);
 
         var existingIds = File.Exists(RunlistPath)
             ? ReadRunlistIds(RunlistPath)
@@ -388,12 +386,18 @@ internal sealed class MigrationRunlistManager
     private async Task<IDisposable> AcquireRunlistLockAsync(CancellationToken ct)
     {
         var dir = Path.GetDirectoryName(RunlistPath);
+        string lockPath;
         if (!string.IsNullOrWhiteSpace(dir))
         {
             Directory.CreateDirectory(dir);
+            var baseDir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? dir;
+            var stateDir = FileOperationJournal.EnsureRuntimeStateDir(baseDir);
+            lockPath = Path.Combine(stateDir, $"{Path.GetFileName(RunlistPath)}.lock");
         }
-
-        var lockPath = $"{RunlistPath}.lock";
+        else
+        {
+            lockPath = $"{RunlistPath}.lock";
+        }
 
         const int maxAttempts = 50;
         var delayMs = 25;
@@ -409,6 +413,7 @@ internal sealed class MigrationRunlistManager
                     FileShare.None,
                     bufferSize: 1,
                     FileOptions.None);
+                FileOperationJournal.TryMakeLockSharedOnUnix(lockPath);
                 return new RunlistFileLock(stream);
             }
             catch (IOException) when (attempt < maxAttempts)

@@ -109,22 +109,26 @@ internal static class SharedRoslynHelpers
         }
     }
 
+    public static bool HasGenericTypeInHierarchy(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (current.IsGenericType)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public static bool HasFileLocalModifier(INamedTypeSymbol symbol)
     {
         for (var current = symbol; current is not null; current = current.ContainingType)
         {
-            foreach (var syntaxRef in current.DeclaringSyntaxReferences)
+            if (current.IsFileLocal)
             {
-                if (syntaxRef.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax td)
-                {
-                    foreach (var modifier in td.Modifiers)
-                    {
-                        if (modifier.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.FileKeyword))
-                        {
-                            return true;
-                        }
-                    }
-                }
+                return true;
             }
         }
 

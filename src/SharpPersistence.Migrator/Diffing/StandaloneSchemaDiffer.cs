@@ -43,16 +43,20 @@ internal static partial class StandaloneSchemaDiffer
         OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19,
         Func<string, bool>? confirmRename = null,
         bool serializeUpdatedSnapshot = true,
-        OracleMigratorOptions? oracleOptions = null)
+        OracleMigratorOptions? oracleOptions = null,
+        DbMigratorModel? preloadedPreviousSchema = null)
     {
         var migratableCurrent = FilterMigratableSchema(currentSchema);
-        var previousSchema = DeserializeSnapshot(existingSnapshotJson, sqlDialect);
+        var previousSchema = preloadedPreviousSchema ?? DeserializeSnapshot(existingSnapshotJson, sqlDialect);
 
         var prompter = interactiveRenamePrompt ? confirmRename : null;
         var operations = ComputeOperations(previousSchema, migratableCurrent, prompter, sqlDialect);
         if (operations.Count == 0)
         {
-            return new SchemaDiffResult(false, string.Empty, string.Empty, existingSnapshotJson ?? string.Empty, []);
+            return new SchemaDiffResult(false, string.Empty, string.Empty, existingSnapshotJson ?? string.Empty, [])
+            {
+                PreviousModel = previousSchema
+            };
         }
 
         var mainOps = new List<SchemaOperation>(operations.Count);
@@ -75,11 +79,16 @@ internal static partial class StandaloneSchemaDiffer
 
         var sql = mainOps.Count > 0 ? generator.GenerateSql(mainOps) : string.Empty;
         var deferredSql = deferredOps.Count > 0 ? generator.GenerateSql(deferredOps) : string.Empty;
-        var updatedJson = serializeUpdatedSnapshot
-            ? SnapshotJsonSerializer.SerializeSnapshot(CanonicalizeForSnapshot(migratableCurrent, sqlDialect))
+        var canonicalUpdated = serializeUpdatedSnapshot ? CanonicalizeForSnapshot(migratableCurrent, sqlDialect) : null;
+        var updatedJson = canonicalUpdated is not null
+            ? SnapshotJsonSerializer.SerializeSnapshot(canonicalUpdated)
             : string.Empty;
 
-        return new SchemaDiffResult(true, sql, deferredSql, updatedJson, operations);
+        return new SchemaDiffResult(true, sql, deferredSql, updatedJson, operations)
+        {
+            PreviousModel = previousSchema,
+            UpdatedModel = canonicalUpdated
+        };
     }
 
     internal static int CountPendingOperations(
