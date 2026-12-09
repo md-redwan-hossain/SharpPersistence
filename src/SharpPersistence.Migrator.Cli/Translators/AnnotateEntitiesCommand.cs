@@ -4,7 +4,7 @@ using Spectre.Console.Cli;
 
 namespace SharpPersistence.Migrator.Cli.Translators;
 
-internal sealed class AnnotateEntitiesSettings : CommandSettings
+internal sealed class AnnotateEntitiesSettings : CliSettingsBase
 {
     [CommandOption("-d|--directory <DIR>")]
     [Description("Directory to recursively scan for entity .cs files.")]

@@ -12,9 +12,24 @@ internal sealed class MigrationScriptGenerator(
     IMigrationDialect dialect,
     MigrationScriptStore scriptStore)
 {
-    public async Task<IReadOnlyList<GeneratedMigrationItem>> GenerateAsync(
+    public Task<IReadOnlyList<GeneratedMigrationItem>> GenerateAsync(
         string migrationName,
         string? registryFilter = null,
+        bool allowEmpty = false,
+        bool interactiveRenamePrompt = true,
+        bool dryRun = false,
+        Func<string, bool>? confirmRename = null,
+        CancellationToken ct = default)
+    {
+        IReadOnlyCollection<string>? filters = string.IsNullOrWhiteSpace(registryFilter)
+            ? null
+            : [registryFilter];
+        return GenerateAsync(migrationName, filters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, ct);
+    }
+
+    public async Task<IReadOnlyList<GeneratedMigrationItem>> GenerateAsync(
+        string migrationName,
+        IReadOnlyCollection<string>? registryFilters,
         bool allowEmpty = false,
         bool interactiveRenamePrompt = true,
         bool dryRun = false,
@@ -35,11 +50,8 @@ internal sealed class MigrationScriptGenerator(
         var sortedScanned = RegistryDependencyResolver.SortAndScanTopologically(options);
         var sortedRegistries = sortedScanned.Select(static s => s.Registry).ToList();
 
-        var targets = string.IsNullOrWhiteSpace(registryFilter)
-            ? sortedScanned
-            : sortedScanned.Where(s =>
-                string.Equals(s.Registry.GetType().Name, registryFilter, StringComparison.OrdinalIgnoreCase)).ToList();
-
+        var normalizedFilters = NormalizeRegistryFilters(registryFilters);
+        var targets = FilterTargets(sortedScanned, normalizedFilters);
         if (targets.Count == 0)
         {
             return [];
@@ -107,7 +119,7 @@ internal sealed class MigrationScriptGenerator(
         var pendingSnapshotWrites = new List<(string SnapshotPath, string Json, string? RenamedFromPath)>();
         var pendingSnapshotMoves = new List<(string FromPath, string ToPath)>();
 
-        if (dialect.SupportsGlobalExtensionsAndEnums && string.IsNullOrWhiteSpace(registryFilter))
+        if (dialect.SupportsGlobalExtensionsAndEnums && normalizedFilters.Count == 0)
         {
             var globalItem = await GenerateGlobalObjectsAsync(migrationName, timestamp, stateDir, undoPatchesDir, sqlRootDir, deferredDir, dryRun, pendingFileWrites, ct).ConfigureAwait(false);
             if (globalItem is { } g)
@@ -695,5 +707,207 @@ internal sealed class MigrationScriptGenerator(
                     "Move the table entry between the two snapshot JSON files first, then re-run.");
             }
         }
+    }
+
+    internal static (bool IsSuccess, IReadOnlyList<int> MatchedIndices, string? ErrorMessage) TryResolveRegistryFilters(
+        IReadOnlyList<Type> registryTypes,
+        IReadOnlyCollection<string> normalizedFilters,
+        bool allowVirtualFolders = false)
+    {
+        if (registryTypes.Count == 0 && !allowVirtualFolders)
+        {
+            return (false, [], "No entity registries are registered. Register at least one IEntityRegistry in your DbMigrator configuration.");
+        }
+
+        var duplicateSimpleNames = registryTypes
+            .GroupBy(static t => t.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(static g => g.Count() > 1)
+            .Select(static g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var availableNames = registryTypes
+            .Select(t => duplicateSimpleNames.Contains(t.Name) ? (t.FullName ?? t.Name) : t.Name)
+            .OrderBy(static n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        string FormatAvailable() => availableNames.Count > 0 ? string.Join(", ", availableNames) : "(none)";
+
+        var matchedIndices = new List<int>(normalizedFilters.Count);
+        var seenIndices = new HashSet<int>();
+        foreach (var filter in normalizedFilters)
+        {
+            var isVirtualFolder =
+                string.Equals(filter, "_global", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(filter, "_deferred", StringComparison.OrdinalIgnoreCase);
+            if (isVirtualFolder)
+            {
+                if (allowVirtualFolders)
+                {
+                    continue;
+                }
+
+                return (false, [], $"'{filter}' is a virtual script folder, not a compiled IEntityRegistry class. Available registries: {FormatAvailable()}");
+            }
+
+            List<int>? matches = null;
+            for (var i = 0; i < registryTypes.Count; i++)
+            {
+                var regType = registryTypes[i];
+                if (string.Equals(regType.Name, filter, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(regType.FullName, filter, StringComparison.OrdinalIgnoreCase))
+                {
+                    (matches ??= []).Add(i);
+                }
+            }
+
+            if (matches is null || matches.Count == 0)
+            {
+                var suggestion = FindClosestRegistryName(filter, availableNames);
+                var didYouMean = suggestion is not null ? $" Did you mean '{suggestion}'?" : string.Empty;
+                return (false, [], $"Unknown registry '{filter}'.{didYouMean} Available registries: {FormatAvailable()}");
+            }
+
+            if (matches.Count > 1)
+            {
+                var fullNames = string.Join(
+                    ", ",
+                    matches.Select(idx => registryTypes[idx].FullName ?? registryTypes[idx].Name)
+                           .OrderBy(static n => n, StringComparer.OrdinalIgnoreCase));
+                return (false, [], $"Registry name '{filter}' is ambiguous. Specify the full type name: {fullNames}");
+            }
+
+            if (seenIndices.Add(matches[0]))
+            {
+                matchedIndices.Add(matches[0]);
+            }
+        }
+
+        return (true, matchedIndices, null);
+    }
+
+    internal static string? FindClosestRegistryName(string input, IReadOnlyList<string> candidates)
+    {
+        if (string.IsNullOrWhiteSpace(input) || candidates.Count == 0)
+        {
+            return null;
+        }
+
+        // Prefer case-insensitive prefix or substring match first (e.g. "Sales" -> "SalesRegistry").
+        string? substringMatch = null;
+        foreach (var c in candidates)
+        {
+            if (c.StartsWith(input, StringComparison.OrdinalIgnoreCase))
+            {
+                return c;
+            }
+
+            if (substringMatch is null && input.Length >= 3 && c.Contains(input, StringComparison.OrdinalIgnoreCase))
+            {
+                substringMatch = c;
+            }
+        }
+
+        if (substringMatch is not null)
+        {
+            return substringMatch;
+        }
+
+        var maxDistance = Math.Min(3, Math.Max(1, input.Length / 3));
+        string? best = null;
+        var bestDist = maxDistance + 1;
+        foreach (var c in candidates)
+        {
+            var dist = ComputeLevenshteinDistance(input, c);
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = c;
+            }
+        }
+
+        return bestDist <= maxDistance ? best : null;
+    }
+
+    private static int ComputeLevenshteinDistance(string a, string b)
+    {
+        var n = a.Length;
+        var m = b.Length;
+        if (n == 0) return m;
+        if (m == 0) return n;
+
+        var prev = new int[m + 1];
+        var curr = new int[m + 1];
+        for (var j = 0; j <= m; j++)
+        {
+            prev[j] = j;
+        }
+
+        for (var i = 1; i <= n; i++)
+        {
+            curr[0] = i;
+            var ca = char.ToUpperInvariant(a[i - 1]);
+            for (var j = 1; j <= m; j++)
+            {
+                var cost = ca == char.ToUpperInvariant(b[j - 1]) ? 0 : 1;
+                curr[j] = Math.Min(
+                    Math.Min(prev[j] + 1, curr[j - 1] + 1),
+                    prev[j - 1] + cost);
+            }
+
+            (prev, curr) = (curr, prev);
+        }
+
+        return prev[m];
+    }
+
+    private static IReadOnlyList<string> NormalizeRegistryFilters(IReadOnlyCollection<string>? registryFilters)
+    {
+        if (registryFilters is null || registryFilters.Count == 0)
+        {
+            return [];
+        }
+
+        var normalized = new List<string>(registryFilters.Count);
+        var seenFilters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in registryFilters)
+        {
+            var trimmed = raw?.Trim();
+            if (!string.IsNullOrEmpty(trimmed) && seenFilters.Add(trimmed))
+            {
+                normalized.Add(trimmed);
+            }
+        }
+
+        return normalized;
+    }
+
+    private static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Schema)> FilterTargets(
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Schema)> sortedScanned,
+        IReadOnlyList<string> normalizedFilters)
+    {
+        if (normalizedFilters.Count == 0)
+        {
+            return sortedScanned;
+        }
+
+        var registryTypes = sortedScanned.Select(static s => s.Registry.GetType()).ToList();
+        var (isSuccess, matchedIndices, errorMessage) = TryResolveRegistryFilters(registryTypes, normalizedFilters);
+        if (!isSuccess)
+        {
+            throw new InvalidOperationException(errorMessage);
+        }
+
+        var matchedSet = matchedIndices.ToHashSet();
+        // Preserve topological order from sortedScanned.
+        var filtered = new List<(IEntityRegistry Registry, DbMigratorModel Schema)>(matchedSet.Count);
+        for (var i = 0; i < sortedScanned.Count; i++)
+        {
+            if (matchedSet.Contains(i))
+            {
+                filtered.Add(sortedScanned[i]);
+            }
+        }
+
+        return filtered;
     }
 }

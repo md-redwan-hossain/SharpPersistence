@@ -7,7 +7,7 @@ using Spectre.Console.Cli;
 
 namespace SharpPersistence.Migrator.Cli;
 
-internal sealed class SqlMigratorUserSettings : CommandSettings
+internal sealed class SqlMigratorUserSettings : CliSettingsBase
 {
     private static readonly Regex OracleIdentifierRegex = new(
         @"\A[A-Za-z][A-Za-z0-9_$#]{0,127}\z",
@@ -183,7 +183,7 @@ internal sealed class SqlMigratorUserCommand : Command<SqlMigratorUserSettings>
     }
 }
 
-internal sealed class SqlCrudUserSettings : CommandSettings
+internal sealed class SqlCrudUserSettings : CliSettingsBase
 {
     [CommandOption("-d|--dialect <DIALECT>")]
     [Description("Target SQL dialect (required; currently only 'oracle' is supported).")]

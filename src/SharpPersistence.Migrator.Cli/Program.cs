@@ -1,8 +1,35 @@
+using System.Reflection;
 using SharpPersistence.Migrator.Cli;
 using SharpPersistence.Migrator.Cli.Config;
 using SharpPersistence.Migrator.Cli.Translators;
 using SharpPersistence.Migrator.Cli.Ui;
 using Spectre.Console.Cli;
+
+using var cts = new CancellationTokenSource();
+CliEnvironment.SetCancellationToken(cts.Token);
+CliEnvironment.SetVerbose(args.Any(static a => string.Equals(a, "--verbose", StringComparison.Ordinal)));
+
+var cancelPressed = 0;
+Console.CancelKeyPress += (_, e) =>
+{
+    if (Interlocked.Increment(ref cancelPressed) == 1)
+    {
+        e.Cancel = true;
+        Console.Error.WriteLine("Cancelling... (press Ctrl+C again to force exit)");
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore cancellation races during shutdown.
+        }
+    }
+    else
+    {
+        e.Cancel = false;
+    }
+};
 
 try
 {
@@ -14,9 +41,21 @@ catch (OperationCanceledException)
     Console.Error.WriteLine("Operation cancelled.");
     return 130;
 }
-catch (Exception ex) when (ex is CommandAppException or InvalidOperationException or NotSupportedException or ArgumentException or FileNotFoundException or DirectoryNotFoundException or TimeoutException)
+catch (Exception ex) when (CliEnvironment.TryFormatFriendlyError(ex, out var friendlyMessage))
 {
-    Console.Error.WriteLine($"Error: {ex.Message}");
+    if (CliEnvironment.IsVerbose())
+    {
+        Console.Error.WriteLine(ex.ToString());
+    }
+    else
+    {
+        Console.Error.WriteLine($"Error: {friendlyMessage}");
+        if (CliEnvironment.UnwrapException(ex) is not CommandAppException)
+        {
+            Console.Error.WriteLine("Re-run with --verbose (or DB_MIGRATOR_VERBOSE=1) for full stack trace.");
+        }
+    }
+
     return 1;
 }
 catch (Exception ex)
@@ -27,18 +66,36 @@ catch (Exception ex)
 
 internal static class CliAppFactory
 {
+    internal static string ResolveVersion()
+    {
+        var raw = typeof(CliAppFactory).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(CliAppFactory).Assembly.GetName().Version?.ToString(3)
+            ?? "0.0.0";
+        var plusIdx = raw.IndexOf('+');
+        if (plusIdx > 0 && raw.Length - plusIdx - 1 > 7)
+        {
+            return raw[..(plusIdx + 8)];
+        }
+
+        return raw;
+    }
+
     public static CommandApp Create()
     {
         var app = new CommandApp();
         app.Configure(config =>
         {
             config.SetApplicationName("db-migrator");
+            config.SetApplicationVersion(ResolveVersion());
             config.UseStrictParsing();
             config.PropagateExceptions();
 
             config.AddCommand<DiffCommand>("generate")
                 .WithDescription("Compare entity configurations against your latest migration scripts and generate SQL.")
-                .WithExample("generate", "--name", "Initial", "--project", "DbMigrator/DbMigrator.csproj");
+                .WithExample("generate", "--name", "Initial", "--project", "DbMigrator/DbMigrator.csproj")
+                .WithExample("generate", "--name", "AddOrders", "--registry", "SalesRegistry")
+                .WithExample("generate", "--name", "AddAuditColumns", "--all");
 
             config.AddCommand<MigrateCommand>("migrate")
                 .WithDescription("Apply all pending SQL migration scripts to the target database (or stop after --steps / --to).")

@@ -119,9 +119,12 @@ Compares entity configurations against your latest per-registry JSON snapshots i
 ```powershell
 db-migrator generate --name Initial --project DbMigrator/DbMigrator.csproj
 db-migrator generate --name AddOrders --registry SalesRegistry --dry-run
+db-migrator generate --name AddAuditColumns --all
 ```
 
-Options: `--name <NAME>` (required), `--registry <REGISTRY>`, `--ci`, `--non-interactive`, `--allow-empty`, `--dry-run`.
+Options: `--name <NAME>` (required), `-r|--registry <REGISTRY>` (repeatable), `--all`, `--ci`, `--non-interactive`, `--allow-empty`, `--dry-run`.
+
+When a project has only one registered `IEntityRegistry`, it is selected automatically. When multiple registries exist and neither `--registry` nor `--all` is provided, an interactive searchable picker is shown (or an error listing available registries is returned in `--ci` / non-interactive terminals). `--allow-empty` requires a single target registry and cannot be combined with `--all` or multiple `--registry` values.
 
 ### `migrate`
 

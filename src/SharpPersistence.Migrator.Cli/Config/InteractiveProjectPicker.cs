@@ -15,9 +15,7 @@ internal sealed class SpectreProjectPicker : IProjectPicker
     public static readonly SpectreProjectPicker Instance = new();
 
     public bool IsInteractive(bool nonInteractiveFlag) =>
-        !nonInteractiveFlag &&
-        !Console.IsInputRedirected &&
-        AnsiConsole.Profile.Capabilities.Interactive;
+        CliEnvironment.IsInteractive(nonInteractiveFlag);
 
     internal static string FormatChoice(ProjectChoice c) =>
         $"{Markup.Escape(c.DisplayName)} [cyan]({Markup.Escape(c.Tag)})[/] [grey]{Markup.Escape(c.RelativePath)}[/]";
