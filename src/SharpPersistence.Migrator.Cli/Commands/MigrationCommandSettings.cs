@@ -120,9 +120,9 @@ internal sealed class MigrateSettings : SharedSettings
     [Description("Apply at most COUNT pending migration scripts in runlist order, then stop.")]
     public int? Steps { get; init; }
 
-    [CommandOption("--to <SCRIPT_ID>")]
-    [Description("Apply pending migration scripts up to and including this 32-char script ID, then stop.")]
-    public string? ToScriptId { get; init; }
+    [CommandOption("--to [SCRIPT_ID]")]
+    [Description("Apply pending migration scripts up to and including this 32-char script ID, then stop (omit SCRIPT_ID to pick interactively).")]
+    public FlagValue<string>? ToScriptId { get; init; }
 
     [CommandOption("--dry-run")]
     [Description("Preview pending scripts without executing against the database.")]
@@ -138,7 +138,8 @@ internal sealed class MigrateSettings : SharedSettings
 
     public override ValidationResult Validate()
     {
-        if (Steps.HasValue && !string.IsNullOrWhiteSpace(ToScriptId))
+        var hasTo = ToScriptId is { IsSet: true };
+        if (Steps.HasValue && hasTo)
         {
             return ValidationResult.Error("Cannot specify both --steps and --to. Choose one.");
         }
@@ -148,9 +149,20 @@ internal sealed class MigrateSettings : SharedSettings
             return ValidationResult.Error("--steps must be greater than zero.");
         }
 
-        if (!string.IsNullOrWhiteSpace(ToScriptId) && !Guid.TryParse(ToScriptId.Trim(), out _))
+        if (hasTo)
         {
-            return ValidationResult.Error($"Invalid --to script ID '{ToScriptId}'. Expected a 32-char hex or standard GUID.");
+            var rawTo = ToScriptId!.Value;
+            if (string.IsNullOrWhiteSpace(rawTo))
+            {
+                if (NonInteractive)
+                {
+                    return ValidationResult.Error("--to requires a <SCRIPT_ID> in --ci/--non-interactive mode.");
+                }
+            }
+            else if (!Guid.TryParse(rawTo.Trim(), out _))
+            {
+                return ValidationResult.Error($"Invalid --to script ID '{rawTo}'. Expected a 32-char hex or standard GUID.");
+            }
         }
 
         return ValidationResult.Success();
@@ -194,9 +206,9 @@ internal sealed class SyncEfCoreHistorySettings : SharedSettings
 
 internal sealed class DoctorSettings : SharedSettings
 {
-    [CommandOption("-r|--registry <REGISTRY>")]
-    [Description("Optional registry class name to check.")]
-    public string? RegistryFilter { get; init; }
+    [CommandOption("-r|--registry [REGISTRY]")]
+    [Description("Optional registry class name to check (omit REGISTRY to pick interactively).")]
+    public FlagValue<string>? RegistryFilter { get; init; }
 
     [CommandOption("--check-db")]
     [Description("Also verify live database connectivity, migration history, and schema sync.")]
@@ -244,9 +256,9 @@ internal sealed class UndoSettings : SharedSettings
     [Description("Number of most recent migrations in the target registry to undo (default: 1 when --to is not specified).")]
     public int? Steps { get; init; }
 
-    [CommandOption("--to <SCRIPT_ID>")]
-    [Description("Undo all migrations in the target registry after this stable base script ID.")]
-    public string? ToScriptId { get; init; }
+    [CommandOption("--to [SCRIPT_ID]")]
+    [Description("Undo all migrations in the target registry after this stable base script ID (omit SCRIPT_ID to pick interactively).")]
+    public FlagValue<string>? ToScriptId { get; init; }
 
     [CommandOption("--dry-run")]
     [Description("Preview undo SQL, DB status, and affected snapshots without modifying DB or files.")]
@@ -265,7 +277,8 @@ internal sealed class UndoSettings : SharedSettings
                 return ValidationResult.Error("--registry <REGISTRY> is required (unless --resume is specified).");
             }
 
-            if (Steps.HasValue && !string.IsNullOrWhiteSpace(ToScriptId))
+            var hasTo = ToScriptId is { IsSet: true };
+            if (Steps.HasValue && hasTo)
             {
                 return ValidationResult.Error("Cannot specify both --steps <COUNT> and --to <SCRIPT_ID>.");
             }
@@ -275,10 +288,20 @@ internal sealed class UndoSettings : SharedSettings
                 return ValidationResult.Error("--steps must be greater than 0.");
             }
 
-            if (!string.IsNullOrWhiteSpace(ToScriptId) &&
-                (!Guid.TryParse(ToScriptId, out var parsed) || parsed == Guid.Empty))
+            if (hasTo)
             {
-                return ValidationResult.Error($"Invalid --to script ID '{ToScriptId}'.");
+                var rawTo = ToScriptId!.Value;
+                if (string.IsNullOrWhiteSpace(rawTo))
+                {
+                    if (NonInteractive)
+                    {
+                        return ValidationResult.Error("--to requires a <SCRIPT_ID> in --ci/--non-interactive mode.");
+                    }
+                }
+                else if (!Guid.TryParse(rawTo.Trim(), out var parsed) || parsed == Guid.Empty)
+                {
+                    return ValidationResult.Error($"Invalid --to script ID '{rawTo}'.");
+                }
             }
         }
 
@@ -332,9 +355,9 @@ internal sealed class PendingScriptsSettings : SharedSettings
 
 internal sealed class PendingModelChangesSettings : SharedSettings
 {
-    [CommandOption("-r|--registry <REGISTRY>")]
-    [Description("Optional registry class name to filter.")]
-    public string? RegistryFilter { get; init; }
+    [CommandOption("-r|--registry [REGISTRY]")]
+    [Description("Optional registry class name to filter (omit REGISTRY to pick interactively).")]
+    public FlagValue<string>? RegistryFilter { get; init; }
 
     [CommandOption("--show-sql")]
     [Description("Preview the generated SQL diff for pending model changes.")]
@@ -353,9 +376,9 @@ internal sealed class RepairSettings : SharedSettings
     [Description("Optional label included in the repair filename ({yyyyMMddHHmmss}_{name}_{hash8}.sql).")]
     public string? Name { get; init; }
 
-    [CommandOption("-r|--registry <REGISTRY>")]
-    [Description("Optional registry class name to filter.")]
-    public string? RegistryFilter { get; init; }
+    [CommandOption("-r|--registry [REGISTRY]")]
+    [Description("Optional registry class name to filter (omit REGISTRY to pick interactively).")]
+    public FlagValue<string>? RegistryFilter { get; init; }
 
     [CommandOption("--dry-run")]
     [Description("Preview the generated repair SQL in the console without writing a file.")]
@@ -378,9 +401,9 @@ internal sealed class RepairSettings : SharedSettings
 
 internal sealed class AdaptSettings : SharedSettings
 {
-    [CommandOption("-r|--registry <REGISTRY>")]
-    [Description("Optional registry class name to filter.")]
-    public string? RegistryFilter { get; init; }
+    [CommandOption("-r|--registry [REGISTRY]")]
+    [Description("Optional registry class name to filter (omit REGISTRY to pick interactively).")]
+    public FlagValue<string>? RegistryFilter { get; init; }
 
     [CommandOption("--only-issues")]
     [Description("Show only tables that have alignment differences against the live database.")]

@@ -20,18 +20,17 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
         var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         try
         {
-            if (!string.IsNullOrWhiteSpace(settings.RegistryFilter))
+            var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
+            var (ok, resolvedRegistry, err) = CliPickers.ResolveOptionalRegistryFilter(
+                settings.RegistryFilter,
+                regTypes,
+                CliEnvironment.IsInteractive(settings.NonInteractive),
+                allowVirtualFolders: false,
+                "adapt");
+            if (!ok)
             {
-                var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
-                var (ok, _, err) = MigrationScriptGenerator.TryResolveRegistryFilters(
-                    regTypes,
-                    [settings.RegistryFilter.Trim()],
-                    allowVirtualFolders: false);
-                if (!ok)
-                {
-                    CliEnvironment.WriteError(err!);
-                    return 1;
-                }
+                CliEnvironment.WriteError(err!);
+                return 1;
             }
 
             var report = await CliStatus.RunAsync(
@@ -43,7 +42,7 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
                         .ConfigureAwait(false);
                     var analyzer = new SchemaAdaptationAnalyzer(loaded.Manager.Options);
                     return await analyzer
-                        .AnalyzeAsync(conn, settings.RegistryFilter, ct)
+                        .AnalyzeAsync(conn, resolvedRegistry, ct)
                         .ConfigureAwait(false);
                 }).ConfigureAwait(false);
 

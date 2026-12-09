@@ -12,22 +12,35 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
 
         Guid? toScriptId = null;
         int? steps = settings.Steps;
+        var needsInteractiveToPicker = false;
         if (!settings.Resume)
         {
-            if (!steps.HasValue && string.IsNullOrWhiteSpace(settings.ToScriptId))
+            var hasTo = settings.ToScriptId is { IsSet: true };
+            if (!steps.HasValue && !hasTo)
             {
                 steps = 1;
             }
 
-            if (!string.IsNullOrWhiteSpace(settings.ToScriptId))
+            if (hasTo)
             {
-                toScriptId = Guid.Parse(settings.ToScriptId);
+                if (!string.IsNullOrWhiteSpace(settings.ToScriptId!.Value))
+                {
+                    toScriptId = Guid.Parse(settings.ToScriptId.Value.Trim());
+                }
+                else
+                {
+                    needsInteractiveToPicker = true;
+                }
             }
         }
 
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
+            var runlistEntries = !settings.Resume && (string.IsNullOrWhiteSpace(settings.Registry) || needsInteractiveToPicker)
+                ? manager.CreateRunlistManager().ResolveEffectiveOrder()
+                : null;
+
             var targetRegistry = settings.Registry?.Trim();
             if (!settings.Resume && string.IsNullOrWhiteSpace(targetRegistry))
             {
@@ -37,8 +50,7 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                     return 1;
                 }
 
-                var runlistEntries = manager.CreateRunlistManager().ResolveEffectiveOrder();
-                var undoableRegistries = runlistEntries
+                var undoableRegistries = runlistEntries!
                     .Select(static e => e.RegistryName)
                     .Where(static r => !string.IsNullOrWhiteSpace(r))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -63,6 +75,68 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                             .HighlightStyle(Style.Parse("cyan"))
                             .UseConverter(Markup.Escape)
                             .AddChoices(undoableRegistries));
+            }
+
+            if (needsInteractiveToPicker)
+            {
+                if (!isInteractive)
+                {
+                    CliEnvironment.WriteError("--to requires a <SCRIPT_ID> in --ci/--non-interactive mode.");
+                    return 1;
+                }
+
+                var registryScripts = runlistEntries!
+                    .Where(e => string.Equals(e.RegistryName, targetRegistry, StringComparison.OrdinalIgnoreCase))
+                    .Reverse()
+                    .ToList();
+
+                if (registryScripts.Count == 0)
+                {
+                    var available = runlistEntries!
+                        .Select(static e => e.RegistryName)
+                        .Where(static r => !string.IsNullOrWhiteSpace(r))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(static r => r, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    if (available.Count == 0)
+                    {
+                        AnsiConsole.MarkupLine("[grey]No migration scripts found in runlist to undo.[/]");
+                        return 0;
+                    }
+
+                    var suggestion = SharpPersistence.Migrator.Services.MigrationScriptGenerator
+                        .FindClosestRegistryName(targetRegistry!, available);
+                    var didYouMean = suggestion is not null ? $" Did you mean '{suggestion}'?" : string.Empty;
+                    CliEnvironment.WriteError(
+                        $"No migration scripts found for registry '{targetRegistry}'.{didYouMean} Available registries in runlist: {string.Join(", ", available)}");
+                    return 1;
+                }
+
+                HashSet<Guid>? appliedIds = null;
+                try
+                {
+                    var statuses = await CliStatus.RunAsync(
+                        "Checking script statuses...",
+                        () => manager.GetStatusAsync(ct)).ConfigureAwait(false);
+                    appliedIds = statuses
+                        .Where(static s => s.IsApplied)
+                        .Select(static s => s.ScriptId)
+                        .ToHashSet();
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    // Best-effort: still allow picking scripts when DB is offline.
+                }
+
+                var scriptItems = registryScripts
+                    .Select(e => new ScriptPickerItem(e, appliedIds is null ? null : appliedIds.Contains(e.Id)))
+                    .ToList();
+
+                var picked = CliPickers.PickScript(
+                    $"Select base script in {targetRegistry} (all later scripts will be undone):",
+                    scriptItems);
+                toScriptId = picked.Entry.Id;
             }
 
             var plan = await CliStatus.RunAsync(

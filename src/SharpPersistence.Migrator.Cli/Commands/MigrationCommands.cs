@@ -333,9 +333,47 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
                 }
             }
 
-            Guid? toScriptId = string.IsNullOrWhiteSpace(settings.ToScriptId)
-                ? null
-                : Guid.Parse(settings.ToScriptId.Trim());
+            Guid? toScriptId = null;
+            if (settings.ToScriptId is { IsSet: true })
+            {
+                if (!string.IsNullOrWhiteSpace(settings.ToScriptId.Value))
+                {
+                    toScriptId = Guid.Parse(settings.ToScriptId.Value.Trim());
+                }
+                else
+                {
+                    if (!CliEnvironment.IsInteractive(settings.NonInteractive))
+                    {
+                        CliEnvironment.WriteError("--to requires a <SCRIPT_ID> in --ci/--non-interactive mode.");
+                        return 1;
+                    }
+
+                    var statuses = await CliStatus.RunAsync(
+                        "Loading pending migration scripts...",
+                        () => manager.GetStatusAsync(ct)).ConfigureAwait(false);
+                    var appliedIds = statuses
+                        .Where(static s => s.IsApplied)
+                        .Select(static s => s.ScriptId)
+                        .ToHashSet();
+
+                    var pendingItems = manager.CreateRunlistManager()
+                        .ResolveEffectiveOrder()
+                        .Where(e => !appliedIds.Contains(e.Id))
+                        .Select(static e => new ScriptPickerItem(e))
+                        .ToList();
+
+                    if (pendingItems.Count == 0)
+                    {
+                        AnsiConsole.MarkupLine("[grey]No pending migrations.[/]");
+                        return 0;
+                    }
+
+                    var picked = CliPickers.PickScript(
+                        "Select pending script to migrate up to (inclusive):",
+                        pendingItems);
+                    toScriptId = picked.Entry.Id;
+                }
+            }
 
             var applied = await CliStatus.RunAsync(
                 settings.DryRun ? "Checking pending migrations..." : "Preparing migrations...",
@@ -482,11 +520,24 @@ internal sealed class PendingModelChangesCommand : AsyncCommand<PendingModelChan
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
+            var regTypes = manager.Options.Registries.Select(static r => r.GetType()).ToList();
+            var (ok, resolvedRegistry, err) = CliPickers.ResolveOptionalRegistryFilter(
+                settings.RegistryFilter,
+                regTypes,
+                CliEnvironment.IsInteractive(settings.NonInteractive),
+                allowVirtualFolders: false,
+                "pending-model-changes");
+            if (!ok)
+            {
+                CliEnvironment.WriteError(err!);
+                return 1;
+            }
+
             var items = await CliStatus.RunAsync(
                 "Checking for pending model changes...",
                 () => manager.GenerateAsync(
                     migrationName: PendingCheckMigrationName,
-                    registryFilter: settings.RegistryFilter,
+                    registryFilter: resolvedRegistry,
                     allowEmpty: false,
                     interactiveRenamePrompt: false,
                     dryRun: true,

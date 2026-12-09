@@ -76,24 +76,23 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
                 return exit;
             }
 
-            if (!string.IsNullOrWhiteSpace(settings.RegistryFilter))
+            var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
+            var (ok, resolvedRegistry, err) = CliPickers.ResolveOptionalRegistryFilter(
+                settings.RegistryFilter,
+                regTypes,
+                CliEnvironment.IsInteractive(settings.NonInteractive),
+                allowVirtualFolders: false,
+                "doctor");
+            if (!ok)
             {
-                var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
-                var (ok, _, err) = SharpPersistence.Migrator.Services.MigrationScriptGenerator.TryResolveRegistryFilters(
-                    regTypes,
-                    [settings.RegistryFilter.Trim()],
-                    allowVirtualFolders: false);
-                if (!ok)
-                {
-                    CliEnvironment.WriteError(err!);
-                    return 1;
-                }
+                CliEnvironment.WriteError(err!);
+                return 1;
             }
 
             var report = await CliStatus.RunAsync(
                 settings.CheckDb ? "Running doctor checks (including live database)..." : "Running doctor checks...",
                 progress => loaded.Manager.DiagnoseAsync(
-                    settings.RegistryFilter,
+                    resolvedRegistry,
                     checkDatabase: settings.CheckDb,
                     progress: progress,
                     ct: CliEnvironment.CancellationToken)).ConfigureAwait(false);

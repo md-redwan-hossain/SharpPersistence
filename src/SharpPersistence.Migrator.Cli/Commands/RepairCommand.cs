@@ -11,25 +11,24 @@ internal sealed class RepairCommand : AsyncCommand<RepairSettings>
         var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         try
         {
-            if (!string.IsNullOrWhiteSpace(settings.RegistryFilter))
+            var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
+            var (ok, resolvedRegistry, err) = CliPickers.ResolveOptionalRegistryFilter(
+                settings.RegistryFilter,
+                regTypes,
+                CliEnvironment.IsInteractive(settings.NonInteractive),
+                allowVirtualFolders: true,
+                "repair");
+            if (!ok)
             {
-                var regTypes = loaded.Manager.Options.Registries.Select(static r => r.GetType()).ToList();
-                var (ok, _, err) = SharpPersistence.Migrator.Services.MigrationScriptGenerator.TryResolveRegistryFilters(
-                    regTypes,
-                    [settings.RegistryFilter.Trim()],
-                    allowVirtualFolders: true);
-                if (!ok)
-                {
-                    CliEnvironment.WriteError(err!);
-                    return 1;
-                }
+                CliEnvironment.WriteError(err!);
+                return 1;
             }
 
             var scan = await CliStatus.RunAsync(
                 "Scanning applied migration scripts against live database...",
                 () => ScriptRepairService.ScanLiveAsync(
                     loaded.Manager,
-                    settings.RegistryFilter,
+                    resolvedRegistry,
                     ct)).ConfigureAwait(false);
 
             if (!scan.Connected || !string.IsNullOrEmpty(scan.Error))

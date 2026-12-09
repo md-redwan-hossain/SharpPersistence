@@ -688,4 +688,164 @@ public sealed class ModelCreationPhaseAndReviewRegressionTests
 
         CliVersionGuard.TryReadVersionFromDepsJson("{}").ShouldBeNull();
     }
+
+    [Fact]
+    public void CliPickers_FormatScriptChoice_UsesLocalTimeWithYearAndSurvivesSearchMarkupRoundTrip()
+    {
+        var id = Guid.Parse("019ac0e8b3a27f1d9c4e5b2a1f8d3c01");
+        var entry = new RunlistScriptEntry(
+            id,
+            "SalesRegistry",
+            "019ac0e8b3a27f1d9c4e5b2a1f8d3c01_20261208123045_add_orders.sql",
+            @"D:\repo\DbMigrator\Scripts\SalesRegistry\019ac0e8b3a27f1d9c4e5b2a1f8d3c01_20261208123045_add_orders.sql");
+
+        var utcPlus6 = TimeZoneInfo.CreateCustomTimeZone("UTC+6", TimeSpan.FromHours(6), "UTC+6", "UTC+6");
+        var formatted = CliPickers.FormatScriptChoice(entry, isApplied: true, localTimeZone: utcPlus6);
+
+        // Must survive Spectre.Console's EnableSearch() Markup.Remove -> new Markup round-trip
+        var stripped = Spectre.Console.Markup.Remove(formatted);
+        var reparsed = new Spectre.Console.Markup(stripped);
+        reparsed.ShouldNotBeNull();
+
+        stripped.ShouldBe("019ac0e8b3a27f1d9c4e5b2a1f8d3c01 | SalesRegistry | add_orders | Dec 08, 2026, 06:30 PM | Applied");
+    }
+
+    [Fact]
+    public void CliPickers_ResolveOptionalRegistryFilter_HandlesOmittedExplicitInteractiveAndCi()
+    {
+        var regs = new[] { typeof(FakeBetaRegistry), typeof(FakeAlphaRegistry) };
+
+        // Omitted -r -> all registries (null)
+        var omitted = CliPickers.ResolveOptionalRegistryFilter(null, regs, isInteractive: false, allowVirtualFolders: false, "adapt");
+        omitted.IsSuccess.ShouldBeTrue();
+        omitted.ResolvedRegistry.ShouldBeNull();
+
+        // Explicit -r -> validated
+        var explicitValid = CliPickers.ResolveOptionalRegistryFilter(
+            new Spectre.Console.Cli.FlagValue<string> { IsSet = true, Value = "FakeAlphaRegistry" },
+            regs,
+            isInteractive: false,
+            allowVirtualFolders: false,
+            "adapt");
+        explicitValid.IsSuccess.ShouldBeTrue();
+        explicitValid.ResolvedRegistry.ShouldBe("FakeAlphaRegistry");
+
+        // Bare -r in non-interactive mode -> error
+        var bareCi = CliPickers.ResolveOptionalRegistryFilter(
+            new Spectre.Console.Cli.FlagValue<string> { IsSet = true },
+            regs,
+            isInteractive: false,
+            allowVirtualFolders: false,
+            "adapt");
+        bareCi.IsSuccess.ShouldBeFalse();
+
+        // Bare -r in interactive mode -> picker receives sorted choices
+        IReadOnlyList<string>? captured = null;
+        var bareInteractive = CliPickers.ResolveOptionalRegistryFilter(
+            new Spectre.Console.Cli.FlagValue<string> { IsSet = true },
+            regs,
+            isInteractive: true,
+            allowVirtualFolders: false,
+            "adapt",
+            choices =>
+            {
+                captured = choices;
+                return choices[0];
+            });
+        bareInteractive.IsSuccess.ShouldBeTrue();
+        bareInteractive.ResolvedRegistry.ShouldBe("FakeAlphaRegistry");
+        captured.ShouldBe(["FakeAlphaRegistry", "FakeBetaRegistry"]);
+
+        // Bare -r on a 1-registry project auto-selects without invoking the prompt
+        var promptInvoked = false;
+        var singleRegistry = CliPickers.ResolveOptionalRegistryFilter(
+            new Spectre.Console.Cli.FlagValue<string> { IsSet = true },
+            [typeof(FakeAlphaRegistry)],
+            isInteractive: true,
+            allowVirtualFolders: false,
+            "doctor",
+            choices =>
+            {
+                promptInvoked = true;
+                return choices[0];
+            });
+        singleRegistry.IsSuccess.ShouldBeTrue();
+        singleRegistry.ResolvedRegistry.ShouldBe("FakeAlphaRegistry");
+        promptInvoked.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void MigrateSettings_And_UndoSettings_Validate_FlagValueToScriptId()
+    {
+        var validId = Guid.CreateVersion7().ToString("N");
+
+        // MigrateSettings: bare --to allowed in interactive, rejected in --ci
+        new MigrateSettings
+        {
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true },
+            NonInteractive = false
+        }.Validate().Successful.ShouldBeTrue();
+
+        new MigrateSettings
+        {
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true },
+            NonInteractive = true
+        }.Validate().Successful.ShouldBeFalse();
+
+        // MigrateSettings: --steps + bare --to rejected
+        new MigrateSettings
+        {
+            Steps = 1,
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true }
+        }.Validate().Successful.ShouldBeFalse();
+
+        // MigrateSettings: invalid GUID rejected, valid GUID accepted
+        new MigrateSettings
+        {
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true, Value = "not-a-guid" }
+        }.Validate().Successful.ShouldBeFalse();
+
+        new MigrateSettings
+        {
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true, Value = validId }
+        }.Validate().Successful.ShouldBeTrue();
+
+        // UndoSettings: bare --to allowed in interactive, rejected in --ci (even with --dry-run)
+        new UndoSettings
+        {
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true },
+            NonInteractive = false
+        }.Validate().Successful.ShouldBeTrue();
+
+        new UndoSettings
+        {
+            Registry = "SalesRegistry",
+            DryRun = true,
+            NonInteractive = true,
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true }
+        }.Validate().Successful.ShouldBeFalse();
+
+        // UndoSettings: --steps + bare --to rejected
+        new UndoSettings
+        {
+            Steps = 1,
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true }
+        }.Validate().Successful.ShouldBeFalse();
+
+        // UndoSettings: invalid GUID and Guid.Empty rejected, valid GUID accepted
+        new UndoSettings
+        {
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true, Value = "not-a-guid" }
+        }.Validate().Successful.ShouldBeFalse();
+
+        new UndoSettings
+        {
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true, Value = Guid.Empty.ToString("N") }
+        }.Validate().Successful.ShouldBeFalse();
+
+        new UndoSettings
+        {
+            ToScriptId = new Spectre.Console.Cli.FlagValue<string> { IsSet = true, Value = validId }
+        }.Validate().Successful.ShouldBeTrue();
+    }
 }
