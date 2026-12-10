@@ -2,8 +2,8 @@
 name: sharp-persistence-abstractions
 description: >-
   Use SharpPersistence.Abstractions IRepositoryCore<TEntity> and IEntityQuery<T> for composable,
-  type-safe repository queries, projections, pagination, write/tracking operations, and
-  compile-time entity discovery attributes in C#.
+  type-safe repository queries, projections, pagination, write/tracking operations, compile-time
+  entity discovery attributes, and compile-time JSON payload discovery/binding generation in C#.
 ---
 
 # SharpPersistence.Abstractions (`IRepositoryCore<TEntity>`)
@@ -142,5 +142,73 @@ public sealed class Invoice
 public sealed class RefUser
 {
     public Guid Id { get; set; }
+}
+```
+
+## Compile-Time JSON Payload Discovery & Bindings
+
+Replace runtime reflection scanning for JSON column type handlers (e.g., Dapper `SqlMapper.AddTypeHandler`) with zero-reflection compile-time source generation:
+
+- `[JsonPayload]` - marks a public, non-abstract, non-ref-like, closed concrete `class`, `struct`, or `record` for compile-time discovery.
+- `[assembly: RegisterJsonPayload<T>]` - registers external or BCL closed types (e.g., `DateOnly`, `KeyData<long, string>`) without modifying their source.
+- `[GenerateJsonPayloadBindings]` / `[GenerateJsonPayloadBindings<TContext>]` - placed on a `static partial class` in your composition root. Declare `private static void Bind<T>()` (or `Bind<T>(TContext context)`), and the generator emits `BindAll()` (or `BindAll(TContext context)`) calling `Bind<T>(...)` for every discovered type across the current and referenced assemblies.
+- `[assembly: DisableJsonPayloadDiscovery]` (or MSBuild `<DisableJsonPayloadDiscovery>true</DisableJsonPayloadDiscovery>`) - opts an assembly out of discovery and index emission.
+- **Diagnostics & CodeFix:** `SPJP001` (invalid payload type), `SPJP002` (binder must be a non-generic `static partial class`, not `file`-local), `SPJP003` (missing/invalid `Bind<T>` method — includes an Alt+Enter CodeFix to generate the stub).
+
+```csharp
+using System.Data;
+using System.Text.Json;
+using Dapper;
+using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Abstractions.ValueObjects;
+
+// 1. Mark domain payloads in Domain projects (zero Dapper dependency)
+[JsonPayload]
+public sealed record OrderMetadata(string Channel, string? CouponCode);
+
+// 2. Register external / BCL types at assembly level
+[assembly: RegisterJsonPayload<DateOnly>]
+[assembly: RegisterJsonPayload<KeyData<long, string>>]
+
+// 3. Implement your type handler (e.g., in Common.Infrastructure)
+public class JsonTypeHandler<T> : SqlMapper.TypeHandler<T>
+{
+    private static readonly JsonSerializerOptions JsonConfig = new(JsonSerializerDefaults.Web);
+
+    public override T? Parse(object value)
+    {
+        switch (value)
+        {
+            case null or DBNull:
+                break;
+            case string str:
+                return JsonSerializer.Deserialize<T>(str, JsonConfig);
+        }
+
+        return default;
+    }
+
+    public override void SetValue(IDbDataParameter parameter, T? value)
+    {
+        parameter.Value = value == null
+            ? DBNull.Value
+            : JsonSerializer.Serialize(value, JsonConfig);
+
+        parameter.DbType = DbType.String;
+    }
+}
+
+// 4. Add a host binder in AppRoot and call DapperJsonBinder.BindAll() at startup
+[GenerateJsonPayloadBindings]
+public static partial class DapperJsonBinder
+{
+    private static void Bind<T>()
+    {
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<T>());
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<ICollection<T>>());
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<IReadOnlyCollection<T>>());
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<List<T>>());
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<IReadOnlyList<T>>());
+    }
 }
 ```

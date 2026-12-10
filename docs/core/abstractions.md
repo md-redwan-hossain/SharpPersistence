@@ -73,6 +73,104 @@ using SharpPersistence.Abstractions.Attributes;
 
 You can also disable it via MSBuild: `<DisableEntityDiscovery>true</DisableEntityDiscovery>`.
 
+## JSON Payload Discovery & Bindings
+
+`SharpPersistence.Abstractions` includes a compile-time source generator for discovering JSON payload types across assemblies without runtime reflection (`Assembly.LoadFrom`, `MakeGenericType`, or `Activator.CreateInstance`). It is completely persistence-agnostic, so Domain projects can mark payloads without referencing Dapper or any database driver.
+
+### 1. Mark Domain Payloads & External Types
+
+Mark your own `public` concrete classes, structs, or records with `[JsonPayload]`, and register external or BCL types at the assembly level with `[assembly: RegisterJsonPayload<T>]`:
+
+```csharp
+using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Abstractions.ValueObjects;
+
+// External / BCL types (e.g., in Common.Domain/AssemblyInfo.cs)
+[assembly: RegisterJsonPayload<DateOnly>]
+[assembly: RegisterJsonPayload<KeyData<long, string>>]
+
+namespace MyApp.Sales.Domain;
+
+[JsonPayload]
+public sealed record OrderMetadata(string Channel, string? CouponCode);
+```
+
+### 2. Define Your Type Handler
+
+Implement your persistence type mapper (for example, a Dapper `SqlMapper.TypeHandler<T>` in your Infrastructure layer):
+
+```csharp
+using System.Data;
+using System.Text.Json;
+using Dapper;
+
+public class JsonTypeHandler<T> : SqlMapper.TypeHandler<T>
+{
+    private static readonly JsonSerializerOptions JsonConfig = new(JsonSerializerDefaults.Web);
+
+    public override T? Parse(object value)
+    {
+        switch (value)
+        {
+            case null or DBNull:
+                break;
+            case string str:
+                return JsonSerializer.Deserialize<T>(str, JsonConfig);
+        }
+
+        return default;
+    }
+
+    public override void SetValue(IDbDataParameter parameter, T? value)
+    {
+        parameter.Value = value == null
+            ? DBNull.Value
+            : JsonSerializer.Serialize(value, JsonConfig);
+
+        parameter.DbType = DbType.String;
+    }
+}
+```
+
+### 3. Add a Host Binder in Your Composition Root
+
+Decorate a `static partial class` with `[GenerateJsonPayloadBindings]` and provide a `private static void Bind<T>()` method. The generator emits `BindAll()` invoking `Bind<T>()` for every discovered payload across the current and referenced assemblies (deduplicated and deterministically sorted):
+
+```csharp
+using Dapper;
+using SharpPersistence.Abstractions.Attributes;
+
+namespace MyApp.AppRoot;
+
+[GenerateJsonPayloadBindings]
+public static partial class DapperJsonBinder
+{
+    private static void Bind<T>()
+    {
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<T>());
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<ICollection<T>>());
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<IReadOnlyCollection<T>>());
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<List<T>>());
+        SqlMapper.AddTypeHandler(new JsonTypeHandler<IReadOnlyList<T>>());
+    }
+}
+
+// Program.cs
+DapperJsonBinder.BindAll();
+```
+
+If your binder needs a runtime parameter (such as `JsonSerializerOptions` or a builder), use `[GenerateJsonPayloadBindings<TContext>]` with `private static void Bind<T>(TContext context)` and call `BindAll(context)`.
+
+### 4. Disabling Discovery & Diagnostics
+
+To opt an assembly out of JSON payload discovery, add `[assembly: DisableJsonPayloadDiscovery]` or set `<DisableJsonPayloadDiscovery>true</DisableJsonPayloadDiscovery>` in MSBuild.
+
+| Diagnostic | Meaning |
+| --- | --- |
+| `SPJP001` | Type marked with `[JsonPayload]` or `[RegisterJsonPayload<T>]` must be a `public`, non-abstract, non-`ref struct`, closed concrete class or struct. |
+| `SPJP002` | Type marked with `[GenerateJsonPayloadBindings]` must be a non-generic, non-`file`-local `static partial class`. |
+| `SPJP003` | Binder class is missing a matching `static void Bind<T>([TContext context])` method (an Alt+Enter CodeFix generates the stub automatically). |
+
 ## SQL Parser, Keys, & Utility Types
 
 `SharpPersistence.Abstractions` also includes:
