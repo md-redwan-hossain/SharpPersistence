@@ -84,7 +84,7 @@ internal static class SharedRoslynHelpers
         return true;
     }
 
-    private static bool IsTypeSymbolPubliclyAccessible(ITypeSymbol typeSymbol)
+    public static bool IsTypeSymbolPubliclyAccessible(ITypeSymbol typeSymbol)
     {
         while (true)
         {

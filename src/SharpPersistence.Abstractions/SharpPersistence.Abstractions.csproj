@@ -4,7 +4,7 @@
         <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>2.1.7</Version>
+        <Version>2.2.0</Version>
         <Title>SharpPersistence.Abstractions</Title>
         <PackageTags>sql database repository generic-repository unit-of-work check-constraint</PackageTags>
         <NoWarn>CS1591</NoWarn>
@@ -17,10 +17,18 @@
                           PrivateAssets="All"
                           ReferenceOutputAssembly="false"
                           OutputItemType="Analyzer" />
+        <ProjectReference Include="..\SharpPersistence.Abstractions.CodeFixes\SharpPersistence.Abstractions.CodeFixes.csproj"
+                          PrivateAssets="All"
+                          ReferenceOutputAssembly="false"
+                          OutputItemType="Analyzer" />
     </ItemGroup>
 
     <ItemGroup>
         <None Include="..\SharpPersistence.Abstractions.Generators\bin\$(Configuration)\netstandard2.0\SharpPersistence.Abstractions.Generators.dll"
+              Pack="true"
+              PackagePath="analyzers\dotnet\cs"
+              Visible="false" />
+        <None Include="..\SharpPersistence.Abstractions.CodeFixes\bin\$(Configuration)\netstandard2.0\SharpPersistence.Abstractions.CodeFixes.dll"
               Pack="true"
               PackagePath="analyzers\dotnet\cs"
               Visible="false" />

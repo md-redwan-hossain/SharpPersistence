@@ -1,5 +1,4 @@
 using Microsoft.CodeAnalysis;
-using SharpPersistence.Migrator.Generators;
 
 namespace SharpPersistence.Abstractions.Generators;
 
@@ -24,9 +23,4 @@ internal static class EntityIndexGeneratorConstants
         category: DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
-
-    public static string StripGlobalPrefix(string typeName) => SharedRoslynHelpers.StripGlobalPrefix(typeName);
-    public static bool HasAssemblyAttribute(Compilation compilation, string attributeMetadataName) => SharedRoslynHelpers.HasAssemblyAttribute(compilation, attributeMetadataName);
-    public static bool IsPubliclyAccessible(INamedTypeSymbol symbol) => SharedRoslynHelpers.IsPubliclyAccessible(symbol);
-    public static string SanitizeAssemblyName(string? assemblyName) => SharedRoslynHelpers.SanitizeAssemblyName(assemblyName);
 }

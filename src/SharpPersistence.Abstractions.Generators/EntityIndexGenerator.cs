@@ -51,7 +51,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             {
                 AssemblyName = compilation.AssemblyName,
                 HasIndexAttribute = compilation.GetTypeByMetadataName(EntityIndexGeneratorConstants.EntityIndexAttributeMetadataName) is not null,
-                HasDisableAttribute = EntityIndexGeneratorConstants.HasAssemblyAttribute(
+                HasDisableAttribute = SharedRoslynHelpers.HasAssemblyAttribute(
                     compilation,
                     EntityIndexGeneratorConstants.DisableEntityDiscoveryAttributeMetadataName)
             });
@@ -183,7 +183,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             return null;
         }
 
-        var isPublic = EntityIndexGeneratorConstants.IsPubliclyAccessible(symbol);
+        var isPublic = SharedRoslynHelpers.IsPubliclyAccessible(symbol);
         var groupFullName = "global::" + EntityIndexGeneratorConstants.DefaultEntityAttributeMetadataName;
         var entityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         return new IndexEntry
@@ -210,7 +210,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
 
         var builder = System.Collections.Immutable.ImmutableArray.CreateBuilder<IndexEntry>(ctx.Attributes.Length);
         var entityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        var entityIsPublic = EntityIndexGeneratorConstants.IsPubliclyAccessible(symbol);
+        var entityIsPublic = SharedRoslynHelpers.IsPubliclyAccessible(symbol);
         SourceLocationInfo? entityLoc = null;
 
         foreach (var attr in ctx.Attributes)
@@ -224,7 +224,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             }
 
             var groupFullName = groupSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            var groupIsPublic = EntityIndexGeneratorConstants.IsPubliclyAccessible(groupSymbol);
+            var groupIsPublic = SharedRoslynHelpers.IsPubliclyAccessible(groupSymbol);
             var isPublic = entityIsPublic && groupIsPublic;
 
             string? nonPublicType = null;
@@ -365,8 +365,8 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
                 spc.ReportDiagnostic(Diagnostic.Create(
                     EntityIndexGeneratorConstants.EntityOrMarkerMustBePublic,
                     entry.Location?.ToLocation() ?? Location.None,
-                    EntityIndexGeneratorConstants.StripGlobalPrefix(entry.NonPublicTypeFullName),
-                    EntityIndexGeneratorConstants.StripGlobalPrefix(entry.NonPublicMarkerName)));
+                    SharedRoslynHelpers.StripGlobalPrefix(entry.NonPublicTypeFullName),
+                    SharedRoslynHelpers.StripGlobalPrefix(entry.NonPublicMarkerName)));
             }
         }
     }
