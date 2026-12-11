@@ -229,7 +229,50 @@ export const UiDoctorRegistrySchema = z.object({
   foreignKeyCount: z.number(),
   constraintCount: z.number(),
   items: z.array(UiDoctorItemSchema),
+  errorCount: z.number().default(0),
+  warningCount: z.number().default(0),
+  infoCount: z.number().default(0),
+  totalIssueCount: z.number().default(0),
 });
+
+export const UiInvalidRoutineSummarySchema = z.object({
+  totalCount: z.number(),
+  countsByType: z.record(z.string(), z.number()),
+  scannedSchemas: z.array(z.string()),
+});
+
+export const UiInvalidRoutineErrorSchema = z.object({
+  sequence: z.number(),
+  line: z.number(),
+  position: z.number(),
+  text: z.string(),
+});
+
+export const UiInvalidRoutineItemSchema = z.object({
+  owner: z.string(),
+  objectType: z.string(),
+  objectName: z.string(),
+  isUnqualifiedOwner: z.boolean(),
+  hasCompileErrors: z.boolean(),
+  errors: z.array(UiInvalidRoutineErrorSchema),
+  hasMoreErrors: z.boolean(),
+  compileHint: z.string(),
+});
+
+export const UiInvalidRoutinePageSchema = z.object({
+  totalCount: z.number(),
+  filteredCount: z.number(),
+  offset: z.number(),
+  limit: z.number(),
+  countsByType: z.record(z.string(), z.number()),
+  scannedSchemas: z.array(z.string()),
+  items: z.array(UiInvalidRoutineItemSchema),
+  error: z.string().nullable().optional(),
+});
+
+export type UiInvalidRoutineSummary = z.infer<typeof UiInvalidRoutineSummarySchema>;
+export type UiInvalidRoutinePage = z.infer<typeof UiInvalidRoutinePageSchema>;
+export type UiInvalidRoutineItem = z.infer<typeof UiInvalidRoutineItemSchema>;
 
 export const UiDoctorSchema = z.object({
   checkedDatabase: z.boolean(),
@@ -242,6 +285,7 @@ export const UiDoctorSchema = z.object({
   crossRegistryChecks: z.array(UiDoctorItemSchema),
   migrationCoverageChecks: z.array(UiDoctorItemSchema),
   databaseChecks: z.array(UiDoctorItemSchema),
+  invalidRoutines: UiInvalidRoutineSummarySchema.nullable().optional(),
 });
 
 export const UiDependencyNodeSchema = z.object({
@@ -512,6 +556,11 @@ export const UiRepairScanSchema = z.object({
   inSyncRegistries: z.array(z.string()),
   registriesWithMissing: z.array(UiRepairRegistrySchema),
   combinedRepairSql: z.string(),
+  offset: z.number().default(0),
+  limit: z.number().default(50),
+  totalMissingCount: z.number().default(0),
+  filteredMissingCount: z.number().default(0),
+  missingCountsByRegistry: z.record(z.string(), z.number()).nullable().optional(),
 });
 
 export type UiRepairFileItem = z.infer<typeof UiRepairFileItemSchema>;
@@ -598,7 +647,50 @@ export const UiAdaptReportSchema = z.object({
   error: z.string().nullable().optional(),
   tables: z.array(UiAdaptTableSchema),
   otherTablesBySchema: z.array(UiAdaptOtherSchemaTablesSchema),
+  offset: z.number().default(0),
+  limit: z.number().default(50),
+  totalTables: z.number().default(0),
+  filteredTables: z.number().default(0),
+  needsAlignmentCount: z.number().default(0),
+  alignedCount: z.number().default(0),
+  totalOtherTables: z.number().default(0),
+  filteredOtherTables: z.number().default(0),
+  issueTypeCounts: z.record(z.string(), z.number()).nullable().optional(),
 });
+
+export const UiDoctorColumnGroupSchema = z.object({
+  columnName: z.string(),
+  propertyName: z.string().nullable().optional(),
+  items: z.array(UiDoctorItemSchema),
+});
+
+export const UiDoctorEntityGroupSchema = z.object({
+  entityKey: z.string(),
+  tableName: z.string().nullable().optional(),
+  tableItems: z.array(UiDoctorItemSchema),
+  columns: z.array(UiDoctorColumnGroupSchema),
+  totalCount: z.number(),
+  hasError: z.boolean(),
+  hasWarning: z.boolean(),
+});
+
+export const UiDoctorIssuesPageSchema = z.object({
+  registryName: z.string(),
+  offset: z.number(),
+  limit: z.number(),
+  totalEntityGroups: z.number(),
+  filteredEntityGroups: z.number(),
+  totalIssueCount: z.number(),
+  severityCounts: z.record(z.string(), z.number()),
+  issueTypeCounts: z.record(z.string(), z.number()),
+  locationCounts: z.record(z.string(), z.number()),
+  ungroupedItems: z.array(UiDoctorItemSchema),
+  entityGroups: z.array(UiDoctorEntityGroupSchema),
+});
+
+export type UiDoctorColumnGroup = z.infer<typeof UiDoctorColumnGroupSchema>;
+export type UiDoctorEntityGroup = z.infer<typeof UiDoctorEntityGroupSchema>;
+export type UiDoctorIssuesPage = z.infer<typeof UiDoctorIssuesPageSchema>;
 
 export const UiAdaptOtherTableColumnSchema = z.object({
   name: z.string(),

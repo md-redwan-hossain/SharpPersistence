@@ -32,7 +32,7 @@ internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
 
     public IProjectedEntityQuery<T> OffsetPaginate(int page, int limit)
     {
-        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = SharpPersistence.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
         return WithQuery(Query.Skip(skip).Take(normalizedLimit));
     }
 

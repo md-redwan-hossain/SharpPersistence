@@ -90,6 +90,7 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     var svc = new UiDataService(loaded);
                     return (svc, svc.BuildOverview());
                 });
+            using var dataServiceDisposable = dataService;
 
             var port = ResolvePort(settings.Port);
             if (settings.Port is null && port != DefaultPort)
@@ -227,7 +228,9 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 Results.Json(dataService.BuildDryRun(), UiDataService.JsonOptions));
 
             app.MapGet("/api/migrations/status", async (CancellationToken ct) =>
-                Results.Json(await dataService.BuildMigrationStatusAsync(ct).ConfigureAwait(false), UiDataService.JsonOptions));
+                Results.Json(
+                    await dataService.BuildMigrationStatusAsync(ct).ConfigureAwait(false),
+                    UiDataService.JsonOptions));
 
             app.MapGet("/api/search", (string? q, int? limit) =>
                 Results.Json(dataService.SearchSchema(q, limit ?? 40), UiDataService.JsonOptions));
@@ -287,6 +290,40 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 return Results.Json(doctor, UiDataService.JsonOptions);
             });
 
+            app.MapGet("/api/doctor/issues", (
+                string? registry,
+                string? severity,
+                string? type,
+                string? location,
+                string? search,
+                int? offset,
+                int? limit) =>
+            {
+                var page = dataService.GetDoctorIssuesPage(
+                    registry, severity, type, location, search, offset ?? 0, limit ?? 50);
+                return Results.Json(page, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/doctor/invalid-routines", async (
+                int? offset,
+                int? limit,
+                string? type,
+                string? search,
+                string? schema,
+                string? registry,
+                CancellationToken ct) =>
+            {
+                var page = await dataService.GetInvalidRoutinesPageAsync(
+                    offset ?? 0,
+                    limit ?? 50,
+                    type,
+                    search,
+                    schema,
+                    registry,
+                    ct);
+                return Results.Json(page, UiDataService.JsonOptions);
+            });
+
             app.MapGet("/api/repair/files", () =>
                 Results.Json(dataService.ListRepairFiles(), UiDataService.JsonOptions));
 
@@ -323,15 +360,30 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 return Results.Json(result, UiDataService.JsonOptions);
             });
 
-            app.MapGet("/api/repair/scan", async (string? registry, CancellationToken ct) =>
+            app.MapGet("/api/repair/scan", async (
+                string? registry,
+                string? search,
+                int? limit,
+                int? offset,
+                bool? refresh,
+                CancellationToken ct) =>
             {
-                var result = await dataService.ScanRepairAsync(registry, ct);
+                var result = await dataService.ScanRepairAsync(registry, ct, search, limit, offset ?? 0, refresh ?? false);
                 return Results.Json(result, UiDataService.JsonOptions);
             });
 
-            app.MapGet("/api/adapt/report", async (string? registry, int? limit, int? offset, CancellationToken ct) =>
+            app.MapGet("/api/adapt/report", async (
+                string? registry,
+                string? mode,
+                string? issueType,
+                string? search,
+                int? limit,
+                int? offset,
+                bool? refresh,
+                CancellationToken ct) =>
             {
-                var result = await dataService.GetAdaptReportAsync(registry, ct, limit, offset ?? 0);
+                var result = await dataService.GetAdaptReportAsync(
+                    registry, ct, limit, offset ?? 0, mode, issueType, search, refresh ?? false);
                 return Results.Json(result, UiDataService.JsonOptions);
             });
 

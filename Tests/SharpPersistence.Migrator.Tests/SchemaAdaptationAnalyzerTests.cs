@@ -470,4 +470,305 @@ public sealed class SchemaAdaptationAnalyzerTests
         Assert.Contains("UQ_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID", idxSuggestion.Summary, StringComparison.Ordinal);
         Assert.Contains(".HasDatabaseName(\"IX_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID\")", idxSuggestion.ConfigSnippet, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AnalyzeCore_OracleForeignKey_TreatsRestrictAndNoActionAsEquivalent()
+    {
+        var userTable = new TableSchema
+        {
+            EntityName = "Acm.User",
+            Schema = "ACM",
+            TableName = "USERS",
+            PrimaryKey = new PrimaryKeySchema { Name = "PK_USERS", ColumnNames = ["ID"] },
+            Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false }]
+        };
+
+        var sessionTable = new TableSchema
+        {
+            EntityName = "Acm.UserSession",
+            Schema = "ACM",
+            TableName = "USER_SESSIONS",
+            PrimaryKey = new PrimaryKeySchema { Name = "PK_USER_SESSIONS", ColumnNames = ["ID"] },
+            Columns =
+            [
+                new ColumnSchema { PropertyName = "Id", ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false },
+                new ColumnSchema { PropertyName = "UserId", ColumnName = "USER_ID", SqlType = "NUMBER(19)", IsNullable = false }
+            ],
+            ForeignKeys =
+            [
+                new ForeignKeySchema
+                {
+                    Name = "FK_USER_USER_SESSION",
+                    DependentColumns = ["USER_ID"],
+                    PrincipalSchema = "ACM",
+                    PrincipalTable = "USERS",
+                    PrincipalColumns = ["ID"],
+                    OnDelete = DbReferentialAction.Restrict
+                }
+            ]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("ACM", "USER_SESSIONS")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ID"] = new LiveColumnInfo(false, "NUMBER(19)"),
+                ["USER_ID"] = new LiveColumnInfo(false, "NUMBER(19)")
+            }
+        };
+
+        var liveObjects = new LiveTableObjects
+        {
+            PrimaryKey = new LivePrimaryKeyInfo("PK_USER_SESSIONS", ["ID"])
+        };
+        liveObjects.ForeignKeys["FK_USER_USER_SESSION"] = new LiveForeignKeyInfo(
+            "FK_USER_USER_SESSION",
+            ["USER_ID"],
+            "ACM",
+            "USERS",
+            ["ID"],
+            DbReferentialAction.NoAction,
+            IsValidated: true);
+
+        var liveObjs = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("ACM", "USER_SESSIONS")] = liveObjects
+        };
+
+        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        {
+            Dialect = SqlDialect.Oracle,
+            IdentifierCase = SqlIdentifierCase.UpperSnakeCase
+        });
+
+        var report = analyzer.AnalyzeCore(
+            [("AcmRegistry", sessionTable)],
+            [("AcmRegistry", userTable), ("AcmRegistry", sessionTable)],
+            liveCols,
+            liveObjs,
+            []);
+
+        var tbl = Assert.Single(report.Tables);
+        Assert.True(tbl.IsAligned);
+        Assert.Empty(tbl.ConstraintSuggestions);
+    }
+
+    [Fact]
+    public void AnalyzeCore_OracleForeignKey_ReportsBothCSharpAndLiveOnActualMismatch()
+    {
+        var userTable = new TableSchema
+        {
+            EntityName = "Acm.User",
+            Schema = "ACM",
+            TableName = "USERS",
+            PrimaryKey = new PrimaryKeySchema { Name = "PK_USERS", ColumnNames = ["ID"] },
+            Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false }]
+        };
+
+        var sessionTable = new TableSchema
+        {
+            EntityName = "Acm.UserSession",
+            Schema = "ACM",
+            TableName = "USER_SESSIONS",
+            PrimaryKey = new PrimaryKeySchema { Name = "PK_USER_SESSIONS", ColumnNames = ["ID"] },
+            Columns =
+            [
+                new ColumnSchema { PropertyName = "Id", ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false },
+                new ColumnSchema { PropertyName = "UserId", ColumnName = "USER_ID", SqlType = "NUMBER(19)", IsNullable = false }
+            ],
+            ForeignKeys =
+            [
+                new ForeignKeySchema
+                {
+                    Name = "FK_USER_USER_SESSION",
+                    DependentColumns = ["USER_ID"],
+                    PrincipalSchema = "ACM",
+                    PrincipalTable = "USERS",
+                    PrincipalColumns = ["ID"],
+                    OnDelete = DbReferentialAction.Cascade
+                }
+            ]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("ACM", "USER_SESSIONS")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ID"] = new LiveColumnInfo(false, "NUMBER(19)"),
+                ["USER_ID"] = new LiveColumnInfo(false, "NUMBER(19)")
+            }
+        };
+
+        var liveObjects = new LiveTableObjects
+        {
+            PrimaryKey = new LivePrimaryKeyInfo("PK_USER_SESSIONS", ["ID"])
+        };
+        liveObjects.ForeignKeys["FK_USER_USER_SESSION"] = new LiveForeignKeyInfo(
+            "FK_USER_USER_SESSION",
+            ["USER_ID"],
+            "ACM",
+            "USERS",
+            ["ID"],
+            DbReferentialAction.NoAction,
+            IsValidated: true);
+
+        var liveObjs = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("ACM", "USER_SESSIONS")] = liveObjects
+        };
+
+        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        {
+            Dialect = SqlDialect.Oracle,
+            IdentifierCase = SqlIdentifierCase.UpperSnakeCase
+        });
+
+        var report = analyzer.AnalyzeCore(
+            [("AcmRegistry", sessionTable)],
+            [("AcmRegistry", userTable), ("AcmRegistry", sessionTable)],
+            liveCols,
+            liveObjs,
+            []);
+
+        var tbl = Assert.Single(report.Tables);
+        var fkSuggestion = Assert.Single(tbl.ConstraintSuggestions, c => c.Kind == "ForeignKey");
+        Assert.Contains("C#: ON DELETE Cascade", fkSuggestion.Summary, StringComparison.Ordinal);
+        Assert.Contains("Live: ON DELETE NoAction", fkSuggestion.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnalyzeCore_ReportsColumnNameCaseMismatch_AndEmitsHasColumnNameSnippet()
+    {
+        var table = new TableSchema
+        {
+            EntityName = "Smm.GmtMachineStatus",
+            Schema = "SMM",
+            TableName = "GMT_MACHINE_STATUS",
+            PrimaryKey = new PrimaryKeySchema { Name = "PK_GMT_MACHINE_STATUS", ColumnNames = ["ID"] },
+            Columns =
+            [
+                new ColumnSchema { PropertyName = "Id", ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false }
+            ]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("SMM", "GMT_MACHINE_STATUS")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Id"] = new LiveColumnInfo(false, "NUMBER(19)")
+            }
+        };
+
+        var liveObjs = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("SMM", "GMT_MACHINE_STATUS")] = new LiveTableObjects
+            {
+                PrimaryKey = new LivePrimaryKeyInfo("PK_GMT_MACHINE_STATUS", ["Id"])
+            }
+        };
+
+        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        {
+            Dialect = SqlDialect.Oracle,
+            IdentifierCase = SqlIdentifierCase.UpperSnakeCase
+        });
+
+        var report = analyzer.AnalyzeCore(
+            [("SmmRegistry", table)],
+            [("SmmRegistry", table)],
+            liveCols,
+            liveObjs,
+            []);
+
+        var tbl = Assert.Single(report.Tables);
+        Assert.False(tbl.IsAligned);
+        Assert.False(tbl.IsTableNameCaseMismatch);
+        var col = Assert.Single(tbl.ColumnMismatches);
+        Assert.True(col.IsNameCaseMismatch);
+        Assert.False(col.IsTypeMismatch);
+        Assert.False(col.IsNullabilityMismatch);
+        Assert.Equal("ID", col.ColumnName);
+        Assert.Equal("Id", col.LiveColumnName);
+        Assert.Equal("builder.Property(x => x.Id).HasColumnName(\"Id\");", col.ConfigSnippet);
+    }
+
+    [Fact]
+    public void AnalyzeCore_ReportsTableNameCaseMismatch_WhenLiveTableDiffersOnlyInCase()
+    {
+        var table = new TableSchema
+        {
+            EntityName = "Smm.GmtMachineStatus",
+            Schema = "SMM",
+            TableName = "GMT_MACHINE_STATUS",
+            PrimaryKey = new PrimaryKeySchema { Name = "PK_GMT_MACHINE_STATUS", ColumnNames = ["ID"] },
+            Columns =
+            [
+                new ColumnSchema { PropertyName = "Id", ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false }
+            ]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("SMM", "Gmt_Machine_Status")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ID"] = new LiveColumnInfo(false, "NUMBER(19)")
+            }
+        };
+
+        var liveObjs = new Dictionary<(string Schema, string Table), LiveTableObjects>(
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+        {
+            [("SMM", "Gmt_Machine_Status")] = new LiveTableObjects
+            {
+                PrimaryKey = new LivePrimaryKeyInfo("PK_GMT_MACHINE_STATUS", ["ID"])
+            }
+        };
+
+        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        {
+            Dialect = SqlDialect.Oracle,
+            IdentifierCase = SqlIdentifierCase.UpperSnakeCase
+        });
+
+        var report = analyzer.AnalyzeCore(
+            [("SmmRegistry", table)],
+            [("SmmRegistry", table)],
+            liveCols,
+            liveObjs,
+            []);
+
+        var tbl = Assert.Single(report.Tables);
+        Assert.False(tbl.IsAligned);
+        Assert.True(tbl.IsTableNameCaseMismatch);
+        Assert.Equal("Gmt_Machine_Status", tbl.LiveTableName);
+        Assert.Empty(tbl.ColumnMismatches);
+    }
+
+    [Fact]
+    public void ResolveLiveQueryTables_RewritesOnlyCaseMismatchedTableNames()
+    {
+        var aligned = new TableSchema { EntityName = "Smm.Machine", Schema = "SMM", TableName = "GMT_MACHINE" };
+        var mismatched = new TableSchema { EntityName = "Smm.GmtMachineStatus", Schema = "SMM", TableName = "GMT_MACHINE_STATUS" };
+        var targets = new List<(string, TableSchema)>
+        {
+            ("SmmRegistry", aligned),
+            ("SmmRegistry", mismatched)
+        };
+
+        var exactNames = new List<(string, string)> { ("SMM", "GMT_MACHINE"), ("SMM", "GMT_MACHINE_STATUS") };
+        Assert.Same(targets, SchemaAdaptationAnalyzer.ResolveLiveQueryTables(targets, exactNames));
+
+        var mixedNames = new List<(string, string)> { ("SMM", "GMT_MACHINE"), ("SMM", "Gmt_Machine_Status") };
+        var resolved = SchemaAdaptationAnalyzer.ResolveLiveQueryTables(targets, mixedNames);
+        Assert.Equal("GMT_MACHINE", resolved[0].Table.TableName);
+        Assert.Equal("Gmt_Machine_Status", resolved[1].Table.TableName);
+        Assert.Equal("SMM", resolved[1].Table.Schema);
+    }
 }

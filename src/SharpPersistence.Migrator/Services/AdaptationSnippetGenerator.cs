@@ -651,7 +651,15 @@ internal static class AdaptationSnippetGenerator
         return true;
     }
 
-    private static string EscapeCSharp(string value) =>
+    internal static string BuildTableNameConfigSnippet(string liveTableName, string? schema)
+    {
+        var escapedLive = EscapeCSharp(liveTableName);
+        return string.IsNullOrWhiteSpace(schema)
+            ? $"builder.ToTable(\"{escapedLive}\");"
+            : $"builder.ToTable(\"{escapedLive}\", \"{EscapeCSharp(schema)}\");";
+    }
+
+    internal static string EscapeCSharp(string value) =>
         value.Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("\"", "\\\"", StringComparison.Ordinal);
 }

@@ -53,15 +53,16 @@ internal static class TargetAssemblyLoader
         if (!settings.NoBuild)
         {
             var buildSw = Stopwatch.StartNew();
-            CliStatus.Run($"Building {startupDisplayPath}...", () =>
+            await CliStatus.RunAsync($"Building {startupDisplayPath}...", async () =>
             {
-                BuildStartupProject(csprojPath);
-            });
+                await BuildStartupProjectAsync(csprojPath, cancellationToken).ConfigureAwait(false);
+                return 0;
+            }).ConfigureAwait(false);
             buildSw.Stop();
             buildSeconds = buildSw.Elapsed.TotalSeconds;
         }
 
-        var (assemblyPath, projectDir) = LocateStartupAssembly(csprojPath);
+        var (assemblyPath, projectDir) = await LocateStartupAssemblyAsync(csprojPath, cancellationToken).ConfigureAwait(false);
         CliVersionGuard.Enforce(assemblyPath, settings.IsMutatingCommand, settings.IgnoreVersionMismatch);
         var rawAssemblyDir = Path.GetDirectoryName(assemblyPath) ?? projectDir;
         var assemblyDir = Path.EndsInDirectorySeparator(rawAssemblyDir)
@@ -304,10 +305,12 @@ internal static class TargetAssemblyLoader
         public void Dispose() => _listenerSubscription?.Dispose();
     }
 
-    private static (string AssemblyPath, string StartupDir) LocateStartupAssembly(string csprojPath)
+    private static async Task<(string AssemblyPath, string StartupDir)> LocateStartupAssemblyAsync(
+        string csprojPath,
+        CancellationToken ct)
     {
         var startupDir = Path.GetDirectoryName(csprojPath)!;
-        var dll = TryResolveTargetPathViaMsBuild(csprojPath);
+        var dll = await TryResolveTargetPathViaMsBuildAsync(csprojPath, ct).ConfigureAwait(false);
         var assemblyName = ReadAssemblyName(csprojPath);
         var binDir = Path.Combine(startupDir, "bin");
 
@@ -337,39 +340,24 @@ internal static class TargetAssemblyLoader
         return (dll, startupDir);
     }
 
-    private static string? TryResolveTargetPathViaMsBuild(string csprojPath, string? targetFramework = null)
+    private static async Task<string?> TryResolveTargetPathViaMsBuildAsync(
+        string csprojPath,
+        CancellationToken ct,
+        string? targetFramework = null)
     {
         try
         {
-            var psi = new ProcessStartInfo("dotnet")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            };
-            psi.ArgumentList.Add("msbuild");
-            psi.ArgumentList.Add(csprojPath);
-            psi.ArgumentList.Add("-getProperty:TargetPath");
+            var args = new List<string> { "msbuild", csprojPath, "-getProperty:TargetPath" };
             if (!string.IsNullOrWhiteSpace(targetFramework))
             {
-                psi.ArgumentList.Add($"-p:TargetFramework={targetFramework}");
+                args.Add($"-p:TargetFramework={targetFramework}");
             }
-            psi.ArgumentList.Add("-nologo");
+            args.Add("-nologo");
 
-            using var process = Process.Start(psi);
-            if (process is null)
+            var (exitCode, stdout, _) = await RunDotnetProcessAsync(args, ct).ConfigureAwait(false);
+            if (exitCode == 0)
             {
-                return null;
-            }
-
-            var stdoutTask = process.StandardOutput.ReadToEndAsync();
-            var stderrTask = process.StandardError.ReadToEndAsync();
-            Task.WhenAll(stdoutTask, stderrTask).GetAwaiter().GetResult();
-            process.WaitForExit();
-
-            if (process.ExitCode == 0)
-            {
-                var candidate = stdoutTask.Result
+                var candidate = stdout
                     .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .LastOrDefault();
                 if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
@@ -380,40 +368,28 @@ internal static class TargetAssemblyLoader
 
             if (targetFramework is null)
             {
-                var tfmPsi = new ProcessStartInfo("dotnet")
+                var (tfmExitCode, tfmOut, _) = await RunDotnetProcessAsync(
+                    ["msbuild", csprojPath, "-getProperty:TargetFrameworks", "-nologo"],
+                    ct).ConfigureAwait(false);
+                if (tfmExitCode == 0)
                 {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false
-                };
-                tfmPsi.ArgumentList.Add("msbuild");
-                tfmPsi.ArgumentList.Add(csprojPath);
-                tfmPsi.ArgumentList.Add("-getProperty:TargetFrameworks");
-                tfmPsi.ArgumentList.Add("-nologo");
-
-                using var tfmProc = Process.Start(tfmPsi);
-                if (tfmProc is not null)
-                {
-                    var tfmOut = tfmProc.StandardOutput.ReadToEndAsync();
-                    var tfmErr = tfmProc.StandardError.ReadToEndAsync();
-                    Task.WhenAll(tfmOut, tfmErr).GetAwaiter().GetResult();
-                    tfmProc.WaitForExit();
-                    if (tfmProc.ExitCode == 0)
+                    var tfms = tfmOut
+                        .Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    var runtimeTfm = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
+                    var chosenTfm = tfms.FirstOrDefault(t => string.Equals(t, runtimeTfm, StringComparison.OrdinalIgnoreCase))
+                        ?? tfms.FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(chosenTfm))
                     {
-                        var tfms = tfmOut.Result
-                            .Split([';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                        var runtimeTfm = $"net{Environment.Version.Major}.{Environment.Version.Minor}";
-                        var chosenTfm = tfms.FirstOrDefault(t => string.Equals(t, runtimeTfm, StringComparison.OrdinalIgnoreCase))
-                            ?? tfms.FirstOrDefault();
-                        if (!string.IsNullOrWhiteSpace(chosenTfm))
-                        {
-                            return TryResolveTargetPathViaMsBuild(csprojPath, chosenTfm);
-                        }
+                        return await TryResolveTargetPathViaMsBuildAsync(csprojPath, ct, chosenTfm).ConfigureAwait(false);
                     }
                 }
             }
 
             return null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch
         {
@@ -421,7 +397,23 @@ internal static class TargetAssemblyLoader
         }
     }
 
-    private static void BuildStartupProject(string csprojPath)
+    private static async Task BuildStartupProjectAsync(string csprojPath, CancellationToken ct)
+    {
+        var (exitCode, stdout, stderr) = await RunDotnetProcessAsync(
+            ["build", csprojPath, "--nologo", "-v", "q"],
+            ct).ConfigureAwait(false);
+
+        if (exitCode != 0)
+        {
+            var summary = FormatBuildFailureOutput(stdout, stderr, CliEnvironment.IsVerbose());
+            throw new InvalidOperationException(
+                $"Building '{csprojPath}' failed (exit code {exitCode}).{Environment.NewLine}{summary}");
+        }
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunDotnetProcessAsync(
+        IReadOnlyList<string> arguments,
+        CancellationToken ct)
     {
         var psi = new ProcessStartInfo("dotnet")
         {
@@ -429,25 +421,42 @@ internal static class TargetAssemblyLoader
             RedirectStandardError = true,
             UseShellExecute = false
         };
-        psi.ArgumentList.Add("build");
-        psi.ArgumentList.Add(csprojPath);
-        psi.ArgumentList.Add("--nologo");
-        psi.ArgumentList.Add("-v");
-        psi.ArgumentList.Add("q");
+        foreach (var arg in arguments)
+        {
+            psi.ArgumentList.Add(arg);
+        }
 
         using var process = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start 'dotnet build'.");
+            ?? throw new InvalidOperationException($"Failed to start 'dotnet {arguments[0]}'.");
 
-        var stdoutTask = process.StandardOutput.ReadToEndAsync();
-        var stderrTask = process.StandardError.ReadToEndAsync();
-        Task.WhenAll(stdoutTask, stderrTask).GetAwaiter().GetResult();
-        process.WaitForExit();
-
-        if (process.ExitCode != 0)
+        try
         {
-            var summary = FormatBuildFailureOutput(stdoutTask.Result, stderrTask.Result, CliEnvironment.IsVerbose());
-            throw new InvalidOperationException(
-                $"Building '{csprojPath}' failed (exit code {process.ExitCode}).{Environment.NewLine}{summary}");
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+            var stderrTask = process.StandardError.ReadToEndAsync(ct);
+            await process.WaitForExitAsync(ct).ConfigureAwait(false);
+            var stdout = await stdoutTask.ConfigureAwait(false);
+            var stderr = await stderrTask.ConfigureAwait(false);
+            return (process.ExitCode, stdout, stderr);
+        }
+        catch (OperationCanceledException)
+        {
+            TryKillProcessTree(process);
+            throw;
+        }
+    }
+
+    private static void TryKillProcessTree(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup on cancellation.
         }
     }
 

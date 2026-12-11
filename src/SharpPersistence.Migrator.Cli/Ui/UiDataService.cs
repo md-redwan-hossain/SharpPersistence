@@ -7,7 +7,7 @@ using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Cli.Ui;
 
-internal sealed class UiDataService
+internal sealed class UiDataService : IDisposable
 {
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -17,6 +17,8 @@ internal sealed class UiDataService
 
     private readonly LoadedMigrationContext _loaded;
     private readonly UiLiveDbService _liveDb;
+
+    public void Dispose() => _liveDb.Dispose();
     private readonly string? _scanError;
     private readonly IReadOnlyList<(string RegistryName, DbMigratorModel Model)> _scannedRegistries;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
@@ -425,33 +427,181 @@ internal sealed class UiDataService
         return MigrationScriptGenerator.GetUndoSqlPath(fullPath);
     }
 
+    private UiDoctorDto? _cachedDoctorDto;
+
     public async Task<UiDoctorDto> BuildDoctorAsync(bool checkDatabase, CancellationToken ct)
     {
         var report = await _loaded.Manager.DiagnoseAsync(
             registryFilter: null,
             checkDatabase: checkDatabase,
-            ct: ct);
+            ct: ct,
+            includeInvalidRoutineDetails: false);
 
-        return new UiDoctorDto(
+        var mappedDbChecks = MapDoctorItems(report.DatabaseChecks);
+        var fullRegistries = report.RegistryReports
+            .Select(r => new UiDoctorRegistryDto(
+                r.RegistryName,
+                r.EntityCount,
+                r.ExcludedEntityCount,
+                r.ColumnCount,
+                r.ForeignKeyCount,
+                r.ConstraintCount,
+                MapDoctorItems(r.Items, r.RegistryName)))
+            .ToList();
+
+        var invalidRoutines = report.InvalidRoutines is null
+            ? null
+            : new UiInvalidRoutineSummaryDto(
+                report.InvalidRoutines.TotalCount,
+                report.InvalidRoutines.CountsByType,
+                report.InvalidRoutines.ScannedSchemas);
+
+        var fullDto = new UiDoctorDto(
             CheckedDatabase: report.CheckedDatabase,
             PassedCount: report.PassedCount,
             InfoCount: report.InfoCount,
             WarningCount: report.WarningCount,
             ErrorCount: report.ErrorCount,
             WiringChecks: MapDoctorItems(report.WiringChecks),
-            RegistryReports: report.RegistryReports
-                .Select(r => new UiDoctorRegistryDto(
-                    r.RegistryName,
-                    r.EntityCount,
-                    r.ExcludedEntityCount,
-                    r.ColumnCount,
-                    r.ForeignKeyCount,
-                    r.ConstraintCount,
-                    MapDoctorItems(r.Items, r.RegistryName)))
-                .ToList(),
+            RegistryReports: fullRegistries,
             CrossRegistryChecks: MapDoctorItems(report.CrossRegistryChecks),
             MigrationCoverageChecks: MapDoctorItems(report.MigrationCoverageChecks),
-            DatabaseChecks: MapDoctorItems(report.DatabaseChecks));
+            DatabaseChecks: mappedDbChecks,
+            InvalidRoutines: invalidRoutines);
+
+        Volatile.Write(ref _cachedDoctorDto, fullDto);
+
+        var dbByReg = mappedDbChecks
+            .Where(static i => !string.IsNullOrWhiteSpace(i.RegistryName) && i.Severity != "Pass")
+            .GroupBy(static i => i.RegistryName!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(static g => g.Key, static g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
+        var seenRegs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var slimRegistries = new List<UiDoctorRegistryDto>(fullRegistries.Count + dbByReg.Count);
+        foreach (var reg in fullRegistries)
+        {
+            seenRegs.Add(reg.RegistryName);
+            var combined = reg.Items.Where(static i => i.Severity != "Pass")
+                .Concat(dbByReg.TryGetValue(reg.RegistryName, out var extra) ? extra : [])
+                .ToList();
+            slimRegistries.Add(reg with
+            {
+                Items = [],
+                ErrorCount = combined.Count(static i => i.Severity == "Error"),
+                WarningCount = combined.Count(static i => i.Severity == "Warning"),
+                InfoCount = combined.Count(static i => i.Severity == "Info"),
+                TotalIssueCount = combined.Count
+            });
+        }
+
+        foreach (var (regName, extra) in dbByReg)
+        {
+            if (seenRegs.Add(regName))
+            {
+                slimRegistries.Add(new UiDoctorRegistryDto(
+                    regName, 0, 0, 0, 0, 0, [],
+                    ErrorCount: extra.Count(static i => i.Severity == "Error"),
+                    WarningCount: extra.Count(static i => i.Severity == "Warning"),
+                    InfoCount: extra.Count(static i => i.Severity == "Info"),
+                    TotalIssueCount: extra.Count));
+            }
+        }
+
+        var generalDbChecks = mappedDbChecks
+            .Where(static i => string.IsNullOrWhiteSpace(i.RegistryName))
+            .ToList();
+
+        return fullDto with
+        {
+            RegistryReports = slimRegistries,
+            DatabaseChecks = generalDbChecks
+        };
+    }
+
+    public UiDoctorIssuesPageDto GetDoctorIssuesPage(
+        string? registry,
+        string? severity,
+        string? issueType,
+        string? location,
+        string? search,
+        int offset,
+        int limit)
+    {
+        var doctor = Volatile.Read(ref _cachedDoctorDto);
+        if (doctor is null || string.IsNullOrWhiteSpace(registry))
+        {
+            return new UiDoctorIssuesPageDto(
+                registry ?? string.Empty, Math.Max(0, offset), Math.Clamp(limit <= 0 ? 50 : limit, 1, 200),
+                0, 0, 0,
+                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+                [], []);
+        }
+
+        var regItems = new List<UiDoctorItemDto>();
+        var regReport = doctor.RegistryReports.FirstOrDefault(
+            r => string.Equals(r.RegistryName, registry, StringComparison.OrdinalIgnoreCase));
+        if (regReport is not null)
+        {
+            regItems.AddRange(regReport.Items.Where(static i => i.Severity != "Pass"));
+        }
+
+        regItems.AddRange(doctor.DatabaseChecks.Where(
+            i => i.Severity != "Pass" && string.Equals(i.RegistryName, registry, StringComparison.OrdinalIgnoreCase)));
+
+        return UiDoctorIssuesHelper.BuildPage(
+            registry, regItems, severity, issueType, location, search, offset, limit);
+    }
+
+    public async Task<UiInvalidRoutinePageDto> GetInvalidRoutinesPageAsync(
+        int offset,
+        int limit,
+        string? objectType,
+        string? search,
+        string? schema,
+        string? registry,
+        CancellationToken ct)
+    {
+        try
+        {
+            var page = await _loaded.Manager
+                .ReadInvalidRoutinesPageAsync(
+                    registryFilter: registry,
+                    query: new InvalidRoutineQuery(offset, limit, objectType, search, schema),
+                    ct: ct)
+                .ConfigureAwait(false);
+
+            return new UiInvalidRoutinePageDto(
+                page.TotalCount,
+                page.FilteredCount,
+                page.Offset,
+                page.Limit,
+                page.CountsByType,
+                page.ScannedSchemas,
+                page.Items.Select(static item => new UiInvalidRoutineItemDto(
+                    item.Owner,
+                    item.ObjectType,
+                    item.ObjectName,
+                    item.IsUnqualifiedOwner,
+                    item.HasCompileErrors,
+                    item.Errors.Select(static e => new UiInvalidRoutineErrorDto(e.Sequence, e.Line, e.Position, e.Text)).ToList(),
+                    item.HasMoreErrors,
+                    item.CompileHint)).ToList());
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var root = MigrationDoctor.UnwrapException(ex);
+            return new UiInvalidRoutinePageDto(
+                0,
+                0,
+                Math.Max(0, offset),
+                Math.Clamp(limit <= 0 ? 50 : limit, 1, 200),
+                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+                [],
+                [],
+                Error: root.Message);
+        }
     }
 
     public async Task<UiMigrationStatusDto> BuildMigrationStatusAsync(CancellationToken ct)
@@ -467,14 +617,10 @@ internal sealed class UiDataService
                 AppliedAt: s.AppliedAt))
             .ToList();
 
-        var appliedCount = scripts.Count(static s => s.IsApplied && !s.HasChecksumMismatch);
-        var mismatchCount = scripts.Count(static s => s.HasChecksumMismatch);
-        var pendingCount = scripts.Count(static s => !s.IsApplied);
-
         return new UiMigrationStatusDto(
-            AppliedCount: appliedCount,
-            PendingCount: pendingCount,
-            ChecksumMismatchCount: mismatchCount,
+            AppliedCount: scripts.Count(static s => s.IsApplied && !s.HasChecksumMismatch),
+            PendingCount: scripts.Count(static s => !s.IsApplied),
+            ChecksumMismatchCount: scripts.Count(static s => s.HasChecksumMismatch),
             Scripts: scripts);
     }
 
@@ -812,8 +958,14 @@ internal sealed class UiDataService
         return File.ReadAllText(fullPath);
     }
 
-    public Task<UiRepairScanDto> ScanRepairAsync(string? registryFilter, CancellationToken ct) =>
-        _liveDb.ScanRepairAsync(registryFilter, ct);
+    public Task<UiRepairScanDto> ScanRepairAsync(
+        string? registryFilter,
+        CancellationToken ct,
+        string? search = null,
+        int? limit = null,
+        int offset = 0,
+        bool refresh = false) =>
+        _liveDb.ScanRepairAsync(registryFilter, ct, search, limit, offset, refresh);
 
     public async Task<UiTableLiveDiffDto?> CheckTableLiveDiffAsync(string registryName, string entityName, CancellationToken ct) =>
         _tableLookup.TryGetValue((registryName, entityName), out var table)
@@ -824,8 +976,12 @@ internal sealed class UiDataService
         string? registryFilter,
         CancellationToken ct,
         int? limit = null,
-        int offset = 0) =>
-        _liveDb.GetAdaptReportAsync(registryFilter, ct, limit, offset);
+        int offset = 0,
+        string? mode = null,
+        string? issueType = null,
+        string? search = null,
+        bool refresh = false) =>
+        _liveDb.GetAdaptReportAsync(registryFilter, ct, limit, offset, mode, issueType, search, refresh);
 
     public Task<UiAdaptOtherTableInspectionDto> InspectOtherTableAsync(string schema, string tableName, CancellationToken ct) =>
         _liveDb.InspectOtherTableAsync(schema, tableName, ct);

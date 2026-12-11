@@ -31,16 +31,10 @@ import {
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Combobox } from "./ui/combobox";
+import { PaginationBar } from "./ui/pagination-bar";
 
 type FilterMode = "needs-alignment" | "aligned" | "other-tables";
 type IssueTypeFilter = "mismatch" | "unmapped-col" | "foreign-key" | "index" | "primary-key" | "other";
-
-function getConstraintFilterKey(kind: string): IssueTypeFilter {
-  if (kind === "ForeignKey") return "foreign-key";
-  if (kind === "Index") return "index";
-  if (kind === "PrimaryKey") return "primary-key";
-  return "other";
-}
 
 interface Props {
   registries: string[];
@@ -128,8 +122,6 @@ function formatAdaptExport(dialect: string, tables: UiAdaptTable[], markdown: bo
   ];
   return [...header, ...targets.map((t) => formatTableExport(t, markdown))].join(markdown ? "\n" : "\n\n");
 }
-
-const ADAPT_PAGE_SIZE = 100;
 
 function CopyInlineButton({ text, label }: { text: string | (() => string); label?: string }) {
   const [copied, setCopied] = useState(false);
@@ -352,15 +344,16 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
   const [filterMode, setFilterMode] = useState<FilterMode>("needs-alignment");
   const [selectedIssueType, setSelectedIssueType] = useState<IssueTypeFilter | "all">("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [limit, setLimit] = useState(50);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [visibleCount, setVisibleCount] = useState(ADAPT_PAGE_SIZE);
-  const [otherVisibleCounts, setOtherVisibleCounts] = useState<Record<string, number>>({});
   const [copiedAllMode, setCopiedAllMode] = useState<"markdown" | "text" | null>(null);
 
   useEffect(() => {
-    setVisibleCount(ADAPT_PAGE_SIZE);
-    setOtherVisibleCounts({});
-  }, [filterMode, selectedIssueType, search, report]);
+    const id = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(id);
+  }, [search]);
 
   const [selectedOther, setSelectedOther] = useState<{ schema: string; table: string } | null>(null);
   const [otherInspection, setOtherInspection] = useState<UiAdaptOtherTableInspection | null>(null);
@@ -368,6 +361,8 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
   const [otherError, setOtherError] = useState<string | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
   const otherAbortRef = useRef<AbortController | null>(null);
+  const hasScannedRef = useRef(Boolean(report && report.connected));
+  const filterEffectMountedRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -391,22 +386,45 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
       ? selectedRegistry
       : registries[0] ?? "";
 
-  const runScan = async (registryOverride?: string) => {
-    const targetRegistry = registryOverride ?? activeRegistry;
+  const runScan = async (opts?: {
+    registry?: string;
+    mode?: FilterMode;
+    issueType?: IssueTypeFilter | "all";
+    search?: string;
+    offset?: number;
+    limit?: number;
+    refresh?: boolean;
+  }) => {
+    const targetRegistry = opts?.registry ?? activeRegistry;
     if (!targetRegistry) return;
     scanAbortRef.current?.abort();
     const controller = new AbortController();
     scanAbortRef.current = controller;
 
+    const nextMode = opts?.mode ?? filterMode;
+    const nextIssueType = opts?.issueType ?? selectedIssueType;
+    const nextSearch = opts?.search ?? debouncedSearch;
+    const nextOffset = opts?.offset ?? offset;
+    const nextLimit = opts?.limit ?? limit;
+
     setLoading(true);
     setError(null);
     try {
       const data = await fetchValidatedJson(
-        API_ROUTES.adaptReport(targetRegistry),
+        API_ROUTES.adaptReport({
+          registry: targetRegistry,
+          mode: nextMode,
+          issueType: nextMode === "needs-alignment" && nextIssueType !== "all" ? nextIssueType : undefined,
+          search: nextSearch || undefined,
+          offset: nextOffset,
+          limit: nextLimit,
+          refresh: opts?.refresh,
+        }),
         UiAdaptReportSchema,
         controller.signal
       );
       if (controller.signal.aborted) return;
+      hasScannedRef.current = data.connected;
       onReportLoaded(data, data.connected ? targetRegistry : null);
       if (!data.connected && data.error) {
         setError(data.error);
@@ -422,6 +440,25 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
       }
     }
   };
+
+  useEffect(() => {
+    if (!filterEffectMountedRef.current) {
+      filterEffectMountedRef.current = true;
+      return;
+    }
+    if (!hasScannedRef.current || !activeRegistry) return;
+    setOffset(0);
+    void runScan({
+      registry: activeRegistry,
+      mode: filterMode,
+      issueType: selectedIssueType,
+      search: debouncedSearch,
+      offset: 0,
+      limit,
+      refresh: false,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterMode, selectedIssueType, debouncedSearch]);
 
   const inspectOtherTable = async (schema: string, table: string) => {
     otherAbortRef.current?.abort();
@@ -455,116 +492,54 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
 
   const handleRegistryChange = (nextRegistry: string) => {
     setSelectedRegistry(nextRegistry);
+    setOffset(0);
     otherAbortRef.current?.abort();
     setSelectedOther(null);
     setOtherInspection(null);
     setOtherError(null);
     if (report && nextRegistry !== scannedRegistry) {
-      void runScan(nextRegistry);
+      onReportLoaded(null, nextRegistry);
+      void runScan({ registry: nextRegistry, offset: 0, refresh: false });
     }
   };
 
-  const query = search.trim().toLowerCase();
+  const handleOffsetChange = (nextOffset: number) => {
+    setOffset(nextOffset);
+    void runScan({ offset: nextOffset, refresh: false });
+  };
 
-  const registryScopedTables = useMemo(() => {
-    if (!report) return [];
-    return report.tables.filter(
-      (t) => !activeRegistry || t.registryName === activeRegistry
-    );
-  }, [report, activeRegistry]);
+  const handleLimitChange = (nextLimit: number) => {
+    setLimit(nextLimit);
+    setOffset(0);
+    void runScan({ offset: 0, limit: nextLimit, refresh: false });
+  };
 
-  const issueTypeCounts = useMemo(() => {
-    const counts: Record<IssueTypeFilter, number> = {
-      mismatch: 0,
-      "unmapped-col": 0,
-      "foreign-key": 0,
-      index: 0,
-      "primary-key": 0,
-      other: 0,
-    };
-    for (const t of registryScopedTables) {
-      if (t.isAligned) continue;
-      counts.mismatch += t.columnMismatches.length;
-      counts["unmapped-col"] += t.unmappedColumns.length;
-      for (const c of t.constraintSuggestions) {
-        counts[getConstraintFilterKey(c.kind)] += 1;
-      }
-    }
-    return counts;
-  }, [registryScopedTables]);
+  const issueTypeCounts: Record<IssueTypeFilter, number> = {
+    mismatch: report?.issueTypeCounts?.["mismatch"] ?? 0,
+    "unmapped-col": report?.issueTypeCounts?.["unmapped-col"] ?? 0,
+    "foreign-key": report?.issueTypeCounts?.["foreign-key"] ?? 0,
+    index: report?.issueTypeCounts?.["index"] ?? 0,
+    "primary-key": report?.issueTypeCounts?.["primary-key"] ?? 0,
+    other: report?.issueTypeCounts?.["other"] ?? 0,
+  };
 
-  const filteredTables = useMemo(() => {
-    const hasTypeFilter = filterMode === "needs-alignment" && selectedIssueType !== "all";
+  const filteredTables = report?.tables ?? [];
+  const filteredOtherSchemas = report?.otherTablesBySchema ?? [];
 
-    return registryScopedTables
-      .filter((t) => {
-        if (filterMode === "needs-alignment" && t.isAligned) return false;
-        if (filterMode === "aligned" && !t.isAligned) return false;
-        return true;
-      })
-      .map((t) => {
-        if (!hasTypeFilter) return t;
-        return {
-          ...t,
-          columnMismatches: selectedIssueType === "mismatch" ? t.columnMismatches : [],
-          unmappedColumns: selectedIssueType === "unmapped-col" ? t.unmappedColumns : [],
-          constraintSuggestions: t.constraintSuggestions.filter(
-            (c) => getConstraintFilterKey(c.kind) === selectedIssueType
-          ),
-        };
-      })
-      .filter((t) => {
-        if (
-          hasTypeFilter &&
-          t.columnMismatches.length === 0 &&
-          t.unmappedColumns.length === 0 &&
-          t.constraintSuggestions.length === 0
-        ) {
-          return false;
-        }
-        if (!query) return true;
-        return (
-          t.entityName.toLowerCase().includes(query) ||
-          t.tableName.toLowerCase().includes(query) ||
-          t.qualifiedName.toLowerCase().includes(query) ||
-          t.columnMismatches.some(
-            (m) => m.columnName.toLowerCase().includes(query) || m.propertyName.toLowerCase().includes(query)
-          ) ||
-          t.unmappedColumns.some((u) => u.columnName.toLowerCase().includes(query)) ||
-          t.constraintSuggestions.some((c) => c.name.toLowerCase().includes(query))
-        );
-      });
-  }, [registryScopedTables, filterMode, selectedIssueType, query]);
+  const stats = {
+    aligned: report?.alignedCount ?? 0,
+    needsAlignment: report?.needsAlignmentCount ?? 0,
+    otherTables: report?.totalOtherTables ?? 0,
+  };
 
-  const filteredOtherSchemas = useMemo(() => {
-    if (!report) return [];
-    return report.otherTablesBySchema
-      .map((group) => ({
-        schema: group.schema,
-        tableNames: query
-          ? group.tableNames.filter(
-              (name) =>
-                name.toLowerCase().includes(query) ||
-                group.schema.toLowerCase().includes(query)
-            )
-          : group.tableNames,
-      }))
-      .filter((g) => g.tableNames.length > 0);
-  }, [report, query]);
-
-  const stats = useMemo(() => {
-    const owned = registryScopedTables.length;
-    const aligned = registryScopedTables.filter((t) => t.isAligned).length;
-    const needsAlignment = owned - aligned;
-    const otherTables = report
-      ? report.otherTablesBySchema.reduce((a, s) => a + s.tableNames.length, 0)
-      : 0;
-    return { aligned, needsAlignment, otherTables };
-  }, [registryScopedTables, report]);
+  const filteredTablesTotal = report?.filteredTables ?? filteredTables.length;
+  const filteredOtherTotal =
+    report?.filteredOtherTables ??
+    filteredOtherSchemas.reduce((a, s) => a + s.tableNames.length, 0);
 
   const exportTargetTables = useMemo(
-    () => (filterMode === "other-tables" ? registryScopedTables : filteredTables).filter((t) => !t.isAligned),
-    [filterMode, filteredTables, registryScopedTables]
+    () => filteredTables.filter((t) => !t.isAligned),
+    [filteredTables]
   );
 
   const handleCopyAll = (mode: "markdown" | "text") => {
@@ -630,7 +605,10 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
 
           <Button
             size="sm"
-            onClick={() => void runScan()}
+            onClick={() => {
+              setOffset(0);
+              void runScan({ offset: 0, refresh: Boolean(report) });
+            }}
             disabled={loading || !activeRegistry}
             className="gap-1.5 cursor-pointer"
           >
@@ -662,7 +640,7 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                 className="gap-1.5 cursor-pointer"
               >
                 {copiedAllMode === "markdown" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedAllMode === "markdown" ? "Copied Markdown" : "Copy All (Markdown)"}
+                {copiedAllMode === "markdown" ? "Copied Markdown" : "Copy Page (Markdown)"}
               </Button>
               <Button
                 size="sm"
@@ -671,7 +649,7 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                 className="gap-1.5 cursor-pointer"
               >
                 {copiedAllMode === "text" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedAllMode === "text" ? "Copied Text" : "Copy All (Text)"}
+                {copiedAllMode === "text" ? "Copied Text" : "Copy Page (Text)"}
               </Button>
             </>
           )}
@@ -682,6 +660,16 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {!report && loading && (
+        <div className="rounded-lg border border-border bg-card p-8 text-center space-y-2">
+          <Loader2 className="w-6 h-6 text-muted-foreground mx-auto animate-spin" />
+          <div className="text-sm font-medium text-foreground">Scanning live database...</div>
+          <p className="text-xs text-muted-foreground">
+            Comparing <span className="font-mono">{activeRegistry}</span> against the live database.
+          </p>
         </div>
       )}
 
@@ -816,9 +804,6 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                 <div className="lg:col-span-4 rounded-lg border border-border bg-card divide-y divide-border overflow-hidden self-start">
                   {filteredOtherSchemas.map((group) => {
                     const schemaKey = group.schema || "(default)";
-                    const cap = otherVisibleCounts[schemaKey] ?? ADAPT_PAGE_SIZE;
-                    const visibleTableNames = group.tableNames.slice(0, cap);
-                    const remaining = group.tableNames.length - visibleTableNames.length;
                     return (
                       <div key={schemaKey} className="p-3 space-y-2">
                         <div className="flex items-center justify-between">
@@ -828,7 +813,7 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                           <span className="text-[11px] text-muted-foreground">{group.tableNames.length}</span>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                          {visibleTableNames.map((tbl) => {
+                          {group.tableNames.map((tbl) => {
                             const isSelected =
                               selectedOther?.schema === group.schema && selectedOther?.table === tbl;
                             return (
@@ -847,26 +832,20 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                             );
                           })}
                         </div>
-                        {remaining > 0 && (
-                          <div className="pt-1">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-[11px] w-full"
-                              onClick={() =>
-                                setOtherVisibleCounts((prev) => ({
-                                  ...prev,
-                                  [schemaKey]: (prev[schemaKey] ?? ADAPT_PAGE_SIZE) + ADAPT_PAGE_SIZE,
-                                }))
-                              }
-                            >
-                              Show {Math.min(ADAPT_PAGE_SIZE, remaining)} more ({remaining} remaining)
-                            </Button>
-                          </div>
-                        )}
                       </div>
                     );
                   })}
+                  <PaginationBar
+                    offset={offset}
+                    limit={limit}
+                    filteredCount={filteredOtherTotal}
+                    returnedCount={filteredOtherSchemas.reduce((a, s) => a + s.tableNames.length, 0)}
+                    itemLabel="tables"
+                    loading={loading}
+                    onOffsetChange={handleOffsetChange}
+                    onLimitChange={handleLimitChange}
+                    className="px-3 py-2 bg-muted/20"
+                  />
                 </div>
                 <div className="lg:col-span-8 rounded-lg border border-border bg-card min-h-[260px]">
                   <OtherTableInspector
@@ -894,7 +873,7 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60 text-xs">
-                  {filteredTables.slice(0, visibleCount).map((t) => (
+                  {filteredTables.map((t) => (
                     <tr key={`${t.registryName}:${t.qualifiedName}`} className="hover:bg-muted/20">
                       <td className="px-3.5 py-2 font-semibold text-foreground">{t.entityName}</td>
                       <td className="px-3.5 py-2 font-mono text-[11px] text-muted-foreground">{t.qualifiedName}</td>
@@ -908,21 +887,21 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                   ))}
                 </tbody>
               </table>
-              {filteredTables.length > visibleCount && (
-                <div className="p-2.5 border-t border-border bg-muted/20 flex items-center justify-center">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setVisibleCount((c) => c + ADAPT_PAGE_SIZE)}
-                  >
-                    Show more ({filteredTables.length - visibleCount} remaining)
-                  </Button>
-                </div>
-              )}
+              <PaginationBar
+                offset={offset}
+                limit={limit}
+                filteredCount={filteredTablesTotal}
+                returnedCount={filteredTables.length}
+                itemLabel="tables"
+                loading={loading}
+                onOffsetChange={handleOffsetChange}
+                onLimitChange={handleLimitChange}
+                className="px-3.5 py-2 border-t border-border bg-muted/20"
+              />
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredTables.slice(0, visibleCount).map((t) => {
+              {filteredTables.map((t) => {
                 const key = `${t.registryName}:${t.qualifiedName}`;
                 const isOpen = !t.isAligned && (expanded[key] ?? filteredTables.length <= 25);
                 const allUnmappedProps = isOpen ? t.unmappedColumns.map((u) => u.propertySnippet).join("\n") : "";
@@ -1118,17 +1097,17 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
                   </div>
                 );
               })}
-              {filteredTables.length > visibleCount && (
-                <div className="flex items-center justify-center pt-1">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setVisibleCount((c) => c + ADAPT_PAGE_SIZE)}
-                  >
-                    Show more ({filteredTables.length - visibleCount} remaining)
-                  </Button>
-                </div>
-              )}
+              <PaginationBar
+                offset={offset}
+                limit={limit}
+                filteredCount={filteredTablesTotal}
+                returnedCount={filteredTables.length}
+                itemLabel="tables"
+                loading={loading}
+                onOffsetChange={handleOffsetChange}
+                onLimitChange={handleLimitChange}
+                className="pt-1"
+              />
             </div>
           )}
         </>

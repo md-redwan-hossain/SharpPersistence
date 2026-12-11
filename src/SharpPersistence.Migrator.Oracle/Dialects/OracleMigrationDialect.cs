@@ -41,6 +41,18 @@ internal sealed class OracleMigrationDialect(
         OracleLiveSchemaReader.ReadLiveTableNamesAsync(conn, schemas, ct);
     public async Task<string?> ResolveDefaultSchemaAsync(DbConnection conn, CancellationToken ct) =>
         await OracleLiveSchemaReader.ReadCurrentUserAsync(conn, ct).ConfigureAwait(false);
+    public bool SupportsInvalidRoutineCheck => true;
+    public Task<InvalidRoutineSummary> CountInvalidRoutinesAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        CancellationToken ct) =>
+        OracleInvalidRoutineReader.CountInvalidRoutinesAsync(conn, schemas, ct);
+    public Task<InvalidRoutinePage> ReadInvalidRoutinesPageAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        InvalidRoutineQuery query,
+        CancellationToken ct) =>
+        OracleInvalidRoutineReader.ReadInvalidRoutinesPageAsync(conn, schemas, query, ct);
     public bool AreSqlTypesCompatible(string depSqlType, string prinSqlType) =>
         string.Equals(depSqlType, prinSqlType, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(NormalizeTypeName(depSqlType), NormalizeTypeName(prinSqlType), StringComparison.OrdinalIgnoreCase);

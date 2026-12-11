@@ -43,13 +43,16 @@ internal sealed class SchemaDriftVerifier
         CancellationToken ct)
     {
         var single = new List<(string RegistryName, TableSchema Table)>(1) { (registryName, table) };
-        var liveTables = ToTableLookup(
-            await _dialect.ReadLiveColumnsAsync(conn, single, ct).ConfigureAwait(false));
-        var liveObjectsByTable = ToTableLookup(
-            await _dialect.ReadLiveTableObjectsAsync(conn, single, ct).ConfigureAwait(false));
+        var rawLiveTables = await _dialect.ReadLiveColumnsAsync(conn, single, ct).ConfigureAwait(false);
+        var rawLiveObjects = await _dialect.ReadLiveTableObjectsAsync(conn, single, ct).ConfigureAwait(false);
+        await ReadMissingCaseMismatchedTablesAsync(conn, single, rawLiveTables, rawLiveObjects, ct).ConfigureAwait(false);
+
+        var liveTables = ToTableLookup(rawLiveTables);
+        var liveTableNames = UseCaseSensitiveIdentifiers ? null : ToLiveTableNameLookup(rawLiveTables);
+        var liveObjectsByTable = ToTableLookup(rawLiveObjects);
         var drift = new List<SchemaDriftItem>();
 
-        var tableExists = VerifyTable(registryName, table, liveTables, liveObjectsByTable, drift);
+        var tableExists = VerifyTable(registryName, table, liveTables, liveTableNames, liveObjectsByTable, drift);
         return (tableExists, drift);
     }
 
@@ -80,8 +83,89 @@ internal sealed class SchemaDriftVerifier
 
         var liveTables = await _dialect.ReadLiveColumnsAsync(conn, expectedTables, ct).ConfigureAwait(false);
         var liveObjectsByTable = await _dialect.ReadLiveTableObjectsAsync(conn, expectedTables, ct).ConfigureAwait(false);
+        await ReadMissingCaseMismatchedTablesAsync(conn, expectedTables, liveTables, liveObjectsByTable, ct).ConfigureAwait(false);
 
         return VerifyCore(expectedTables, liveTables, liveObjectsByTable);
+    }
+
+    private async Task ReadMissingCaseMismatchedTablesAsync(
+        DbConnection conn,
+        IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
+        Dictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>> liveTables,
+        Dictionary<(string Schema, string TableName), LiveTableObjects> liveObjectsByTable,
+        CancellationToken ct)
+    {
+        if (UseCaseSensitiveIdentifiers)
+        {
+            return;
+        }
+
+        var existingLookup = SchemaAdaptationAnalyzer.ToCaseInsensitiveLookup(liveTables);
+        List<(string RegistryName, TableSchema Table)>? missing = null;
+        foreach (var entry in expectedTables)
+        {
+            var lookupSchema = _dialect.NormalizeSchemaName(entry.Table.Schema);
+            if (!existingLookup.ContainsKey((lookupSchema, entry.Table.TableName)))
+            {
+                missing ??= [];
+                missing.Add(entry);
+            }
+        }
+
+        if (missing is null)
+        {
+            return;
+        }
+
+        var hasUnqualified = missing.Any(m => string.IsNullOrWhiteSpace(m.Table.Schema));
+        var hasExplicit = missing.Any(m => !string.IsNullOrWhiteSpace(m.Table.Schema));
+        var defaultSchema = hasUnqualified && hasExplicit
+            ? await _dialect.ResolveDefaultSchemaAsync(conn, ct).ConfigureAwait(false)
+            : null;
+        string ResolveEffectiveSchema(string? schema)
+        {
+            var normalized = _dialect.NormalizeSchemaName(schema);
+            return string.IsNullOrWhiteSpace(normalized) && !string.IsNullOrWhiteSpace(defaultSchema)
+                ? defaultSchema
+                : normalized;
+        }
+
+        var missingSchemas = missing
+            .Select(m => ResolveEffectiveSchema(m.Table.Schema))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var liveTableNames = await _dialect.ReadLiveTableNamesAsync(conn, missingSchemas, ct).ConfigureAwait(false);
+        if (liveTableNames.Count == 0)
+        {
+            return;
+        }
+
+        var resolved = SchemaAdaptationAnalyzer.ResolveLiveQueryTables(missing, liveTableNames, ResolveEffectiveSchema);
+        var caseMismatched = new List<(string RegistryName, TableSchema Table)>();
+        for (var i = 0; i < missing.Count; i++)
+        {
+            if (!string.Equals(missing[i].Table.TableName, resolved[i].Table.TableName, StringComparison.Ordinal))
+            {
+                caseMismatched.Add(resolved[i]);
+            }
+        }
+
+        if (caseMismatched.Count == 0)
+        {
+            return;
+        }
+
+        var extraCols = await _dialect.ReadLiveColumnsAsync(conn, caseMismatched, ct).ConfigureAwait(false);
+        foreach (var (key, cols) in extraCols)
+        {
+            liveTables.TryAdd(key, cols);
+        }
+
+        var extraObjs = await _dialect.ReadLiveTableObjectsAsync(conn, caseMismatched, ct).ConfigureAwait(false);
+        foreach (var (key, obj) in extraObjs)
+        {
+            liveObjectsByTable.TryAdd(key, obj);
+        }
     }
 
     internal IReadOnlyList<SchemaDriftItem> VerifyCore(
@@ -90,14 +174,29 @@ internal sealed class SchemaDriftVerifier
         IReadOnlyDictionary<(string Schema, string TableName), LiveTableObjects> liveObjectsByTable)
     {
         var liveColsLookup = ToTableLookup(liveTables);
+        var liveTableNames = UseCaseSensitiveIdentifiers ? null : ToLiveTableNameLookup(liveTables);
         var liveObjectsLookup = ToTableLookup(liveObjectsByTable);
         var drift = new List<SchemaDriftItem>();
         foreach (var (registryName, table) in expectedTables)
         {
-            VerifyTable(registryName, table, liveColsLookup, liveObjectsLookup, drift);
+            VerifyTable(registryName, table, liveColsLookup, liveTableNames, liveObjectsLookup, drift);
         }
 
         return drift;
+    }
+
+    private static Dictionary<(string Schema, string TableName), string> ToLiveTableNameLookup<TValue>(
+        IReadOnlyDictionary<(string Schema, string TableName), TValue> source)
+    {
+        var result = new Dictionary<(string Schema, string TableName), string>(
+            source.Count,
+            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
+        foreach (var key in source.Keys)
+        {
+            result.TryAdd(key, key.TableName);
+        }
+
+        return result;
     }
 
     private IReadOnlyDictionary<(string Schema, string TableName), TValue> ToTableLookup<TValue>(
@@ -141,6 +240,7 @@ internal sealed class SchemaDriftVerifier
         string registryName,
         TableSchema table,
         IReadOnlyDictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>> liveTables,
+        Dictionary<(string Schema, string TableName), string>? liveTableNames,
         IReadOnlyDictionary<(string Schema, string TableName), LiveTableObjects> liveObjectsByTable,
         List<SchemaDriftItem> drift)
     {
@@ -158,6 +258,22 @@ internal sealed class SchemaDriftVerifier
                 Expected: $"Table '{table.QualifiedName}'",
                 Actual: "Missing"));
             return false;
+        }
+
+        if (liveTableNames is not null &&
+            liveTableNames.TryGetValue((lookupSchema, table.TableName), out var liveTableName) &&
+            !string.Equals(table.TableName, liveTableName, StringComparison.Ordinal))
+        {
+            var errCode = _options.Dialect == SqlDialect.Oracle ? "ORA-00942" : "42P01";
+            drift.Add(new SchemaDriftItem(
+                registryName,
+                table.QualifiedName,
+                null,
+                "TableNameCaseMismatch",
+                $"Table name casing differs: C# expects '{table.TableName}', live database has \"{liveTableName}\" (can cause {errCode} on queries).",
+                EntityName: shortEntityName,
+                Expected: table.TableName,
+                Actual: liveTableName));
         }
 
         VerifyColumns(registryName, table, shortEntityName, liveCols, drift);
@@ -198,6 +314,15 @@ internal sealed class SchemaDriftVerifier
         }
 
         var liveLookup = ToSafeDictionary(liveCols, comparer);
+        Dictionary<string, string>? liveNameLookup = null;
+        if (!UseCaseSensitiveIdentifiers)
+        {
+            liveNameLookup = new Dictionary<string, string>(liveCols.Count, comparer);
+            foreach (var liveColName in liveCols.Keys)
+            {
+                liveNameLookup.TryAdd(liveColName, liveColName);
+            }
+        }
 
         foreach (var col in expectedCols.Values)
         {
@@ -213,6 +338,22 @@ internal sealed class SchemaDriftVerifier
                     Expected: col.SqlType,
                     Actual: "Missing"));
                 continue;
+            }
+
+            if (liveNameLookup is not null &&
+                liveNameLookup.TryGetValue(col.ColumnName, out var liveColName) &&
+                !string.Equals(col.ColumnName, liveColName, StringComparison.Ordinal))
+            {
+                var errCode = _options.Dialect == SqlDialect.Oracle ? "ORA-00904" : "42703";
+                drift.Add(new SchemaDriftItem(
+                    registryName,
+                    table.QualifiedName,
+                    col.ColumnName,
+                    "ColumnNameCaseMismatch",
+                    $"Column name casing differs: C# expects '{col.ColumnName}', live database has \"{liveColName}\" (can cause {errCode} on queries).",
+                    EntityName: shortEntityName,
+                    Expected: col.ColumnName,
+                    Actual: liveColName));
             }
 
             var isOracleVirtualComputed = _options.Dialect == SqlDialect.Oracle &&
@@ -601,7 +742,13 @@ internal sealed class SchemaDriftVerifier
         }
     }
 
-    private bool AreReferentialActionsEquivalent(DbReferentialAction expected, DbReferentialAction actual)
+    private bool AreReferentialActionsEquivalent(DbReferentialAction expected, DbReferentialAction actual) =>
+        AreReferentialActionsEquivalent(_dialect.Dialect, expected, actual);
+
+    internal static bool AreReferentialActionsEquivalent(
+        SqlDialect dialect,
+        DbReferentialAction expected,
+        DbReferentialAction actual)
     {
         if (expected == actual)
         {
@@ -609,7 +756,7 @@ internal sealed class SchemaDriftVerifier
         }
 
         // Oracle does not distinguish RESTRICT from NO ACTION in DDL
-        if (_dialect.Dialect == SqlDialect.Oracle &&
+        if (dialect == SqlDialect.Oracle &&
             (expected is DbReferentialAction.Restrict or DbReferentialAction.NoAction) &&
             (actual is DbReferentialAction.Restrict or DbReferentialAction.NoAction))
         {

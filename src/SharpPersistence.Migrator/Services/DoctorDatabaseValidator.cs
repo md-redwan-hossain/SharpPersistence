@@ -15,14 +15,16 @@ internal sealed class DoctorDatabaseValidator(
     MigrationHistoryStore historyStore,
     SchemaDriftVerifier driftVerifier)
 {
-    public async Task<List<DoctorCheckItem>> ValidateAsync(
+    public async Task<(List<DoctorCheckItem> Checks, InvalidRoutineSummary? InvalidRoutines)> ValidateAsync(
         string? registryFilter,
         bool hasSchemaErrors,
         CancellationToken ct,
         IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels = null,
-        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? preDiscoveredScripts = null)
+        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? preDiscoveredScripts = null,
+        bool includeInvalidRoutineDetails = true)
     {
         var checks = new List<DoctorCheckItem>();
+        InvalidRoutineSummary? invalidRoutines = null;
         DbConnection? conn = null;
 
         try
@@ -55,7 +57,7 @@ internal sealed class DoctorDatabaseValidator(
                 await conn.DisposeAsync().ConfigureAwait(false);
             }
 
-            return checks;
+            return (checks, null);
         }
 
         try
@@ -87,6 +89,16 @@ internal sealed class DoctorDatabaseValidator(
             if (!hasSchemaErrors)
             {
                 await CheckLiveSchemaSyncAsync(conn, registryFilter, preScannedModels, checks, ct).ConfigureAwait(false);
+                if (dialect.SupportsInvalidRoutineCheck)
+                {
+                    invalidRoutines = await CheckInvalidRoutinesAsync(
+                        conn,
+                        registryFilter,
+                        preScannedModels,
+                        includeInvalidRoutineDetails,
+                        checks,
+                        ct).ConfigureAwait(false);
+                }
             }
         }
         catch (Exception ex)
@@ -101,7 +113,7 @@ internal sealed class DoctorDatabaseValidator(
             await conn.DisposeAsync().ConfigureAwait(false);
         }
 
-        return checks;
+        return (checks, invalidRoutines);
     }
 
     private async Task<(bool HistoryExists, HashSet<Guid> AppliedIds)> CheckHistoryTableAsync(
@@ -256,6 +268,134 @@ internal sealed class DoctorDatabaseValidator(
                 ColumnName: diff.ColumnName,
                 Expected: diff.Expected,
                 Actual: diff.Actual));
+        }
+    }
+
+    internal static List<string> ExtractSchemasForRoutineCheck(
+        DbMigratorOptions options,
+        string? registryFilter,
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels)
+    {
+        var models = preScannedModels ?? RegistryDependencyResolver.SortAndScanTopologically(options);
+        var filtered = string.IsNullOrWhiteSpace(registryFilter)
+            ? models
+            : models.Where(m => string.Equals(m.Registry.GetType().Name, registryFilter, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var schemas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, model) in filtered)
+        {
+            foreach (var table in model.Tables)
+            {
+                schemas.Add(string.IsNullOrWhiteSpace(table.Schema) ? string.Empty : table.Schema.Trim());
+            }
+        }
+
+        return [.. schemas];
+    }
+
+    internal static string FormatSummaryBreakdown(IReadOnlyDictionary<string, int> countsByType)
+    {
+        var order = new[] { "PROCEDURE", "FUNCTION", "PACKAGE", "PACKAGE BODY", "TRIGGER", "VIEW" };
+        var parts = new List<string>();
+        foreach (var type in order)
+        {
+            if (countsByType.TryGetValue(type, out var count) && count > 0)
+            {
+                var label = (type, count) switch
+                {
+                    ("PACKAGE BODY", 1) => "package body",
+                    ("PACKAGE BODY", _) => "package bodies",
+                    (_, 1) => type.ToLowerInvariant(),
+                    _ => $"{type.ToLowerInvariant()}s"
+                };
+                parts.Add($"{count:N0} {label}");
+            }
+        }
+
+        return parts.Count > 0 ? string.Join(", ", parts) : "0 objects";
+    }
+
+    internal static DoctorCheckItem FormatInvalidRoutineDetailItem(InvalidRoutineItem item)
+    {
+        var qualified = item.IsUnqualifiedOwner || string.IsNullOrWhiteSpace(item.Owner)
+            ? item.ObjectName
+            : $"{item.Owner}.{item.ObjectName}";
+
+        if (!item.HasCompileErrors)
+        {
+            return new DoctorCheckItem(
+                DoctorSeverity.Warning,
+                $"[{item.ObjectType}] {qualified}: INVALID (stale dependency; no recorded compile errors)",
+                Hint: item.CompileHint);
+        }
+
+        var errSummary = string.Join(" | ", item.Errors.Select(static e => $"L{e.Line}:{e.Position} {e.Text}"));
+        if (item.HasMoreErrors)
+        {
+            errSummary += " (+more errors)";
+        }
+
+        return new DoctorCheckItem(
+            DoctorSeverity.Error,
+            $"[{item.ObjectType}] {qualified}: {errSummary}",
+            Hint: item.CompileHint);
+    }
+
+    private async Task<InvalidRoutineSummary?> CheckInvalidRoutinesAsync(
+        DbConnection conn,
+        string? registryFilter,
+        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels,
+        bool includeDetails,
+        List<DoctorCheckItem> checks,
+        CancellationToken ct)
+    {
+        try
+        {
+            var schemas = ExtractSchemasForRoutineCheck(options, registryFilter, preScannedModels);
+            var summary = await dialect.CountInvalidRoutinesAsync(conn, schemas, ct).ConfigureAwait(false);
+            if (summary.TotalCount == 0)
+            {
+                checks.Add(new DoctorCheckItem(
+                    DoctorSeverity.Pass,
+                    "All Oracle procedures, functions, packages, triggers, and views are valid"));
+                return summary;
+            }
+
+            var breakdown = FormatSummaryBreakdown(summary.CountsByType);
+            var scopeLabel = summary.ScannedSchemas.Count > 0 ? $" in schema(s) {string.Join(", ", summary.ScannedSchemas)}" : string.Empty;
+            var objWord = summary.TotalCount == 1 ? "object" : "objects";
+            var summaryIndex = checks.Count;
+            checks.Add(new DoctorCheckItem(
+                DoctorSeverity.Warning,
+                $"Found {summary.TotalCount:N0} invalid Oracle {objWord} ({breakdown}){scopeLabel}",
+                Hint: includeDetails ? null : "Inspect invalid objects in the paginated Invalid Oracle Objects panel below."));
+
+            if (includeDetails)
+            {
+                var page = await dialect.ReadInvalidRoutinesPageAsync(conn, schemas, new InvalidRoutineQuery(0, 50), ct).ConfigureAwait(false);
+                var hasErrors = false;
+                foreach (var item in page.Items)
+                {
+                    hasErrors |= item.HasCompileErrors;
+                    checks.Add(FormatInvalidRoutineDetailItem(item));
+                }
+
+                if (hasErrors) checks[summaryIndex] = checks[summaryIndex] with { Severity = DoctorSeverity.Error };
+                if (summary.TotalCount > page.Items.Count)
+                {
+                    checks.Add(new DoctorCheckItem(
+                        DoctorSeverity.Info,
+                        $"Showing first {page.Items.Count} of {summary.TotalCount:N0} invalid Oracle objects.",
+                        Hint: "Run `db-migrator ui` to browse, search, and filter all pages."));
+                }
+            }
+
+            return summary;
+        }
+        catch (Exception ex)
+        {
+            checks.Add(new DoctorCheckItem(DoctorSeverity.Warning, $"Could not check invalid Oracle routines: {MigrationDoctor.UnwrapException(ex).Message}"));
+            return null;
         }
     }
 }

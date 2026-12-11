@@ -60,7 +60,9 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         }
     }
 
-    public IEnumerable<string> SplitTopLevelStatements(string sql)
+    public IEnumerable<string> SplitTopLevelStatements(string sql) => SplitStatements(sql);
+
+    public static IEnumerable<string> SplitStatements(string sql)
     {
         var start = 0;
         var inSingleQuote = false;

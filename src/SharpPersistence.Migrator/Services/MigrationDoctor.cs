@@ -43,7 +43,8 @@ internal sealed class MigrationDoctor
         string? registryFilter,
         bool checkDatabase,
         CancellationToken ct,
-        IProgress<string>? progress = null)
+        IProgress<string>? progress = null,
+        bool includeInvalidRoutineDetails = true)
     {
         progress?.Report("Validating DI wiring and scanning entity registries...");
         var wiringChecks = _wiringValidator.Validate(registryFilter);
@@ -182,9 +183,24 @@ internal sealed class MigrationDoctor
             progress?.Report("Inspecting live database connectivity and schema...");
         }
 
-        var databaseChecks = checkDatabase
-            ? await _databaseValidator.ValidateAsync(registryFilter, hasSchemaErrors, ct, preScannedModels, preDiscoveredScripts).ConfigureAwait(false)
-            : [];
+        List<DoctorCheckItem> databaseChecks;
+        InvalidRoutineSummary? invalidRoutines = null;
+        if (checkDatabase)
+        {
+            (databaseChecks, invalidRoutines) = await _databaseValidator
+                .ValidateAsync(
+                    registryFilter,
+                    hasSchemaErrors,
+                    ct,
+                    preScannedModels,
+                    preDiscoveredScripts,
+                    includeInvalidRoutineDetails)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            databaseChecks = [];
+        }
 
         return new DoctorReport(
             _options.Dialect,
@@ -193,7 +209,8 @@ internal sealed class MigrationDoctor
             registryReports,
             crossRegistryChecks,
             migrationCoverageChecks,
-            databaseChecks);
+            databaseChecks,
+            invalidRoutines);
     }
 
     private (

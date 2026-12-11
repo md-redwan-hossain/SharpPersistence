@@ -108,6 +108,21 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         DbConnection conn,
         DatabasePermissionRequirements requirements,
         CancellationToken ct);
+
+    bool SupportsInvalidRoutineCheck => false;
+
+    Task<InvalidRoutineSummary> CountInvalidRoutinesAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        CancellationToken ct) =>
+        Task.FromResult(InvalidRoutineSummary.Empty);
+
+    Task<InvalidRoutinePage> ReadInvalidRoutinesPageAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        InvalidRoutineQuery query,
+        CancellationToken ct) =>
+        Task.FromResult(InvalidRoutinePage.Empty);
 }
 
 internal static class MigrationDialectRegistry

@@ -134,7 +134,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
 
         query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = SharpPersistence.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
             .Skip(skip)
@@ -157,7 +157,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
 
         query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = SharpPersistence.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
             .Skip(skip)
@@ -192,7 +192,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
 
         query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = SharpPersistence.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
             .Skip(skip)
@@ -213,7 +213,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
 
         query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var (skip, normalizedLimit) = EfPaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = SharpPersistence.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
             .Skip(skip)

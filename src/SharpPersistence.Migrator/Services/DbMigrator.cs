@@ -972,14 +972,16 @@ internal sealed class DbMigrator : IDbMigrator
     public Task<DoctorReport> DiagnoseAsync(
         string? registryFilter = null,
         bool checkDatabase = false,
-        CancellationToken ct = default) =>
-        DiagnoseAsync(registryFilter, checkDatabase, progress: null, ct);
+        CancellationToken ct = default,
+        bool includeInvalidRoutineDetails = true) =>
+        DiagnoseAsync(registryFilter, checkDatabase, progress: null, ct, includeInvalidRoutineDetails);
 
     public Task<DoctorReport> DiagnoseAsync(
         string? registryFilter,
         bool checkDatabase,
         IProgress<string>? progress,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool includeInvalidRoutineDetails = true)
     {
         var doctor = new MigrationDoctor(
             _options,
@@ -988,7 +990,22 @@ internal sealed class DbMigrator : IDbMigrator
             _scriptStore,
             _historyStore,
             _driftVerifier);
-        return doctor.DiagnoseAsync(registryFilter, checkDatabase, ct, progress);
+        return doctor.DiagnoseAsync(registryFilter, checkDatabase, ct, progress, includeInvalidRoutineDetails);
+    }
+
+    internal async Task<InvalidRoutinePage> ReadInvalidRoutinesPageAsync(
+        string? registryFilter,
+        InvalidRoutineQuery query,
+        CancellationToken ct = default)
+    {
+        if (!_dialect.SupportsInvalidRoutineCheck)
+        {
+            return InvalidRoutinePage.Empty;
+        }
+
+        var schemas = DoctorDatabaseValidator.ExtractSchemasForRoutineCheck(_options, registryFilter, preScannedModels: null);
+        await using var conn = await _connectionOpener.OpenAsync(ct).ConfigureAwait(false);
+        return await _dialect.ReadInvalidRoutinesPageAsync(conn, schemas, query, ct).ConfigureAwait(false);
     }
 
     internal string ResolveMigrationsDirectory() => _scriptStore.ResolveMigrationsDirectory();

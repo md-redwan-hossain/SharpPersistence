@@ -7,48 +7,84 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 /// Handles live database inspection operations for the migrator UI:
 /// repair scans, single-table live drift diffs, DB-to-C# adaptation reports, and unmapped table inspection.
 /// </summary>
-internal sealed class UiLiveDbService
+internal sealed class UiLiveDbService : IDisposable
 {
-    private const int MaxInlineRepairSqlChars = 512 * 1024;
-    private const int MaxAdaptTables = 500;
-    private const int MaxOtherTablesPerSchema = 2000;
-    private static readonly TimeSpan AdaptReportCacheTtl = TimeSpan.FromSeconds(120);
+    private const int DefaultPageSize = 50;
+    private const int MaxPageSize = 200;
+    private static readonly TimeSpan LiveCacheTtl = TimeSpan.FromSeconds(120);
 
     private readonly LoadedMigrationContext _loaded;
+    private readonly SemaphoreSlim _adaptCacheLock = new(1, 1);
+    private readonly SemaphoreSlim _repairCacheLock = new(1, 1);
     private CachedAdaptReport? _cachedAdaptReport;
+    private CachedRepairScan? _cachedRepairScan;
+
+    public void Dispose()
+    {
+        _adaptCacheLock.Dispose();
+        _repairCacheLock.Dispose();
+    }
 
     private sealed record CachedAdaptReport(
         string RegistryKey,
         DateTimeOffset CachedAtUtc,
         AdaptationReport Report,
-        IReadOnlyList<AdaptedTableReport> SortedTables);
+        IReadOnlyList<UiAdaptTableDto> MappedTables,
+        Dictionary<string, int> IssueTypeCounts);
+
+    private sealed record CachedRepairScan(
+        DateTimeOffset CachedAtUtc,
+        ScriptRepairScanResult Scan);
 
     public UiLiveDbService(LoadedMigrationContext loaded)
     {
         _loaded = loaded;
     }
 
-    public async Task<UiRepairScanDto> ScanRepairAsync(string? registryFilter, CancellationToken ct)
+    public async Task<UiRepairScanDto> ScanRepairAsync(
+        string? registryFilter,
+        CancellationToken ct,
+        string? search = null,
+        int? limit = null,
+        int offset = 0,
+        bool refresh = false)
     {
-        var scan = await ScriptRepairService.ScanLiveAsync(_loaded.Manager, registryFilter, ct).ConfigureAwait(false);
+        var effectiveLimit = Math.Clamp(limit is > 0 ? limit.Value : DefaultPageSize, 1, MaxPageSize);
+        var effectiveOffset = Math.Max(0, offset);
+        var scan = await GetOrRefreshRepairScanAsync(refresh, ct).ConfigureAwait(false);
 
-        long totalItemSqlChars = 0;
-        foreach (var e in scan.MissingEntries)
+        var countsByRegistry = scan.MissingEntries
+            .GroupBy(static e => e.RegistryName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+        var trimmedSearch = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var filtered = scan.MissingEntries.AsEnumerable();
+        if (!string.IsNullOrWhiteSpace(registryFilter))
         {
-            totalItemSqlChars += e.IdempotentSql?.Length ?? 0;
+            filtered = filtered.Where(e => string.Equals(e.RegistryName, registryFilter, StringComparison.OrdinalIgnoreCase));
+        }
+        if (trimmedSearch is not null)
+        {
+            filtered = filtered.Where(e =>
+                e.RegistryName.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
+                e.ScriptName.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
+                e.Statement.ObjectType.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
+                e.Statement.Target.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase));
         }
 
-        var exceedsInlineBudget = totalItemSqlChars > MaxInlineRepairSqlChars;
-        var grouped = scan.MissingEntries
-            .GroupBy(e => e.RegistryName, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+        var filteredList = filtered
+            .OrderBy(static e => e.RegistryName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static e => e.TimestampUtc)
             .ToList();
 
-        var missingByRegistry = grouped
+        var pageEntries = filteredList.Skip(effectiveOffset).Take(effectiveLimit).ToList();
+        var missingByRegistry = pageEntries
+            .GroupBy(static e => e.RegistryName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(static g => g.Key, StringComparer.OrdinalIgnoreCase)
             .Select(g =>
             {
                 var list = g.ToList();
-                var items = list.Select(e => new UiRepairMissingObjectDto(
+                var items = list.Select(static e => new UiRepairMissingObjectDto(
                     e.ScriptId.ToString("N"),
                     e.RegistryName,
                     e.ScriptName,
@@ -58,30 +94,16 @@ internal sealed class UiLiveDbService
                     e.Statement.Target,
                     e.IdempotentSql)).ToList();
 
-                var registryRepairSql = exceedsInlineBudget
-                    ? $"-- Repair SQL for '{g.Key}' ({items.Count} object(s)) omitted to avoid duplicating multi-MB payloads in UI; run 'db-migrator repair --registry {g.Key}'."
-                    : grouped.Count == 1
-                        ? scan.RepairSql
-                        : ScriptRepairService.FormatRepairSql(list);
-
                 return new UiRepairRegistryDto(
                     g.Key,
                     items,
-                    registryRepairSql);
+                    ScriptRepairService.FormatRepairSql(list));
             })
             .ToList();
 
-        var missingRegSet = new HashSet<string>(
-            missingByRegistry.Select(r => r.RegistryName),
-            StringComparer.OrdinalIgnoreCase);
-
         var inSync = scan.AllRegistries
-            .Where(r => !missingRegSet.Contains(r))
+            .Where(r => !countsByRegistry.ContainsKey(r))
             .ToList();
-
-        var combinedRepairSql = exceedsInlineBudget
-            ? $"-- Combined repair SQL ({scan.MissingEntries.Count} object(s), {totalItemSqlChars:N0} chars) omitted to avoid duplicating multi-MB payloads in UI; run 'db-migrator repair' or filter by registry."
-            : scan.RepairSql;
 
         return new UiRepairScanDto(
             scan.Connected,
@@ -92,7 +114,12 @@ internal sealed class UiLiveDbService
             scan.Error,
             inSync,
             missingByRegistry,
-            combinedRepairSql);
+            ScriptRepairService.FormatRepairSql(pageEntries),
+            Offset: effectiveOffset,
+            Limit: effectiveLimit,
+            TotalMissingCount: scan.MissingEntries.Count,
+            FilteredMissingCount: filteredList.Count,
+            MissingCountsByRegistry: countsByRegistry);
     }
 
     public async Task<UiTableLiveDiffDto> CheckTableLiveDiffAsync(
@@ -157,87 +184,48 @@ internal sealed class UiLiveDbService
         string? registryFilter,
         CancellationToken ct,
         int? limit = null,
-        int offset = 0)
+        int offset = 0,
+        string? mode = null,
+        string? issueType = null,
+        string? search = null,
+        bool refresh = false)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        System.Data.Common.DbConnection? conn = null;
         try
         {
-            var effectiveLimit = limit is > 0 ? Math.Min(limit.Value, MaxAdaptTables) : MaxAdaptTables;
+            var effectiveLimit = Math.Clamp(limit is > 0 ? limit.Value : DefaultPageSize, 1, MaxPageSize);
             var effectiveOffset = Math.Max(0, offset);
             var registryKey = registryFilter ?? string.Empty;
 
-            var cached = Volatile.Read(ref _cachedAdaptReport);
-            AdaptationReport report;
-            IReadOnlyList<AdaptedTableReport> sortedTables;
-
-            if (effectiveOffset > 0 &&
-                cached is not null &&
-                string.Equals(cached.RegistryKey, registryKey, StringComparison.Ordinal) &&
-                DateTimeOffset.UtcNow - cached.CachedAtUtc <= AdaptReportCacheTtl)
-            {
-                report = cached.Report;
-                sortedTables = cached.SortedTables;
-            }
-            else
-            {
-                conn = await _loaded.Manager.ConnectionOpener.OpenAsync(ct).ConfigureAwait(false);
-                var analyzer = new SchemaAdaptationAnalyzer(_loaded.Manager.Options);
-                report = await analyzer.AnalyzeAsync(conn, registryFilter, ct).ConfigureAwait(false);
-                sortedTables = report.Tables.OrderBy(t => t.IsAligned).ToList();
-                Volatile.Write(
-                    ref _cachedAdaptReport,
-                    new CachedAdaptReport(registryKey, DateTimeOffset.UtcNow, report, sortedTables));
-            }
+            var cachedEntry = await GetOrRefreshAdaptReportAsync(registryFilter, registryKey, refresh, ct).ConfigureAwait(false);
+            var report = cachedEntry.Report;
+            var mappedTables = cachedEntry.MappedTables;
+            var issueTypeCounts = cachedEntry.IssueTypeCounts;
 
             sw.Stop();
+            var alignedCount = mappedTables.Count(static t => t.IsAligned);
+            var needsAlignmentCount = mappedTables.Count - alignedCount;
+            var totalOtherTables = report.OtherTablesBySchema.Sum(static s => s.TableNames.Count);
+            var normMode = string.IsNullOrWhiteSpace(mode) ? "needs-alignment" : mode.Trim().ToLowerInvariant();
+            var normIssue = string.IsNullOrWhiteSpace(issueType) ? "all" : issueType.Trim().ToLowerInvariant();
+            var trimmedSearch = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
 
-            var selectedTables = sortedTables
-                .Skip(effectiveOffset)
-                .Take(effectiveLimit);
+            if (normMode == "other-tables")
+            {
+                var (otherPage, filteredOther) = UiAdaptQueryHelper.SliceOtherTables(
+                    report.OtherTablesBySchema, trimmedSearch, effectiveOffset, effectiveLimit);
+                return new UiAdaptReportDto(
+                    true, report.Dialect, sw.ElapsedMilliseconds, null, [], otherPage,
+                    effectiveOffset, effectiveLimit, mappedTables.Count, 0,
+                    needsAlignmentCount, alignedCount, totalOtherTables, filteredOther, issueTypeCounts);
+            }
 
+            var (pageTables, filteredTables) = UiAdaptQueryHelper.SliceMappedTables(
+                mappedTables, normMode, normIssue, trimmedSearch, effectiveOffset, effectiveLimit);
             return new UiAdaptReportDto(
-                Connected: true,
-                Dialect: report.Dialect,
-                ElapsedMs: sw.ElapsedMilliseconds,
-                Error: null,
-                Tables: selectedTables.Select(t => new UiAdaptTableDto(
-                    t.RegistryName,
-                    t.EntityName,
-                    t.Schema,
-                    t.TableName,
-                    t.QualifiedName,
-                    t.IsAligned,
-                    t.ColumnMismatches.Select(m => new UiAdaptColumnMismatchDto(
-                        m.PropertyName,
-                        m.ColumnName,
-                        m.CSharpSqlType,
-                        m.CSharpIsNullable,
-                        m.LiveSqlType,
-                        m.LiveIsNullable,
-                        m.IsTypeMismatch,
-                        m.IsNullabilityMismatch,
-                        m.ConfigSnippet)).ToList(),
-                    t.UnmappedColumns.Select(u => new UiAdaptUnmappedColumnDto(
-                        u.ColumnName,
-                        u.SuggestedPropertyName,
-                        u.LiveSqlType,
-                        u.LiveIsNullable,
-                        u.PropertySnippet,
-                        u.ConfigSnippet)).ToList(),
-                    t.ConstraintSuggestions.Select(c => new UiAdaptConstraintSuggestionDto(
-                        c.Kind,
-                        c.Name,
-                        c.Summary,
-                        c.ConfigSnippet,
-                        c.Note)).ToList())).ToList(),
-                OtherTablesBySchema: report.OtherTablesBySchema
-                    .Select(s => new UiAdaptOtherSchemaTablesDto(
-                        s.Schema,
-                        s.TableNames.Count > MaxOtherTablesPerSchema
-                            ? s.TableNames.Take(MaxOtherTablesPerSchema).ToList()
-                            : s.TableNames))
-                    .ToList());
+                true, report.Dialect, sw.ElapsedMilliseconds, null, pageTables, [],
+                effectiveOffset, effectiveLimit, mappedTables.Count, filteredTables,
+                needsAlignmentCount, alignedCount, totalOtherTables, totalOtherTables, issueTypeCounts);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -251,13 +239,93 @@ internal sealed class UiLiveDbService
                 Tables: [],
                 OtherTablesBySchema: []);
         }
+    }
+
+    private async Task<ScriptRepairScanResult> GetOrRefreshRepairScanAsync(
+        bool refresh,
+        CancellationToken ct)
+    {
+        if (!refresh && TryGetCachedRepair(out var hit))
+            return hit;
+
+        await _repairCacheLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!refresh && TryGetCachedRepair(out hit))
+                return hit;
+
+            var scan = await ScriptRepairService.ScanLiveAsync(_loaded.Manager, registryFilter: null, ct).ConfigureAwait(false);
+            if (scan.Connected && string.IsNullOrEmpty(scan.Error))
+            {
+                Volatile.Write(ref _cachedRepairScan, new CachedRepairScan(DateTimeOffset.UtcNow, scan));
+            }
+            return scan;
+        }
         finally
         {
-            if (conn is not null)
-            {
-                await conn.DisposeAsync().ConfigureAwait(false);
-            }
+            _repairCacheLock.Release();
         }
+    }
+
+    private bool TryGetCachedRepair(out ScriptRepairScanResult scan)
+    {
+        var cached = Volatile.Read(ref _cachedRepairScan);
+        if (cached is not null && DateTimeOffset.UtcNow - cached.CachedAtUtc <= LiveCacheTtl)
+        {
+            scan = cached.Scan;
+            return true;
+        }
+
+        scan = null!;
+        return false;
+    }
+
+    private async Task<CachedAdaptReport> GetOrRefreshAdaptReportAsync(
+        string? registryFilter,
+        string registryKey,
+        bool refresh,
+        CancellationToken ct)
+    {
+        if (!refresh && TryGetCachedAdapt(registryKey, out var hit))
+            return hit;
+
+        await _adaptCacheLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!refresh && TryGetCachedAdapt(registryKey, out hit))
+                return hit;
+
+            await using var conn = await _loaded.Manager.ConnectionOpener.OpenAsync(ct).ConfigureAwait(false);
+            var analyzer = new SchemaAdaptationAnalyzer(_loaded.Manager.Options);
+            var report = await analyzer.AnalyzeAsync(conn, registryFilter, ct).ConfigureAwait(false);
+            var mappedTables = report.Tables
+                .OrderBy(static t => t.IsAligned)
+                .Select(t => UiAdaptQueryHelper.MapTable(t, BuildUiConstraintSuggestions(t)))
+                .ToList();
+            var issueTypeCounts = UiAdaptQueryHelper.CountIssueTypes(mappedTables);
+            var entry = new CachedAdaptReport(registryKey, DateTimeOffset.UtcNow, report, mappedTables, issueTypeCounts);
+            Volatile.Write(ref _cachedAdaptReport, entry);
+            return entry;
+        }
+        finally
+        {
+            _adaptCacheLock.Release();
+        }
+    }
+
+    private bool TryGetCachedAdapt(string registryKey, out CachedAdaptReport entry)
+    {
+        var cached = Volatile.Read(ref _cachedAdaptReport);
+        if (cached is not null &&
+            string.Equals(cached.RegistryKey, registryKey, StringComparison.OrdinalIgnoreCase) &&
+            DateTimeOffset.UtcNow - cached.CachedAtUtc <= LiveCacheTtl)
+        {
+            entry = cached;
+            return true;
+        }
+
+        entry = null!;
+        return false;
     }
 
     public async Task<UiAdaptOtherTableInspectionDto> InspectOtherTableAsync(
@@ -330,13 +398,43 @@ internal sealed class UiLiveDbService
         }
     }
 
+    private static List<UiAdaptConstraintSuggestionDto> BuildUiConstraintSuggestions(AdaptedTableReport table)
+    {
+        var list = new List<UiAdaptConstraintSuggestionDto>(
+            table.ConstraintSuggestions.Count + (table.IsTableNameCaseMismatch ? 1 : 0));
+
+        if (table.IsTableNameCaseMismatch && !string.IsNullOrWhiteSpace(table.LiveTableName))
+        {
+            list.Add(new UiAdaptConstraintSuggestionDto(
+                Kind: "TableNameCase",
+                Name: table.LiveTableName,
+                Summary: $"Table name casing differs: C# '{table.TableName}' -> DB \"{table.LiveTableName}\".",
+                ConfigSnippet: AdaptationSnippetGenerator.BuildTableNameConfigSnippet(table.LiveTableName, table.Schema),
+                Note: $"Or rename in DB to match '{table.TableName}'."));
+        }
+
+        foreach (var c in table.ConstraintSuggestions)
+        {
+            list.Add(new UiAdaptConstraintSuggestionDto(
+                c.Kind,
+                c.Name,
+                c.Summary,
+                c.ConfigSnippet,
+                c.Note));
+        }
+
+        return list;
+    }
+
     private static UiLiveDiffItemDto MapLiveDiffItem(SchemaDriftItem item, bool excludeFromMigrations)
     {
         var kind = item.Kind;
         var (category, severity, normalizedKind) = kind switch
         {
             "MissingTable" => ("Table", "Error", "MissingInDb"),
+            "TableNameCaseMismatch" => ("Table", "Error", "NameCaseMismatch"),
             "MissingColumn" => ("Column", "Error", "MissingInDb"),
+            "ColumnNameCaseMismatch" => ("Column", "Error", "NameCaseMismatch"),
             "ExtraColumn" => ("Column", excludeFromMigrations ? "Info" : "Warning", "ExtraInDb"),
             "TypeMismatch" => ("Column", "Error", "TypeMismatch"),
             "NullabilityMismatch" => ("Column", "Error", "NullabilityMismatch"),

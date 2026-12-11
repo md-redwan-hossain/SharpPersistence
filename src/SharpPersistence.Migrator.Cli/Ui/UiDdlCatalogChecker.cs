@@ -663,14 +663,17 @@ internal static partial class UiDdlCatalogChecker
         }
     }
 
-    private static async Task<bool> CheckScriptAppliedAsync(
+    internal static async Task<bool> CheckScriptAppliedAsync(
         DbConnection conn,
         DbMigratorOptions options,
         Guid scriptId,
         CancellationToken ct)
     {
-        var table = SqlFormatHelper.Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        var dialect = MigrationDialectRegistry.Get(options);
+        var schema = dialect.NormalizeSchemaName(options.HistorySchema);
+        var table = SqlFormatHelper.Qualify(schema, DbMigratorConsts.HistoryTableName);
         await using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = options.CommandTimeoutSeconds;
         if (options.Dialect == SqlDialect.Oracle)
         {
             OracleCommandHelper.EnableBindByName(cmd);
@@ -723,158 +726,10 @@ internal static partial class UiDdlCatalogChecker
         cmd.Parameters.Add(p);
     }
 
-    private static IEnumerable<string> SplitTopLevelStatements(string sql, SqlDialect dialect)
-    {
-        if (dialect == SqlDialect.Oracle)
-        {
-            foreach (var stmt in OracleMigrationDialect.SplitStatements(sql))
-                yield return stmt;
-            yield break;
-        }
-
-        // PostgreSQL: split on ';' outside single/double quotes (incl. E'...' escapes), comments, and $tag$ dollar-quoted blocks
-        var sb = new StringBuilder();
-        var inSingle = false;
-        var isEscapeString = false;
-        var inDouble = false;
-        var blockCommentDepth = 0;
-        string? dollarTag = null;
-
-        for (var i = 0; i < sql.Length; i++)
-        {
-            var c = sql[i];
-
-            if (blockCommentDepth > 0)
-            {
-                if (c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
-                {
-                    sb.Append("/*");
-                    blockCommentDepth++;
-                    i++;
-                }
-                else if (c == '*' && i + 1 < sql.Length && sql[i + 1] == '/')
-                {
-                    sb.Append("*/");
-                    blockCommentDepth--;
-                    i++;
-                }
-                else
-                {
-                    sb.Append(c);
-                }
-
-                continue;
-            }
-
-            if (dollarTag is not null)
-            {
-                if (c == '$' && sql.AsSpan(i).StartsWith(dollarTag, StringComparison.Ordinal))
-                {
-                    sb.Append(dollarTag);
-                    i += dollarTag.Length - 1;
-                    dollarTag = null;
-                    continue;
-                }
-
-                sb.Append(c);
-                continue;
-            }
-
-            if (inSingle)
-            {
-                sb.Append(c);
-                if (isEscapeString && c == '\\' && i + 1 < sql.Length)
-                {
-                    sb.Append(sql[++i]);
-                }
-                else if (c == '\'')
-                {
-                    if (i + 1 < sql.Length && sql[i + 1] == '\'')
-                    {
-                        sb.Append('\'');
-                        i++;
-                    }
-                    else
-                    {
-                        inSingle = false;
-                        isEscapeString = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (inDouble)
-            {
-                sb.Append(c);
-                if (c == '"')
-                {
-                    if (i + 1 < sql.Length && sql[i + 1] == '"')
-                    {
-                        sb.Append('"');
-                        i++;
-                    }
-                    else
-                    {
-                        inDouble = false;
-                    }
-                }
-
-                continue;
-            }
-
-            if (c == '$' && SqlDdlPatterns.TryReadDollarTag(sql, i, out var tag))
-            {
-                dollarTag = tag;
-                sb.Append(dollarTag);
-                i += tag.Length - 1;
-                continue;
-            }
-
-            if (c == '\'')
-            {
-                isEscapeString = i > 0 &&
-                                 sql[i - 1] is 'e' or 'E' &&
-                                 (i == 1 || !(char.IsLetterOrDigit(sql[i - 2]) || sql[i - 2] == '_'));
-                inSingle = true;
-                sb.Append(c);
-                continue;
-            }
-
-            if (c == '"')
-            {
-                inDouble = true;
-                sb.Append(c);
-                continue;
-            }
-
-            if (!inSingle && !inDouble && c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
-            {
-                while (i < sql.Length && sql[i] != '\n')
-                    sb.Append(sql[i++]);
-                if (i < sql.Length) sb.Append(sql[i]);
-                continue;
-            }
-
-            if (!inSingle && !inDouble && c == '/' && i + 1 < sql.Length && sql[i + 1] == '*')
-            {
-                blockCommentDepth = 1;
-                sb.Append("/*");
-                i++;
-                continue;
-            }
-
-            sb.Append(c);
-            if (!inSingle && !inDouble && c == ';')
-            {
-                yield return sb.ToString();
-                sb.Clear();
-            }
-        }
-
-        if (sb.Length > 0)
-            yield return sb.ToString();
-    }
+    private static IEnumerable<string> SplitTopLevelStatements(string sql, SqlDialect dialect) =>
+        dialect == SqlDialect.Oracle
+            ? OracleMigrationDialect.SplitStatements(sql)
+            : PostgresMigrationDialect.SplitStatements(sql);
 
     private static (string? Schema, string Name) SplitQualified(string raw, SqlDialect dialect)
     {

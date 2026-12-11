@@ -54,15 +54,17 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
 
             var alignedCount = report.Tables.Count(t => t.IsAligned);
             var needsAlignment = report.Tables.Count - alignedCount;
+            var tableCaseCount = report.Tables.Count(t => t.IsTableNameCaseMismatch);
             var mismatchCount = report.Tables.Sum(t => t.ColumnMismatches.Count);
             var unmappedColCount = report.Tables.Sum(t => t.UnmappedColumns.Count);
             var constraintCount = report.Tables.Sum(t => t.ConstraintSuggestions.Count);
             var otherTableCount = report.OtherTablesBySchema.Sum(s => s.TableNames.Count);
+            var tableCaseSegment = tableCaseCount > 0 ? $" | {tableCaseCount} table case mismatch(es)" : string.Empty;
 
             AnsiConsole.MarkupLine(
                 $"[bold]Adapt Report ({Markup.Escape(report.Dialect)})[/]: " +
                 $"{report.Tables.Count} owned table(s) in DB ([green]{alignedCount} aligned[/], [yellow]{needsAlignment} needing alignment[/]) | " +
-                $"{mismatchCount} type/nullability mismatch(es) | {unmappedColCount} unmapped column(s) | " +
+                $"{mismatchCount} column mismatch(es){tableCaseSegment} | {unmappedColCount} unmapped column(s) | " +
                 $"{constraintCount} constraint/index item(s) | {otherTableCount} unmapped table(s)");
 
             var tablesToPrint = settings.OnlyIssues
@@ -76,16 +78,52 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
                 AnsiConsole.MarkupLine(
                     $"[bold]{Markup.Escape(table.EntityName)}[/] [dim]({Markup.Escape(table.QualifiedName)} | {Markup.Escape(table.RegistryName)})[/] {statusBadge}");
 
+                if (table.IsTableNameCaseMismatch && !string.IsNullOrWhiteSpace(table.LiveTableName))
+                {
+                    AnsiConsole.MarkupLine(
+                        $"  [yellow]TABLE CASE[/] C# '{Markup.Escape(table.TableName)}' -> DB \"{Markup.Escape(table.LiveTableName)}\"");
+                    var toTableSnippet = AdaptationSnippetGenerator.BuildTableNameConfigSnippet(table.LiveTableName, table.Schema);
+                    AnsiConsole.MarkupLine($"    [dim]{Markup.Escape(toTableSnippet)}[/]");
+                }
+
                 foreach (var m in table.ColumnMismatches)
                 {
                     var csNull = m.CSharpIsNullable ? "NULL" : "NOT NULL";
                     var dbNull = m.LiveIsNullable ? "NULL" : "NOT NULL";
-                    AnsiConsole.MarkupLine(
-                        $"  [yellow]MISMATCH[/] {Markup.Escape(m.ColumnName)} ({Markup.Escape(m.PropertyName)}): " +
-                        $"C# {Markup.Escape(m.CSharpSqlType)} {csNull} -> DB {Markup.Escape(m.LiveSqlType)} {dbNull}");
+                    if (m.IsNameCaseMismatch && !string.IsNullOrWhiteSpace(m.LiveColumnName))
+                    {
+                        if (!m.IsTypeMismatch && !m.IsNullabilityMismatch)
+                        {
+                            AnsiConsole.MarkupLine(
+                                $"  [yellow]CASE MISMATCH[/] {Markup.Escape(m.ColumnName)} ({Markup.Escape(m.PropertyName)}): " +
+                                $"C# '{Markup.Escape(m.ColumnName)}' -> DB \"{Markup.Escape(m.LiveColumnName)}\"");
+                        }
+                        else
+                        {
+                            AnsiConsole.MarkupLine(
+                                $"  [yellow]MISMATCH[/] {Markup.Escape(m.ColumnName)} -> \"{Markup.Escape(m.LiveColumnName)}\" ({Markup.Escape(m.PropertyName)}): " +
+                                $"C# {Markup.Escape(m.CSharpSqlType)} {csNull} -> DB {Markup.Escape(m.LiveSqlType)} {dbNull}");
+                        }
+                    }
+                    else
+                    {
+                        AnsiConsole.MarkupLine(
+                            $"  [yellow]MISMATCH[/] {Markup.Escape(m.ColumnName)} ({Markup.Escape(m.PropertyName)}): " +
+                            $"C# {Markup.Escape(m.CSharpSqlType)} {csNull} -> DB {Markup.Escape(m.LiveSqlType)} {dbNull}");
+                    }
+
                     if (!string.IsNullOrWhiteSpace(m.ConfigSnippet))
                     {
-                        AnsiConsole.MarkupLine($"    [dim]{Markup.Escape(m.ConfigSnippet)}[/]");
+                        foreach (var line in m.ConfigSnippet.Split('\n'))
+                        {
+                            AnsiConsole.MarkupLine($"    [dim]{Markup.Escape(line.TrimEnd('\r'))}[/]");
+                        }
+                    }
+
+                    if (m.IsNameCaseMismatch && !string.IsNullOrWhiteSpace(m.LiveColumnName))
+                    {
+                        AnsiConsole.MarkupLine(
+                            $"    [dim]// Or rename in DB: ALTER TABLE {Markup.Escape(table.QualifiedName)} RENAME COLUMN \"{Markup.Escape(m.LiveColumnName)}\" TO \"{Markup.Escape(m.ColumnName)}\";[/]");
                     }
                 }
 

@@ -184,6 +184,37 @@ internal sealed record UiMigrationScriptStatusDto(
     bool HasChecksumMismatch,
     DateTimeOffset? AppliedAt);
 
+internal sealed record UiInvalidRoutineSummaryDto(
+    int TotalCount,
+    IReadOnlyDictionary<string, int> CountsByType,
+    IReadOnlyList<string> ScannedSchemas);
+
+internal sealed record UiInvalidRoutineErrorDto(
+    int Sequence,
+    int Line,
+    int Position,
+    string Text);
+
+internal sealed record UiInvalidRoutineItemDto(
+    string Owner,
+    string ObjectType,
+    string ObjectName,
+    bool IsUnqualifiedOwner,
+    bool HasCompileErrors,
+    IReadOnlyList<UiInvalidRoutineErrorDto> Errors,
+    bool HasMoreErrors,
+    string CompileHint);
+
+internal sealed record UiInvalidRoutinePageDto(
+    int TotalCount,
+    int FilteredCount,
+    int Offset,
+    int Limit,
+    IReadOnlyDictionary<string, int> CountsByType,
+    IReadOnlyList<string> ScannedSchemas,
+    IReadOnlyList<UiInvalidRoutineItemDto> Items,
+    string? Error = null);
+
 internal sealed record UiDoctorDto(
     bool CheckedDatabase,
     int PassedCount,
@@ -194,7 +225,8 @@ internal sealed record UiDoctorDto(
     IReadOnlyList<UiDoctorRegistryDto> RegistryReports,
     IReadOnlyList<UiDoctorItemDto> CrossRegistryChecks,
     IReadOnlyList<UiDoctorItemDto> MigrationCoverageChecks,
-    IReadOnlyList<UiDoctorItemDto> DatabaseChecks);
+    IReadOnlyList<UiDoctorItemDto> DatabaseChecks,
+    UiInvalidRoutineSummaryDto? InvalidRoutines = null);
 
 internal sealed record UiDoctorRegistryDto(
     string RegistryName,
@@ -203,7 +235,11 @@ internal sealed record UiDoctorRegistryDto(
     int ColumnCount,
     int ForeignKeyCount,
     int ConstraintCount,
-    IReadOnlyList<UiDoctorItemDto> Items);
+    IReadOnlyList<UiDoctorItemDto> Items,
+    int ErrorCount = 0,
+    int WarningCount = 0,
+    int InfoCount = 0,
+    int TotalIssueCount = 0);
 
 internal sealed record UiDoctorItemDto(
     string Severity,
@@ -368,7 +404,12 @@ internal sealed record UiRepairScanDto(
     string? Error,
     IReadOnlyList<string> InSyncRegistries,
     IReadOnlyList<UiRepairRegistryDto> RegistriesWithMissing,
-    string CombinedRepairSql);
+    string CombinedRepairSql,
+    int Offset = 0,
+    int Limit = 50,
+    int TotalMissingCount = 0,
+    int FilteredMissingCount = 0,
+    IReadOnlyDictionary<string, int>? MissingCountsByRegistry = null);
 
 internal sealed record UiLiveDiffItemDto(
     string Category,
@@ -437,7 +478,43 @@ internal sealed record UiAdaptReportDto(
     long ElapsedMs,
     string? Error,
     IReadOnlyList<UiAdaptTableDto> Tables,
-    IReadOnlyList<UiAdaptOtherSchemaTablesDto> OtherTablesBySchema);
+    IReadOnlyList<UiAdaptOtherSchemaTablesDto> OtherTablesBySchema,
+    int Offset = 0,
+    int Limit = 50,
+    int TotalTables = 0,
+    int FilteredTables = 0,
+    int NeedsAlignmentCount = 0,
+    int AlignedCount = 0,
+    int TotalOtherTables = 0,
+    int FilteredOtherTables = 0,
+    IReadOnlyDictionary<string, int>? IssueTypeCounts = null);
+
+internal sealed record UiDoctorColumnGroupDto(
+    string ColumnName,
+    string? PropertyName,
+    IReadOnlyList<UiDoctorItemDto> Items);
+
+internal sealed record UiDoctorEntityGroupDto(
+    string EntityKey,
+    string? TableName,
+    IReadOnlyList<UiDoctorItemDto> TableItems,
+    IReadOnlyList<UiDoctorColumnGroupDto> Columns,
+    int TotalCount,
+    bool HasError,
+    bool HasWarning);
+
+internal sealed record UiDoctorIssuesPageDto(
+    string RegistryName,
+    int Offset,
+    int Limit,
+    int TotalEntityGroups,
+    int FilteredEntityGroups,
+    int TotalIssueCount,
+    IReadOnlyDictionary<string, int> SeverityCounts,
+    IReadOnlyDictionary<string, int> IssueTypeCounts,
+    IReadOnlyDictionary<string, int> LocationCounts,
+    IReadOnlyList<UiDoctorItemDto> UngroupedItems,
+    IReadOnlyList<UiDoctorEntityGroupDto> EntityGroups);
 
 internal sealed record UiAdaptOtherTableColumnDto(
     string Name,
