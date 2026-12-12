@@ -5,6 +5,6 @@
 
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
-SPJP001 | SharpPersistence.Abstractions | Error | InvalidJsonPayloadType
-SPJP002 | SharpPersistence.Abstractions | Error | InvalidBinderClass
-SPJP003 | SharpPersistence.Abstractions | Error | MissingOrInvalidBindMethod
+SPJP001 | SharpPersistence | Error | InvalidJsonPayloadType
+SPJP002 | SharpPersistence | Error | InvalidBinderClass
+SPJP003 | SharpPersistence | Error | MissingOrInvalidBindMethod

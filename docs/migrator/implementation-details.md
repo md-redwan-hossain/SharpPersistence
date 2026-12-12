@@ -25,7 +25,7 @@ When a Domain project compiles, `EntityIndexGenerator` emits `SharpPersistence.M
 ```csharp
 namespace SharpPersistence.Migrator.Generated;
 
-[global::SharpPersistence.Abstractions.Attributes.EntityIndexAttribute(
+[global::SharpPersistence.Attributes.EntityIndexAttribute(
     typeof(global::MyApp.Billing.Domain.BillingGroup),
     typeof(global::MyApp.Billing.Domain.Entities.Invoice),
     typeof(global::MyApp.Billing.Domain.Entities.InvoiceLine))]

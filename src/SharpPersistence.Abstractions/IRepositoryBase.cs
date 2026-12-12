@@ -1,6 +1,6 @@
 using System.Linq.Expressions;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 [Obsolete("Use IRepositoryCore<TEntity> and Query() instead.")]
 public interface IRepositoryBase<TEntity> : IRepositoryCore<TEntity>

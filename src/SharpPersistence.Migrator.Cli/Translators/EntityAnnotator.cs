@@ -27,7 +27,7 @@ internal sealed record EntityAnnotationResult(
 internal static class EntityAnnotator
 {
     public const string DefaultAttributeName = "Entity";
-    public const string DefaultAttributeNamespace = "SharpPersistence.Abstractions.Attributes";
+    public const string DefaultAttributeNamespace = "SharpPersistence.Attributes";
 
     public static ResolvedMarkerAttribute ResolveMarkerAttribute(
         string? entityGroupName,

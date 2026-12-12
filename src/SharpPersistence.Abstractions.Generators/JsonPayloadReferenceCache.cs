@@ -191,13 +191,10 @@ internal static class JsonPayloadReferenceCache
         }
 
         var nsAttributes = attrClass.ContainingNamespace;
-        var nsAbstractions = nsAttributes?.ContainingNamespace;
-        var nsRoot = nsAbstractions?.ContainingNamespace;
+        var nsRoot = nsAttributes?.ContainingNamespace;
         return nsAttributes is not null &&
-               nsAbstractions is not null &&
                nsRoot is not null &&
                string.Equals(nsAttributes.Name, "Attributes", StringComparison.Ordinal) &&
-               string.Equals(nsAbstractions.Name, "Abstractions", StringComparison.Ordinal) &&
                string.Equals(nsRoot.Name, "SharpPersistence", StringComparison.Ordinal) &&
                nsRoot.ContainingNamespace is { IsGlobalNamespace: true };
     }

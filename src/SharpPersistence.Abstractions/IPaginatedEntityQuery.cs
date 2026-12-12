@@ -1,6 +1,6 @@
 using System.Linq.Expressions;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 /// <summary>
 /// Terminal stage of a composable read query after pagination.

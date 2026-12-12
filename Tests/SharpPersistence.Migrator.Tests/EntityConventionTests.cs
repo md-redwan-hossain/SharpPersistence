@@ -639,7 +639,7 @@ public sealed class EntityConventionTests
         public void Configure(Builders.EntityBuilder<DirectMappedEntity> builder) => builder.ToTable("direct_mapped");
     }
 
-    [SharpPersistence.Abstractions.Attributes.Entity(ReadOnly = true)]
+    [SharpPersistence.Attributes.Entity(ReadOnly = true)]
     private sealed class HandWrittenReadOnlyEntity { public int Id { get; set; } }
 
     private sealed class DirectMapRegistry : IEntityRegistry

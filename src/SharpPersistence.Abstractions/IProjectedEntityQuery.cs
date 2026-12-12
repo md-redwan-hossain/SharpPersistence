@@ -1,6 +1,6 @@
 using System.Linq.Expressions;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 /// <summary>
 /// Composable read query over a projected result.

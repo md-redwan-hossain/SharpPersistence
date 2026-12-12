@@ -3,7 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 using SharpPersistence.Abstractions.Generators;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Generators;
@@ -84,7 +84,7 @@ public sealed class EntityRegistryGeneratorTests
     public void BuiltInEntityAttribute_SingleProject_GeneratesExplicitInterfaceConfigureAndPairsConfig()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.Builders;
@@ -138,7 +138,7 @@ public sealed class EntityRegistryGeneratorTests
     public void CrossAssembly_CustomMarker_DomainToInfrastructureToRoot_IsolatesModulesAndEmitsRootExtension()
     {
         const string aclDomainSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AccessControl.Domain;
 
@@ -152,7 +152,7 @@ public sealed class EntityRegistryGeneratorTests
             """;
 
         const string billingDomainSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace Billing.Domain;
 
@@ -244,7 +244,7 @@ public sealed class EntityRegistryGeneratorTests
     public void Diagnostics_ReportsSpm001ThroughSpm005()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.Builders;
@@ -316,7 +316,7 @@ public sealed class EntityRegistryGeneratorTests
     public void Diagnostics_ReportsSpm006ForNonPublicEntityAndSpm007ForOrphanConfig()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.Builders;
@@ -355,7 +355,7 @@ public sealed class EntityRegistryGeneratorTests
     public void DisableEntityDiscovery_AssemblyAttributeAndMsBuildProp_SkipsAllGeneration()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
 
@@ -384,7 +384,7 @@ public sealed class EntityRegistryGeneratorTests
         Assert.Empty(propResult.GeneratedTrees);
 
         const string attrDisabledSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
 
@@ -413,7 +413,7 @@ public sealed class EntityRegistryGeneratorTests
     {
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         const string entitySource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace CacheDemo;
 
@@ -487,7 +487,7 @@ public sealed class EntityRegistryGeneratorTests
     public void OneLineEntityRegistry_WithoutConfigureMethod_CompilesCleanlyAndMapsEntities()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
 
@@ -529,7 +529,7 @@ public sealed class EntityRegistryGeneratorTests
             """;
 
         const string salesSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.Configuration;
@@ -549,7 +549,7 @@ public sealed class EntityRegistryGeneratorTests
             """;
 
         const string billingSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             namespace SplitCacheDemo;
@@ -610,7 +610,7 @@ public sealed class EntityRegistryGeneratorTests
     public void FileLocalEntityConfiguration_IsSkippedByGenerator()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.Configuration;
@@ -652,7 +652,7 @@ public sealed class EntityRegistryGeneratorTests
     public void EntityRegistryRoot_MultipleReplaceEntityAttributes_GeneratesCompilableBlock()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             [assembly: EntityRegistryRoot]
@@ -685,7 +685,7 @@ public sealed class EntityRegistryGeneratorTests
     public void EntityRegistryGenerator_EmitsExplicitIsReadOnly_MatchingAllEntityAttributesSemantics()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.Builders;
@@ -737,7 +737,7 @@ public sealed class EntityRegistryGeneratorTests
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
 
         var entityTree = CSharpSyntaxTree.ParseText("""
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             namespace IndexCacheDemo;
             public readonly struct BillingGroup : IEntityGroup;
             [Entity<BillingGroup>]
@@ -762,7 +762,7 @@ public sealed class EntityRegistryGeneratorTests
         var shiftedEntityTree = CSharpSyntaxTree.ParseText("""
 
 
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             namespace IndexCacheDemo;
             public readonly struct BillingGroup : IEntityGroup;
             [Entity<BillingGroup>]

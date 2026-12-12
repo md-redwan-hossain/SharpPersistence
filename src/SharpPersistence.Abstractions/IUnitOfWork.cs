@@ -1,7 +1,7 @@
 using System.Data;
 using System.Data.Common;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 public interface IUnitOfWork
 {

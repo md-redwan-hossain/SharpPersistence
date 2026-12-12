@@ -11,7 +11,7 @@ namespace SharpPersistence.Generators;
 public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
 {
     private const string DiagnosticCategory = "SharpPersistence.SqlParser";
-    private const string ParsedSqlStorageMetadataName = "SharpPersistence.Abstractions.IParsedSqlStorage";
+    private const string ParsedSqlStorageMetadataName = "SharpPersistence.IParsedSqlStorage";
     private const string GenerateExtensionsProperty = "build_property.SharpPersistenceGenerateSqlExtensions";
     private const string RootNamespaceProperty = "build_property.RootNamespace";
     private const string ProjectDirProperty = "build_property.ProjectDir";

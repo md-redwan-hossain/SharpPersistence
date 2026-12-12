@@ -8,7 +8,7 @@ description: >-
 
 # SharpPersistence.Abstractions (`IRepositoryCore<TEntity>`)
 
-Use `IRepositoryCore<TEntity>` (`using SharpPersistence.Abstractions;`) for clean, composable repository queries and persistence operations instead of `IRepositoryBase<TEntity>`'s combinatorial overloads.
+Use `IRepositoryCore<TEntity>` (`using SharpPersistence;`) for clean, composable repository queries and persistence operations instead of `IRepositoryBase<TEntity>`'s combinatorial overloads.
 
 ## Composable Reads (`Query()`)
 
@@ -125,7 +125,7 @@ var saved = await orderRepo.Query().Where(x => x.Id == order.Id).GetFirstOrDefau
 - Value objects: `EntityKey<TKey>` (`Id`), `KeyData<TKey, TData>` (`Key`, `Data`), and `PagedData<T>` (`Items`, `TotalCount`, `Page`, `Limit`).
 
 ```csharp
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 // Group tag in Billing.Domain
 public readonly record struct BillingGroup : IEntityGroup;
@@ -158,8 +158,8 @@ Replace runtime reflection scanning for JSON column type handlers (e.g., Dapper 
 using System.Data;
 using System.Text.Json;
 using Dapper;
-using SharpPersistence.Abstractions.Attributes;
-using SharpPersistence.Abstractions.ValueObjects;
+using SharpPersistence.Attributes;
+using SharpPersistence.ValueObjects;
 
 // 1. Mark domain payloads in Domain projects (zero Dapper dependency)
 [JsonPayload]

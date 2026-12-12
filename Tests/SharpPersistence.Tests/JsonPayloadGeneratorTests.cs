@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 using SharpPersistence.Abstractions.Generators;
 using Shouldly;
 
@@ -57,8 +57,8 @@ public sealed class JsonPayloadGeneratorTests
     {
         var source = """
             using System;
-            using SharpPersistence.Abstractions.Attributes;
-            using SharpPersistence.Abstractions.ValueObjects;
+            using SharpPersistence.Attributes;
+            using SharpPersistence.ValueObjects;
 
             [assembly: RegisterJsonPayload<DateOnly>]
             [assembly: RegisterJsonPayload<KeyData<long, string>>]
@@ -88,7 +88,7 @@ public sealed class JsonPayloadGeneratorTests
         generated.ShouldContain("typeof(global::Demo.RecordPayload)");
         generated.ShouldContain("typeof(global::Demo.RecordStructPayload)");
         generated.ShouldContain("typeof(global::System.DateOnly)");
-        generated.ShouldContain("typeof(global::SharpPersistence.Abstractions.ValueObjects.KeyData<long, string>)");
+        generated.ShouldContain("typeof(global::SharpPersistence.ValueObjects.KeyData<long, string>)");
     }
 
     [Fact]
@@ -96,7 +96,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var moduleSource = """
             using System;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             [assembly: RegisterJsonPayload<DateOnly>]
 
@@ -111,7 +111,7 @@ public sealed class JsonPayloadGeneratorTests
 
         var hostSource = """
             using System;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             [assembly: RegisterJsonPayload<DateOnly>]
 
@@ -153,7 +153,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var source = """
             using System.Collections.Generic;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -183,7 +183,7 @@ public sealed class JsonPayloadGeneratorTests
     public void Reports_SPJP001_For_NonPublic_Abstract_And_OpenGeneric_Payload_Types()
     {
         var source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace Demo;
 
@@ -206,7 +206,7 @@ public sealed class JsonPayloadGeneratorTests
     public async Task Analyzer_Reports_SPJP002_When_Binder_Not_Static_Partial()
     {
         var source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -225,7 +225,7 @@ public sealed class JsonPayloadGeneratorTests
     public async Task Analyzer_Reports_SPJP003_When_Bind_Method_Missing_Or_Constrained()
     {
         var missingSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -237,7 +237,7 @@ public sealed class JsonPayloadGeneratorTests
         missingDiags.ShouldContain(d => d.Id == "SPJP003");
 
         var constrainedSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -257,14 +257,14 @@ public sealed class JsonPayloadGeneratorTests
     {
         var ct = TestContext.Current.CancellationToken;
         var (refComp, _) = RunGenerator("""
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             namespace RefModule;
             [JsonPayload]
             public sealed record RemotePayload(string Code);
             """, assemblyName: "RefModule");
 
         var appTree = CSharpSyntaxTree.ParseText("""
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             namespace AppRoot;
             [JsonPayload]
             public sealed record LocalPayload(int Id);
@@ -310,7 +310,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var ct = TestContext.Current.CancellationToken;
         var tree = CSharpSyntaxTree.ParseText("""
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             [assembly: RegisterJsonPayload<byte[]>]
             [assembly: RegisterJsonPayload<(int, string)>]
@@ -354,7 +354,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var ct = TestContext.Current.CancellationToken;
         var tree = CSharpSyntaxTree.ParseText("""
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace App;
 
@@ -384,7 +384,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var ct = TestContext.Current.CancellationToken;
         var refTree = CSharpSyntaxTree.ParseText("""
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             [assembly: RegisterJsonPayload<RefModule.RemoteDto[]>]
             [assembly: RegisterJsonPayload<(int, string)>]
@@ -406,7 +406,7 @@ public sealed class JsonPayloadGeneratorTests
         refOutputComp.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
 
         var appTree = CSharpSyntaxTree.ParseText("""
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 

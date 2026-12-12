@@ -1,7 +1,7 @@
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 using SharpPersistence.EfCore;
 using Shouldly;
 

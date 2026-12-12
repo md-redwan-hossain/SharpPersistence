@@ -1,6 +1,6 @@
 using System.Linq.Expressions;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 public interface IRepositoryCore<TEntity>
     where TEntity : class

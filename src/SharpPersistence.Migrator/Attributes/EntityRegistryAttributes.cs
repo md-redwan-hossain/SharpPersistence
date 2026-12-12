@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 namespace SharpPersistence.Migrator.Attributes;
 

@@ -2,7 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Microsoft.Extensions.DependencyInjection;
-using SharpPersistence.Abstractions;
+using SharpPersistence;
 using SharpPersistence.Tests.TestDependencyFiles;
 
 namespace SharpPersistence.Tests;

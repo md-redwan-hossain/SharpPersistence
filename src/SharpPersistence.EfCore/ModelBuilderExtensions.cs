@@ -1,6 +1,6 @@
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 namespace SharpPersistence.EfCore;
 

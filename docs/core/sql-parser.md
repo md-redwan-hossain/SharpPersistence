@@ -63,7 +63,7 @@ You do **not** need to configure `Directory.Build.props` or set `CopyToOutputDir
 ## 2. Parse Once & Register in DI
 
 ```csharp
-using SharpPersistence.Abstractions;
+using SharpPersistence;
 using SharpPersistence.Parsers;
 
 var parser = new SqlParser();

@@ -4,30 +4,30 @@ internal static class JsonPayloadKnownNames
 {
     public const string DisablePropertyName = "build_property.DisableJsonPayloadDiscovery";
 
-    public const string GeneratedNamespace = "SharpPersistence.Abstractions.Generated";
+    public const string GeneratedNamespace = "SharpPersistence.Generated";
     public const string JsonPayloadIndexPrefix = "JsonPayloadIndex_";
 
     public const string JsonPayloadAttributeMetadataName =
-        "SharpPersistence.Abstractions.Attributes.JsonPayloadAttribute";
+        "SharpPersistence.Attributes.JsonPayloadAttribute";
 
     public const string RegisterJsonPayloadAttributeMetadataName =
-        "SharpPersistence.Abstractions.Attributes.RegisterJsonPayloadAttribute`1";
+        "SharpPersistence.Attributes.RegisterJsonPayloadAttribute`1";
 
     public const string GenerateJsonPayloadBindingsAttributeMetadataName =
-        "SharpPersistence.Abstractions.Attributes.GenerateJsonPayloadBindingsAttribute";
+        "SharpPersistence.Attributes.GenerateJsonPayloadBindingsAttribute";
 
     public const string GenericGenerateJsonPayloadBindingsAttributeMetadataName =
-        "SharpPersistence.Abstractions.Attributes.GenerateJsonPayloadBindingsAttribute`1";
+        "SharpPersistence.Attributes.GenerateJsonPayloadBindingsAttribute`1";
 
     public const string DisableJsonPayloadDiscoveryAttributeMetadataName =
-        "SharpPersistence.Abstractions.Attributes.DisableJsonPayloadDiscoveryAttribute";
+        "SharpPersistence.Attributes.DisableJsonPayloadDiscoveryAttribute";
 
     public const string JsonPayloadIndexAttributeMetadataName =
-        "SharpPersistence.Abstractions.Attributes.JsonPayloadIndexAttribute";
+        "SharpPersistence.Attributes.JsonPayloadIndexAttribute";
 
     public const string BindMethodName = "Bind";
     public const string BindAllMethodName = "BindAll";
-    public const string DiagnosticCategory = "SharpPersistence.Abstractions";
+    public const string DiagnosticCategory = "SharpPersistence";
 
     public const string ContextTypePropertyKey = "ContextType";
 }

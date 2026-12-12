@@ -15,14 +15,14 @@ See [EF Core Repositories & Unit of Work](/core/efcore-repositories) for full us
 
 ## Entity Discovery Attributes
 
-`SharpPersistence.Abstractions` includes the compile-time entity discovery generator automatically for every project that references it (`using SharpPersistence.Abstractions.Attributes;`):
+`SharpPersistence.Abstractions` includes the compile-time entity discovery generator automatically for every project that references it (`using SharpPersistence.Attributes;`):
 
 ### Built-in `[Entity]` Marker
 
 For single-registry apps, mark domain classes with `[Entity]` (pass `ReadOnly = true` to automatically exclude read-only reference entities or views from migrations):
 
 ```csharp
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 namespace MyApp.Domain;
 
@@ -39,7 +39,7 @@ public sealed class Invoice
 In a modular monolith, declare an empty `readonly record struct` implementing `IEntityGroup` and pair `[Entity<TGroup>]` 1-to-1 with `[EntityRegistry<TGroup>]`:
 
 ```csharp
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 // Billing.Domain/BillingGroup.cs
 public readonly record struct BillingGroup : IEntityGroup;
@@ -66,7 +66,7 @@ If an assembly (such as a test or shared DTO project) should opt out of entity d
 
 ```csharp
 // AssemblyInfo.cs
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 [assembly: DisableEntityDiscovery]
 ```
@@ -82,8 +82,8 @@ You can also disable it via MSBuild: `<DisableEntityDiscovery>true</DisableEntit
 Mark your own `public` concrete classes, structs, or records with `[JsonPayload]`, and register external or BCL types at the assembly level with `[assembly: RegisterJsonPayload<T>]`:
 
 ```csharp
-using SharpPersistence.Abstractions.Attributes;
-using SharpPersistence.Abstractions.ValueObjects;
+using SharpPersistence.Attributes;
+using SharpPersistence.ValueObjects;
 
 // External / BCL types (e.g., in Common.Domain/AssemblyInfo.cs)
 [assembly: RegisterJsonPayload<DateOnly>]
@@ -138,7 +138,7 @@ Decorate a `static partial class` with `[GenerateJsonPayloadBindings]` and provi
 
 ```csharp
 using Dapper;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 namespace MyApp.AppRoot;
 

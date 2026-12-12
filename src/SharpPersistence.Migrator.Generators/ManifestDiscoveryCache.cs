@@ -381,7 +381,7 @@ internal static class ManifestDiscoveryCache
         foreach (var entryAttr in manifestType.GetAttributes())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityIndexAttribute", "SharpPersistence.Abstractions.Attributes") ||
+            if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityIndexAttribute", "SharpPersistence.Attributes") ||
                 entryAttr.ConstructorArguments.Length < 2 ||
                 entryAttr.ConstructorArguments[0].Value is not INamedTypeSymbol groupSym)
             {
@@ -501,7 +501,7 @@ internal static class ManifestDiscoveryCache
         var hasEntityAttr = false;
         foreach (var attr in entitySym.GetAttributes())
         {
-            if (IsAttributeMetadataName(attr.AttributeClass, "EntityAttribute", "SharpPersistence.Abstractions.Attributes"))
+            if (IsAttributeMetadataName(attr.AttributeClass, "EntityAttribute", "SharpPersistence.Attributes"))
             {
                 hasEntityAttr = true;
                 if (!RoslynSymbolHelper.GetNamedBool(attr, "ReadOnly", out _))

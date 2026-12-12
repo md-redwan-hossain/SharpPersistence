@@ -1,4 +1,4 @@
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 namespace WebApiExample.Entities;
 

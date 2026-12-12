@@ -1,6 +1,6 @@
 using System.ComponentModel;
 
-namespace SharpPersistence.Abstractions.Attributes;
+namespace SharpPersistence.Attributes;
 
 /// <summary>
 /// Marks a type for compile-time JSON payload discovery.

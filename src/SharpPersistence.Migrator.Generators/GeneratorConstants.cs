@@ -12,10 +12,10 @@ internal static class GeneratorConstants
     public const string EntityIndexPrefix = "EntityIndex_";
     public const string EntityRegistryIndexPrefix = "EntityRegistryIndex_";
 
-    public const string DefaultEntityAttributeMetadataName = "SharpPersistence.Abstractions.Attributes.EntityAttribute";
-    public const string GenericEntityAttributeMetadataName = "SharpPersistence.Abstractions.Attributes.EntityAttribute`1";
-    public const string DisableEntityDiscoveryAttributeMetadataName = "SharpPersistence.Abstractions.Attributes.DisableEntityDiscoveryAttribute";
-    public const string EntityIndexAttributeMetadataName = "SharpPersistence.Abstractions.Attributes.EntityIndexAttribute";
+    public const string DefaultEntityAttributeMetadataName = "SharpPersistence.Attributes.EntityAttribute";
+    public const string GenericEntityAttributeMetadataName = "SharpPersistence.Attributes.EntityAttribute`1";
+    public const string DisableEntityDiscoveryAttributeMetadataName = "SharpPersistence.Attributes.DisableEntityDiscoveryAttribute";
+    public const string EntityIndexAttributeMetadataName = "SharpPersistence.Attributes.EntityIndexAttribute";
 
     public const string EntityRegistryAttributeMetadataName = "SharpPersistence.Migrator.Attributes.EntityRegistryAttribute";
     public const string GenericEntityRegistryAttributeMetadataName = "SharpPersistence.Migrator.Attributes.EntityRegistryAttribute`1";

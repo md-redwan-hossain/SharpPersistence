@@ -1,4 +1,4 @@
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 /// <summary>
 /// Convenience extensions for <see cref="IPaginatedEntityQuery{T}"/>, <see cref="IProjectedEntityQuery{T}"/>,

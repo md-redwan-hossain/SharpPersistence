@@ -1,7 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Generators;
 
@@ -158,7 +158,7 @@ public sealed class MigratorUsageAnalyzerTests
     public async Task Spm015_FlagsSelfReplacedAndReadOnlyTargetInReplaceEntityTypes()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Configuration;
 
             namespace ReplacementDemo;
@@ -198,7 +198,7 @@ public sealed class MigratorUsageAnalyzerTests
     public async Task Spm016_FlagsForeignConcreteEntityInRegistryConfigure_AllowsInterfacesAndOwnedEntities()
     {
         const string source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.Enums;

@@ -43,7 +43,7 @@ Use `[Entity]` for single-registry solutions, or `[Entity<TGroup>]` when each mo
 ::: code-group
 
 ```csharp [Single App - Entity]
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 namespace MyApp.Domain;
 
@@ -65,7 +65,7 @@ public sealed class TodoItem
 ```
 
 ```csharp [Modular Monolith - Entity&lt;TGroup&gt;]
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 
 namespace MyApp.Sales.Domain;
 

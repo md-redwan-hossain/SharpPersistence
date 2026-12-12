@@ -1,5 +1,5 @@
 using System.Linq.Expressions;
-using SharpPersistence.Abstractions;
+using SharpPersistence;
 
 namespace SharpPersistence.EfCore.Internals;
 

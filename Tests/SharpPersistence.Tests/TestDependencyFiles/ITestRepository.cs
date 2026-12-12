@@ -1,4 +1,4 @@
-using SharpPersistence.Abstractions;
+using SharpPersistence;
 
 namespace SharpPersistence.Tests.TestDependencyFiles;
 

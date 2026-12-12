@@ -1,5 +1,5 @@
 using System.Reflection;
-using SharpPersistence.Abstractions;
+using SharpPersistence;
 using SharpPersistence.Parsers;
 using Shouldly;
 

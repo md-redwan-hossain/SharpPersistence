@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.EntityFrameworkCore;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 using SharpPersistence.Abstractions.Generators;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
@@ -93,7 +93,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -191,7 +191,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -241,7 +241,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -332,7 +332,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore;
@@ -378,7 +378,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -407,7 +407,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -459,7 +459,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -501,7 +501,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -579,7 +579,7 @@ public sealed class DbContextBindingGeneratorTests
 
         const string dbContextSource = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -642,7 +642,7 @@ public sealed class DbContextBindingGeneratorTests
         const string source = """
             using System.Linq;
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -702,8 +702,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -787,8 +787,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -834,8 +834,8 @@ public sealed class DbContextBindingGeneratorTests
     public void ReplaceEntity_ReportsSpm015_OnInvalidOrConflictingReplacements()
     {
         const string source = """
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
 
@@ -874,8 +874,8 @@ public sealed class DbContextBindingGeneratorTests
     public void ReplaceEntity_InternalTypesOnPublicRegistry_ReportsSpm015()
     {
         const string source = """
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
 
@@ -904,8 +904,8 @@ public sealed class DbContextBindingGeneratorTests
     public void ReplaceEntity_CrossAssemblyConflict_ReportsSpm015InRootAndDbContext()
     {
         const string sharedSource = """
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
 
             namespace SharedStubs
             {
@@ -921,8 +921,8 @@ public sealed class DbContextBindingGeneratorTests
         var sharedRef = sharedComp.ToMetadataReference();
 
         const string modASource = """
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharedStubs;
@@ -945,8 +945,8 @@ public sealed class DbContextBindingGeneratorTests
         var modARef = modAComp.ToMetadataReference();
 
         const string modBSource = """
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharedStubs;
@@ -997,8 +997,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -1042,8 +1042,8 @@ public sealed class DbContextBindingGeneratorTests
     public void ReplaceEntity_ReportsSpm015_WhenOwnerDoesNotBelongToDeclaringRegistry()
     {
         const string domainSource = """
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
 
             namespace OwnerCheckDomain
             {
@@ -1065,8 +1065,8 @@ public sealed class DbContextBindingGeneratorTests
         var domainRef = domainComp.ToMetadataReference();
 
         const string infraSource = """
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using OwnerCheckDomain;
@@ -1105,8 +1105,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore;
@@ -1147,8 +1147,8 @@ public sealed class DbContextBindingGeneratorTests
     public void ReplaceEntity_AllowsOwnerMarkedWritableInOneGroupAndReadOnlyInAnother()
     {
         const string source = """
-            using SharpPersistence.Abstractions;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
 
@@ -1180,7 +1180,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -1211,7 +1211,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;
@@ -1259,7 +1259,7 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
             using SharpPersistence.Migrator.Abstractions;
             using SharpPersistence.Migrator.Attributes;
             using SharpPersistence.Migrator.EfCore.Attributes;

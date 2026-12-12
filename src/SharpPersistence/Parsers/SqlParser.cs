@@ -1,5 +1,5 @@
-using SharpPersistence.Abstractions;
-using SharpPersistence.Abstractions.ValueObjects;
+using SharpPersistence;
+using SharpPersistence.ValueObjects;
 using SharpPersistence.Parsers.Internals;
 
 namespace SharpPersistence.Parsers;

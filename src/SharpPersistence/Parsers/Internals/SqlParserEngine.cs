@@ -1,4 +1,4 @@
-﻿using SharpPersistence.Abstractions.ValueObjects;
+﻿using SharpPersistence.ValueObjects;
 
 namespace SharpPersistence.Parsers.Internals;
 

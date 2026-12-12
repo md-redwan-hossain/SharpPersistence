@@ -116,14 +116,14 @@ internal static class RoslynSymbolHelper
         INamedTypeSymbol groupSym)
     {
         var isDefaultGroup = groupSym.Name is "EntityAttribute" or "DefaultEntityGroup" &&
-                             NamespaceEquals(groupSym.ContainingNamespace, "SharpPersistence.Abstractions.Attributes");
+                             NamespaceEquals(groupSym.ContainingNamespace, "SharpPersistence.Attributes");
 
         foreach (var attr in entitySym.GetAttributes())
         {
             var attrClass = attr.AttributeClass;
             if (attrClass is null ||
                 !string.Equals(attrClass.Name, "EntityAttribute", StringComparison.Ordinal) ||
-                !NamespaceEquals(attrClass.ContainingNamespace, "SharpPersistence.Abstractions.Attributes"))
+                !NamespaceEquals(attrClass.ContainingNamespace, "SharpPersistence.Attributes"))
             {
                 continue;
             }

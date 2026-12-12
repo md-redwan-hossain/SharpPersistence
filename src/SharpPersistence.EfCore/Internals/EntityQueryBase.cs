@@ -1,6 +1,6 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
-using SharpPersistence.Abstractions;
+using SharpPersistence;
 
 namespace SharpPersistence.EfCore.Internals;
 

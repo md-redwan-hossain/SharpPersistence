@@ -60,7 +60,7 @@ public sealed class EntityAnnotatorTests
             Assert.Contains(first.Items, i => i.EntityName == "Order");
 
             var customerUpdated = File.ReadAllText(customerPath);
-            Assert.Contains("using SharpPersistence.Abstractions.Attributes;", customerUpdated);
+            Assert.Contains("using SharpPersistence.Attributes;", customerUpdated);
             Assert.Contains("[Entity]", customerUpdated);
             Assert.DoesNotContain("[Entity]\r\n    public sealed class NestedHelper", customerUpdated);
             Assert.DoesNotContain("[Entity]\n    public sealed class NestedHelper", customerUpdated);
@@ -120,7 +120,7 @@ public sealed class EntityAnnotatorTests
 
             Assert.Single(applied.Items, i => i.EntityName == "RefUser" && i.Modified);
             var updated = File.ReadAllText(refUserPath);
-            Assert.Contains("using SharpPersistence.Abstractions.Attributes;", updated);
+            Assert.Contains("using SharpPersistence.Attributes;", updated);
             Assert.Contains("using Demo.Sales.Groups;", updated);
             Assert.Contains("[Entity<SalesGroup>(ReadOnly = true)]", updated);
         }
@@ -174,10 +174,10 @@ public sealed class EntityAnnotatorTests
             var part1 = File.ReadAllText(part1Path);
             var part2 = File.ReadAllText(part2Path);
             Assert.Equal(1, (part1.Contains("[Entity]") ? 1 : 0) + (part2.Contains("[Entity]") ? 1 : 0));
-            if (part1.Contains("using SharpPersistence.Abstractions.Attributes;"))
+            if (part1.Contains("using SharpPersistence.Attributes;"))
             {
                 Assert.True(part1.IndexOf("#nullable enable", StringComparison.Ordinal) <
-                            part1.IndexOf("using SharpPersistence.Abstractions.Attributes;", StringComparison.Ordinal));
+                            part1.IndexOf("using SharpPersistence.Attributes;", StringComparison.Ordinal));
             }
         }
         finally
