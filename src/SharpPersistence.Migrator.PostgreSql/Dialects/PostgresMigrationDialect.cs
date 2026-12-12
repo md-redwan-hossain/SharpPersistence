@@ -21,8 +21,10 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public ISqlDialectGenerator CreateDdlGenerator() => new PostgresDialectGenerator();
 
-    public string NormalizeSchemaName(string? schema) =>
+    internal static string NormalizeSchema(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
+
+    public string NormalizeSchemaName(string? schema) => NormalizeSchema(schema);
 
     public Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
         DbConnection conn,
@@ -326,7 +328,13 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
             var prevNl = span[..lineEnd].LastIndexOfAny('\r', '\n');
             var lineStart = prevNl < 0 ? 0 : prevNl + 1;
-            var trimmed = StripTrailingLineComment(StripTrailingBlockComments(span[lineStart..lineEnd], ref inBlockComment)).Trim();
+            var lineSpan = span[lineStart..lineEnd];
+            if (!inBlockComment)
+            {
+                lineSpan = StripTrailingLineCommentOutsideBlock(lineSpan);
+            }
+
+            var trimmed = StripTrailingLineComment(StripTrailingBlockComments(lineSpan, ref inBlockComment)).Trim();
             if (!inBlockComment && trimmed.Length > 0)
             {
                 hasCommit = SqlTransactionScanner.IsTransactionCommitStatement(trimmed.ToString());
@@ -367,6 +375,77 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
     {
         var idx = line.IndexOf("--", StringComparison.Ordinal);
         return idx >= 0 ? line[..idx] : line;
+    }
+
+    private static ReadOnlySpan<char> StripTrailingLineCommentOutsideBlock(ReadOnlySpan<char> line)
+    {
+        var inSingle = false;
+        var inDouble = false;
+        var inBlock = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            var next = i + 1 < line.Length ? line[i + 1] : '\0';
+            if (inBlock)
+            {
+                if (c == '*' && next == '/')
+                {
+                    inBlock = false;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (inSingle)
+            {
+                if (c == '\'' && next == '\'')
+                {
+                    i++;
+                }
+                else if (c == '\'')
+                {
+                    inSingle = false;
+                }
+
+                continue;
+            }
+
+            if (inDouble)
+            {
+                if (c == '"' && next == '"')
+                {
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inDouble = false;
+                }
+
+                continue;
+            }
+
+            if (c == '-' && next == '-')
+            {
+                return line[..i];
+            }
+
+            if (c == '/' && next == '*')
+            {
+                inBlock = true;
+                i++;
+            }
+            else if (c == '\'')
+            {
+                inSingle = true;
+            }
+            else if (c == '"')
+            {
+                inDouble = true;
+            }
+        }
+
+        return line;
     }
 
     private static ReadOnlySpan<char> StripLeadingBlockComments(ReadOnlySpan<char> line, ref bool inBlockComment)
@@ -676,6 +755,13 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
     private static string NormalizeNonArrayTypeName(string trimmed)
     {
         var lower = trimmed.ToLowerInvariant().Replace(", ", ",", StringComparison.Ordinal);
+        var parenIdx = lower.IndexOf('(', StringComparison.Ordinal);
+        if (parenIdx > 0 && char.IsWhiteSpace(lower[parenIdx - 1]))
+        {
+            var basePart = lower[..parenIdx].TrimEnd();
+            lower = basePart + lower[parenIdx..];
+        }
+
         if (lower.StartsWith("varchar(", StringComparison.Ordinal))
         {
             return "character varying" + lower["varchar".Length..];
@@ -684,6 +770,11 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         if (lower.StartsWith("char(", StringComparison.Ordinal))
         {
             return "character" + lower["char".Length..];
+        }
+
+        if (lower.StartsWith("bpchar(", StringComparison.Ordinal))
+        {
+            return "character" + lower["bpchar".Length..];
         }
 
         if (lower.StartsWith("decimal(", StringComparison.Ordinal))
@@ -732,7 +823,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             "float8" or "float" => "double precision",
             "varbit" => "bit varying",
             "varchar" => "character varying",
-            "char" => "character(1)",
+            "char" or "bpchar" => "character(1)",
             "decimal" => "numeric",
             "timestamptz" => "timestamp with time zone",
             "timestamp" => "timestamp without time zone",
@@ -940,6 +1031,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                             $"[{regName}] Column '{table.QualifiedName}.{col.ColumnName}' is a VIRTUAL generated column, which requires PostgreSQL 18+ (connected server: {serverVersion}).",
                             Hint: "Use HasComputedColumnSql(..., stored: true) on PostgreSQL 17 and earlier, or upgrade to PostgreSQL 18+."));
                     }
+
+                    if (major < 12 && !string.IsNullOrWhiteSpace(col.ComputedColumnSql) && col.IsComputedStored)
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Column '{table.QualifiedName}.{col.ColumnName}' is a STORED generated column, which requires PostgreSQL 12+ (connected server: {serverVersion}).",
+                            Hint: "Upgrade to PostgreSQL 12+ or replace the generated column with a trigger/view."));
+                    }
                 }
 
                 foreach (var ix in table.Indexes)
@@ -951,6 +1050,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                             $"[{regName}] Index '{ix.Name}' on '{table.QualifiedName}' uses AreNullsDistinct(false) (NULLS NOT DISTINCT), which requires PostgreSQL 15+ (connected server: {serverVersion}).",
                             Hint: "Upgrade to PostgreSQL 15+ or remove AreNullsDistinct(false)."));
                     }
+
+                    if (major < 11 && ix.IncludedPropertyNames is { Count: > 0 })
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Index '{ix.Name}' on '{table.QualifiedName}' uses INCLUDE (...) covering columns, which requires PostgreSQL 11+ (connected server: {serverVersion}).",
+                            Hint: "Upgrade to PostgreSQL 11+ or remove IncludeProperties(...) from the index."));
+                    }
                 }
             }
         }
@@ -958,7 +1065,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         return items;
     }
 
-    private static bool TryParseMajorVersion(string? serverVersion, out int major)
+    internal static bool TryParseMajorVersion(string? serverVersion, out int major)
     {
         major = 0;
         if (string.IsNullOrWhiteSpace(serverVersion))

@@ -55,6 +55,7 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
                     val => entityBuilder.HasStorageParameter(paramName, val),
                     val => entityBuilder.HasStorageParameter(paramName, val),
                     val => entityBuilder.HasStorageParameter(paramName, val),
+                    val => entityBuilder.HasStorageParameter(paramName, val),
                     val => entityBuilder.HasStorageParameter(paramName, val));
             }
         }
@@ -115,6 +116,7 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
                     val => indexBuilder.HasStorageParameter(paramName, val),
                     val => indexBuilder.HasStorageParameter(paramName, val),
                     val => indexBuilder.HasStorageParameter(paramName, val),
+                    val => indexBuilder.HasStorageParameter(paramName, val),
                     val => indexBuilder.HasStorageParameter(paramName, val));
             }
         }
@@ -124,6 +126,7 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
         string rawVal,
         Action<bool> setBool,
         Action<int> setInt,
+        Action<long> setLong,
         Action<double> setDouble,
         Action<string> setString)
     {
@@ -134,6 +137,10 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
         else if (int.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intVal))
         {
             setInt(intVal);
+        }
+        else if (long.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var longVal))
+        {
+            setLong(longVal);
         }
         else if (double.TryParse(rawVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleVal))
         {

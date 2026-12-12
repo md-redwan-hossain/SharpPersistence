@@ -34,6 +34,27 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
             }
         }
 
+        if (!isInteractive)
+        {
+            if (!settings.DryRun)
+            {
+                CliEnvironment.WriteError("'db-migrator undo' requires an interactive terminal for confirmation (use --dry-run to preview).");
+                return 1;
+            }
+
+            if (!settings.Resume && string.IsNullOrWhiteSpace(settings.Registry))
+            {
+                CliEnvironment.WriteError("--registry <REGISTRY> is required (unless --resume is specified).");
+                return 1;
+            }
+
+            if (needsInteractiveToPicker)
+            {
+                CliEnvironment.WriteError("--to requires a <SCRIPT_ID> in --ci/--non-interactive mode.");
+                return 1;
+            }
+        }
+
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {

@@ -101,9 +101,19 @@ public sealed class ScriptRepairTests
 
         var surviving = ScriptRepairService.ComputeSurvivingStatements(scripts, SqlDialect.PostgreSql);
 
-        surviving.Count.ShouldBe(1);
-        surviving[0].Statement.ObjectType.ShouldBe("Table");
-        surviving[0].Statement.ObjectName.ShouldBe("invoices");
+        surviving.Count.ShouldBe(7);
+        surviving.ShouldContain(s => s.Statement.ObjectType == "Table" && s.Statement.ObjectName == "orders");
+        surviving.ShouldContain(s => s.Statement.ObjectType == "Column" && s.Statement.TableName == "orders" && s.Statement.ObjectName == "user_id");
+        surviving.ShouldContain(s => s.Statement.ObjectType == "Constraint" && s.Statement.TableName == "orders" && s.Statement.ObjectName == "fk_old");
+        surviving.ShouldContain(s => s.Statement.ObjectType == "Index" && s.Statement.TableName == "orders" && s.Statement.ObjectName == "ix_orders_new");
+        surviving.ShouldContain(s => s.Statement.ObjectType == "Table" && s.Statement.ObjectName == "invoices");
+        surviving.ShouldContain(s => s.Statement.ObjectType == "Column" && s.Statement.TableName == "invoices" && s.Statement.ObjectName == "new_col");
+        surviving.ShouldContain(s => s.Statement.ObjectType == "Constraint" && s.Statement.TableName == "invoices" && s.Statement.ObjectName == "ck_new");
+        surviving.ShouldNotContain(s =>
+            s.Statement.ObjectName == "orders_v1" ||
+            s.Statement.ObjectName == "ix_orders_old" ||
+            s.Statement.ObjectName == "old_col" ||
+            s.Statement.ObjectName == "ck_old");
     }
 
     [Fact]
@@ -438,5 +448,130 @@ public sealed class ScriptRepairTests
 
         var surviving = ScriptRepairService.ComputeSurvivingStatements(scripts, SqlDialect.PostgreSql);
         surviving.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void ComputeSurvivingStatements_TableRename_RewritesChildDdlWithoutCorruptingSchemaOrLiterals()
+    {
+        var t0 = DateTime.UtcNow;
+        var scripts = new List<AppliedScriptInput>
+        {
+            new(
+                Guid.NewGuid(),
+                "SalesRegistry",
+                "01_Init.sql",
+                t0,
+                """
+                CREATE TABLE "orders"."orders" ("orders" text DEFAULT 'orders', "code" text NOT NULL);
+                CREATE INDEX "ix_orders_code" ON "orders"."orders" ("code");
+                """),
+            new(
+                Guid.NewGuid(),
+                "SalesRegistry",
+                "02_Rename.sql",
+                t0.AddMinutes(5),
+                """
+                ALTER TABLE "orders"."orders" RENAME TO "orders$v2";
+                """)
+        };
+
+        var surviving = ScriptRepairService.ComputeSurvivingStatements(scripts, SqlDialect.PostgreSql);
+        var tableStmt = surviving.Single(s => s.Statement.ObjectType == "Table").Statement;
+        var idxStmt = surviving.Single(s => s.Statement.ObjectType == "Index").Statement;
+
+        tableStmt.Sql.ShouldContain("""CREATE TABLE "orders"."orders$v2" ("orders" text DEFAULT 'orders'""");
+        idxStmt.TableName.ShouldBe("orders$v2");
+        idxStmt.Sql.ShouldContain("""ON "orders"."orders$v2" ("code")""");
+    }
+
+    [Fact]
+    public void ComputeSurvivingStatements_ColumnRename_RewritesSurvivingIndexColumnReference()
+    {
+        var t0 = DateTime.UtcNow;
+        var scripts = new List<AppliedScriptInput>
+        {
+            new(
+                Guid.NewGuid(),
+                "SalesRegistry",
+                "01_Init.sql",
+                t0,
+                """
+                CREATE TABLE "sales"."orders" ("id" bigint NOT NULL, "code" text NOT NULL);
+                CREATE INDEX "ix_orders_code" ON "sales"."orders" ("code");
+                """),
+            new(
+                Guid.NewGuid(),
+                "SalesRegistry",
+                "02_RenameCol.sql",
+                t0.AddMinutes(5),
+                """
+                ALTER TABLE "sales"."orders" RENAME COLUMN "code" TO "order_code";
+                """)
+        };
+
+        var surviving = ScriptRepairService.ComputeSurvivingStatements(scripts, SqlDialect.PostgreSql);
+        var idxStmt = surviving.Single(s => s.Statement.ObjectType == "Index").Statement;
+        idxStmt.Sql.ShouldContain("""("order_code")""");
+    }
+
+    [Fact]
+    public void ComputeSurvivingStatements_ColumnRename_DoesNotRewriteReferencedTableColumnInForeignKey()
+    {
+        var t0 = DateTime.UtcNow;
+        var scripts = new List<AppliedScriptInput>
+        {
+            new(
+                Guid.NewGuid(),
+                "SalesRegistry",
+                "01_Init.sql",
+                t0,
+                """
+                CREATE TABLE "sales"."orders" ("id" bigint NOT NULL, "customer_id" bigint NOT NULL);
+                ALTER TABLE "sales"."orders" ADD CONSTRAINT "fk_orders_customer" FOREIGN KEY ("id") REFERENCES "sales"."customers" ("id");
+                """),
+            new(
+                Guid.NewGuid(),
+                "SalesRegistry",
+                "02_RenameCol.sql",
+                t0.AddMinutes(5),
+                """
+                ALTER TABLE "sales"."orders" RENAME COLUMN "id" TO "order_id";
+                """)
+        };
+
+        var surviving = ScriptRepairService.ComputeSurvivingStatements(scripts, SqlDialect.PostgreSql);
+        var fkStmt = surviving.Single(s => s.Statement.ObjectType == "Constraint").Statement;
+        fkStmt.Sql.ShouldContain("""FOREIGN KEY ("order_id") REFERENCES "sales"."customers" ("id")""");
+    }
+
+    [Fact]
+    public void ComputeSurvivingStatements_OracleColumnRename_RewritesParenthesizedAddColumnNotTableName()
+    {
+        var t0 = DateTime.UtcNow;
+        var scripts = new List<AppliedScriptInput>
+        {
+            new(
+                Guid.NewGuid(),
+                "SalesRegistry",
+                "01_Init.sql",
+                t0,
+                """
+                CREATE TABLE "sales"."orders" ("id" NUMBER NOT NULL);
+                ALTER TABLE "sales"."orders" ADD ("orders" NUMBER);
+                """),
+            new(
+                Guid.NewGuid(),
+                "SalesRegistry",
+                "02_RenameCol.sql",
+                t0.AddMinutes(5),
+                """
+                ALTER TABLE "sales"."orders" RENAME COLUMN "orders" TO "order_num";
+                """)
+        };
+
+        var surviving = ScriptRepairService.ComputeSurvivingStatements(scripts, SqlDialect.Oracle);
+        var colStmt = surviving.Single(s => s.Statement.ObjectType == "Column").Statement;
+        colStmt.ObjectName.ShouldBe("order_num");
+        colStmt.Sql.ShouldContain("""ALTER TABLE "sales"."orders" ADD ("order_num" NUMBER)""");
     }
 }

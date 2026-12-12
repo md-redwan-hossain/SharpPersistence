@@ -80,9 +80,12 @@ internal static partial class ScriptRepairService
             _byKey[key] = entry;
         }
 
-        public bool Remove(string key, SqlDialect dialect)
+        public bool Remove(string key, SqlDialect dialect) =>
+            TryRemove(key, dialect, out _);
+
+        public bool TryRemove(string key, SqlDialect dialect, out SurvivingDdlEntry? removed)
         {
-            if (!_byKey.Remove(key, out var removed))
+            if (!_byKey.Remove(key, out removed))
             {
                 return false;
             }
@@ -106,15 +109,83 @@ internal static partial class ScriptRepairService
             return true;
         }
 
-        public void RemoveUnqualifiedIndex(string objectName, SqlDialect dialect)
+        public bool TryRemoveUnqualifiedIndex(string objectName, SqlDialect dialect, out SurvivingDdlEntry? removed)
         {
             var normObj = NormalizeName(objectName, dialect);
             if (_indexKeysByName.TryGetValue(normObj, out var matches) && matches.Count == 1)
             {
                 foreach (var singleKey in matches)
                 {
-                    Remove(singleKey, dialect);
-                    break;
+                    return TryRemove(singleKey, dialect, out removed);
+                }
+            }
+
+            removed = null;
+            return false;
+        }
+
+        public void RemoveUnqualifiedIndex(string objectName, SqlDialect dialect) =>
+            TryRemoveUnqualifiedIndex(objectName, dialect, out _);
+
+        public void RenameTableChildren(string? schema, string oldTableName, string newTableName, SqlDialect dialect)
+        {
+            var normSchema = NormalizeSchema(schema, dialect);
+            var normOldTable = NormalizeName(oldTableName, dialect);
+            if (!_byTableChildren.TryGetValue((normSchema, normOldTable), out var childKeys))
+            {
+                return;
+            }
+
+            foreach (var k in childKeys.ToArray())
+            {
+                if (!TryRemove(k, dialect, out var child) || child is null)
+                {
+                    continue;
+                }
+
+                var oldStmt = child.Statement;
+                var newTarget = string.Equals(oldStmt.ObjectType, "Column", StringComparison.OrdinalIgnoreCase)
+                    ? $"{FormatQualifiedTarget(oldStmt.Schema, newTableName)}.{oldStmt.ObjectName}"
+                    : oldStmt.Target;
+                var rewrittenSql = RewriteRenamedIdentifierInSql(oldStmt.Sql, oldTableName, newTableName, "Table");
+                var updatedStmt = oldStmt with { TableName = newTableName, Target = newTarget, Sql = rewrittenSql };
+                var newKey = BuildObjectKey(updatedStmt, dialect);
+                Set(newKey, child with { Statement = updatedStmt }, dialect);
+            }
+        }
+
+        public void RenameTableColumnReferences(string? schema, string? tableName, string oldColumnName, string newColumnName, SqlDialect dialect)
+        {
+            if (string.IsNullOrWhiteSpace(tableName))
+            {
+                return;
+            }
+
+            var normSchema = NormalizeSchema(schema, dialect);
+            var normTable = NormalizeName(tableName, dialect);
+            if (!_byTableChildren.TryGetValue((normSchema, normTable), out var childKeys))
+            {
+                return;
+            }
+
+            foreach (var k in childKeys.ToArray())
+            {
+                if (!_byKey.TryGetValue(k, out var child))
+                {
+                    continue;
+                }
+
+                var oldStmt = child.Statement;
+                if (!string.Equals(oldStmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(oldStmt.ObjectType, "Constraint", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var rewrittenSql = RewriteRenamedColumnInParentheses(oldStmt.Sql, oldColumnName, newColumnName);
+                if (!string.Equals(rewrittenSql, oldStmt.Sql, StringComparison.Ordinal))
+                {
+                    _byKey[k] = child with { Statement = oldStmt with { Sql = rewrittenSql } };
                 }
             }
         }
@@ -175,6 +246,264 @@ internal static partial class ScriptRepairService
         }
     }
 
+    private static string RewriteRenamedIdentifierInSql(string sql, string oldName, string newName, string objectType)
+    {
+        if (string.IsNullOrWhiteSpace(sql) || string.IsNullOrWhiteSpace(oldName) || string.IsNullOrWhiteSpace(newName) ||
+            string.Equals(oldName, newName, StringComparison.Ordinal))
+        {
+            return sql;
+        }
+
+        var tokens = TokenizeSqlForRename(sql);
+        var targetIndex = FindDdlTargetIdentifierIndex(tokens, oldName, objectType);
+        if (targetIndex < 0)
+        {
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (tokens[i].IsIdentifier &&
+                    string.Equals(tokens[i].UnquotedText, oldName, StringComparison.OrdinalIgnoreCase) &&
+                    !(i + 1 < tokens.Count && tokens[i + 1].RawText == "."))
+                {
+                    targetIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (targetIndex < 0)
+        {
+            return sql;
+        }
+
+        var tok = tokens[targetIndex];
+        var replacement = tok.IsQuoted ? $"\"{newName}\"" : newName;
+        return string.Concat(sql.AsSpan(0, tok.Start), replacement, sql.AsSpan(tok.Start + tok.Length));
+    }
+
+    private static string RewriteRenamedColumnInParentheses(string sql, string oldColumnName, string newColumnName)
+    {
+        if (string.IsNullOrWhiteSpace(sql) || string.IsNullOrWhiteSpace(oldColumnName) || string.IsNullOrWhiteSpace(newColumnName) ||
+            string.Equals(oldColumnName, newColumnName, StringComparison.Ordinal))
+        {
+            return sql;
+        }
+
+        var tokens = TokenizeSqlForRename(sql);
+        var sb = new System.Text.StringBuilder(sql.Length);
+        var lastPos = 0;
+        var parenDepth = 0;
+        var afterReferences = false;
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var tok = tokens[i];
+            if (tok.RawText == ";")
+            {
+                afterReferences = false;
+                continue;
+            }
+
+            if (parenDepth == 0 && !tok.IsQuoted && tok.IsIdentifier &&
+                string.Equals(tok.RawText, "REFERENCES", StringComparison.OrdinalIgnoreCase))
+            {
+                afterReferences = true;
+                continue;
+            }
+
+            if (tok.RawText == "(")
+            {
+                parenDepth++;
+                continue;
+            }
+
+            if (tok.RawText == ")")
+            {
+                if (parenDepth > 0) parenDepth--;
+                continue;
+            }
+
+            if (!afterReferences &&
+                parenDepth > 0 &&
+                tok.IsIdentifier &&
+                string.Equals(tok.UnquotedText, oldColumnName, StringComparison.OrdinalIgnoreCase) &&
+                !(i + 1 < tokens.Count && tokens[i + 1].RawText == "."))
+            {
+                sb.Append(sql, lastPos, tok.Start - lastPos);
+                sb.Append(tok.IsQuoted ? $"\"{newColumnName}\"" : newColumnName);
+                lastPos = tok.Start + tok.Length;
+            }
+        }
+
+        if (lastPos == 0)
+        {
+            return sql;
+        }
+
+        sb.Append(sql, lastPos, sql.Length - lastPos);
+        return sb.ToString();
+    }
+
+    private readonly record struct SqlRenameToken(int Start, int Length, string RawText, string UnquotedText, bool IsIdentifier, bool IsQuoted);
+
+    private static List<SqlRenameToken> TokenizeSqlForRename(string sql)
+    {
+        var tokens = new List<SqlRenameToken>();
+        var i = 0;
+        var len = sql.Length;
+        while (i < len)
+        {
+            var c = sql[i];
+            if (char.IsWhiteSpace(c)) { i++; continue; }
+
+            if (c == '-' && i + 1 < len && sql[i + 1] == '-')
+            {
+                i += 2;
+                while (i < len && sql[i] != '\n') i++;
+                continue;
+            }
+
+            if (c == '/' && i + 1 < len && sql[i + 1] == '*')
+            {
+                i += 2;
+                while (i + 1 < len && !(sql[i] == '*' && sql[i + 1] == '/')) i++;
+                i = Math.Min(len, i + 2);
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                i++;
+                while (i < len)
+                {
+                    if (sql[i] == '\'')
+                    {
+                        if (i + 1 < len && sql[i + 1] == '\'') { i += 2; continue; }
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                continue;
+            }
+
+            if (c == '$')
+            {
+                var j = i + 1;
+                while (j < len && (char.IsLetterOrDigit(sql[j]) || sql[j] == '_')) j++;
+                if (j < len && sql[j] == '$')
+                {
+                    var tag = sql.Substring(i, j - i + 1);
+                    var endIdx = sql.IndexOf(tag, j + 1, StringComparison.Ordinal);
+                    i = endIdx >= 0 ? endIdx + tag.Length : len;
+                    continue;
+                }
+            }
+
+            if (c == '"')
+            {
+                var start = i++;
+                while (i < len)
+                {
+                    if (sql[i] == '"')
+                    {
+                        if (i + 1 < len && sql[i + 1] == '"') { i += 2; continue; }
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                var rawTok = sql.Substring(start, i - start);
+                var unquoted = rawTok.Length >= 2 ? rawTok.Substring(1, rawTok.Length - 2).Replace("\"\"", "\"") : rawTok;
+                tokens.Add(new SqlRenameToken(start, i - start, rawTok, unquoted, IsIdentifier: true, IsQuoted: true));
+                continue;
+            }
+
+            if (char.IsLetter(c) || c == '_')
+            {
+                var start = i++;
+                while (i < len && (char.IsLetterOrDigit(sql[i]) || sql[i] == '_' || sql[i] == '$')) i++;
+                var rawTok = sql.Substring(start, i - start);
+                tokens.Add(new SqlRenameToken(start, i - start, rawTok, rawTok, IsIdentifier: true, IsQuoted: false));
+                continue;
+            }
+
+            tokens.Add(new SqlRenameToken(i, 1, sql.Substring(i, 1), sql.Substring(i, 1), IsIdentifier: false, IsQuoted: false));
+            i++;
+        }
+
+        return tokens;
+    }
+
+    private static int FindDdlTargetIdentifierIndex(List<SqlRenameToken> tokens, string oldName, string objectType)
+    {
+        static bool Kw(SqlRenameToken t, string kw) => !t.IsQuoted && t.IsIdentifier && string.Equals(t.RawText, kw, StringComparison.OrdinalIgnoreCase);
+
+        static int SkipQualifiersAndMatch(List<SqlRenameToken> toks, int idx, string expectedName, bool allowOpeningParen = false)
+        {
+            while (idx < toks.Count)
+            {
+                if (Kw(toks[idx], "IF") && idx + 2 < toks.Count && Kw(toks[idx + 1], "NOT") && Kw(toks[idx + 2], "EXISTS")) { idx += 3; continue; }
+                if (Kw(toks[idx], "IF") && idx + 1 < toks.Count && Kw(toks[idx + 1], "EXISTS")) { idx += 2; continue; }
+                if (Kw(toks[idx], "CONCURRENTLY") || Kw(toks[idx], "ONLY") || Kw(toks[idx], "COLUMN")) { idx++; continue; }
+                if (allowOpeningParen && toks[idx].RawText == "(") { idx++; continue; }
+                break;
+            }
+
+            if (idx + 2 < toks.Count && toks[idx].IsIdentifier && toks[idx + 1].RawText == ".")
+            {
+                idx += 2;
+            }
+
+            if (idx < toks.Count && toks[idx].IsIdentifier && string.Equals(toks[idx].UnquotedText, expectedName, StringComparison.OrdinalIgnoreCase))
+            {
+                return idx;
+            }
+
+            return -1;
+        }
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (string.Equals(objectType, "Table", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Kw(tokens[i], "TABLE") || Kw(tokens[i], "ON"))
+                {
+                    var m = SkipQualifiersAndMatch(tokens, i + 1, oldName);
+                    if (m >= 0) return m;
+                }
+            }
+            else if (string.Equals(objectType, "Index", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Kw(tokens[i], "INDEX"))
+                {
+                    var m = SkipQualifiersAndMatch(tokens, i + 1, oldName);
+                    if (m >= 0) return m;
+                }
+            }
+            else if (string.Equals(objectType, "Constraint", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Kw(tokens[i], "CONSTRAINT"))
+                {
+                    var m = SkipQualifiersAndMatch(tokens, i + 1, oldName);
+                    if (m >= 0) return m;
+                }
+            }
+            else if (string.Equals(objectType, "Column", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Kw(tokens[i], "ADD"))
+                {
+                    var m = SkipQualifiersAndMatch(tokens, i + 1, oldName, allowOpeningParen: true);
+                    if (m >= 0) return m;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    private static string FormatQualifiedTarget(string? schema, string? name) =>
+        string.IsNullOrWhiteSpace(schema) ? name ?? string.Empty : $"{schema}.{name}";
+
     public static IReadOnlyList<SurvivingDdlEntry> ComputeSurvivingStatements(
         IReadOnlyList<AppliedScriptInput> appliedScripts,
         SqlDialect dialect,
@@ -213,13 +542,11 @@ internal static partial class ScriptRepairService
         foreach (var stmt in statements)
         {
             var key = BuildObjectKey(stmt, dialect);
-            if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(stmt.Action, "RENAME", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase))
             {
                 if (!surviving.Remove(key, dialect))
                 {
-                    if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                    if (string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
                         string.IsNullOrWhiteSpace(stmt.Schema))
                     {
                         surviving.RemoveUnqualifiedIndex(stmt.ObjectName, dialect);
@@ -238,6 +565,66 @@ internal static partial class ScriptRepairService
                 else if (string.Equals(stmt.ObjectType, "Schema", StringComparison.OrdinalIgnoreCase))
                 {
                     surviving.RemoveSchemaObjects(stmt.ObjectName, dialect);
+                }
+
+                continue;
+            }
+
+            if (string.Equals(stmt.Action, "RENAME", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!surviving.TryRemove(key, dialect, out var removed))
+                {
+                    if (string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                        string.IsNullOrWhiteSpace(stmt.Schema))
+                    {
+                        surviving.TryRemoveUnqualifiedIndex(stmt.ObjectName, dialect, out removed);
+                    }
+                    else if (dialect == SqlDialect.Oracle && !string.IsNullOrWhiteSpace(stmt.Schema))
+                    {
+                        var unqualifiedStmt = stmt with { Schema = null };
+                        surviving.TryRemove(BuildObjectKey(unqualifiedStmt, dialect), dialect, out removed);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(stmt.NewName))
+                {
+                    var newName = stmt.NewName;
+                    if (removed is not null)
+                    {
+                        var oldStmt = removed.Statement;
+                        var isTable = string.Equals(oldStmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase);
+                        var isColumn = string.Equals(oldStmt.ObjectType, "Column", StringComparison.OrdinalIgnoreCase);
+                        var isConstraint = string.Equals(oldStmt.ObjectType, "Constraint", StringComparison.OrdinalIgnoreCase);
+                        var updatedTableName = isTable ? newName : oldStmt.TableName;
+                        var updatedTarget = isColumn
+                            ? $"{FormatQualifiedTarget(oldStmt.Schema, updatedTableName)}.{newName}"
+                            : isConstraint
+                                ? newName
+                                : FormatQualifiedTarget(oldStmt.Schema, newName);
+                        var rewrittenSql = RewriteRenamedIdentifierInSql(oldStmt.Sql, oldStmt.ObjectName, newName, oldStmt.ObjectType);
+                        var updatedStmt = oldStmt with
+                        {
+                            TableName = updatedTableName,
+                            ObjectName = newName,
+                            Target = updatedTarget,
+                            Sql = rewrittenSql
+                        };
+                        var newKey = BuildObjectKey(updatedStmt, dialect);
+                        surviving.Set(newKey, removed with { Statement = updatedStmt }, dialect);
+                    }
+
+                    if (string.Equals(stmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+                    {
+                        surviving.RenameTableChildren(stmt.Schema, stmt.ObjectName, newName, dialect);
+                    }
+                    else if (string.Equals(stmt.ObjectType, "Column", StringComparison.OrdinalIgnoreCase))
+                    {
+                        surviving.RenameTableColumnReferences(stmt.Schema, stmt.TableName, stmt.ObjectName, newName, dialect);
+                    }
+                }
+                else if (string.Equals(stmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+                {
+                    surviving.RemoveTableChildren(stmt.Schema, stmt.ObjectName, dialect);
                 }
 
                 continue;
@@ -558,12 +945,7 @@ internal static partial class ScriptRepairService
                 sanitized.StartsWith("DO\r", StringComparison.OrdinalIgnoreCase) ||
                 sanitized.StartsWith("DO\n", StringComparison.OrdinalIgnoreCase))
             {
-                return sanitized.Contains("pg_catalog.", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("information_schema.", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("pg_class", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("pg_constraint", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("pg_type", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("EXCEPTION", StringComparison.OrdinalIgnoreCase);
+                return PgIdempotentGuardRx().IsMatch(sanitized);
             }
 
             return false;
@@ -872,6 +1254,9 @@ internal static partial class ScriptRepairService
 
     [GeneratedRegex(@"[^a-zA-Z0-9_\-]+")]
     private static partial Regex InvalidFileCharsRx();
+
+    [GeneratedRegex(@"\b(?:pg_catalog|information_schema)\s*\.|\b(?:pg_class|pg_constraint|pg_type|exception)\b", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex PgIdempotentGuardRx();
 
     [GeneratedRegex(@"_+")]
     private static partial Regex MultiUnderscoreRx();

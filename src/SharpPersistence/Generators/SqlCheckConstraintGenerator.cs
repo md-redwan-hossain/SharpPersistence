@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 using Humanizer;
+using SharpPersistence.Builders;
 using SharpPersistence.Enums;
 using SharpPersistence.Models.Internals;
 
@@ -77,7 +78,7 @@ public class SqlCheckConstraintGenerator
             case SqlNamingConvention.UpperSnakeCase:
                 return (left.Underscore().ToUpperInvariant(), right.Underscore().ToUpperInvariant());
             case SqlNamingConvention.PascalCase:
-                return (left.Pascalize(), right.Pascalize());
+                return (SqlCheckRenderer.ToPascalCaseInvariant(left), SqlCheckRenderer.ToPascalCaseInvariant(right));
             default:
                 return (left, right);
         }
@@ -106,7 +107,7 @@ public class SqlCheckConstraintGenerator
             case SqlNamingConvention.UpperSnakeCase:
                 return columnOrOperand.Underscore().ToUpperInvariant();
             case SqlNamingConvention.PascalCase:
-                return columnOrOperand.Pascalize();
+                return SqlCheckRenderer.ToPascalCaseInvariant(columnOrOperand);
             default:
                 return columnOrOperand;
         }
@@ -192,7 +193,7 @@ public class SqlCheckConstraintGenerator
     {
         var transformed = TransformCase(leftOperand);
         var op = useIsNotOperator ? SqlOperators.IsNot : SqlOperators.NotEqual;
-        var val = rightOperand ? bool.TrueString.ToUpperInvariant() : bool.FalseString.ToUpperInvariant();
+        var val = FormatBooleanLiteral(rightOperand);
         return $"{OperandHandler(transformed, delimitLeftOperand ?? _delimitString)} {op} {val}";
     }
 
@@ -201,7 +202,7 @@ public class SqlCheckConstraintGenerator
     {
         var transformed = TransformCase(leftOperand);
         var op = useIsOperator ? SqlOperators.Is : SqlOperators.Equal;
-        var val = rightOperand ? bool.TrueString.ToUpperInvariant() : bool.FalseString.ToUpperInvariant();
+        var val = FormatBooleanLiteral(rightOperand);
         return $"{OperandHandler(transformed, delimitLeftOperand ?? _delimitString)} {op} {val}";
     }
 
@@ -528,8 +529,32 @@ public class SqlCheckConstraintGenerator
         };
     }
 
-    private string OperandHandler(string value, bool delimit) =>
-        delimit ? DelimitString(value) : value;
+    private string FormatBooleanLiteral(bool value) =>
+        _rdbms is Rdbms.Oracle or Rdbms.SqlServer
+            ? value ? "1" : "0"
+            : value ? "TRUE" : "FALSE";
+
+    private string OperandHandler(string value, bool delimit)
+    {
+        if (value.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("SQL identifiers cannot contain null (\\0) characters.", nameof(value));
+        }
+
+        if (delimit)
+        {
+            return DelimitString(value);
+        }
+
+        if (!SqlCheckRenderer.IsValidUnquotedIdentifier(value))
+        {
+            throw new ArgumentException(
+                $"Unquoted SQL identifier '{value}' contains disallowed characters. Enable identifier delimiting or use a valid SQL identifier.",
+                nameof(value));
+        }
+
+        return value;
+    }
 
     private static string EnumValueToString(Enum value) =>
         Enum.GetUnderlyingType(value.GetType()) == typeof(ulong)

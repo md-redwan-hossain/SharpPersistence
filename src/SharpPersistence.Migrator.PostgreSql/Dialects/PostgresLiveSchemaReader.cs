@@ -257,23 +257,26 @@ internal static class PostgresLiveSchemaReader
         CancellationToken ct)
     {
         var schemaPredicate = string.IsNullOrWhiteSpace(schemaFilter)
-            ? "t.table_schema NOT IN ('pg_catalog', 'information_schema')"
-            : "LOWER(t.table_schema) = LOWER(@schemaFilter)";
+            ? "n.nspname NOT IN ('pg_catalog', 'information_schema')"
+            : "LOWER(n.nspname) = LOWER(@schemaFilter)";
         var tablePredicate = string.IsNullOrWhiteSpace(tableFilter)
-            ? "LOWER(t.table_name) IN ('__efmigrationshistory', '__ef_migrations_history')"
-            : "LOWER(t.table_name) = LOWER(@tableFilter)";
+            ? "LOWER(c.relname) IN ('__efmigrationshistory', '__ef_migrations_history')"
+            : "LOWER(c.relname) = LOWER(@tableFilter)";
 
         var discoverSql = $"""
-            SELECT t.table_schema, t.table_name, c.column_name
-            FROM information_schema.tables t
-            INNER JOIN information_schema.columns c
-                ON c.table_schema = t.table_schema
-               AND c.table_name = t.table_name
-            WHERE t.table_type = 'BASE TABLE'
+            SELECT n.nspname, c.relname, a.attname
+            FROM pg_catalog.pg_class c
+            INNER JOIN pg_catalog.pg_namespace n
+                ON n.oid = c.relnamespace
+            INNER JOIN pg_catalog.pg_attribute a
+                ON a.attrelid = c.oid
+               AND a.attnum > 0
+               AND NOT a.attisdropped
+            WHERE c.relkind IN ('r', 'p')
               AND {schemaPredicate}
               AND {tablePredicate}
-              AND LOWER(c.column_name) IN ('migrationid', 'migration_id')
-            ORDER BY t.table_schema, t.table_name;
+              AND LOWER(a.attname) IN ('migrationid', 'migration_id')
+            ORDER BY n.nspname, c.relname;
             """;
 
         return ReadEfCoreMigrationIdsCoreAsync(conn, discoverSql, schemaFilter, tableFilter, "@", ct);
@@ -393,6 +396,6 @@ internal static class PostgresLiveSchemaReader
     }
 
     private static string NormalizeSchemaName(string? schema) =>
-        string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
+        PostgresMigrationDialect.NormalizeSchema(schema);
 }
 

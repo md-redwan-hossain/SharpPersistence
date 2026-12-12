@@ -18,6 +18,4 @@ public interface IEntityQuery<T> : IProjectedEntityQuery<T>
     IEntityQuery<T> IgnoreQueryFilters();
 
     IEntityQuery<T> IgnoreQueryFilters(IReadOnlyCollection<string> filterKeys);
-
-    new IEntityQuery<T> OffsetPaginate(int page, int limit);
 }

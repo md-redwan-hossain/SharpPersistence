@@ -1,22 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   ChevronsDown,
   ChevronsUp,
   Copy,
   Database,
-  KeyRound,
-  Link2,
-  ListTree,
   Loader2,
   RefreshCw,
   Search,
-  ShieldCheck,
-  Table2,
   Timer,
 } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
@@ -26,12 +20,14 @@ import {
   UiAdaptReportSchema,
   type UiAdaptOtherTableInspection,
   type UiAdaptReport,
-  type UiAdaptTable,
 } from "../schemas/apiSchemas";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Combobox } from "./ui/combobox";
 import { PaginationBar } from "./ui/pagination-bar";
+import { formatAdaptExport } from "../lib/adaptExport";
+import { OtherTableInspector } from "./adapt/OtherTableInspector";
+import { AdaptTableCard } from "./adapt/AdaptTableCard";
 
 type FilterMode = "needs-alignment" | "aligned" | "other-tables";
 type IssueTypeFilter = "mismatch" | "unmapped-col" | "foreign-key" | "index" | "primary-key" | "other";
@@ -41,296 +37,6 @@ interface Props {
   report: UiAdaptReport | null;
   scannedRegistry: string | null;
   onReportLoaded: (data: UiAdaptReport | null, registry: string | null) => void;
-}
-
-function formatTableExport(t: UiAdaptTable, markdown: boolean): string {
-  const lines: string[] = [];
-  const sub = markdown ? "### " : "  ";
-  const fence = markdown ? "```csharp" : null;
-  const closeFence = markdown ? "```" : null;
-  const code = (s: string) => (markdown ? `\`${s}\`` : s);
-  const indentSnippet = (s: string) => (markdown ? s : `    ${s}`);
-
-  lines.push(markdown
-    ? `## ${t.entityName} (${t.qualifiedName}, Registry: ${t.registryName})`
-    : `${t.entityName} (${t.qualifiedName}, Registry: ${t.registryName})`);
-
-  if (t.columnMismatches.length > 0) {
-    lines.push(`${sub}Type / Nullability Updates (Config Class)`);
-    for (const m of t.columnMismatches) {
-      const csNull = m.cSharpIsNullable ? "NULL" : "NOT NULL";
-      const dbNull = m.liveIsNullable ? "NULL" : "NOT NULL";
-      lines.push(
-        `${markdown ? "" : "  "}- Column ${code(m.columnName)} (Property ${code(m.propertyName)}): C# ${code(`${m.cSharpSqlType} ${csNull}`)} -> DB ${code(`${m.liveSqlType} ${dbNull}`)}`,
-      );
-      if (m.configSnippet) {
-        if (fence) lines.push(fence);
-        lines.push(indentSnippet(m.configSnippet));
-        if (closeFence) lines.push(closeFence);
-      }
-    }
-  }
-
-  if (t.unmappedColumns.length > 0) {
-    lines.push(`${sub}Unmapped DB Columns${markdown ? " (Entity Class + Config Class)" : ""}`);
-    lines.push(`${markdown ? "" : "  "}Entity properties:`);
-    if (fence) lines.push(fence);
-    for (const u of t.unmappedColumns) {
-      lines.push(indentSnippet(u.propertySnippet));
-    }
-    if (closeFence) lines.push(closeFence);
-
-    const configs = t.unmappedColumns.filter((u) => u.configSnippet).map((u) => u.configSnippet!);
-    if (configs.length > 0) {
-      lines.push(`${markdown ? "" : "  "}Config lines:`);
-      if (fence) lines.push(fence);
-      for (const cfg of configs) {
-        lines.push(indentSnippet(cfg));
-      }
-      if (closeFence) lines.push(closeFence);
-    }
-  }
-
-  if (t.constraintSuggestions.length > 0) {
-    lines.push(`${sub}Constraints & Indexes (Config Class)`);
-    for (const c of t.constraintSuggestions) {
-      lines.push(`${markdown ? "" : "  "}- [${c.kind}] ${code(c.name)}: ${c.summary}`);
-      if (c.configSnippet) {
-        if (fence) lines.push(fence);
-        for (const line of c.configSnippet.split("\n")) {
-          lines.push(indentSnippet(line));
-        }
-        if (closeFence) lines.push(closeFence);
-      } else if (c.note) {
-        lines.push(`${markdown ? "  - " : "    "}Note: ${c.note}`);
-      }
-    }
-  }
-
-  return lines.join("\n");
-}
-
-function formatAdaptExport(dialect: string, tables: UiAdaptTable[], markdown: boolean): string {
-  const targets = tables.filter((t) => !t.isAligned);
-  const header = [
-    `DB to C# Model Adaptation Report (${dialect})`,
-    "Rules:",
-    "- Treat the live database as the source of truth; apply ONLY the explicit changes listed below.",
-    "- Do NOT remove or rename existing C# properties/constraints that are not mentioned below.",
-    `- Include the ${markdown ? "`required`" : "required"} keyword on all added auto-properties (both nullable and non-nullable).`,
-    "",
-  ];
-  return [...header, ...targets.map((t) => formatTableExport(t, markdown))].join(markdown ? "\n" : "\n\n");
-}
-
-function CopyInlineButton({ text, label }: { text: string | (() => string); label?: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = () => {
-    if (!navigator.clipboard?.writeText) return;
-    const value = typeof text === "function" ? text() : text;
-    void navigator.clipboard.writeText(value).then(
-      () => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      },
-      () => {},
-    );
-  };
-
-  return (
-    <button
-      type="button"
-      onClick={handleCopy}
-      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-muted/60 hover:bg-muted border border-border/80 text-muted-foreground hover:text-foreground transition cursor-pointer shrink-0"
-      title={label ?? "Copy snippet"}
-    >
-      {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-      {label && <span>{copied ? "Copied" : label}</span>}
-    </button>
-  );
-}
-
-function OtherTableInspector({
-  inspection,
-  loading,
-  error,
-}: {
-  inspection: UiAdaptOtherTableInspection | null;
-  loading: boolean;
-  error: string | null;
-}) {
-  if (loading) {
-    return (
-      <div className="p-6 flex items-center gap-2 text-xs text-muted-foreground">
-        <Loader2 className="w-4 h-4 animate-spin" />
-        Loading live table structure...
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="p-4 text-xs text-destructive flex items-center gap-2">
-        <AlertTriangle className="w-4 h-4 shrink-0" />
-        {error}
-      </div>
-    );
-  }
-
-  if (!inspection) {
-    return (
-      <div className="p-6 text-xs text-muted-foreground">
-        Select an unmapped table on the left to inspect its live database columns, keys, indexes, and check constraints.
-      </div>
-    );
-  }
-
-  if (!inspection.found) {
-    return (
-      <div className="p-4 text-xs text-muted-foreground">
-        Table <code className="font-mono">{inspection.tableName}</code> was not found in the live database.
-      </div>
-    );
-  }
-
-  const qualified = inspection.schema ? `${inspection.schema}.${inspection.tableName}` : inspection.tableName;
-
-  return (
-    <div className="p-4 space-y-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
-        <div className="flex items-center gap-2">
-          <Table2 className="w-4 h-4 text-muted-foreground" />
-          <span className="font-mono font-semibold text-sm text-foreground">{qualified}</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 text-[11px] text-muted-foreground">
-            {inspection.columns.length} cols
-          </span>
-          <span className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 text-[11px] text-muted-foreground">
-            {inspection.foreignKeys.length} FKs
-          </span>
-          <span className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 text-[11px] text-muted-foreground">
-            {inspection.indexes.length} indexes
-          </span>
-        </div>
-      </div>
-
-      {/* Columns */}
-      <div>
-        <div className="font-medium text-foreground mb-1.5 flex items-center gap-1.5">
-          <Database className="w-3.5 h-3.5 text-muted-foreground" />
-          Columns ({inspection.columns.length})
-        </div>
-        <div className="border border-border rounded-md overflow-hidden">
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-muted/40 text-[11px] text-muted-foreground border-b border-border">
-              <tr>
-                <th className="px-2.5 py-1.5 font-medium">Column</th>
-                <th className="px-2.5 py-1.5 font-medium">SQL Type</th>
-                <th className="px-2.5 py-1.5 font-medium">Nullability</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/60 font-mono text-[11px]">
-              {inspection.columns.map((col) => (
-                <tr key={col.name} className="hover:bg-muted/20">
-                  <td className="px-2.5 py-1.5 flex items-center gap-1.5">
-                    <span>{col.name}</span>
-                    {col.isPrimaryKey && (
-                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-muted/60 border border-border/80 text-[10px] font-sans text-foreground">
-                        <KeyRound className="w-2.5 h-2.5" /> PK
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-2.5 py-1.5 text-muted-foreground">{col.sqlType}</td>
-                  <td className="px-2.5 py-1.5 text-muted-foreground">{col.isNullable ? "NULL" : "NOT NULL"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Foreign Keys */}
-      {inspection.foreignKeys.length > 0 && (
-        <div>
-          <div className="font-medium text-foreground mb-1.5 flex items-center gap-1.5">
-            <Link2 className="w-3.5 h-3.5 text-muted-foreground" />
-            Foreign Keys ({inspection.foreignKeys.length})
-          </div>
-          <div className="space-y-1.5">
-            {inspection.foreignKeys.map((fk) => {
-              const target = fk.principalSchema ? `${fk.principalSchema}.${fk.principalTable}` : fk.principalTable;
-              return (
-                <div key={fk.name} className="px-2.5 py-1.5 rounded border border-border bg-muted/20 font-mono text-[11px] flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-semibold text-foreground">{fk.name}</span>
-                    <span className="text-muted-foreground ml-2">
-                      ({fk.columns.join(", ")}) -&gt; {target}({fk.principalColumns.join(", ")})
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 font-sans">
-                    <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border/80 text-[10px]">
-                      ON DELETE {fk.onDelete}
-                    </span>
-                    {!fk.isValidated && (
-                      <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border/80 text-[10px]">
-                        NOT VALIDATED
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Indexes */}
-      {inspection.indexes.length > 0 && (
-        <div>
-          <div className="font-medium text-foreground mb-1.5 flex items-center gap-1.5">
-            <ListTree className="w-3.5 h-3.5 text-muted-foreground" />
-            Indexes ({inspection.indexes.length})
-          </div>
-          <div className="space-y-1.5">
-            {inspection.indexes.map((idx) => (
-              <div key={idx.name} className="px-2.5 py-1.5 rounded border border-border bg-muted/20 font-mono text-[11px] flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-semibold text-foreground">{idx.name}</span>
-                  <span className="text-muted-foreground ml-2">
-                    ({idx.hasExpressionKey ? "expression" : idx.columns.join(", ")})
-                  </span>
-                </div>
-                {idx.isUnique && (
-                  <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border/80 text-[10px] font-sans">
-                    UNIQUE
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Check Constraints */}
-      {inspection.checkConstraints.length > 0 && (
-        <div>
-          <div className="font-medium text-foreground mb-1.5 flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-muted-foreground" />
-            Check Constraints ({inspection.checkConstraints.length})
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {inspection.checkConstraints.map((ck) => (
-              <span key={ck.name} className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 font-mono text-[11px]">
-                {ck.name}{!ck.isValidated ? " (NOT VALIDATED)" : ""}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function AdaptView({ registries: availableRegistries, report, scannedRegistry, onReportLoaded }: Props) {
@@ -348,7 +54,7 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
   const [offset, setOffset] = useState(0);
   const [limit, setLimit] = useState(50);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [copiedAllMode, setCopiedAllMode] = useState<"markdown" | "text" | null>(null);
+  const { copiedValue: copiedAllMode, copy: copyAllMode } = useCopyToClipboard<"markdown" | "text">(1800);
 
   useEffect(() => {
     const id = setTimeout(() => setDebouncedSearch(search.trim()), 250);
@@ -491,15 +197,28 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
   };
 
   const handleRegistryChange = (nextRegistry: string) => {
+    hasScannedRef.current = false;
     setSelectedRegistry(nextRegistry);
+    setFilterMode("needs-alignment");
+    setSelectedIssueType("all");
+    setSearch("");
+    setDebouncedSearch("");
     setOffset(0);
+    setExpanded({});
     otherAbortRef.current?.abort();
     setSelectedOther(null);
     setOtherInspection(null);
     setOtherError(null);
     if (report && nextRegistry !== scannedRegistry) {
       onReportLoaded(null, nextRegistry);
-      void runScan({ registry: nextRegistry, offset: 0, refresh: false });
+      void runScan({
+        registry: nextRegistry,
+        mode: "needs-alignment",
+        issueType: "all",
+        search: "",
+        offset: 0,
+        refresh: false,
+      });
     }
   };
 
@@ -543,26 +262,22 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
   );
 
   const handleCopyAll = (mode: "markdown" | "text") => {
-    if (!report || exportTargetTables.length === 0 || !navigator.clipboard?.writeText) return;
+    if (!report || exportTargetTables.length === 0) return;
     const content = formatAdaptExport(report.dialect, exportTargetTables, mode === "markdown");
-    void navigator.clipboard.writeText(content).then(
-      () => {
-        setCopiedAllMode(mode);
-        setTimeout(() => setCopiedAllMode(null), 1800);
-      },
-      () => {},
-    );
+    copyAllMode(content, mode);
   };
 
+  const defaultExpanded = filteredTables.length <= 25;
+
   const toggleExpanded = (key: string) => {
-    setExpanded((prev) => ({ ...prev, [key]: !(prev[key] ?? true) }));
+    setExpanded((prev) => ({ ...prev, [key]: !(prev[key] ?? defaultExpanded) }));
   };
 
   const hasAnyExpanded = useMemo(
     () =>
       filterMode === "needs-alignment" &&
-      filteredTables.some((t) => !t.isAligned && (expanded[`${t.registryName}:${t.qualifiedName}`] ?? true)),
-    [filterMode, filteredTables, expanded]
+      filteredTables.some((t) => !t.isAligned && (expanded[`${t.registryName}:${t.qualifiedName}`] ?? defaultExpanded)),
+    [filterMode, filteredTables, expanded, defaultExpanded]
   );
 
   const collapseAll = () => {
@@ -670,6 +385,13 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
           <p className="text-xs text-muted-foreground">
             Comparing <span className="font-mono">{activeRegistry}</span> against the live database.
           </p>
+        </div>
+      )}
+
+      {report && loading && (
+        <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground flex items-center gap-2">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>Updating results...</span>
         </div>
       )}
 
@@ -903,198 +625,15 @@ export function AdaptView({ registries: availableRegistries, report, scannedRegi
             <div className="space-y-3">
               {filteredTables.map((t) => {
                 const key = `${t.registryName}:${t.qualifiedName}`;
-                const isOpen = !t.isAligned && (expanded[key] ?? filteredTables.length <= 25);
-                const allUnmappedProps = isOpen ? t.unmappedColumns.map((u) => u.propertySnippet).join("\n") : "";
-
+                const isOpen = !t.isAligned && (expanded[key] ?? defaultExpanded);
                 return (
-                  <div key={key} className="rounded-lg border border-border bg-card overflow-hidden">
-                    <div
-                      onClick={t.isAligned ? undefined : () => toggleExpanded(key)}
-                      className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-muted/20 ${
-                        t.isAligned ? "" : "hover:bg-muted/40 transition cursor-pointer"
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        {!t.isAligned &&
-                          (isOpen ? (
-                            <ChevronDown className="w-4 h-4 text-muted-foreground" />
-                          ) : (
-                            <ChevronRight className="w-4 h-4 text-muted-foreground" />
-                          ))}
-                        <span className="font-semibold text-sm text-foreground">{t.entityName}</span>
-                        <span className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 font-mono text-[11px] text-muted-foreground">
-                          {t.qualifiedName}
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 text-[11px] text-muted-foreground">
-                          {t.registryName}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                        {t.isAligned ? (
-                          <Badge variant="secondary" className="text-[11px] gap-1 text-emerald-600 dark:text-emerald-400">
-                            <CheckCircle2 className="w-3 h-3" /> Aligned
-                          </Badge>
-                        ) : (
-                          <>
-                            {t.columnMismatches.length > 0 && (
-                              <span className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 text-[11px] text-foreground">
-                                {t.columnMismatches.length} mismatch
-                              </span>
-                            )}
-                            {t.unmappedColumns.length > 0 && (
-                              <span className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 text-[11px] text-foreground">
-                                {t.unmappedColumns.length} unmapped col
-                              </span>
-                            )}
-                            {t.constraintSuggestions.length > 0 && (
-                              <span className="px-2 py-0.5 rounded bg-muted/60 border border-border/80 text-[11px] text-foreground">
-                                {t.constraintSuggestions.length} constraint
-                              </span>
-                            )}
-                            <CopyInlineButton
-                              text={() => formatAdaptExport(report.dialect, [t], false)}
-                              label="Copy Text"
-                            />
-                            <CopyInlineButton
-                              text={() => formatAdaptExport(report.dialect, [t], true)}
-                              label="Copy Markdown"
-                            />
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {isOpen && !t.isAligned && (
-                      <div className="p-3.5 space-y-4 border-t border-border text-xs">
-                        {/* Column Mismatches */}
-                        {t.columnMismatches.length > 0 && (
-                          <div className="space-y-2">
-                            <div className="font-medium text-foreground">
-                              Type / Nullability Mismatches ({t.columnMismatches.length})
-                            </div>
-                            <div className="space-y-2">
-                              {t.columnMismatches.map((m) => (
-                                <div key={m.columnName} className="rounded-md border border-border bg-muted/20 p-2.5 space-y-2">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                      <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border/80 text-[10px] font-medium text-foreground shrink-0">
-                                        Type / Null Mismatch
-                                      </span>
-                                      <span className="font-mono text-[11px] font-semibold text-foreground break-all">
-                                        {m.columnName}
-                                      </span>
-                                      <span className="font-mono text-[11px] text-muted-foreground">
-                                        ({m.propertyName})
-                                      </span>
-                                    </div>
-                                    {m.configSnippet && <CopyInlineButton text={m.configSnippet} label="Copy config" />}
-                                  </div>
-                                  <ul className="list-disc pl-5 space-y-1 text-[11px] text-muted-foreground">
-                                    <li className="font-mono">
-                                      <span>C#: {m.cSharpSqlType} {m.cSharpIsNullable ? "NULL" : "NOT NULL"}</span>
-                                      <span className="mx-1.5">-&gt;</span>
-                                      <span className="text-foreground font-medium">
-                                        DB: {m.liveSqlType} {m.liveIsNullable ? "NULL" : "NOT NULL"}
-                                      </span>
-                                    </li>
-                                  </ul>
-                                  {m.configSnippet && (
-                                    <pre className="p-2 rounded bg-background border border-border/70 font-mono text-[11px] overflow-x-auto text-foreground">
-                                      {m.configSnippet}
-                                    </pre>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Unmapped Columns in DB */}
-                        {t.unmappedColumns.length > 0 && (
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="font-medium text-foreground">
-                                Unmapped Columns in DB ({t.unmappedColumns.length})
-                              </div>
-                              <CopyInlineButton text={allUnmappedProps} label="Copy all properties" />
-                            </div>
-                            <div className="space-y-2">
-                              {t.unmappedColumns.map((u) => (
-                                <div key={u.columnName} className="rounded-md border border-border bg-muted/20 p-2.5 space-y-2">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                      <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border/80 text-[10px] font-medium text-foreground shrink-0">
-                                        Unmapped Column
-                                      </span>
-                                      <span className="font-mono text-[11px] font-semibold text-foreground break-all">
-                                        {u.columnName}
-                                      </span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      <CopyInlineButton text={u.propertySnippet} label="Copy property" />
-                                      {u.configSnippet && <CopyInlineButton text={u.configSnippet} label="Copy config" />}
-                                    </div>
-                                  </div>
-                                  <ul className="list-disc pl-5 space-y-1 text-[11px] text-muted-foreground">
-                                    <li>
-                                      <span className="font-mono text-foreground font-medium">
-                                        {u.liveSqlType} {u.liveIsNullable ? "NULL" : "NOT NULL"}
-                                      </span>{" "}
-                                      — exists in DB, not mapped on C# entity
-                                    </li>
-                                  </ul>
-                                  <pre className="p-2 rounded bg-background border border-border/70 font-mono text-[11px] overflow-x-auto text-foreground">
-                                    {u.propertySnippet}
-                                  </pre>
-                                  {u.configSnippet && (
-                                    <pre className="p-2 rounded bg-background border border-border/70 font-mono text-[11px] overflow-x-auto text-muted-foreground">
-                                      {u.configSnippet}
-                                    </pre>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Constraints & Indexes */}
-                        {t.constraintSuggestions.length > 0 && (
-                          <div className="space-y-2">
-                            <div className="font-medium text-foreground">
-                              Unmapped / Differing Constraints &amp; Indexes ({t.constraintSuggestions.length})
-                            </div>
-                            <div className="space-y-2">
-                              {t.constraintSuggestions.map((c) => (
-                                <div key={`${c.kind}:${c.name}`} className="rounded-md border border-border bg-muted/20 p-2.5 space-y-2">
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                      <span className="px-1.5 py-0.5 rounded bg-muted/60 border border-border/80 text-[10px] font-medium text-foreground shrink-0">
-                                        {c.kind.replace(/([a-z])([A-Z])/g, "$1 $2")}
-                                      </span>
-                                      <span className="font-mono text-[11px] font-semibold text-foreground break-all">
-                                        {c.name}
-                                      </span>
-                                    </div>
-                                    {c.configSnippet && <CopyInlineButton text={c.configSnippet} label="Copy config" />}
-                                  </div>
-                                  <ul className="list-disc pl-5 space-y-1 text-[11px] text-muted-foreground">
-                                    <li>{c.summary}</li>
-                                    {c.note && <li>{c.note}</li>}
-                                  </ul>
-                                  {c.configSnippet && (
-                                    <pre className="p-2 rounded bg-background border border-border/70 font-mono text-[11px] overflow-x-auto text-foreground">
-                                      {c.configSnippet}
-                                    </pre>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <AdaptTableCard
+                    key={key}
+                    table={t}
+                    dialect={report.dialect}
+                    isOpen={isOpen}
+                    onToggle={() => toggleExpanded(key)}
+                  />
                 );
               })}
               <PaginationBar

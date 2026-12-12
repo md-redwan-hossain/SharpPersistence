@@ -213,15 +213,27 @@ internal sealed class MigrationScriptStore
             return Path.Combine(_options.RootPath, path);
         }
 
-        if (!Directory.Exists(path))
+        var baseRoot = ResolveDefaultRootDir();
+        return string.IsNullOrEmpty(baseRoot) ? path : Path.Combine(baseRoot, path);
+    }
+
+    private static string ResolveDefaultRootDir()
+    {
+        var scriptsRel = !Path.IsPathRooted(DbMigratorConsts.ScriptsDirectory) ? DbMigratorConsts.ScriptsDirectory : null;
+        var snapshotsRel = !Path.IsPathRooted(DbMigratorConsts.SnapshotsDirectory) ? DbMigratorConsts.SnapshotsDirectory : null;
+
+        if ((scriptsRel is not null && Directory.Exists(scriptsRel)) ||
+            (snapshotsRel is not null && Directory.Exists(snapshotsRel)))
         {
-            var baseDirPath = Path.Combine(AppContext.BaseDirectory, path);
-            if (Directory.Exists(baseDirPath))
-            {
-                return baseDirPath;
-            }
+            return string.Empty;
         }
 
-        return path;
+        if ((scriptsRel is not null && Directory.Exists(Path.Combine(AppContext.BaseDirectory, scriptsRel))) ||
+            (snapshotsRel is not null && Directory.Exists(Path.Combine(AppContext.BaseDirectory, snapshotsRel))))
+        {
+            return AppContext.BaseDirectory;
+        }
+
+        return string.Empty;
     }
 }

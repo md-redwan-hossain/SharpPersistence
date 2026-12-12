@@ -6,8 +6,8 @@
 
 | Package | Target Layer | Purpose |
 | --- | --- | --- |
-| `SharpPersistence.Abstractions` | Domain / Application | Zero-dependency repository, query, and unit-of-work contracts (`IRepositoryCore<T>`, `IEntityQuery<T>`, `IProjectedEntityQuery<T>`, `IUnitOfWork`, `IUnitOfWorkTransaction`) and compile-time entity discovery attributes (`[Entity]`, `[Entity<TGroup>]`, `IEntityGroup`). Bundles `SharpPersistence.Abstractions.Generators.dll`. |
-| `SharpPersistence` | Shared / Infrastructure | Dialect-aware `SqlCheckConstraintBuilder`, `SqlParser`, and collection/queryable helpers. |
+| `SharpPersistence.Abstractions` | Domain / Application | Zero-dependency repository, query, and unit-of-work contracts (`IRepositoryCore<T>`, `IEntityQuery<T>`, `IProjectedEntityQuery<T>`, `IUnitOfWork`, `IUnitOfWorkTransaction`) and compile-time entity discovery attributes (`[Entity]`, `[Entity<TGroup>]`, `IEntityGroup`). Bundles `SharpPersistence.Abstractions.Generators.dll` and `SharpPersistence.Abstractions.CodeFixes.dll`. |
+| `SharpPersistence` | Shared / Infrastructure | Dialect-aware `SqlCheckConstraintBuilder`, `SqlParser`, and collection/queryable helpers. Bundles `SharpPersistence.Generators.dll` (typed `SqlStorage` extensions and `SPSQL001`-`SPSQL005` diagnostics). |
 | `SharpPersistence.EfCore` | Infrastructure | EF Core implementations of `RepositoryCore<T, TDbContext>` and `UnitOfWork<TDbContext>`. |
 | `SharpPersistence.Migrator.PostgreSql` | Infrastructure / Migrator Console (PostgreSQL) | PostgreSQL dialect, DDL generator, live catalog reader, advisory locking, and fluent PostgreSQL schema extensions (`UsePostgreSql(...)`). Transitively includes `SharpPersistence.Migrator`. |
 | `SharpPersistence.Migrator.Oracle` | Infrastructure / Migrator Console (Oracle) | Oracle dialect, DDL generator, live catalog reader, distributed locking, and Oracle compatibility options (`UseOracle(...)`). Transitively includes `SharpPersistence.Migrator`. |

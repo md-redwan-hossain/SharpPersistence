@@ -17,9 +17,6 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""\bCREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex CreateSchema();
 
-    [GeneratedRegex($"""\bDROP\s+SCHEMA\s+(?:IF\s+EXISTS\s+)?{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
-    internal static partial Regex DropSchema();
-
     [GeneratedRegex($"""\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex CreateTable();
 
@@ -80,7 +77,10 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""(?:\bCONSTRAINT\s+{Ident}\s+)?FOREIGN\s+KEY\s*\([^)]+\)\s*REFERENCES\s+{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex ForeignKeyReference();
 
-    [GeneratedRegex($"""\bGRANT\s+([A-Za-z_,\s]+?)\s+ON\s+{Qualified}\s+TO\s+{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(
+        $"""\bGRANT\s+([A-Za-z_]+(?:\s+[A-Za-z_]+)*(?:\s*,\s*[A-Za-z_]+(?:\s+[A-Za-z_]+)*)*)\s+ON\s+{Qualified}\s+TO\s+{Ident}""",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled,
+        matchTimeoutMilliseconds: 2000)]
     internal static partial Regex GrantObjectPrivilege();
 
     [GeneratedRegex($"""\bTABLESPACE\s+{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
@@ -479,10 +479,94 @@ internal static partial class SqlDdlPatterns
             else
             {
                 var sanitized = StripCommentsAndLiterals(raw, stripDollarQuoted: false);
-                foreach (var part in sanitized.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                foreach (var part in SplitOutsideQuotesAndDollarQuotes(sanitized))
                 {
                     yield return part;
                 }
+            }
+        }
+    }
+
+    private static IEnumerable<string> SplitOutsideQuotesAndDollarQuotes(string sql)
+    {
+        var start = 0;
+        var inSingle = false;
+        var inDouble = false;
+        string? dollarTag = null;
+
+        for (var i = 0; i < sql.Length; i++)
+        {
+            var c = sql[i];
+            if (dollarTag is not null)
+            {
+                if (c == '$' && sql.AsSpan(i).StartsWith(dollarTag, StringComparison.Ordinal))
+                {
+                    i += dollarTag.Length - 1;
+                    dollarTag = null;
+                }
+
+                continue;
+            }
+
+            if (inSingle)
+            {
+                if (c == '\'' && i + 1 < sql.Length && sql[i + 1] == '\'')
+                {
+                    i++;
+                }
+                else if (c == '\'')
+                {
+                    inSingle = false;
+                }
+
+                continue;
+            }
+
+            if (inDouble)
+            {
+                if (c == '"' && i + 1 < sql.Length && sql[i + 1] == '"')
+                {
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inDouble = false;
+                }
+
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingle = true;
+            }
+            else if (c == '"')
+            {
+                inDouble = true;
+            }
+            else if (c == '$' && TryReadDollarTag(sql, i, out var tag))
+            {
+                dollarTag = tag;
+                i += tag.Length - 1;
+            }
+            else if (c == ';')
+            {
+                var segment = sql.AsSpan(start, i - start).Trim();
+                if (!segment.IsEmpty)
+                {
+                    yield return segment.ToString();
+                }
+
+                start = i + 1;
+            }
+        }
+
+        if (start < sql.Length)
+        {
+            var tail = sql.AsSpan(start).Trim();
+            if (!tail.IsEmpty)
+            {
+                yield return tail.ToString();
             }
         }
     }

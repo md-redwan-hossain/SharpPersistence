@@ -160,7 +160,12 @@ internal sealed record UiSequenceDto(
 
 internal sealed record UiRunlistDto(
     string? Error,
-    IReadOnlyList<UiRunlistScriptDto> Scripts);
+    IReadOnlyList<UiRunlistScriptDto> Scripts,
+    int TotalCount = 0,
+    int FilteredCount = 0,
+    int Offset = 0,
+    int Limit = 0,
+    IReadOnlyDictionary<string, int>? RegistryCounts = null);
 
 internal sealed record UiRunlistScriptDto(
     int Order,
@@ -174,7 +179,12 @@ internal sealed record UiMigrationStatusDto(
     int AppliedCount,
     int PendingCount,
     int ChecksumMismatchCount,
-    IReadOnlyList<UiMigrationScriptStatusDto> Scripts);
+    IReadOnlyList<UiMigrationScriptStatusDto> Scripts,
+    int TotalCount = 0,
+    int FilteredCount = 0,
+    int Offset = 0,
+    int Limit = 0,
+    IReadOnlyDictionary<string, int>? RegistryCounts = null);
 
 internal sealed record UiMigrationScriptStatusDto(
     string Id,
@@ -182,7 +192,10 @@ internal sealed record UiMigrationScriptStatusDto(
     string ScriptName,
     bool IsApplied,
     bool HasChecksumMismatch,
-    DateTimeOffset? AppliedAt);
+    DateTimeOffset? AppliedAt,
+    int Order = 0,
+    bool IsOverridden = false,
+    bool HasUndoSql = false);
 
 internal sealed record UiInvalidRoutineSummaryDto(
     int TotalCount,
@@ -239,7 +252,11 @@ internal sealed record UiDoctorRegistryDto(
     int ErrorCount = 0,
     int WarningCount = 0,
     int InfoCount = 0,
-    int TotalIssueCount = 0);
+    int TotalIssueCount = 0,
+    int InvalidEntityCount = 0,
+    int InvalidColumnCount = 0,
+    int InvalidFkCount = 0,
+    int InvalidConstraintCount = 0);
 
 internal sealed record UiDoctorItemDto(
     string Severity,
@@ -312,7 +329,12 @@ internal sealed record UiDryRunRegistryDto(
     int DropCount,
     IReadOnlyList<UiDryRunOperationDto> Operations,
     string SqlScript,
-    string DeferredSqlScript);
+    string DeferredSqlScript,
+    int TotalOperationCount = 0,
+    int FilteredOperationCount = 0,
+    int Offset = 0,
+    int Limit = 0,
+    bool SqlTruncated = false);
 
 internal sealed record UiDryRunOperationDto(
     string Kind,
@@ -342,11 +364,16 @@ internal sealed record UiDdlStatementDto(
     string? TableName,
     string ObjectName,
     string Target,
-    string Sql);
+    string Sql,
+    string? NewName = null);
 
 internal sealed record UiScriptDdlsDto(
     string ScriptId,
-    IReadOnlyList<UiDdlStatementDto> Statements);
+    IReadOnlyList<UiDdlStatementDto> Statements,
+    int TotalCount = 0,
+    int FilteredCount = 0,
+    int Offset = 0,
+    int Limit = 0);
 
 internal sealed record UiDdlCheckRequestDto(
     string Action,

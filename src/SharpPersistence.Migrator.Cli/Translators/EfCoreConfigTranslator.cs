@@ -106,12 +106,30 @@ internal static partial class EfCoreConfigTranslator
             entityPropertyTypes,
             candidateNamespaces);
         var rewrittenRoot = (CompilationUnitSyntax)rewriter.Visit(root);
+        List<string>? preservedOriginalNamespaces = null;
         if (namespaceTransform is not null)
         {
+            foreach (var nsDecl in rewrittenRoot.DescendantNodes().OfType<BaseNamespaceDeclarationSyntax>())
+            {
+                var origNs = nsDecl.Name.WithoutTrivia().ToFullString();
+                if (string.IsNullOrWhiteSpace(origNs))
+                {
+                    continue;
+                }
+
+                var newNs = namespaceTransform(origNs);
+                if (!string.IsNullOrWhiteSpace(newNs) &&
+                    !string.Equals(newNs, origNs, StringComparison.Ordinal) &&
+                    !newNs.StartsWith(origNs + ".", StringComparison.Ordinal))
+                {
+                    (preservedOriginalNamespaces ??= []).Add(origNs);
+                }
+            }
+
             rewrittenRoot = RewriteNamespaces(rewrittenRoot, namespaceTransform);
         }
 
-        rewrittenRoot = RewriteUsings(rewrittenRoot, rewriter, newline);
+        rewrittenRoot = RewriteUsings(rewrittenRoot, rewriter, newline, preservedOriginalNamespaces);
 
         return new TranslatedEfCoreConfig(
             sourceFilePath,
@@ -147,9 +165,10 @@ internal static partial class EfCoreConfigTranslator
             + Path.DirectorySeparatorChar;
 
         var files = SourceFileEnumerator.EnumerateFiles(fullInput, "*.cs", fullOutputPrefix).ToList();
-        var configSources = new ConcurrentBag<(string FilePath, string Source, CompilationUnitSyntax Root)>();
+        var configFilePaths = new ConcurrentBag<string>();
         var targetEntities = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
 
+        // Pass 1: stream files to identify EF configs and target entity names without holding syntax trees in memory.
         Parallel.ForEach(files, file =>
         {
             var source = File.ReadAllText(file);
@@ -159,11 +178,12 @@ internal static partial class EfCoreConfigTranslator
             }
 
             var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
-            configSources.Add((file, source, root));
+            var hasConfig = false;
             foreach (var cls in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
             {
                 if (TryFindEfConfigEntityName(cls, out var entityName))
                 {
+                    hasConfig = true;
                     targetEntities.TryAdd(entityName, 0);
                     var dotIdx = entityName.LastIndexOf('.');
                     if (dotIdx >= 0)
@@ -172,15 +192,22 @@ internal static partial class EfCoreConfigTranslator
                     }
                 }
             }
+
+            if (hasConfig)
+            {
+                configFilePaths.Add(file);
+            }
         });
 
         var entityPropertyTypes = WorkspaceEntityPropertyIndex.Build(fullInput, fullOutputPrefix, targetEntities.Keys);
         var bag = new ConcurrentBag<TranslatedEfCoreConfig>();
         var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
-        Parallel.ForEach(configSources, item =>
+        // Pass 2: stream each config file, parse on demand, rewrite, and write to disk.
+        Parallel.ForEach(configFilePaths, file =>
         {
-            var (file, source, root) = item;
+            var source = File.ReadAllText(file);
+            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
             var relative = Path.GetRelativePath(fullInput, file);
             var translated = TranslateParsedSource(
                 source,
@@ -462,7 +489,8 @@ internal static partial class EfCoreConfigTranslator
     private static CompilationUnitSyntax RewriteUsings(
         CompilationUnitSyntax root,
         EfCoreConfigSyntaxRewriter state,
-        string newline)
+        string newline,
+        IReadOnlyList<string>? extraUsings = null)
     {
         var existingNames = new HashSet<string>(StringComparer.Ordinal);
         var keptUsings = new List<UsingDirectiveSyntax>();
@@ -485,6 +513,11 @@ internal static partial class EfCoreConfigTranslator
             "SharpPersistence.Migrator.Abstractions",
             "SharpPersistence.Migrator.Builders"
         };
+
+        if (extraUsings is { Count: > 0 })
+        {
+            requiredUsings.AddRange(extraUsings);
+        }
 
         if (state.UsesAttributes)
         {

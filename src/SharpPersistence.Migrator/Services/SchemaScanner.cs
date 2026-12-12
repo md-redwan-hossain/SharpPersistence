@@ -198,6 +198,12 @@ internal static class SchemaScanner
             results.Add((registry, model));
         }
 
+        var allTables = results.SelectMany(static r => r.Item2.Tables).ToList();
+        if (allTables.Count > 1)
+        {
+            SchemaFinalizer.ValidateSchemaWideIndexNames(allTables, dialect, validationErrors);
+        }
+
         return results;
     }
 
@@ -227,7 +233,7 @@ internal static class SchemaScanner
             var (beforePropConventions, afterPropConventions) = SplitPropertyConventionsByPhase(effectivePropConventions);
             var effectiveEntityConventions = CombineConventions(entityConventions, evaluated.EntityConventions);
 
-            foreach (var (entityType, configType) in evaluated.Mappings)
+            foreach (var (entityType, registration) in evaluated.Mappings)
             {
                 if (buildersByType.ContainsKey(entityType))
                 {
@@ -243,7 +249,7 @@ internal static class SchemaScanner
 
                 var tableBuilder = BuildSingleTableDefinition(
                     entityType,
-                    configType,
+                    registration,
                     registrySchema,
                     dialect,
                     identifierCase,
@@ -306,7 +312,7 @@ internal static class SchemaScanner
 
     internal static TableDefinition BuildSingleTableDefinition(
         Type entityType,
-        Type? configType,
+        MappedEntityRegistration registration,
         string? defaultSchema,
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
@@ -346,7 +352,7 @@ internal static class SchemaScanner
             propertyConventions,
             nullabilityContext);
 
-        if (IsEntityReadOnly(entityType))
+        if (registration.IsReadOnly ?? IsEntityReadOnly(entityType))
         {
             tableBuilder.ExcludeFromMigrations = true;
         }
@@ -363,10 +369,7 @@ internal static class SchemaScanner
 
         ApplyGlobalEntityConventions(tableBuilder, entityConventions, ModelCreationPhase.BeforeEntityConfigClass);
 
-        if (configType is not null)
-        {
-            InvokeEntityConfig(entityType, configType, tableBuilder);
-        }
+        registration.ConfigInvoker?.Invoke(tableBuilder);
 
         ApplyGlobalEntityConventions(tableBuilder, entityConventions, ModelCreationPhase.AfterEntityConfigClass);
 
@@ -502,7 +505,6 @@ internal static class SchemaScanner
             return;
         }
 
-        var unwrapped = Nullable.GetUnderlyingType(clrType) ?? clrType;
         ColumnBuilder? columnBuilder = null;
 
         foreach (var rule in conventions)
@@ -512,11 +514,7 @@ internal static class SchemaScanner
                 continue;
             }
 
-            var matches = rule.TargetClrType == clrType
-                          || rule.TargetClrType == unwrapped
-                          || (rule.TargetClrType == typeof(Enum) && unwrapped.IsEnum);
-
-            if (matches)
+            if (MatchesPropertyConvention(rule.TargetClrType, clrType))
             {
                 columnBuilder ??= new ColumnBuilder(col);
                 rule.Configure(columnBuilder);
@@ -524,13 +522,18 @@ internal static class SchemaScanner
         }
     }
 
+    internal static bool MatchesPropertyConvention(Type targetClrType, Type clrType)
+    {
+        var unwrapped = Nullable.GetUnderlyingType(clrType) ?? clrType;
+        return targetClrType == clrType
+               || targetClrType == unwrapped
+               || (targetClrType == typeof(Enum) && unwrapped.IsEnum);
+    }
+
     private static readonly object BoxedTrue = true;
     private static readonly object BoxedFalse = false;
     private static readonly ConditionalWeakTable<Type, object> ReadOnlyEntityCache = new();
     private static readonly ConditionalWeakTable<Type, PropertyInfo[]> ScalarPropertyCache = new();
-    private static readonly ConditionalWeakTable<Type, ConditionalWeakTable<Type, Action<TableDefinition>>> ConfigInvokerCache = new();
-    private static readonly MethodInfo CreateGenericConfigInvokerMethod = typeof(SchemaScanner)
-        .GetMethod(nameof(CreateGenericConfigInvoker), BindingFlags.Static | BindingFlags.NonPublic)!;
 
     internal static bool IsEntityReadOnly(Type entityType) =>
         ReferenceEquals(
@@ -581,42 +584,6 @@ internal static class SchemaScanner
 
                 return [.. result];
             });
-
-    internal static void InvokeEntityConfig(Type entityType, Type configType, TableDefinition tableBuilder)
-    {
-        var perEntity = ConfigInvokerCache.GetOrCreateValue(entityType);
-        if (!perEntity.TryGetValue(configType, out var runner))
-        {
-            runner = perEntity.GetValue(configType, ct => BuildConfigInvoker(entityType, ct));
-        }
-
-        runner(tableBuilder);
-    }
-
-    private static Action<TableDefinition> BuildConfigInvoker(Type entityType, Type configType)
-    {
-        var implementsConfig = configType.GetInterfaces().Any(i =>
-            i.IsGenericType &&
-            i.GetGenericTypeDefinition() == typeof(IEntityConfiguration<>) &&
-            i.GetGenericArguments()[0] == entityType);
-        if (!implementsConfig)
-        {
-            throw new InvalidOperationException(
-                $"Configuration type '{configType.Name}' does not implement IEntityConfiguration<{entityType.Name}>.");
-        }
-
-        return (Action<TableDefinition>)CreateGenericConfigInvokerMethod
-            .MakeGenericMethod(entityType, configType)
-            .Invoke(null, null)!;
-    }
-
-    private static Action<TableDefinition> CreateGenericConfigInvoker<TEntity, TConfig>()
-        where TEntity : class =>
-        static tableBuilder =>
-        {
-            var configInstance = (IEntityConfiguration<TEntity>)Activator.CreateInstance(typeof(TConfig), nonPublic: true)!;
-            configInstance.Configure(new EntityBuilder<TEntity>(tableBuilder));
-        };
 
     internal static bool IsScalarType(Type type)
     {

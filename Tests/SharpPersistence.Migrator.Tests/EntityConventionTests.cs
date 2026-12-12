@@ -242,7 +242,7 @@ public sealed class EntityConventionTests
 
         var excludedDef = SchemaScanner.BuildSingleTableDefinition(
             typeof(ExcludedView),
-            typeof(ExcludedViewConfig),
+            Builders.MappedEntityRegistration.Create<ExcludedView>(new ExcludedViewConfig()),
             null,
             options.Dialect,
             options.IdentifierCase,
@@ -251,7 +251,7 @@ public sealed class EntityConventionTests
 
         var brokenDef = SchemaScanner.BuildSingleTableDefinition(
             typeof(BrokenComputedEntity),
-            typeof(BrokenComputedEntityConfig),
+            Builders.MappedEntityRegistration.Create<BrokenComputedEntity>(new BrokenComputedEntityConfig()),
             null,
             options.Dialect,
             options.IdentifierCase,
@@ -630,5 +630,81 @@ public sealed class EntityConventionTests
 
         var table = Assert.Single(schema.Tables, t => t.EntityName.EndsWith(nameof(RegularTrackable)));
         Assert.Equal("2 = 2", Assert.Single(table.CheckConstraints).Sql);
+    }
+
+    private sealed class DirectMappedEntity { public int Id { get; set; } }
+
+    private sealed class DirectMappedEntityConfig : IEntityConfiguration<DirectMappedEntity>
+    {
+        public void Configure(Builders.EntityBuilder<DirectMappedEntity> builder) => builder.ToTable("direct_mapped");
+    }
+
+    [SharpPersistence.Abstractions.Attributes.Entity(ReadOnly = true)]
+    private sealed class HandWrittenReadOnlyEntity { public int Id { get; set; } }
+
+    private sealed class DirectMapRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Map<DirectMappedEntity>(configClass: new DirectMappedEntityConfig(), isReadOnly: false);
+            registry.Map<HandWrittenReadOnlyEntity>();
+        }
+    }
+
+    private sealed class ExplicitReadOnlyOverrideRegistry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry)
+        {
+            registry.Map<DirectMappedEntity>(isReadOnly: true);
+            registry.Map<DirectMappedEntity>(configClass: new DirectMappedEntityConfig());
+        }
+    }
+
+    [Fact]
+    public void Map_DirectConfigClassAndReadOnlySemantics_WorkForGeneratedAndHandWrittenRegistries()
+    {
+        var opts = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .AddRegistry<DirectMapRegistry>()
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            opts.Dialect, opts.IdentifierCase, opts.PropertyConventions, opts.PostgreSql.Enums,
+            opts.SqlExpressionOptions, opts.PluralizeTableNames, opts.EntityConventions,
+            opts.TableNameConventions, opts.EntityReplacements, [.. opts.Registries]);
+
+        var directTable = Assert.Single(schema.Tables, t => t.EntityName.EndsWith(nameof(DirectMappedEntity)));
+        Assert.Equal("direct_mapped", directTable.TableName);
+        Assert.False(directTable.ExcludeFromMigrations);
+
+        var roTable = Assert.Single(schema.Tables, t => t.EntityName.EndsWith(nameof(HandWrittenReadOnlyEntity)));
+        Assert.True(roTable.ExcludeFromMigrations);
+    }
+
+    [Fact]
+    public void Map_ExplicitIsReadOnlyTrue_IsPreservedAcrossSubsequentConfigMappingAndNullConfigThrows()
+    {
+        var builder = new Builders.EntityRegistryBuilder();
+        Assert.Throws<ArgumentNullException>(() => builder.Map<DirectMappedEntity>(configClass: null!));
+        builder.Map<DirectMappedEntity>(configClass: new DirectMappedEntityConfig(), isReadOnly: false);
+        builder.Map<DirectMappedEntity>(isReadOnly: true);
+        builder.Map<DirectMappedEntity>();
+        var reg = builder.Mappings[typeof(DirectMappedEntity)];
+        Assert.True(reg.IsReadOnly);
+        Assert.Equal(typeof(DirectMappedEntityConfig), reg.ConfigType);
+
+        var opts = new DbMigratorOptionsBuilder()
+            .UsePostgreSql(static () => throw new NotSupportedException())
+            .AddRegistry<ExplicitReadOnlyOverrideRegistry>()
+            .Build();
+
+        var schema = SchemaScanner.ScanRegistries(
+            opts.Dialect, opts.IdentifierCase, opts.PropertyConventions, opts.PostgreSql.Enums,
+            opts.SqlExpressionOptions, opts.PluralizeTableNames, opts.EntityConventions,
+            opts.TableNameConventions, opts.EntityReplacements, [.. opts.Registries]);
+
+        var table = Assert.Single(schema.Tables);
+        Assert.Equal("direct_mapped", table.TableName);
+        Assert.True(table.ExcludeFromMigrations);
     }
 }

@@ -76,6 +76,21 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
         }
     }
 
+    private static bool IsIPv6LoopbackPortAvailable(int port)
+    {
+        try
+        {
+            using var listener = new TcpListener(IPAddress.IPv6Loopback, port);
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
     public override async Task<int> ExecuteAsync(CommandContext context, UiSettings settings)
     {
         var ct = CliEnvironment.CancellationToken;
@@ -99,8 +114,17 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             }
 
             var url = $"http://127.0.0.1:{port}";
+            var bindIPv6 = Socket.OSSupportsIPv6 && IsIPv6LoopbackPortAvailable(port);
             var builder = WebApplication.CreateSlimBuilder();
-            builder.WebHost.UseUrls(url);
+            if (bindIPv6)
+            {
+                builder.WebHost.UseUrls(url, $"http://[::1]:{port}");
+            }
+            else
+            {
+                builder.WebHost.UseUrls(url);
+            }
+
             builder.Logging.ClearProviders();
             builder.Services.AddResponseCompression(options =>
             {
@@ -110,55 +134,31 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             var app = builder.Build();
             app.UseResponseCompression();
 
-            var allowedHost1 = $"127.0.0.1:{port}";
-            var allowedHost2 = $"localhost:{port}";
             var allowViteDev = string.Equals(Environment.GetEnvironmentVariable("SHARPPERSISTENCE_UI_DEV"), "1", StringComparison.Ordinal) ||
                                string.Equals(Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT"), "Development", StringComparison.OrdinalIgnoreCase);
-            var allowedOrigin1 = $"http://127.0.0.1:{port}";
-            var allowedOrigin2 = $"http://localhost:{port}";
-            const string viteDev1 = "http://127.0.0.1:5173";
-            const string viteDev2 = "http://localhost:5173";
+            var cspHeader = allowViteDev
+                ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:5173 http://localhost:5173 ws://127.0.0.1:5173 ws://localhost:5173; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
+                : "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
 
             app.Use(async (ctx, next) =>
             {
+                ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+
                 var host = ctx.Request.Headers.Host.ToString();
-                if (!string.Equals(host, allowedHost1, StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(host, allowedHost2, StringComparison.OrdinalIgnoreCase))
+                var isApiRequest = ctx.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
+                var origin = ctx.Request.Headers.TryGetValue("Origin", out var originValues) ? originValues.ToString() : null;
+                var fetchSite = ctx.Request.Headers.TryGetValue("Sec-Fetch-Site", out var fetchSiteValues) ? fetchSiteValues.ToString() : null;
+
+                if (!IsAllowedUiRequest(host, isApiRequest, ctx.Request.Method, origin, fetchSite, port, allowViteDev))
                 {
                     ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return;
                 }
 
-                var isApiRequest = ctx.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
-                if (isApiRequest)
+                if (!isApiRequest)
                 {
-                    if (ctx.Request.Headers.TryGetValue("Origin", out var originValues))
-                    {
-                        var origin = originValues.ToString();
-                        var validOrigin =
-                            string.Equals(origin, allowedOrigin1, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(origin, allowedOrigin2, StringComparison.OrdinalIgnoreCase) ||
-                            (allowViteDev &&
-                             (string.Equals(origin, viteDev1, StringComparison.OrdinalIgnoreCase) ||
-                              string.Equals(origin, viteDev2, StringComparison.OrdinalIgnoreCase)));
-                        if (!validOrigin)
-                        {
-                            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
-                            return;
-                        }
-                    }
-
-                    if (ctx.Request.Headers.TryGetValue("Sec-Fetch-Site", out var fetchSiteValues))
-                    {
-                        var fetchSite = fetchSiteValues.ToString();
-                        if (!string.Equals(fetchSite, "same-origin", StringComparison.OrdinalIgnoreCase) &&
-                            !string.Equals(fetchSite, "none", StringComparison.OrdinalIgnoreCase) &&
-                            !(allowViteDev && string.Equals(fetchSite, "same-site", StringComparison.OrdinalIgnoreCase)))
-                        {
-                            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
-                            return;
-                        }
-                    }
+                    ctx.Response.Headers["Content-Security-Policy"] = cspHeader;
                 }
 
                 try
@@ -183,9 +183,9 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             app.MapGet("/api/overview", () =>
                 Results.Json(dataService.BuildOverview(), UiDataService.JsonOptions));
 
-            app.MapGet("/api/registries/{registry}/tables", (string registry) =>
+            app.MapGet("/api/registries/{registry}/tables", (string registry, string? search, int? offset, int? limit) =>
             {
-                var tables = dataService.GetRegistryTables(registry);
+                var tables = dataService.GetRegistryTables(registry, search, offset, limit);
                 return tables is null
                     ? Results.NotFound(new { error = "Registry not found." })
                     : Results.Json(tables, UiDataService.JsonOptions);
@@ -224,19 +224,21 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             app.MapGet("/api/dependencies", () =>
                 Results.Json(dataService.BuildDependencies(), UiDataService.JsonOptions));
 
-            app.MapGet("/api/migrations/dry-run", () =>
-                Results.Json(dataService.BuildDryRun(), UiDataService.JsonOptions));
-
-            app.MapGet("/api/migrations/status", async (CancellationToken ct) =>
+            app.MapGet("/api/migrations/dry-run", (string? registry, string? search, int? offset, int? limit, bool? refresh, bool? includeSql) =>
                 Results.Json(
-                    await dataService.BuildMigrationStatusAsync(ct).ConfigureAwait(false),
+                    dataService.BuildDryRun(registry, search, offset, limit, refresh ?? false, includeSql ?? true),
+                    UiDataService.JsonOptions));
+
+            app.MapGet("/api/migrations/status", async (string? search, string? status, string? registry, int? offset, int? limit, bool? refresh, CancellationToken ct) =>
+                Results.Json(
+                    await dataService.BuildMigrationStatusAsync(ct, search, status, registry, offset, limit, refresh ?? false).ConfigureAwait(false),
                     UiDataService.JsonOptions));
 
             app.MapGet("/api/search", (string? q, int? limit) =>
                 Results.Json(dataService.SearchSchema(q, limit ?? 40), UiDataService.JsonOptions));
 
-            app.MapGet("/api/runlist", () =>
-                Results.Json(dataService.BuildRunlist(), UiDataService.JsonOptions));
+            app.MapGet("/api/runlist", (string? search, string? registry, int? offset, int? limit) =>
+                Results.Json(dataService.BuildRunlist(search, registry, offset, limit), UiDataService.JsonOptions));
 
             app.MapGet("/api/runlist/{id}/sql", (string id) =>
             {
@@ -254,14 +256,33 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     : Results.Content(sql, "text/plain; charset=utf-8");
             });
 
-            app.MapGet("/api/runlist/{id}/ddls", (string id) =>
+            app.MapGet("/api/runlist/{id}/ddls", (string id, string? search, int? offset, int? limit) =>
             {
                 var sql = dataService.ReadRunlistScriptSql(id);
                 if (sql is null)
                     return Results.NotFound(new { error = $"Migration script '{id}' not found." });
 
-                var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, loaded.Manager.Options.Dialect);
-                return Results.Json(new UiScriptDdlsDto(id, stmts), UiDataService.JsonOptions);
+                var allStmts = UiDdlCatalogChecker.ParseScriptDdls(sql, loaded.Manager.Options.Dialect);
+                IEnumerable<UiDdlStatementDto> filtered = allStmts;
+                if (!string.IsNullOrWhiteSpace(search))
+                {
+                    var term = search.Trim();
+                    filtered = filtered.Where(s =>
+                        s.Target.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        s.Action.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        s.ObjectType.Contains(term, StringComparison.OrdinalIgnoreCase));
+                }
+
+                var filteredList = filtered.ToList();
+                var effOffset = Math.Max(0, offset ?? 0);
+                var effLimit = limit is > 0 ? Math.Min(limit.Value, 1000) : filteredList.Count;
+                var paged = (offset is > 0 || limit is > 0)
+                    ? filteredList.Skip(effOffset).Take(effLimit).ToList()
+                    : filteredList;
+
+                return Results.Json(
+                    new UiScriptDdlsDto(id, paged, allStmts.Count, filteredList.Count, effOffset, effLimit),
+                    UiDataService.JsonOptions);
             });
 
             app.MapGet("/api/runlist/{id}/check-live", async (string id, CancellationToken ct) =>
@@ -276,9 +297,24 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
 
             app.MapPost("/api/ddl/check-live", async (HttpRequest httpRequest, CancellationToken ct) =>
             {
-                var req = await httpRequest.ReadFromJsonAsync<UiDdlCheckRequestDto>(UiDataService.JsonOptions, ct);
-                if (req is null)
-                    return Results.BadRequest(new { error = "Invalid DDL check request." });
+                UiDdlCheckRequestDto? req;
+                try
+                {
+                    req = await httpRequest.ReadFromJsonAsync<UiDdlCheckRequestDto>(UiDataService.JsonOptions, ct);
+                }
+                catch (System.Text.Json.JsonException)
+                {
+                    return Results.BadRequest(new { error = "Malformed JSON in DDL check request." });
+                }
+
+                if (req is null ||
+                    string.IsNullOrWhiteSpace(req.Action) ||
+                    string.IsNullOrWhiteSpace(req.ObjectType) ||
+                    string.IsNullOrWhiteSpace(req.ObjectName) ||
+                    string.IsNullOrWhiteSpace(req.Target))
+                {
+                    return Results.BadRequest(new { error = "Invalid DDL check request: action, objectType, objectName, and target are required." });
+                }
 
                 var result = await UiDdlCatalogChecker.CheckSingleAsync(loaded.Manager.Options, loaded.Manager.ConnectionOpener, req, ct);
                 return Results.Json(result, UiDataService.JsonOptions);
@@ -297,10 +333,11 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 string? location,
                 string? search,
                 int? offset,
-                int? limit) =>
+                int? limit,
+                bool? checkDb) =>
             {
                 var page = dataService.GetDoctorIssuesPage(
-                    registry, severity, type, location, search, offset ?? 0, limit ?? 50);
+                    registry, severity, type, location, search, offset ?? 0, limit ?? 50, checkDb);
                 return Results.Json(page, UiDataService.JsonOptions);
             });
 
@@ -335,14 +372,33 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     : Results.Text(sql, "text/plain; charset=utf-8");
             });
 
-            app.MapGet("/api/repair/files/{fileName}/ddls", (string fileName) =>
+            app.MapGet("/api/repair/files/{fileName}/ddls", (string fileName, string? search, int? offset, int? limit) =>
             {
                 var sql = dataService.ReadRepairFileSql(fileName);
                 if (sql is null)
                     return Results.NotFound(new { error = "Repair file not found." });
 
-                var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, loaded.Manager.Options.Dialect);
-                return Results.Json(new UiScriptDdlsDto(fileName, stmts), UiDataService.JsonOptions);
+                var allStmts = UiDdlCatalogChecker.ParseScriptDdls(sql, loaded.Manager.Options.Dialect);
+                IEnumerable<UiDdlStatementDto> filtered = allStmts;
+                if (!string.IsNullOrWhiteSpace(search))
+                {
+                    var term = search.Trim();
+                    filtered = filtered.Where(s =>
+                        s.Target.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        s.Action.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                        s.ObjectType.Contains(term, StringComparison.OrdinalIgnoreCase));
+                }
+
+                var filteredList = filtered.ToList();
+                var effOffset = Math.Max(0, offset ?? 0);
+                var effLimit = limit is > 0 ? Math.Min(limit.Value, 1000) : filteredList.Count;
+                var paged = (offset is > 0 || limit is > 0)
+                    ? filteredList.Skip(effOffset).Take(effLimit).ToList()
+                    : filteredList;
+
+                return Results.Json(
+                    new UiScriptDdlsDto(fileName, paged, allStmts.Count, filteredList.Count, effOffset, effLimit),
+                    UiDataService.JsonOptions);
             });
 
             app.MapGet("/api/repair/files/{fileName}/check-live", async (string fileName, CancellationToken ct) =>
@@ -444,5 +500,74 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
         {
             // Headless environments or restricted shells
         }
+    }
+
+    internal static bool IsAllowedUiRequest(
+        string host,
+        bool isApiRequest,
+        string method,
+        string? origin,
+        string? fetchSite,
+        int port,
+        bool allowViteDev)
+    {
+        var allowedHost1 = $"127.0.0.1:{port}";
+        var allowedHost2 = $"localhost:{port}";
+        var allowedHost3 = $"[::1]:{port}";
+        if (!string.Equals(host, allowedHost1, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(host, allowedHost2, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(host, allowedHost3, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!isApiRequest)
+        {
+            return true;
+        }
+
+        var allowedOrigin1 = $"http://127.0.0.1:{port}";
+        var allowedOrigin2 = $"http://localhost:{port}";
+        var allowedOrigin3 = $"http://[::1]:{port}";
+        const string viteDev1 = "http://127.0.0.1:5173";
+        const string viteDev2 = "http://localhost:5173";
+
+        var hasValidOrigin = false;
+        if (origin is not null)
+        {
+            hasValidOrigin =
+                string.Equals(origin, allowedOrigin1, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(origin, allowedOrigin2, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(origin, allowedOrigin3, StringComparison.OrdinalIgnoreCase) ||
+                (allowViteDev &&
+                 (string.Equals(origin, viteDev1, StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(origin, viteDev2, StringComparison.OrdinalIgnoreCase)));
+            if (!hasValidOrigin)
+            {
+                return false;
+            }
+        }
+
+        var hasSameOriginFetchSite = false;
+        if (fetchSite is not null)
+        {
+            var isAllowedFetchSite =
+                string.Equals(fetchSite, "same-origin", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fetchSite, "none", StringComparison.OrdinalIgnoreCase) ||
+                (allowViteDev && string.Equals(fetchSite, "same-site", StringComparison.OrdinalIgnoreCase));
+            if (!isAllowedFetchSite)
+            {
+                return false;
+            }
+
+            hasSameOriginFetchSite =
+                string.Equals(fetchSite, "same-origin", StringComparison.OrdinalIgnoreCase) ||
+                (allowViteDev && string.Equals(fetchSite, "same-site", StringComparison.OrdinalIgnoreCase));
+        }
+
+        var isSafeMethod = HttpMethods.IsGet(method) ||
+                           HttpMethods.IsHead(method) ||
+                           HttpMethods.IsOptions(method);
+        return isSafeMethod || hasValidOrigin || hasSameOriginFetchSite;
     }
 }

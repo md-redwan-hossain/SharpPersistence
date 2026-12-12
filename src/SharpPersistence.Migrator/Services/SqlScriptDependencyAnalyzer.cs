@@ -30,6 +30,7 @@ internal static partial class SqlScriptDependencyAnalyzer
         }
 
         var profiles = new Dictionary<Guid, ScriptDdlProfile>(orderedScripts.Count);
+        var sanitizedByScript = new Dictionary<Guid, string>(orderedScripts.Count);
         var allCreatedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -44,6 +45,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             var sanitized = SanitizeForDdlAnalysis(sql, out var nextValDeps);
             var profile = AnalyzeStripped(sanitized, nextValDeps);
             profiles[script.Id] = profile;
+            sanitizedByScript[script.Id] = sanitized;
 
             foreach (var t in profile.ProvidesTables)
             {
@@ -58,7 +60,7 @@ internal static partial class SqlScriptDependencyAnalyzer
 
         if (allCreatedObjects.Any(static o => o.StartsWith("type:", StringComparison.OrdinalIgnoreCase)))
         {
-            PopulateTypeUsage(profiles, orderedScripts, allCreatedObjects);
+            PopulateTypeUsage(profiles, orderedScripts, allCreatedObjects, sanitizedByScript);
         }
 
         var activeTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -170,6 +172,7 @@ internal static partial class SqlScriptDependencyAnalyzer
         var creatorsByTable = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         var creatorByObject = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var allCreatedObjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sanitizedByScript = new Dictionary<Guid, string>(orderedByTimestamp.Count);
 
         for (var i = 0; i < orderedByTimestamp.Count; i++)
         {
@@ -178,6 +181,7 @@ internal static partial class SqlScriptDependencyAnalyzer
             var sanitized = SanitizeForDdlAnalysis(sql, out var nextValDeps);
             var profile = AnalyzeStripped(sanitized, nextValDeps);
             profiles[s.Id] = profile;
+            sanitizedByScript[s.Id] = sanitized;
 
             foreach (var t in profile.ProvidesTables)
             {
@@ -199,7 +203,7 @@ internal static partial class SqlScriptDependencyAnalyzer
 
         if (allCreatedObjects.Any(static o => o.StartsWith("type:", StringComparison.OrdinalIgnoreCase)))
         {
-            PopulateTypeUsage(profiles, orderedByTimestamp, allCreatedObjects);
+            PopulateTypeUsage(profiles, orderedByTimestamp, allCreatedObjects, sanitizedByScript);
         }
 
         var n = orderedByTimestamp.Count;
@@ -365,7 +369,17 @@ internal static partial class SqlScriptDependencyAnalyzer
             }
         }
 
-        return SqlDdlPatterns.StripCommentsAndLiterals(expanded, stripDollarQuoted: false);
+        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(expanded, stripDollarQuoted: false);
+        foreach (Match m in OracleNextValRegex().Matches(sanitized))
+        {
+            var seqIdent = NormalizeIdent(m.Groups[1].Value);
+            if (!string.IsNullOrWhiteSpace(seqIdent))
+            {
+                nextValSequences.Add(seqIdent);
+            }
+        }
+
+        return sanitized;
     }
 
     internal static string ExpandExecuteImmediate(string sql)
@@ -461,7 +475,8 @@ internal static partial class SqlScriptDependencyAnalyzer
     private static void PopulateTypeUsage(
         Dictionary<Guid, ScriptDdlProfile> profiles,
         IReadOnlyList<RunlistScriptEntry> orderedScripts,
-        HashSet<string> allCreatedObjects)
+        HashSet<string> allCreatedObjects,
+        IReadOnlyDictionary<Guid, string> sanitizedByScript)
     {
         var keysByShortName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var obj in allCreatedObjects)
@@ -506,13 +521,9 @@ internal static partial class SqlScriptDependencyAnalyzer
         var shortNames = keysByShortName.Keys.ToArray();
         foreach (var script in orderedScripts)
         {
-            if (!profiles.TryGetValue(script.Id, out var profile) || !File.Exists(script.FullPath))
-            {
-                continue;
-            }
-
-            var sanitized = SanitizeForDdlAnalysis(File.ReadAllText(script.FullPath), out _);
-            if (sanitized.Length == 0)
+            if (!profiles.TryGetValue(script.Id, out var profile) ||
+                !sanitizedByScript.TryGetValue(script.Id, out var sanitized) ||
+                sanitized.Length == 0)
             {
                 continue;
             }
@@ -596,6 +607,9 @@ internal static partial class SqlScriptDependencyAnalyzer
     [GeneratedRegex("""\bREFERENCES\s+(?!ON\b)((?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex ReferencesRegex();
 
-    [GeneratedRegex("""nextval\s*\(\s*'([^']+)'""", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""nextval\s*\(\s*'([^']+)'""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex NextValRegex();
+
+    [GeneratedRegex("""(?<![A-Za-z0-9_$"])((?:"[^"]+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][\w$]*))?)\s*\.\s*(?:NEXTVAL|CURRVAL)\b""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex OracleNextValRegex();
 }

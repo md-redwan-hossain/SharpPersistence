@@ -35,6 +35,8 @@ internal static class GeneratorConstants
     public const string OracleEfCoreModelBridgeMetadataName = "SharpPersistence.Migrator.EfCore.Oracle.OracleEfCoreModelBridgeExtensions";
     public const string DatabaseModelMetadataName = "SharpPersistence.Migrator.Models.DbMigratorModel";
     public const string EfCoreDbContextMetadataName = "Microsoft.EntityFrameworkCore.DbContext";
+    public const string EfCoreDbContextOptionsMetadataName = "Microsoft.EntityFrameworkCore.DbContextOptions";
+    public const string EfCoreGenericDbContextOptionsMetadataName = "Microsoft.EntityFrameworkCore.DbContextOptions`1";
     public const string EfCoreDbSetMetadataName = "Microsoft.EntityFrameworkCore.DbSet`1";
     public const string EfCoreModelBuilderMetadataName = "Microsoft.EntityFrameworkCore.ModelBuilder";
     public const string SystemQueryableMetadataName = "System.Linq.IQueryable`1";
@@ -49,7 +51,7 @@ internal static class GeneratorConstants
     public static readonly DiagnosticDescriptor RegistryMustBeSealedPartialImplementingInterface = new(
         id: DiagnosticIds.RegistryMustBeSealedPartialImplementingInterface,
         title: "Invalid [EntityRegistry] class declaration",
-        messageFormat: "Type '{0}' decorated with [EntityRegistry] must be sealed, partial, have a public parameterless constructor, and implement IEntityRegistry",
+        messageFormat: "Type '{0}' decorated with [EntityRegistry] must be a sealed, partial class (not a record), have a public parameterless constructor, and implement IEntityRegistry",
         category: DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -89,7 +91,7 @@ internal static class GeneratorConstants
     public static readonly DiagnosticDescriptor DbContextMustBeSealedPartial = new(
         id: DiagnosticIds.DbContextMustBeSealedPartial,
         title: "Invalid [BindEntityRegistry<TRegistry>] class declaration",
-        messageFormat: "Type '{0}' decorated with [BindEntityRegistry] must be sealed, partial, and inherit Microsoft.EntityFrameworkCore.DbContext",
+        messageFormat: "Type '{0}' decorated with [BindEntityRegistry] must be a sealed, partial class (not a record) and inherit Microsoft.EntityFrameworkCore.DbContext",
         category: DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);

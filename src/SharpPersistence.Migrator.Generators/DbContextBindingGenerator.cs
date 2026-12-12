@@ -84,17 +84,19 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
 
         var localEntities = localDefaultEntities.Combine(localGroupedEntities);
 
-        var emitModels = boundDbContexts
-            .Select(static (snapshot, _) => snapshot.WithoutLocations())
+        var finalizedModels = boundDbContexts
             .Combine(localEntities)
             .Combine(crossAssemblyState)
             .Where(static tuple => !tuple.Right.IsDisabled)
-            .Select(static (pair, _) => DbContextEmitModel.From(
+            .Select(static (pair, _) =>
                 DbContextBindingAnalyzer.FinalizeModel(
                     pair.Left.Left,
                     pair.Left.Right.Left,
                     pair.Left.Right.Right,
-                    pair.Right.Entities)))
+                    pair.Right.Entities));
+
+        var emitModels = finalizedModels
+            .Select(static (finalized, _) => DbContextEmitModel.From(finalized))
             .Where(static model => model is not null)
             .Select(static (model, _) => model!);
 
@@ -109,16 +111,8 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
             .Where(static pair => !pair.Right.Left && !pair.Right.Right)
             .Select(static (pair, _) => pair.Left);
 
-        var bindingDiagnostics = boundDbContexts
-            .Combine(localEntities)
-            .Combine(crossAssemblyState)
-            .Where(static tuple => !tuple.Right.IsDisabled)
-            .Select(static (pair, _) =>
-                DbContextBindingAnalyzer.FinalizeModel(
-                    pair.Left.Left,
-                    pair.Left.Right.Left,
-                    pair.Left.Right.Right,
-                    pair.Right.Entities).Diagnostics)
+        var bindingDiagnostics = finalizedModels
+            .Select(static (finalized, _) => finalized.Diagnostics)
             .Where(static diags => diags.Length > 0);
 
         context.RegisterSourceOutput(emitModels, static (spc, model) =>
@@ -164,7 +158,10 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
                 spc.ReportDiagnostic(Diagnostic.Create(GeneratorConstants.DbContextPropertyNameCollision, location, diag.Arg0, diag.Arg1, diag.Arg2, diag.Arg3));
                 break;
             case DiagnosticIds.DbContextMissingSchemaWiring:
-                spc.ReportDiagnostic(Diagnostic.Create(GeneratorConstants.DbContextSchemaNotWired, location, diag.Arg0, diag.Arg1));
+                var props = diag.ReasonCode is not null
+                    ? ImmutableDictionary<string, string?>.Empty.Add("Reason", diag.ReasonCode)
+                    : null;
+                spc.ReportDiagnostic(Diagnostic.Create(GeneratorConstants.DbContextSchemaNotWired, location, props, diag.Arg0, diag.Arg1));
                 break;
             case DiagnosticIds.DbContextMissingEfCoreProviderBridge:
                 spc.ReportDiagnostic(Diagnostic.Create(GeneratorConstants.DbContextMissingEfCoreProviderBridge, location, diag.Arg0, diag.Arg1));

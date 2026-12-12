@@ -246,7 +246,7 @@ internal sealed class MigrationDoctor
             var effectivePropConventions = SchemaScanner.CombineConventions(_options.PropertyConventions, evaluated.PropertyConventions);
             var effectiveEntityConventions = SchemaScanner.CombineConventions(_options.EntityConventions, evaluated.EntityConventions);
 
-            foreach (var (entityType, configType) in evaluated.Mappings)
+            foreach (var (entityType, registration) in evaluated.Mappings)
             {
                 if (allTableDefinitions.TryGetValue(entityType, out var existing))
                 {
@@ -261,7 +261,7 @@ internal sealed class MigrationDoctor
                 {
                     var tableDef = SchemaScanner.BuildSingleTableDefinition(
                         entityType,
-                        configType,
+                        registration,
                         registrySchema,
                         _options.Dialect,
                         _options.IdentifierCase,

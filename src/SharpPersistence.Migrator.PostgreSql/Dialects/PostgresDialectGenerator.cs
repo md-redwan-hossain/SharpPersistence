@@ -39,7 +39,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var tablesWithColumnMutation = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var transactionalIndexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        static string MakeKey(string? schema, string name) => $"{schema ?? string.Empty}\0{name}";
+        static string MakeKey(string? schema, string name) => $"{PostgresMigrationDialect.NormalizeSchema(schema)}\0{name}";
 
         foreach (var op in ops)
         {
@@ -84,7 +84,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         if (concurrentIndexOps.Count > 0)
         {
             static string MakeUniqueColsKey(string? schema, string table, IReadOnlyList<string> cols) =>
-                $"{schema ?? string.Empty}\0{table}\0{string.Join('\u001f', cols)}";
+                $"{PostgresMigrationDialect.NormalizeSchema(schema)}\0{table}\0{string.Join('\u001f', cols)}";
 
             HashSet<string>? concurrentUniqueKeys = null;
             foreach (var ci in concurrentIndexOps)
@@ -141,10 +141,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         foreach (var dropIx in preTxConcurrentDrops)
         {
             AppendLeadingComment(sb, dropIx, leadingComments);
-            var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
-                ? Quote(dropIx.Name)
-                : $"{Quote(dropIx.Schema)}.{Quote(dropIx.Name)}";
-            sb.AppendLine($"DROP INDEX CONCURRENTLY IF EXISTS {qualifiedDropIx};");
+            sb.AppendLine($"DROP INDEX CONCURRENTLY IF EXISTS {Qualify(dropIx.Schema, dropIx.Name)};");
             sb.AppendLine();
         }
 
@@ -233,10 +230,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case DropIndexOp di:
-                    var qualifiedDropIx = string.IsNullOrWhiteSpace(di.Schema)
-                        ? Quote(di.Name)
-                        : $"{Quote(di.Schema)}.{Quote(di.Name)}";
-                    sb.AppendLine($"DROP INDEX IF EXISTS {qualifiedDropIx};");
+                    sb.AppendLine($"DROP INDEX IF EXISTS {Qualify(di.Schema, di.Name)};");
                     sb.AppendLine();
                     break;
 
@@ -291,17 +285,12 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case SetIndexTablespaceOp sit:
-                    var qualifiedIx = string.IsNullOrWhiteSpace(sit.Schema)
-                        ? Quote(sit.IndexName)
-                        : $"{Quote(sit.Schema)}.{Quote(sit.IndexName)}";
-                    sb.AppendLine($"ALTER INDEX IF EXISTS {qualifiedIx} SET TABLESPACE {Quote(sit.Tablespace)};");
+                    sb.AppendLine($"ALTER INDEX IF EXISTS {Qualify(sit.Schema, sit.IndexName)} SET TABLESPACE {Quote(sit.Tablespace)};");
                     sb.AppendLine();
                     break;
 
                 case AlterIndexStorageParametersOp aisp:
-                    var qualifiedParamIx = string.IsNullOrWhiteSpace(aisp.Schema)
-                        ? Quote(aisp.IndexName)
-                        : $"{Quote(aisp.Schema)}.{Quote(aisp.IndexName)}";
+                    var qualifiedParamIx = Qualify(aisp.Schema, aisp.IndexName);
                     if (aisp.SetParameters.Count > 0)
                     {
                         var setClause = string.Join(", ", aisp.SetParameters
@@ -447,10 +436,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             foreach (var dropIx in postTxConcurrentDrops)
             {
                 AppendLeadingComment(sb, dropIx, leadingComments);
-                var qualifiedDropIx = string.IsNullOrWhiteSpace(dropIx.Schema)
-                    ? Quote(dropIx.Name)
-                    : $"{Quote(dropIx.Schema)}.{Quote(dropIx.Name)}";
-                sb.AppendLine($"DROP INDEX CONCURRENTLY IF EXISTS {qualifiedDropIx};");
+                sb.AppendLine($"DROP INDEX CONCURRENTLY IF EXISTS {Qualify(dropIx.Schema, dropIx.Name)};");
                 sb.AppendLine();
             }
         }
@@ -817,9 +803,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         var schemaPred = SchemaPredicate(ri.Schema);
         var oldIx = EscapeLiteral(ri.OldName);
         var newIx = EscapeLiteral(ri.NewName);
-        var qualifiedOld = string.IsNullOrWhiteSpace(ri.Schema)
-            ? Quote(ri.OldName)
-            : $"{Quote(ri.Schema)}.{Quote(ri.OldName)}";
+        var qualifiedOld = Qualify(ri.Schema, ri.OldName);
 
         var inner = new StringBuilder();
         inner.AppendLine("    IF EXISTS (");
@@ -1071,8 +1055,9 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
             ? string.Empty
             : $" DEFAULT ({col.DefaultValueSql})";
         var identityClause = FormatIdentityClause(col);
+        var effectiveNullClause = col.IsIdentity && isNullable ? string.Empty : $" {nullClause}";
 
-        return $"{Quote(col.ColumnName)} {col.SqlType} {nullClause}{defaultClause}{identityClause}";
+        return $"{Quote(col.ColumnName)} {col.SqlType}{effectiveNullClause}{defaultClause}{identityClause}";
     }
 
     private static string FormatIdentityClause(ColumnSchema col)
@@ -1354,7 +1339,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
         if (val.Equals("true", StringComparison.OrdinalIgnoreCase) ||
             val.Equals("false", StringComparison.OrdinalIgnoreCase) ||
-            decimal.TryParse(val, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out _))
+            decimal.TryParse(val, System.Globalization.NumberStyles.AllowLeadingSign | System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out _))
         {
             return $"{validKey} = {val}";
         }

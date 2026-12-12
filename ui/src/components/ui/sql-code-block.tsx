@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Highlight, themes } from "prism-react-renderer";
 import { Check, Copy, WrapText } from "lucide-react";
 import { Button } from "./button";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 
 function useIsDarkMode(): boolean {
   const [isDark, setIsDark] = useState(() =>
@@ -35,43 +36,18 @@ export function SqlCodeBlock({
 }: SqlCodeBlockProps) {
   const isDark = useIsDarkMode();
   const [wrap, setWrap] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const { copied, copy, reset } = useCopyToClipboard(1600);
 
   useEffect(() => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-    setCopied(false);
-  }, [code]);
-
-  useEffect(() => () => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-  }, []);
+    reset();
+  }, [code, reset]);
 
   const trimmed = code.replace(/\r\n/g, "\n").trimEnd();
   const lines = trimmed ? trimmed.split("\n") : [];
   const lineCount = lines.length;
   const skipHighlight = lineCount > MAX_HIGHLIGHT_LINES;
 
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      setCopied(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1600);
-    } catch {
-      // Clipboard unavailable
-    }
-  };
+  const handleCopy = () => copy(code);
 
   return (
     <div className="flex flex-col bg-muted/30 dark:bg-zinc-950">

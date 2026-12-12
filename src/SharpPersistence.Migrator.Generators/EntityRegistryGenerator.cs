@@ -14,6 +14,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
     {
         public required string GroupFullName { get; init; }
         public required string EntityFullName { get; init; }
+        public required bool IsReadOnly { get; init; }
     }
 
     private sealed record RegistryCandidate
@@ -60,7 +61,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private readonly record struct ConfigEmitEntry(string EntityFullName, string ConfigFullName);
 
-    private readonly record struct RegistryMapEntry(string EntityFullName, string? ConfigFullName);
+    private readonly record struct RegistryMapEntry(string EntityFullName, string? ConfigFullName, bool IsReadOnly);
 
     private sealed record RegistryEmitModel
     {
@@ -567,14 +568,21 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var entriesBuilder = ImmutableArray.CreateBuilder<RegistryMapEntry>();
+            ImmutableArray<RegistryMapEntry> entries;
             if (entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched) && matched.Count > 0)
             {
-                foreach (var entityFullName in matched.OrderBy(static e => e, StringComparer.Ordinal))
+                var entriesBuilder = ImmutableArray.CreateBuilder<RegistryMapEntry>(matched.Count);
+                foreach (var kv in matched.OrderBy(static e => e.Key, StringComparer.Ordinal))
                 {
-                    configByEntity.TryGetValue(entityFullName, out var configFullName);
-                    entriesBuilder.Add(new RegistryMapEntry(entityFullName, configFullName));
+                    configByEntity.TryGetValue(kv.Key, out var configFullName);
+                    entriesBuilder.Add(new RegistryMapEntry(kv.Key, configFullName, kv.Value));
                 }
+
+                entries = entriesBuilder.MoveToImmutable();
+            }
+            else
+            {
+                entries = ImmutableArray<RegistryMapEntry>.Empty;
             }
 
             var cleanName = GeneratorConstants.StripGlobalPrefix(reg.FullTypeName);
@@ -597,7 +605,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 ContainingTypeDeclarations = reg.ContainingTypeDeclarations,
                 HasPublicConfigure = reg.HasPublicConfigure,
                 HasExplicitConfigure = reg.HasExplicitConfigure,
-                Entries = new EquatableArray<RegistryMapEntry>(entriesBuilder.ToImmutable())
+                Entries = new EquatableArray<RegistryMapEntry>(entries)
             });
         }
 
@@ -655,7 +663,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         return new EntityGroupEntry
         {
             GroupFullName = "global::" + GeneratorConstants.DefaultEntityAttributeMetadataName,
-            EntityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+            EntityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            IsReadOnly = ManifestDiscoveryCache.AreAllEntityAttributesReadOnly(symbol)
         };
     }
 
@@ -672,6 +681,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
         var builder = ImmutableArray.CreateBuilder<EntityGroupEntry>(ctx.Attributes.Length);
         var entityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var isReadOnly = ManifestDiscoveryCache.AreAllEntityAttributesReadOnly(symbol);
         foreach (var attr in ctx.Attributes)
         {
             if (attr.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } ac &&
@@ -682,7 +692,8 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 builder.Add(new EntityGroupEntry
                 {
                     GroupFullName = groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    EntityFullName = entityFullName
+                    EntityFullName = entityFullName,
+                    IsReadOnly = isReadOnly
                 });
             }
         }
@@ -718,9 +729,9 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             groupFullName = "global::" + GeneratorConstants.DefaultEntityAttributeMetadataName;
         }
 
-        var compilation = ctx.SemanticModel.Compilation;
-        var iRegistry = compilation.GetTypeByMetadataName(GeneratorConstants.IEntityRegistryMetadataName);
-        var iBuilder = compilation.GetTypeByMetadataName(GeneratorConstants.IEntityRegistryBuilderMetadataName);
+        var wellKnown = ManifestDiscoveryCache.GetWellKnownSymbols(ctx.SemanticModel.Compilation);
+        var iRegistry = wellKnown.IEntityRegistry;
+        var iBuilder = wellKnown.IEntityRegistryBuilder;
         var implementsInterface = iRegistry is not null &&
             symbol.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, iRegistry));
 
@@ -808,7 +819,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             return null;
         }
 
-        var iConfigDef = ctx.SemanticModel.Compilation.GetTypeByMetadataName(GeneratorConstants.IEntityConfigurationMetadataName);
+        var iConfigDef = ManifestDiscoveryCache.GetWellKnownSymbols(ctx.SemanticModel.Compilation).IEntityConfiguration;
         var implementsExpected = iConfigDef is not null && symbol.AllInterfaces.Any(i =>
             i.IsGenericType &&
             SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, iConfigDef) &&
@@ -908,6 +919,15 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
         if (validRegistries.Count == 0)
         {
+            foreach (var kv in validConfigByEntity)
+            {
+                spc.ReportDiagnostic(Diagnostic.Create(
+                    GeneratorConstants.OrphanEntityConfiguration,
+                    kv.Value.Location?.ToLocation() ?? Location.None,
+                    GeneratorConstants.StripGlobalPrefix(kv.Value.ConfigFullName),
+                    GeneratorConstants.StripGlobalPrefix(kv.Key)));
+            }
+
             return;
         }
 
@@ -929,7 +949,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 continue;
             }
 
-            foreach (var entity in matched)
+            foreach (var entity in matched.Keys)
             {
                 allMatchedEntities.Add(entity);
                 if (!firstRegistryByEntity.TryGetValue(entity, out var firstReg))
@@ -1014,7 +1034,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 }
 
                 if (!entitiesByGroup.TryGetValue(reg.GroupFullName, out var regEntities) ||
-                    !regEntities.Contains(rep.OwnerFullTypeName))
+                    !regEntities.ContainsKey(rep.OwnerFullTypeName))
                 {
                     spc.ReportDiagnostic(Diagnostic.Create(
                         GeneratorConstants.InvalidEntityReplacement,
@@ -1065,13 +1085,13 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         }
     }
 
-    private static Dictionary<string, HashSet<string>> BuildEntitiesByGroup(
+    private static Dictionary<string, Dictionary<string, bool>> BuildEntitiesByGroup(
         EquatableArray<EquatableArray<LocalDiscoveredEntity>> referencedEntries,
         EquatableArray<EntityGroupEntry> localDefault,
         EquatableArray<EntityGroupEntry> localGrouped,
         HashSet<string> activeGroups)
     {
-        var map = new Dictionary<string, HashSet<string>>(activeGroups.Count, StringComparer.Ordinal);
+        var map = new Dictionary<string, Dictionary<string, bool>>(activeGroups.Count, StringComparer.Ordinal);
 
         void AddLocal(EquatableArray<EntityGroupEntry> entries)
         {
@@ -1082,13 +1102,20 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                     continue;
                 }
 
-                if (!map.TryGetValue(entry.GroupFullName, out var set))
+                if (!map.TryGetValue(entry.GroupFullName, out var dict))
                 {
-                    set = new HashSet<string>(StringComparer.Ordinal);
-                    map[entry.GroupFullName] = set;
+                    dict = new Dictionary<string, bool>(StringComparer.Ordinal);
+                    map[entry.GroupFullName] = dict;
                 }
 
-                set.Add(entry.EntityFullName);
+                if (dict.TryGetValue(entry.EntityFullName, out var existing))
+                {
+                    dict[entry.EntityFullName] = existing && entry.IsReadOnly;
+                }
+                else
+                {
+                    dict[entry.EntityFullName] = entry.IsReadOnly;
+                }
             }
         }
 
@@ -1104,13 +1131,20 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                     continue;
                 }
 
-                if (!map.TryGetValue(entry.GroupFullName, out var set))
+                if (!map.TryGetValue(entry.GroupFullName, out var dict))
                 {
-                    set = new HashSet<string>(StringComparer.Ordinal);
-                    map[entry.GroupFullName] = set;
+                    dict = new Dictionary<string, bool>(StringComparer.Ordinal);
+                    map[entry.GroupFullName] = dict;
                 }
 
-                set.Add(entry.FullTypeName);
+                if (dict.TryGetValue(entry.FullTypeName, out var existing))
+                {
+                    dict[entry.FullTypeName] = existing && entry.AllEntityAttrsReadOnly;
+                }
+                else
+                {
+                    dict[entry.FullTypeName] = entry.AllEntityAttrsReadOnly;
+                }
             }
         }
 
@@ -1119,7 +1153,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static void EmitRegistryPartial(SourceProductionContext spc, RegistryEmitModel reg)
     {
-        var sb = new StringBuilder(Math.Max(256, reg.Entries.Length * 96));
+        var sb = new StringBuilder(Math.Max(256, reg.Entries.Length * 128));
         sb.AppendLine("// <auto-generated/>");
         sb.AppendLine("#nullable enable");
         sb.AppendLine();
@@ -1146,13 +1180,14 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
         foreach (var entry in reg.Entries)
         {
+            var isReadOnlyLiteral = entry.IsReadOnly ? "true" : "false";
             if (entry.ConfigFullName is not null)
             {
-                sb.AppendLine($"{indent}        registry.Map<{entry.EntityFullName}, {entry.ConfigFullName}>();");
+                sb.AppendLine($"{indent}        registry.Map<{entry.EntityFullName}>(configClass: new {entry.ConfigFullName}(), isReadOnly: {isReadOnlyLiteral});");
             }
             else
             {
-                sb.AppendLine($"{indent}        registry.Map<{entry.EntityFullName}>();");
+                sb.AppendLine($"{indent}        registry.Map<{entry.EntityFullName}>(isReadOnly: {isReadOnlyLiteral});");
             }
         }
 

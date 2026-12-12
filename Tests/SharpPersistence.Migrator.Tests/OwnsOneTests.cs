@@ -182,7 +182,7 @@ public sealed class OwnsOneTests
 
         var tableDef = SchemaScanner.BuildSingleTableDefinition(
             typeof(Order),
-            typeof(InvalidOptionalOwnedOrderConfig),
+            MappedEntityRegistration.Create<Order>(new InvalidOptionalOwnedOrderConfig()),
             null,
             options.Dialect,
             options.IdentifierCase,

@@ -73,7 +73,7 @@ internal static class EnglishPluralizer
     private static readonly PluralRule[] Rules =
     [
         new("$", "s"),
-        new("s$", "s"),
+        new("(s)$", "$1"),
         new("(ax|test)is$", "$1es"),
         new("(octop|vir|alumn|fung|cact|foc|hippopotam|radi|stimul|syllab|nucle)us$", "$1i"),
         new("(alias|bias|iris|status|campus|apparatus|virus|walrus|trellis)$", "$1es"),

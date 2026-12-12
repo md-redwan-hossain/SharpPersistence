@@ -15,8 +15,11 @@ dotnet tool install --global SharpPersistence.Migrator.Cli
 | `--project <PATH>` | Migrator `.csproj` or directory containing `IDesignTimeDbMigratorFactory` and `DbMigrator/` (resolved from `db-migrator-config.json` if omitted) |
 | `--no-build` | Skip `dotnet build` before loading the migrator assembly |
 | `--ci`, `--non-interactive` | Disable interactive prompts (project pickers and rename prompts) |
+| `--verbose` | Enable verbose diagnostic output (also configurable via `DB_MIGRATOR_VERBOSE=1`) |
+| `--ignore-version-mismatch` | Bypass `CliVersionGuard` when the CLI version differs from the target project's `SharpPersistence.Migrator` package version (also via `DB_MIGRATOR_IGNORE_VERSION_MISMATCH=1`) |
 | `-n`, `--name <NAME>` | Migration or repair label name (on `generate`, `repair`) |
-| `-r`, `--registry <REGISTRY>` | Target registry filter (on `doctor`, `generate`, `pending-model-changes`, `repair`, `adapt`, `undo`) |
+| `-r`, `--registry <REGISTRY>` / `[REGISTRY]` | Target registry filter (`<REGISTRY>` required when passing `-r` on `generate` and `undo`; optional interactive picker when omitted on `doctor`, `pending-model-changes`, `repair`, `adapt`) |
+| Short flags | Command-specific short aliases include `-g` (`--generate` on `config`), `-s` (`--source-path` on `translate-ef-configs`), `-o` (`--output-path` on `translate-ef-configs`), `-f` (`--force`), `-p` (`--port` on `ui`, `--password` on `sql`), and `-d` (`--dialect` on `sql`, `--directory` on `annotate-entities`) |
 
 ## Commands
 
@@ -26,10 +29,10 @@ Scans your solution (`.slnx` / `.sln`) and generates, inspects, or updates `db-m
 
 ```powershell
 # Generate or refresh db-migrator-config.json at the solution root
-db-migrator config --generate
+db-migrator config --generate   # or -g
 
-# Update the default migrator project or inspect the current config
-db-migrator config --set-default src/DbMigrator/DbMigrator.csproj
+# Update the default migrator project (interactive picker if path is omitted) or inspect the current config
+db-migrator config --set-default [src/DbMigrator/DbMigrator.csproj]
 db-migrator config --show
 ```
 
@@ -47,7 +50,7 @@ db-migrator config --show
 
 ### `ui`
 
-Starts a local browser UI (`http://127.0.0.1:5077`) backed by your compiled registries without running your Web API host or touching the database until you click **Run Live DB Check**.
+Starts a local browser UI (`http://127.0.0.1:5077`, automatically probing ports `5077`-`5087` if busy when `--port` is not specified) backed by your compiled registries without running your Web API host or touching the database until you click **Run Live DB Check**. Includes a light/dark theme toggle in the header.
 
 ```powershell
 # Launch and open browser automatically
@@ -61,8 +64,8 @@ Includes 5 views plus `Ctrl/Cmd + K` global search across entities, columns, ind
 - **Entities**: Sidebar **Regular / Read Only / All** filter (defaults to **Regular**), tables (`EntityName` + `schema.table`), columns, index counts, foreign keys (`1:1` / `N:1`, required/optional, SQL columns + CLR properties), indexes (key/included columns with CLR properties, ordering, operators, filters, storage), check/exclusion constraints, per-table **Live DB Diff** modal (comparing the C# model against the live database on demand), and **lazy Config Sources** inspection (click **Config Sources** in the entity header, the PK chip, or the far-left `Source` button on any column/FK/index/constraint row to trace `Default → Global/Registry rules → Entity Config` overrides on demand). Tablespace and storage parameter pills appear only when configured.
 - **Dependencies**: Topological registry dependency graph with order badges (`#1`, `#2`, ...), a **Wheel Zoom: Off / On** toggle (off by default), cross-registry FK inspector (showing SQL tables/columns and CLR `Entity.Property` names), and `ReplaceEntityTypes` mappings.
 - **Migrations**: **Runlist** (effective execution order with muted color `#N` and per-registry pills, a searchable registry combobox that preserves global `#N` order, wrapped script names/UUIDs, on-demand **Check Live Status** showing `Applied` / `Pending` / `Checksum Mismatch` badges with local 12-hour applied timestamps and status filter, and a 3-tab script inspector for **Up SQL**, **Undo SQL** (`.undo.sql`), and **DDL Operations** with live catalog checks such as `Already Created` / `Not Created` and `Already Dropped` / `Still Exists`), **Pending Model Changes** (read-only pending schema diff vs. `DbMigrator/Snapshots/*.json`), **Repair** (read-only live scan for missing objects from applied scripts with idempotent repair SQL preview, plus an offline viewer with live DDL object checks for saved scripts in `DbMigrator/Scripts/_repairs/`), and **Adapt** (read-only schema adaptation report treating the live DB as source of truth, with C# property/config snippets, Markdown and plain-text report exports, and an unmapped-table inspector).
-- **Doctor**: Offline wiring/schema checks with side-by-side **DI & Wiring** and **Live Database** cards, a searchable registry combobox and search box, single-select **Issue types** and **Issue Location** (`All`, `DB`, `Model`, `Mismatch`) filters, grouped per-script runlist/dependency issue cards (with wrapped name, copyable UUID, highlighted `schema.table` + CLR entity pills, and deduplicated hints), grouped **duplicate-object cards** (with schema filter pills), dual SQL↔CLR naming on mismatch diagnostics (including `Info`-level advisory diagnostics such as unindexed foreign keys), and on-demand **Run Live DB Check**.
-- **ERD**: Interactive table-level relationship graph with pan/zoom, a **Wheel Zoom: Off / On** toggle (off by default), a searchable **registry combobox** filter, PK-first + alphabetical DB column lists (with CLR property names on hover), in-place vertical expand/collapse (`+N more column(s)` / `Show less`), **card click focus** (highlights outgoing FKs in blue and incoming FKs in green while dimming unrelated cards; press `Escape` or click empty canvas to clear), a top-right **Open in Entities** button on each card, and a **Regular / Read Only / All** filter (defaults to **Regular** so read-only reference entities stay out of the way until toggled).
+- **Doctor**: Offline wiring/schema checks with side-by-side **DI & Wiring** and **Live Database** cards, Markdown and plain-text copy exports, a searchable registry combobox and search box, single-select **Issue types** and **Issue Location** (`All`, `DB`, `Model`, `Mismatch`) filters, grouped per-script runlist/dependency issue cards (with wrapped name, copyable UUID, highlighted `schema.table` + CLR entity pills, and deduplicated hints), grouped **duplicate-object cards** (with schema filter pills), dual SQL/CLR naming on mismatch diagnostics (including `Info`-level advisory diagnostics such as unindexed foreign keys), on-demand **Run Live DB Check**, and on Oracle a dedicated **Invalid Routines** panel (`InvalidRoutinesPanel`) showing `INVALID` PL/SQL objects and compiler errors.
+- **ERD**: Interactive table-level relationship graph with pan/zoom, a **Wheel Zoom: Off / On** toggle (off by default), a searchable **registry combobox** filter plus a **table/entity search box** (filtering server-side across large 30k-40k class schemas), PK-first + alphabetical DB column lists (with CLR property names on hover), in-place vertical expand/collapse (`+N more column(s)` / `Show less`), **card click focus** (highlights outgoing FKs in blue and incoming FKs in green while dimming unrelated cards; press `Escape` or click empty canvas to clear), a top-right **Open in Entities** button on each card, and a **Regular / Read Only / All** filter (defaults to **Regular** so read-only reference entities stay out of the way until toggled).
 
 ### `doctor`
 
@@ -206,12 +209,13 @@ In `db-migrator ui` (**Migrations -> Adapt**), you also get:
 - **Searchable registry combobox** + **Scan Live DB**, single-select **Issue types** filter pills (**Type / Null Mismatch**, **Unmapped Columns**, **Foreign Keys**, **Indexes**, **Primary Keys**), **Collapse All / Expand All**, and a compact table view for the **Aligned** tab.
 - **Copy All (Markdown)** / **Copy All (Text)** (top bar) and per-table **Copy Markdown** / **Copy Text** buttons that export structured DB-to-C# alignment changes in Markdown or plain text.
 - **Unmapped Tables**: clickable list of unmapped live tables grouped by schema, with a purely DB-side inspector (columns, SQL types, nullability, PKs, FKs, indexes, and check constraints).
+- **Case-Mismatch Detection**: detects tables, columns, and indexes whose live database names differ only in casing from the configured model, and emits exact `.ToTable(...)` / `.HasColumnName(...)` / `.HasDatabaseName(...)` alignment snippets.
 
 ```powershell
 # Inspect all registries against the live database
 db-migrator adapt
 
-# Filter to one registry and show only tables needing alignment
+# Filter to one registry (interactive picker if omitted) and show only tables needing alignment
 db-migrator adapt --registry SalesRegistry --only-issues
 
 # Output machine-readable JSON
@@ -284,6 +288,7 @@ Options: `--source-path <DIR>` (required), `--output-path <DIR>` (optional, defa
 The translator also upgrades two common raw-SQL patterns to the type-safe `ISqlPredicateBuilder<TEntity>` (`expr => ...`) API when unambiguous, removing the now-unused local variable declarations automatically:
 - Interpolated or concatenated `HasFilter(...)` expressions referencing `nameof(...)`-derived column locals (e.g., `HasFilter($"{processedAtUtc} IS NULL")` -> `HasFilter(expr => expr.Column(x => x.ProcessedAtUtc).IsNull())`), supporting `IS [NOT] NULL`, comparisons, `IN`/`NOT IN`, `BETWEEN`/`NOT BETWEEN`, `AND`, `OR`, and `NOT`. No-op `HasFilter(null)`, `HasFilter(default)`, and `HasFilter("")` calls (both chained and standalone) are stripped automatically because `SharpPersistence.Migrator` has no default unique-index filter.
 - Legacy `SqlCheckConstraintGenerator` expressions inside `HasCheckConstraint(...)` / `ToTable(t => t.HasCheckConstraint(...))` (e.g., `cc.Or(cc.And(...))`, `SqlOperandType.Column`, and `SqlDataType.VarChar`/`Text` -> `.Length()`). Redundant `.ToString()` calls on non-string columns (`char`, enums, etc.) are stripped automatically by resolving entity property types across the nearest `.csproj` and its transitive `ProjectReference` graph (with namespace disambiguation, inherited base classes, and positional `record` parameters; when no `.csproj` exists, such as .NET 10 file-based apps, scanning stays strictly inside the source directory). Any unsupported raw SQL construct falls back safely to the original expression and preserves its local variables.
+- Custom `.Metadata.*` calls (such as `builder.Metadata.Set...` or `propertyBuilder.Metadata.Set...`) are preserved with generated TODO/stub helpers so EF Core-specific metadata customizations are never silently lost during translation.
 
 ### `annotate-entities`
 
@@ -327,6 +332,8 @@ db-migrator sql crud-user --dialect oracle --user APP_USER
 ```
 
 Options: `-d|--dialect <DIALECT>` (required; currently only `oracle` is supported), `-u|--user <USER>` (optional; defaults to `DB_MIGRATOR` for `migrator-user` and `APP_USER` for `crud-user`), `-p|--password <PASSWORD>` (optional; generates a random 24-character secure password when omitted), `-t|--tablespace <TABLESPACE>` (`migrator-user` only; Oracle default: `USERS`).
+
+Validation rules: `--user` and `--tablespace` must be valid unquoted SQL identifiers (letters, digits, `_`, `$`, `#`, starting with a letter, max 128 characters), and `--password` cannot contain double quotes (`"`), control characters, or newlines so emitted Oracle `IDENTIFIED BY "..."` statements remain injection-safe.
 
 ### `repair`, `adapt`, & `ui`
 

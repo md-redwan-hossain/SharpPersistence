@@ -274,9 +274,9 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             return;
         }
 
-        var entitiesByGroup = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        AddEmitEntries(defaultEntries, entitiesByGroup);
-        AddEmitEntries(groupedEntries, entitiesByGroup);
+        var entitiesByGroup = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        AddSortedEmitEntries(defaultEntries, entitiesByGroup);
+        AddSortedEmitEntries(groupedEntries, entitiesByGroup);
 
         if (entitiesByGroup.Count == 0)
         {
@@ -292,12 +292,12 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         sb.AppendLine();
 
         const int ChunkSize = 512;
-        foreach (var kv in entitiesByGroup.OrderBy(e => e.Key, StringComparer.Ordinal))
+        foreach (var kv in entitiesByGroup)
         {
-            var orderedEntities = kv.Value.OrderBy(e => e, StringComparer.Ordinal).ToList();
-            for (var start = 0; start < orderedEntities.Count; start += ChunkSize)
+            var orderedEntities = kv.Value.ToArray();
+            for (var start = 0; start < orderedEntities.Length; start += ChunkSize)
             {
-                var end = Math.Min(start + ChunkSize, orderedEntities.Count);
+                var end = Math.Min(start + ChunkSize, orderedEntities.Length);
                 sb.AppendLine($"[global::{EntityIndexGeneratorConstants.EntityIndexAttributeMetadataName}(");
                 sb.AppendLine($"    typeof({kv.Key}),");
                 for (var i = start; i < end; i++)
@@ -337,15 +337,15 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
         ReportDiagnosticEntries(spc, groupedEntries, reportedNonPublic);
     }
 
-    private static void AddEmitEntries(
+    private static void AddSortedEmitEntries(
         EquatableArray<EmitEntry> entries,
-        Dictionary<string, HashSet<string>> entitiesByGroup)
+        SortedDictionary<string, SortedSet<string>> entitiesByGroup)
     {
         foreach (var entry in entries)
         {
             if (!entitiesByGroup.TryGetValue(entry.GroupFullName, out var set))
             {
-                set = new HashSet<string>(StringComparer.Ordinal);
+                set = new SortedSet<string>(StringComparer.Ordinal);
                 entitiesByGroup[entry.GroupFullName] = set;
             }
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usePanZoom } from "../hooks/usePanZoom";
 import {
   ArrowRight,
   GitFork,
@@ -85,24 +86,27 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [wheelZoomEnabled, setWheelZoomEnabled] = useState(false);
-  const [pan, setPan] = useState({ x: 32, y: 32 });
-  const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const {
+    zoom,
+    pan,
+    setPan,
+    dragging,
+    setDragging,
+    wheelZoomEnabled,
+    setWheelZoomEnabled,
+    canvasRef,
+    zoomIn,
+    zoomOut,
+    reset: resetView,
+  } = usePanZoom({
+    initialPan: { x: 32, y: 32 },
+    minZoom: 0.4,
+    maxZoom: 2,
+    wheelStep: 0.1,
+    zoomStep: 0.15,
+    wheelRebindKey: dependencies,
+  });
   const dragMovedRef = useRef(false);
-  const canvasRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const el = canvasRef.current;
-    if (!el || !wheelZoomEnabled) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.1 : -0.1;
-      setZoom((z) => Math.min(2, Math.max(0.4, +(z + delta).toFixed(2))));
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [dependencies, wheelZoomEnabled]);
 
   useEffect(() => {
     if (dependencies !== null) return;
@@ -125,22 +129,57 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
     if (!dependencies) return { positions: new Map<string, { x: number; y: number; colIdx: number; node: UiDependencyNode }>(), width: 800, height: 320 };
 
     const depthByReg = new Map<string, number>();
+    const dependents = new Map<string, string[]>();
+    const inDegree = new Map<string, number>();
     for (const n of dependencies.nodes) {
       depthByReg.set(n.registryName, 0);
+      dependents.set(n.registryName, []);
+      inDegree.set(n.registryName, 0);
     }
 
-    // Relax depths: if A depends on B (edge A -> B), A sits to the right of B
-    for (let iter = 0; iter < dependencies.nodes.length; iter++) {
-      let changed = false;
-      for (const edge of dependencies.edges) {
-        const toDepth = depthByReg.get(edge.toRegistry) ?? 0;
-        const fromDepth = depthByReg.get(edge.fromRegistry) ?? 0;
-        if (fromDepth <= toDepth) {
-          depthByReg.set(edge.fromRegistry, toDepth + 1);
-          changed = true;
+    const seenEdges = new Set<string>();
+    for (const edge of dependencies.edges) {
+      if (edge.fromRegistry === edge.toRegistry) continue;
+      if (!inDegree.has(edge.fromRegistry) || !inDegree.has(edge.toRegistry)) continue;
+      const edgeKey = `${edge.toRegistry}->${edge.fromRegistry}`;
+      if (seenEdges.has(edgeKey)) continue;
+      seenEdges.add(edgeKey);
+      dependents.get(edge.toRegistry)!.push(edge.fromRegistry);
+      inDegree.set(edge.fromRegistry, (inDegree.get(edge.fromRegistry) ?? 0) + 1);
+    }
+
+    // Kahn's topological layering: O(V + E) and prevents cycles from pushing depths to N
+    const queue: string[] = [];
+    for (const [reg, deg] of inDegree) {
+      if (deg === 0) queue.push(reg);
+    }
+    const visited = new Set<string>();
+    let maxAcyclicDepth = 0;
+    let head = 0;
+    while (head < queue.length) {
+      const current = queue[head++];
+      visited.add(current);
+      const curDepth = depthByReg.get(current) ?? 0;
+      if (curDepth > maxAcyclicDepth) maxAcyclicDepth = curDepth;
+      for (const dep of dependents.get(current) ?? []) {
+        const nextDepth = curDepth + 1;
+        if (nextDepth > (depthByReg.get(dep) ?? 0)) {
+          depthByReg.set(dep, nextDepth);
+        }
+        const rem = (inDegree.get(dep) ?? 1) - 1;
+        inDegree.set(dep, rem);
+        if (rem === 0) queue.push(dep);
+      }
+    }
+
+    // Place any cycle participants in a single bounded column after acyclic dependencies
+    if (visited.size < dependencies.nodes.length) {
+      const cycleDepth = visited.size > 0 ? maxAcyclicDepth + 1 : 0;
+      for (const n of dependencies.nodes) {
+        if (!visited.has(n.registryName)) {
+          depthByReg.set(n.registryName, Math.min(cycleDepth, Math.max(depthByReg.get(n.registryName) ?? 0, cycleDepth)));
         }
       }
-      if (!changed) break;
     }
 
     const columns = new Map<number, UiDependencyNode[]>();
@@ -223,8 +262,57 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
     }
 
     const allNodes = [...layout.positions.values()];
-    const placedPills: Array<{ x: number; y: number }> = [];
+    const nodesByCol = new Map<number, typeof allNodes>();
+    const CELL = 128;
+    const occupiedGrid = new Map<string, Array<{ x: number; y: number; w: number; h: number }>>();
+    const insertRect = (x: number, y: number, w: number, h: number) => {
+      const minCx = Math.floor((x - 4) / CELL);
+      const maxCx = Math.floor((x + w + 4) / CELL);
+      const minCy = Math.floor((y - 4) / CELL);
+      const maxCy = Math.floor((y + h + 4) / CELL);
+      const rect = { x, y, w, h };
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const k = `${cx},${cy}`;
+          let bucket = occupiedGrid.get(k);
+          if (!bucket) {
+            bucket = [];
+            occupiedGrid.set(k, bucket);
+          }
+          bucket.push(rect);
+        }
+      }
+    };
+    const hasOverlap = (px: number, py: number, pw: number, ph: number): boolean => {
+      const minCx = Math.floor((px - 4) / CELL);
+      const maxCx = Math.floor((px + pw + 4) / CELL);
+      const minCy = Math.floor((py - 4) / CELL);
+      const maxCy = Math.floor((py + ph + 4) / CELL);
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          const bucket = occupiedGrid.get(`${cx},${cy}`);
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const r = bucket[i];
+            if (rectsOverlap(px, py, pw, ph, r.x, r.y, r.w, r.h, 4)) return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    for (const n of allNodes) {
+      let colList = nodesByCol.get(n.colIdx);
+      if (!colList) {
+        colList = [];
+        nodesByCol.set(n.colIdx, colList);
+      }
+      colList.push(n);
+      insertRect(n.x, n.y, NODE_W, NODE_H);
+    }
+
     const candidateTs = [0.5, 0.38, 0.62, 0.3, 0.7, 0.24, 0.76];
+    const runPillAvoidance = dependencies.edges.length <= 150;
 
     for (const edge of dependencies.edges) {
       const from = layout.positions.get(edge.fromRegistry);
@@ -246,16 +334,24 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
       if (colSpan > 1) {
         const minCol = Math.min(from.colIdx, to.colIdx);
         const maxCol = Math.max(from.colIdx, to.colIdx);
-        const blocking = allNodes.filter((n) => {
-          if (n.colIdx <= minCol || n.colIdx >= maxCol) return false;
-          const tAtNode = (n.x + NODE_W / 2 - startX) / (endX - startX || 1);
-          const lineY = startY + (endY - startY) * tAtNode;
-          return lineY >= n.y - 12 && lineY <= n.y + NODE_H + 12;
-        });
+        let minBlockY = Number.POSITIVE_INFINITY;
+        let maxBlockY = Number.NEGATIVE_INFINITY;
+        let hasBlocking = false;
+        for (let c = minCol + 1; c < maxCol; c++) {
+          const colNodes = nodesByCol.get(c);
+          if (!colNodes) continue;
+          for (const n of colNodes) {
+            const tAtNode = (n.x + NODE_W / 2 - startX) / (endX - startX || 1);
+            const lineY = startY + (endY - startY) * tAtNode;
+            if (lineY >= n.y - 12 && lineY <= n.y + NODE_H + 12) {
+              hasBlocking = true;
+              if (n.y < minBlockY) minBlockY = n.y;
+              if (n.y + NODE_H > maxBlockY) maxBlockY = n.y + NODE_H;
+            }
+          }
+        }
 
-        if (blocking.length > 0) {
-          const minBlockY = Math.min(...blocking.map((b) => b.y));
-          const maxBlockY = Math.max(...blocking.map((b) => b.y + NODE_H));
+        if (hasBlocking) {
           const aboveY = minBlockY - ROW_GAP / 2;
           const belowY = maxBlockY + ROW_GAP / 2;
           const avgY = (startY + endY) / 2;
@@ -270,38 +366,37 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
 
       const pathD = `M ${startX} ${startY} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${endX} ${endY}`;
 
-      // Pick a pill position on the curve that avoids cards and other pills
+      // Pick a pill position on the curve that avoids cards and other pills via O(1) spatial hash
       let chosen = cubicPoint(0.5, startX, startY, c1x, c1y, c2x, c2y, endX, endY);
-      let foundClean = false;
+      if (runPillAvoidance) {
+        let foundClean = false;
 
-      for (const t of candidateTs) {
-        const pt = cubicPoint(t, startX, startY, c1x, c1y, c2x, c2y, endX, endY);
-        const px = pt.x - PILL_W / 2;
-        const py = pt.y - PILL_H / 2;
-        const hitsCard = allNodes.some((n) => rectsOverlap(px, py, PILL_W, PILL_H, n.x, n.y, NODE_W, NODE_H, 4));
-        const hitsPill = placedPills.some((p) => rectsOverlap(px, py, PILL_W, PILL_H, p.x, p.y, PILL_W, PILL_H, 4));
-        if (!hitsCard && !hitsPill) {
-          chosen = pt;
-          foundClean = true;
-          break;
-        }
-      }
-
-      if (!foundClean) {
-        for (const dy of [-26, 26, -52, 52]) {
-          const pt = { x: chosen.x, y: chosen.y + dy };
+        for (const t of candidateTs) {
+          const pt = cubicPoint(t, startX, startY, c1x, c1y, c2x, c2y, endX, endY);
           const px = pt.x - PILL_W / 2;
           const py = pt.y - PILL_H / 2;
-          const hitsCard = allNodes.some((n) => rectsOverlap(px, py, PILL_W, PILL_H, n.x, n.y, NODE_W, NODE_H, 4));
-          const hitsPill = placedPills.some((p) => rectsOverlap(px, py, PILL_W, PILL_H, p.x, p.y, PILL_W, PILL_H, 4));
-          if (!hitsCard && !hitsPill) {
+          if (!hasOverlap(px, py, PILL_W, PILL_H)) {
             chosen = pt;
+            foundClean = true;
             break;
           }
         }
+
+        if (!foundClean) {
+          for (const dy of [-26, 26, -52, 52]) {
+            const pt = { x: chosen.x, y: chosen.y + dy };
+            const px = pt.x - PILL_W / 2;
+            const py = pt.y - PILL_H / 2;
+            if (!hasOverlap(px, py, PILL_W, PILL_H)) {
+              chosen = pt;
+              break;
+            }
+          }
+        }
+
+        insertRect(chosen.x - PILL_W / 2, chosen.y - PILL_H / 2, PILL_W, PILL_H);
       }
 
-      placedPills.push({ x: chosen.x - PILL_W / 2, y: chosen.y - PILL_H / 2 });
       routes.set(edge.id, { pathD, labelX: chosen.x, labelY: chosen.y });
     }
 
@@ -356,22 +451,19 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
           </div>
 
           <div className="flex items-center gap-1">
-            <Button variant="outline" size="icon" onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.15).toFixed(2)))} title="Zoom out">
+            <Button variant="outline" size="icon" onClick={zoomOut} title="Zoom out">
               <ZoomOut className="w-3.5 h-3.5" />
             </Button>
             <span className="text-[11px] font-mono tabular-nums w-11 text-center text-muted-foreground">
               {Math.round(zoom * 100)}%
             </span>
-            <Button variant="outline" size="icon" onClick={() => setZoom((z) => Math.min(2, +(z + 0.15).toFixed(2)))} title="Zoom in">
+            <Button variant="outline" size="icon" onClick={zoomIn} title="Zoom in">
               <ZoomIn className="w-3.5 h-3.5" />
             </Button>
             <Button
               variant="outline"
               size="icon"
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 32, y: 32 });
-              }}
+              onClick={resetView}
               title="Reset view"
             >
               <RotateCcw className="w-3.5 h-3.5" />

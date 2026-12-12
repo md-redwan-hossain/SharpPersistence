@@ -193,10 +193,18 @@ internal static partial class StandaloneSchemaDiffer
         var affectedCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (o, n) in plan.MatchedPairs)
         {
-            if (string.IsNullOrWhiteSpace(n.ComputedColumnSql) &&
-                !string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(n.ComputedColumnSql))
             {
-                affectedCols.Add(n.ColumnName);
+                if (!string.Equals(o.SqlType, n.SqlType, StringComparison.OrdinalIgnoreCase))
+                {
+                    affectedCols.Add(n.ColumnName);
+                }
+
+                if (!string.Equals(o.ColumnName, n.ColumnName, StringComparison.Ordinal))
+                {
+                    affectedCols.Add(o.ColumnName);
+                    affectedCols.Add(n.ColumnName);
+                }
             }
         }
 
@@ -227,10 +235,12 @@ internal static partial class StandaloneSchemaDiffer
             changed = false;
             for (var i = matchedComputed.Count - 1; i >= 0; i--)
             {
-                var (_, n) = matchedComputed[i];
-                if (ExpressionReferencesAnyColumn(n.ComputedColumnSql, affectedCols))
+                var (o, n) = matchedComputed[i];
+                if (ExpressionReferencesAnyColumn(n.ComputedColumnSql, affectedCols) ||
+                    ExpressionReferencesAnyColumn(o.ComputedColumnSql, affectedCols))
                 {
                     recreated.Add(n.ColumnName);
+                    affectedCols.Add(o.ColumnName);
                     affectedCols.Add(n.ColumnName);
                     matchedComputed.RemoveAt(i);
                     changed = true;
@@ -270,6 +280,7 @@ internal static partial class StandaloneSchemaDiffer
         ColumnPlan plan,
         IReadOnlySet<string> recreatedComputedCols,
         bool supportsComputedStorageMode,
+        SqlDialect sqlDialect,
         List<SchemaOperation> ops)
     {
         var unmatchedOld = plan.Dropped;
@@ -277,40 +288,9 @@ internal static partial class StandaloneSchemaDiffer
         var matchedPairs = plan.MatchedPairs;
         var pendingColumnRenames = plan.PendingRenames;
 
-        // Drop computed columns before regular columns (in reverse dependency order), and drop all removed columns before renames.
-        var droppedComputed = OrderComputedColumns(
-            unmatchedOld.Where(c => !string.IsNullOrWhiteSpace(c.ComputedColumnSql)),
-            reverseOrder: true);
-        foreach (var dropped in droppedComputed)
-        {
-            ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, dropped.ColumnName));
-        }
-
-        foreach (var dropped in unmatchedOld.Where(c => string.IsNullOrWhiteSpace(c.ComputedColumnSql)))
-        {
-            ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, dropped.ColumnName));
-        }
-
-        ops.AddRange(OrderRenames(
-            pendingColumnRenames,
-            static rc => rc.OldName,
-            static rc => rc.NewName,
-            static (rc, tmp) => new RenameColumnOp(rc.Schema, rc.TableName, rc.OldName, tmp),
-            static (rc, tmp) => new RenameColumnOp(rc.Schema, rc.TableName, tmp, rc.NewName),
-            static (_, tmp) => tmp));
-
-        // Add regular columns before computed columns so computed expressions can reference newly added columns.
-        foreach (var added in unmatchedNew.Where(c => string.IsNullOrWhiteSpace(c.ComputedColumnSql)))
-        {
-            ops.Add(new AddColumnOp(newTable.Schema, newTable.TableName, added));
-            if (!string.IsNullOrWhiteSpace(added.Comment))
-            {
-                ops.Add(new SetColumnCommentOp(newTable.Schema, newTable.TableName, added.ColumnName, added.Comment));
-            }
-        }
-
         var regularAlters = new List<SchemaOperation>();
-        var recreatedPairs = new List<ColumnSchema>();
+        var recreatedOldCols = new List<ColumnSchema>();
+        var recreatedNewCols = new List<ColumnSchema>();
         var commentOnlyComputed = new List<SchemaOperation>();
 
         foreach (var (o, n) in matchedPairs)
@@ -323,7 +303,8 @@ internal static partial class StandaloneSchemaDiffer
             {
                 if (recreatedComputedCols.Contains(n.ColumnName))
                 {
-                    recreatedPairs.Add(n);
+                    recreatedOldCols.Add(o);
+                    recreatedNewCols.Add(n);
                 }
                 else if (commentChanged)
                 {
@@ -337,17 +318,49 @@ internal static partial class StandaloneSchemaDiffer
             }
         }
 
-        // Drop recreated computed columns in reverse dependency order before regular alters so base column type changes succeed.
-        foreach (var droppedComputedCol in OrderComputedColumns(recreatedPairs, reverseOrder: true))
+        // Drop removed and recreated computed columns in reverse dependency order before regular drops and renames
+        // so base column renames/type changes do not fail on dependent virtual/generated columns (e.g. Oracle ORA-54032).
+        var droppedComputed = OrderComputedColumns(
+            unmatchedOld.Where(c => !string.IsNullOrWhiteSpace(c.ComputedColumnSql)).Concat(recreatedOldCols),
+            reverseOrder: true);
+        foreach (var dropped in droppedComputed)
         {
-            ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, droppedComputedCol.ColumnName));
+            ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, dropped.ColumnName));
+        }
+
+        foreach (var dropped in unmatchedOld.Where(c => string.IsNullOrWhiteSpace(c.ComputedColumnSql)))
+        {
+            ops.Add(new DropColumnOp(newTable.Schema, newTable.TableName, dropped.ColumnName));
+        }
+
+        var renamesToEmit = recreatedComputedCols.Count == 0
+            ? pendingColumnRenames
+            : pendingColumnRenames.Where(rc => !recreatedComputedCols.Contains(rc.NewName)).ToList();
+
+        ops.AddRange(OrderRenames(
+            renamesToEmit,
+            static rc => rc.OldName,
+            static rc => rc.NewName,
+            static (rc, tmp) => new RenameColumnOp(rc.Schema, rc.TableName, rc.OldName, tmp),
+            static (rc, tmp) => new RenameColumnOp(rc.Schema, rc.TableName, tmp, rc.NewName),
+            static (_, tmp) => tmp,
+            GetRenameKeyComparer(sqlDialect)));
+
+        // Add regular columns before computed columns so computed expressions can reference newly added columns.
+        foreach (var added in unmatchedNew.Where(c => string.IsNullOrWhiteSpace(c.ComputedColumnSql)))
+        {
+            ops.Add(new AddColumnOp(newTable.Schema, newTable.TableName, added));
+            if (!string.IsNullOrWhiteSpace(added.Comment))
+            {
+                ops.Add(new SetColumnCommentOp(newTable.Schema, newTable.TableName, added.ColumnName, added.Comment));
+            }
         }
 
         ops.AddRange(regularAlters);
 
         // Re-add recreated computed columns together with newly added computed columns in dependency order.
         var allAddedComputed = OrderComputedColumns(
-            unmatchedNew.Where(c => !string.IsNullOrWhiteSpace(c.ComputedColumnSql)).Concat(recreatedPairs),
+            unmatchedNew.Where(c => !string.IsNullOrWhiteSpace(c.ComputedColumnSql)).Concat(recreatedNewCols),
             reverseOrder: false);
         foreach (var added in allAddedComputed)
         {

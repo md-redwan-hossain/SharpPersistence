@@ -14,7 +14,9 @@ internal static class SqlLexicalScanner
         ref bool inBacktickQuote,
         ref int bracketDepth,
         ref int blockCommentDepth,
-        ref string? dollarTag)
+        ref string? dollarTag,
+        bool allowNestedBlockComments = false,
+        bool allowBackslashEscapes = false)
     {
         var end = start + length;
         for (var i = start; i < end; i++)
@@ -23,7 +25,7 @@ internal static class SqlLexicalScanner
 
             if (blockCommentDepth > 0)
             {
-                if (c == '/' && i + 1 < end && source[i + 1] == '*')
+                if (allowNestedBlockComments && c == '/' && i + 1 < end && source[i + 1] == '*')
                 {
                     blockCommentDepth++;
                     i++;
@@ -101,7 +103,11 @@ internal static class SqlLexicalScanner
 
             if (inSingleQuote)
             {
-                if (c == '\'')
+                if (allowBackslashEscapes && c == '\\' && i + 1 < end)
+                {
+                    i++;
+                }
+                else if (c == '\'')
                 {
                     if (i + 1 < end && source[i + 1] == '\'')
                     {
@@ -166,9 +172,28 @@ internal static class SqlLexicalScanner
                     dollarTag = nestedTag;
                     i += advanceBy;
                 }
-                else if (c == '\'' && (i == start || source[i - 1] is '[' or ',' or '(' or '|' or '+' or '=' or ':' or '<' or '>' or '!' || char.IsWhiteSpace(source[i - 1])))
+                else if (c == '\'' && (i == start ||
+                         source[i - 1] is '[' or ',' or '(' or '|' or '+' or '-' or '*' or '/' or '%' or '=' or ':' or '<' or '>' or '!' ||
+                         char.IsWhiteSpace(source[i - 1]) ||
+                         (source[i - 1] is 'N' or 'n' or 'B' or 'b' or 'X' or 'x' &&
+                          (i - 1 == start || !IsIdentifierChar(source[i - 2])))))
                 {
                     inSingleQuote = true;
+                }
+                else if (c == '"')
+                {
+                    inDoubleQuote = true;
+                }
+                else if (c == '`')
+                {
+                    inBacktickQuote = true;
+                }
+                else if (c == '$' &&
+                         (i == start || !IsIdentifierChar(source[i - 1])) &&
+                         TryReadDollarTag(source, i, end, out var nestedDollarTag))
+                {
+                    dollarTag = nestedDollarTag;
+                    i += nestedDollarTag.Length - 1;
                 }
                 else if (c == '[')
                 {
@@ -302,8 +327,26 @@ internal static class SqlLexicalScanner
         }
 
         var prev = source[bracketIndex - 1];
-        if (IsIdentifierChar(prev) || prev is ')' or ']')
+        if (prev is ')' or ']')
         {
+            return true;
+        }
+
+        if (IsIdentifierChar(prev))
+        {
+            var prevWordEnd = bracketIndex - 1;
+            var k = prevWordEnd;
+            while (k >= start && IsIdentifierChar(source[k]))
+            {
+                k--;
+            }
+
+            var word = source.AsSpan(k + 1, prevWordEnd - k);
+            if (IsSqlKeywordBeforeBracketIdentifier(word))
+            {
+                return false;
+            }
+
             return true;
         }
 
@@ -339,6 +382,36 @@ internal static class SqlLexicalScanner
         return wordEnd - wordStart + 1 == 5 &&
                string.Compare(source, wordStart, "ARRAY", 0, 5, StringComparison.OrdinalIgnoreCase) == 0;
     }
+
+    private static bool IsSqlKeywordBeforeBracketIdentifier(ReadOnlySpan<char> word) =>
+        word.Equals("SELECT", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("FROM", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("INTO", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("UPDATE", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("DELETE", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("WHERE", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("AND", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("OR", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("NOT", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("AS", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("ON", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("BY", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("SET", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("IN", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("HAVING", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("DISTINCT", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("CASE", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("WHEN", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("THEN", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("ELSE", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("EXEC", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("TABLE", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("VIEW", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("INDEX", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("SCHEMA", StringComparison.OrdinalIgnoreCase) ||
+        word.Equals("DATABASE", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsIdentifierChar(char c) =>
         char.IsLetterOrDigit(c) || c == '_' || c == '$' || c == '#';

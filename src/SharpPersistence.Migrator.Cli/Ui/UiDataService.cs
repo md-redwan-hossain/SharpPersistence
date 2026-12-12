@@ -7,7 +7,7 @@ using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Cli.Ui;
 
-internal sealed class UiDataService : IDisposable
+internal sealed partial class UiDataService : IDisposable
 {
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -63,7 +63,7 @@ internal sealed class UiDataService : IDisposable
             {
                 _scanError = scanWarnings.Count == 1
                     ? scanWarnings[0]
-                    : $"{scanWarnings.Count} critical problem(s) found — {scanWarnings[0]}";
+                    : $"{scanWarnings.Count} critical problem(s) found - {scanWarnings[0]}";
             }
         }
         catch (InvalidOperationException ex)
@@ -125,7 +125,7 @@ internal sealed class UiDataService : IDisposable
 
             var readOnlyCount = model.Tables.Count(static t => t.ExcludeFromMigrations);
             var regularCount = model.Tables.Count - readOnlyCount;
-            var includeTables = !lazyRegistries || i == 0;
+            var includeTables = !lazyRegistries || (i == 0 && model.Tables.Count <= eagerTableThreshold);
             IReadOnlyList<UiTableSummaryDto> tableSummaries = includeTables
                 ? MapTableSummaries(registryName, model.Tables)
                 : [];
@@ -157,13 +157,54 @@ internal sealed class UiDataService : IDisposable
             ScanError: _scanError);
     }
 
-    public IReadOnlyList<UiTableSummaryDto>? GetRegistryTables(string registryName)
+    public IReadOnlyList<UiTableSummaryDto>? GetRegistryTables(
+        string registryName,
+        string? search = null,
+        int? offset = null,
+        int? limit = null)
     {
         var match = _scannedRegistries.FirstOrDefault(r =>
             string.Equals(r.RegistryName, registryName, StringComparison.OrdinalIgnoreCase));
-        return match.Model is null
-            ? null
-            : MapTableSummaries(match.RegistryName, match.Model.Tables);
+        if (match.Model is null)
+        {
+            return null;
+        }
+
+        IEnumerable<TableSchema> tables = match.Model.Tables;
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            tables = tables.Where(t =>
+                t.EntityName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                t.TableName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                t.QualifiedName.Contains(term, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var ordered = tables.OrderBy(static t => GetShortName(t.EntityName), StringComparer.Ordinal);
+        IEnumerable<TableSchema> sliced = ordered;
+        if (offset is > 0)
+        {
+            sliced = sliced.Skip(offset.Value);
+        }
+
+        if (limit is > 0)
+        {
+            sliced = sliced.Take(Math.Min(limit.Value, 1000));
+        }
+
+        return sliced
+            .Select(t => new UiTableSummaryDto(
+                RegistryName: match.RegistryName,
+                EntityName: t.EntityName,
+                ShortEntityName: GetShortName(t.EntityName),
+                TableName: t.TableName,
+                Schema: t.Schema,
+                QualifiedName: t.QualifiedName,
+                ExcludeFromMigrations: t.ExcludeFromMigrations,
+                ColumnCount: t.Columns.Count,
+                ForeignKeyCount: t.ForeignKeys.Count,
+                IndexCount: t.Indexes.Count))
+            .ToList();
     }
 
     private static List<UiTableSummaryDto> MapTableSummaries(string registryName, IReadOnlyList<TableSchema> tables) =>
@@ -225,11 +266,11 @@ internal sealed class UiDataService : IDisposable
         {
             var evaluated = EntityRegistryBuilder.Evaluate(registry);
             var map = new Dictionary<string, (Type EntityType, Type? ConfigType)>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (entityType, configType) in evaluated.Mappings)
+            foreach (var (entityType, registration) in evaluated.Mappings)
             {
                 var fullName = entityType.FullName ?? entityType.Name;
-                map.TryAdd(fullName, (entityType, configType));
-                map.TryAdd(entityType.Name, (entityType, configType));
+                map.TryAdd(fullName, (entityType, registration.ConfigType));
+                map.TryAdd(entityType.Name, (entityType, registration.ConfigType));
             }
             return map;
         });
@@ -245,389 +286,8 @@ internal sealed class UiDataService : IDisposable
         return EntityProvenanceAnalyzer.Analyze(registry, match.EntityType, match.ConfigType, options, finalizedTable);
     }
 
-    internal const int MaxErdNodes = 300;
-
-    public UiErdDto BuildErd(string? registryFilter, string? search = null)
-    {
-        if (_scannedRegistries.Count == 0)
-        {
-            return new UiErdDto(null, [], []);
-        }
-
-        var selectedRegistry = string.IsNullOrWhiteSpace(registryFilter) ||
-                               string.Equals(registryFilter, "ALL", StringComparison.OrdinalIgnoreCase)
-            ? _scannedRegistries[0]
-            : _scannedRegistries.FirstOrDefault(r =>
-                string.Equals(r.RegistryName, registryFilter, StringComparison.OrdinalIgnoreCase));
-
-        if (selectedRegistry.Model is null)
-        {
-            return new UiErdDto(registryFilter, [], []);
-        }
-
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            return ComputeErd(selectedRegistry, search.Trim());
-        }
-
-        return _erdCache.GetOrAdd(selectedRegistry.RegistryName, _ => ComputeErd(selectedRegistry, null));
-    }
-
-    private static UiErdDto ComputeErd((string RegistryName, DbMigratorModel Model) selectedRegistry, string? search)
-    {
-        var registryName = selectedRegistry.RegistryName;
-        var model = selectedRegistry.Model;
-
-        IEnumerable<TableSchema> candidateTables = model.Tables;
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            candidateTables = candidateTables.Where(t =>
-                t.EntityName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                t.QualifiedName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                GetShortName(t.EntityName).Contains(search, StringComparison.OrdinalIgnoreCase));
-        }
-
-        var selectedTables = candidateTables
-            .OrderBy(static x => GetShortName(x.EntityName), StringComparer.Ordinal)
-            .Take(MaxErdNodes)
-            .ToList();
-
-        var nodes = new List<UiErdNodeDto>(selectedTables.Count);
-        var nodeKeyByTable = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var nodeKeyByEntity = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var t in selectedTables)
-        {
-            var key = $"{registryName}::{t.EntityName}";
-            var pkCols = new HashSet<string>(t.PrimaryKey?.ColumnNames ?? [], StringComparer.OrdinalIgnoreCase);
-            var fkCols = new HashSet<string>(t.ForeignKeys.SelectMany(static fk => fk.DependentColumns), StringComparer.OrdinalIgnoreCase);
-
-            var cols = t.Columns
-                .OrderByDescending(c => pkCols.Contains(c.ColumnName))
-                .ThenBy(c => c.ColumnName, StringComparer.OrdinalIgnoreCase)
-                .Select(c => new UiErdColumnDto(
-                    c.ColumnName,
-                    c.PropertyName,
-                    c.SqlType,
-                    pkCols.Contains(c.ColumnName),
-                    fkCols.Contains(c.ColumnName),
-                    c.IsNullable))
-                .ToList();
-
-            nodes.Add(new UiErdNodeDto(
-                Key: key,
-                RegistryName: registryName,
-                EntityName: t.EntityName,
-                ShortEntityName: GetShortName(t.EntityName),
-                QualifiedName: t.QualifiedName,
-                ExcludeFromMigrations: t.ExcludeFromMigrations,
-                TotalColumns: t.Columns.Count,
-                Columns: cols));
-
-            if (!t.ExcludeFromMigrations || !nodeKeyByTable.ContainsKey(t.QualifiedName))
-            {
-                nodeKeyByTable[t.QualifiedName] = key;
-            }
-
-            if (!t.ExcludeFromMigrations || !nodeKeyByEntity.ContainsKey(t.EntityName))
-            {
-                nodeKeyByEntity[t.EntityName] = key;
-            }
-        }
-
-        var edges = new List<UiErdEdgeDto>();
-        foreach (var t in selectedTables)
-        {
-            var fromKey = $"{registryName}::{t.EntityName}";
-            foreach (var fk in t.ForeignKeys)
-            {
-                var principalQualified = string.IsNullOrWhiteSpace(fk.PrincipalSchema)
-                    ? fk.PrincipalTable
-                    : $"{fk.PrincipalSchema}.{fk.PrincipalTable}";
-
-                if (!nodeKeyByTable.TryGetValue(principalQualified, out var toKey) &&
-                    !nodeKeyByEntity.TryGetValue(fk.PrincipalEntityName, out toKey))
-                {
-                    continue;
-                }
-
-                if (string.Equals(fromKey, toKey, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                edges.Add(new UiErdEdgeDto(
-                    Id: $"{fromKey}->{toKey}::{fk.Name}",
-                    FromKey: fromKey,
-                    ToKey: toKey,
-                    Name: fk.Name,
-                    OnDelete: FormatReferentialAction(fk.OnDelete)));
-            }
-        }
-
-        return new UiErdDto(registryName, nodes, edges);
-    }
-
-    public UiRunlistDto BuildRunlist()
-    {
-        try
-        {
-            var entries = _loaded.Manager.CreateRunlistManager().ResolveEffectiveOrder();
-            var scripts = new List<UiRunlistScriptDto>(entries.Count);
-
-            for (var i = 0; i < entries.Count; i++)
-            {
-                var e = entries[i];
-                var undoPath = ResolveUndoSqlPath(e.FullPath);
-                scripts.Add(new UiRunlistScriptDto(
-                    Order: i + 1,
-                    Id: e.Id.ToString("N"),
-                    RegistryName: e.RegistryName,
-                    ScriptName: e.ScriptName,
-                    IsOverridden: e.IsOverridden,
-                    HasUndoSql: undoPath is not null && File.Exists(undoPath)));
-            }
-
-            return new UiRunlistDto(Error: null, scripts);
-        }
-        catch (Exception ex)
-        {
-            return new UiRunlistDto(Error: ex.Message, []);
-        }
-    }
-
-    public string? ReadRunlistScriptSql(string scriptId, bool undo = false)
-    {
-        if (!Guid.TryParse(scriptId, out var targetId))
-        {
-            return null;
-        }
-
-        var entries = _loaded.Manager.CreateRunlistManager().ResolveEffectiveOrder();
-        var match = entries.FirstOrDefault(e => e.Id == targetId);
-        if (match is null)
-        {
-            return null;
-        }
-
-        var path = undo ? ResolveUndoSqlPath(match.FullPath) : match.FullPath;
-        return path is not null && File.Exists(path)
-            ? File.ReadAllText(path)
-            : null;
-    }
-
-    private static string? ResolveUndoSqlPath(string fullPath)
-    {
-        if (!fullPath.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) ||
-            fullPath.EndsWith(DbMigratorConsts.UndoScriptSuffix, StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
-
-        return MigrationScriptGenerator.GetUndoSqlPath(fullPath);
-    }
-
-    private UiDoctorDto? _cachedDoctorDto;
-
-    public async Task<UiDoctorDto> BuildDoctorAsync(bool checkDatabase, CancellationToken ct)
-    {
-        var report = await _loaded.Manager.DiagnoseAsync(
-            registryFilter: null,
-            checkDatabase: checkDatabase,
-            ct: ct,
-            includeInvalidRoutineDetails: false);
-
-        var mappedDbChecks = MapDoctorItems(report.DatabaseChecks);
-        var fullRegistries = report.RegistryReports
-            .Select(r => new UiDoctorRegistryDto(
-                r.RegistryName,
-                r.EntityCount,
-                r.ExcludedEntityCount,
-                r.ColumnCount,
-                r.ForeignKeyCount,
-                r.ConstraintCount,
-                MapDoctorItems(r.Items, r.RegistryName)))
-            .ToList();
-
-        var invalidRoutines = report.InvalidRoutines is null
-            ? null
-            : new UiInvalidRoutineSummaryDto(
-                report.InvalidRoutines.TotalCount,
-                report.InvalidRoutines.CountsByType,
-                report.InvalidRoutines.ScannedSchemas);
-
-        var fullDto = new UiDoctorDto(
-            CheckedDatabase: report.CheckedDatabase,
-            PassedCount: report.PassedCount,
-            InfoCount: report.InfoCount,
-            WarningCount: report.WarningCount,
-            ErrorCount: report.ErrorCount,
-            WiringChecks: MapDoctorItems(report.WiringChecks),
-            RegistryReports: fullRegistries,
-            CrossRegistryChecks: MapDoctorItems(report.CrossRegistryChecks),
-            MigrationCoverageChecks: MapDoctorItems(report.MigrationCoverageChecks),
-            DatabaseChecks: mappedDbChecks,
-            InvalidRoutines: invalidRoutines);
-
-        Volatile.Write(ref _cachedDoctorDto, fullDto);
-
-        var dbByReg = mappedDbChecks
-            .Where(static i => !string.IsNullOrWhiteSpace(i.RegistryName) && i.Severity != "Pass")
-            .GroupBy(static i => i.RegistryName!, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(static g => g.Key, static g => g.ToList(), StringComparer.OrdinalIgnoreCase);
-
-        var seenRegs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var slimRegistries = new List<UiDoctorRegistryDto>(fullRegistries.Count + dbByReg.Count);
-        foreach (var reg in fullRegistries)
-        {
-            seenRegs.Add(reg.RegistryName);
-            var combined = reg.Items.Where(static i => i.Severity != "Pass")
-                .Concat(dbByReg.TryGetValue(reg.RegistryName, out var extra) ? extra : [])
-                .ToList();
-            slimRegistries.Add(reg with
-            {
-                Items = [],
-                ErrorCount = combined.Count(static i => i.Severity == "Error"),
-                WarningCount = combined.Count(static i => i.Severity == "Warning"),
-                InfoCount = combined.Count(static i => i.Severity == "Info"),
-                TotalIssueCount = combined.Count
-            });
-        }
-
-        foreach (var (regName, extra) in dbByReg)
-        {
-            if (seenRegs.Add(regName))
-            {
-                slimRegistries.Add(new UiDoctorRegistryDto(
-                    regName, 0, 0, 0, 0, 0, [],
-                    ErrorCount: extra.Count(static i => i.Severity == "Error"),
-                    WarningCount: extra.Count(static i => i.Severity == "Warning"),
-                    InfoCount: extra.Count(static i => i.Severity == "Info"),
-                    TotalIssueCount: extra.Count));
-            }
-        }
-
-        var generalDbChecks = mappedDbChecks
-            .Where(static i => string.IsNullOrWhiteSpace(i.RegistryName))
-            .ToList();
-
-        return fullDto with
-        {
-            RegistryReports = slimRegistries,
-            DatabaseChecks = generalDbChecks
-        };
-    }
-
-    public UiDoctorIssuesPageDto GetDoctorIssuesPage(
-        string? registry,
-        string? severity,
-        string? issueType,
-        string? location,
-        string? search,
-        int offset,
-        int limit)
-    {
-        var doctor = Volatile.Read(ref _cachedDoctorDto);
-        if (doctor is null || string.IsNullOrWhiteSpace(registry))
-        {
-            return new UiDoctorIssuesPageDto(
-                registry ?? string.Empty, Math.Max(0, offset), Math.Clamp(limit <= 0 ? 50 : limit, 1, 200),
-                0, 0, 0,
-                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
-                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
-                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
-                [], []);
-        }
-
-        var regItems = new List<UiDoctorItemDto>();
-        var regReport = doctor.RegistryReports.FirstOrDefault(
-            r => string.Equals(r.RegistryName, registry, StringComparison.OrdinalIgnoreCase));
-        if (regReport is not null)
-        {
-            regItems.AddRange(regReport.Items.Where(static i => i.Severity != "Pass"));
-        }
-
-        regItems.AddRange(doctor.DatabaseChecks.Where(
-            i => i.Severity != "Pass" && string.Equals(i.RegistryName, registry, StringComparison.OrdinalIgnoreCase)));
-
-        return UiDoctorIssuesHelper.BuildPage(
-            registry, regItems, severity, issueType, location, search, offset, limit);
-    }
-
-    public async Task<UiInvalidRoutinePageDto> GetInvalidRoutinesPageAsync(
-        int offset,
-        int limit,
-        string? objectType,
-        string? search,
-        string? schema,
-        string? registry,
-        CancellationToken ct)
-    {
-        try
-        {
-            var page = await _loaded.Manager
-                .ReadInvalidRoutinesPageAsync(
-                    registryFilter: registry,
-                    query: new InvalidRoutineQuery(offset, limit, objectType, search, schema),
-                    ct: ct)
-                .ConfigureAwait(false);
-
-            return new UiInvalidRoutinePageDto(
-                page.TotalCount,
-                page.FilteredCount,
-                page.Offset,
-                page.Limit,
-                page.CountsByType,
-                page.ScannedSchemas,
-                page.Items.Select(static item => new UiInvalidRoutineItemDto(
-                    item.Owner,
-                    item.ObjectType,
-                    item.ObjectName,
-                    item.IsUnqualifiedOwner,
-                    item.HasCompileErrors,
-                    item.Errors.Select(static e => new UiInvalidRoutineErrorDto(e.Sequence, e.Line, e.Position, e.Text)).ToList(),
-                    item.HasMoreErrors,
-                    item.CompileHint)).ToList());
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            var root = MigrationDoctor.UnwrapException(ex);
-            return new UiInvalidRoutinePageDto(
-                0,
-                0,
-                Math.Max(0, offset),
-                Math.Clamp(limit <= 0 ? 50 : limit, 1, 200),
-                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
-                [],
-                [],
-                Error: root.Message);
-        }
-    }
-
-    public async Task<UiMigrationStatusDto> BuildMigrationStatusAsync(CancellationToken ct)
-    {
-        var statuses = await _loaded.Manager.GetStatusAsync(ct).ConfigureAwait(false);
-        var scripts = statuses
-            .Select(static s => new UiMigrationScriptStatusDto(
-                Id: s.ScriptId.ToString("N"),
-                RegistryName: s.RegistryName,
-                ScriptName: s.ScriptName,
-                IsApplied: s.IsApplied,
-                HasChecksumMismatch: s.HasChecksumMismatch,
-                AppliedAt: s.AppliedAt))
-            .ToList();
-
-        return new UiMigrationStatusDto(
-            AppliedCount: scripts.Count(static s => s.IsApplied && !s.HasChecksumMismatch),
-            PendingCount: scripts.Count(static s => !s.IsApplied),
-            ChecksumMismatchCount: scripts.Count(static s => s.HasChecksumMismatch),
-            Scripts: scripts);
-    }
 
     public UiDependenciesDto BuildDependencies() => _dependenciesCache.Value;
-
-    public UiDryRunDto BuildDryRun() =>
-        UiDryRunBuilder.Build(_scannedRegistries, _loaded.Manager.Options);
 
     public UiSearchResponseDto SearchSchema(string? query, int limit = 40) =>
         UiSchemaSearcher.Search(_scannedRegistries, query, limit);
@@ -753,140 +413,6 @@ internal sealed class UiDataService : IDisposable
     internal static string GetShortName(string fullEntityName) =>
         SchemaDriftVerifier.GetShortEntityName(fullEntityName);
 
-    private sealed record TableColumnLookup(
-        Dictionary<string, string> PropertyByColumn,
-        Dictionary<string, string> ColumnByProperty);
-
-    private sealed record DoctorNamingLookup(
-        Dictionary<string, TableSchema> TableByQualified,
-        Dictionary<string, TableSchema> TableByName,
-        Dictionary<(string Registry, string Entity), TableSchema> TableByRegEntity,
-        Dictionary<string, TableSchema> TableByEntity,
-        Dictionary<TableSchema, TableColumnLookup> ColumnsByTable);
-
-    private DoctorNamingLookup BuildDoctorNamingLookup()
-    {
-        var tableByQualified = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
-        var tableByName = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
-        var tableByRegEntity = new Dictionary<(string Registry, string Entity), TableSchema>(TupleKeyComparer.Instance);
-        var tableByEntity = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
-        var columnsByTable = new Dictionary<TableSchema, TableColumnLookup>(ReferenceEqualityComparer.Instance);
-
-        foreach (var (regName, model) in _scannedRegistries)
-        {
-            foreach (var t in model.Tables)
-            {
-                var shortName = GetShortName(t.EntityName);
-                tableByQualified.TryAdd(t.QualifiedName, t);
-                tableByName.TryAdd(t.TableName, t);
-                tableByRegEntity.TryAdd((regName, shortName), t);
-                tableByRegEntity.TryAdd((regName, t.EntityName), t);
-                tableByEntity.TryAdd(shortName, t);
-                tableByEntity.TryAdd(t.EntityName, t);
-
-                if (!columnsByTable.ContainsKey(t))
-                {
-                    var propByCol = new Dictionary<string, string>(t.Columns.Count, StringComparer.OrdinalIgnoreCase);
-                    var colByProp = new Dictionary<string, string>(t.Columns.Count, StringComparer.OrdinalIgnoreCase);
-                    foreach (var col in t.Columns)
-                    {
-                        if (!string.IsNullOrWhiteSpace(col.ColumnName) && !string.IsNullOrWhiteSpace(col.PropertyName))
-                        {
-                            propByCol.TryAdd(col.ColumnName, col.PropertyName);
-                            colByProp.TryAdd(col.PropertyName, col.ColumnName);
-                        }
-                    }
-
-                    columnsByTable[t] = new TableColumnLookup(propByCol, colByProp);
-                }
-            }
-        }
-
-        return new DoctorNamingLookup(tableByQualified, tableByName, tableByRegEntity, tableByEntity, columnsByTable);
-    }
-
-    private List<UiDoctorItemDto> MapDoctorItems(IReadOnlyList<DoctorCheckItem> items, string? defaultRegistryName = null)
-    {
-        if (items.Count == 0)
-        {
-            return [];
-        }
-
-        var lookup = _doctorLookupCache.Value;
-        var result = new List<UiDoctorItemDto>(items.Count);
-        foreach (var i in items)
-        {
-            var regName = i.RegistryName ?? defaultRegistryName;
-            TableSchema? matchedTable = null;
-
-            if (!string.IsNullOrWhiteSpace(i.TableName))
-            {
-                lookup.TableByQualified.TryGetValue(i.TableName, out matchedTable);
-                matchedTable ??= lookup.TableByName.GetValueOrDefault(i.TableName);
-            }
-
-            if (matchedTable is null && !string.IsNullOrWhiteSpace(i.EntityName))
-            {
-                var shortEntity = GetShortName(i.EntityName);
-                if (!string.IsNullOrWhiteSpace(regName))
-                {
-                    lookup.TableByRegEntity.TryGetValue((regName, shortEntity), out matchedTable);
-                    matchedTable ??= lookup.TableByRegEntity.GetValueOrDefault((regName, i.EntityName));
-                }
-
-                matchedTable ??= lookup.TableByEntity.GetValueOrDefault(shortEntity);
-                matchedTable ??= lookup.TableByEntity.GetValueOrDefault(i.EntityName);
-            }
-
-            var entityName = !string.IsNullOrWhiteSpace(i.EntityName)
-                ? i.EntityName
-                : matchedTable is not null
-                    ? GetShortName(matchedTable.EntityName)
-                    : null;
-
-            var tableName = !string.IsNullOrWhiteSpace(i.TableName)
-                ? i.TableName
-                : matchedTable?.QualifiedName;
-
-            var columnName = i.ColumnName;
-            var propertyName = i.PropertyName;
-
-            if (matchedTable is not null && lookup.ColumnsByTable.TryGetValue(matchedTable, out var colLookup))
-            {
-                if (string.IsNullOrWhiteSpace(propertyName) && !string.IsNullOrWhiteSpace(columnName))
-                {
-                    if (colLookup.PropertyByColumn.TryGetValue(columnName, out var foundProp))
-                    {
-                        propertyName = foundProp;
-                    }
-                }
-                else if (string.IsNullOrWhiteSpace(columnName) && !string.IsNullOrWhiteSpace(propertyName))
-                {
-                    if (colLookup.ColumnByProperty.TryGetValue(propertyName, out var foundCol))
-                    {
-                        columnName = foundCol;
-                    }
-                }
-            }
-
-            result.Add(new UiDoctorItemDto(
-                Severity: i.Severity.ToString(),
-                Message: i.Message,
-                Hint: i.Hint,
-                EntityName: entityName,
-                RegistryName: regName,
-                TableName: tableName,
-                ColumnName: columnName,
-                Expected: i.Expected,
-                Actual: i.Actual,
-                PropertyName: propertyName,
-                ScriptName: i.ScriptName,
-                ScriptId: i.ScriptId));
-        }
-
-        return result;
-    }
-
     internal sealed class TupleKeyComparer : IEqualityComparer<(string Registry, string Entity)>
     {
         public static readonly TupleKeyComparer Instance = new();
@@ -908,81 +434,4 @@ internal sealed class UiDataService : IDisposable
         DbReferentialAction.Restrict => "RESTRICT",
         _ => "NO ACTION"
     };
-
-    public UiRepairFilesDto ListRepairFiles()
-    {
-        var repairsDir = ScriptRepairService.ResolveRepairsDirectory(_loaded.Manager);
-        if (!Directory.Exists(repairsDir))
-        {
-            return new UiRepairFilesDto([]);
-        }
-
-        var files = new DirectoryInfo(repairsDir)
-            .GetFiles("*.sql", SearchOption.TopDirectoryOnly)
-            .OrderByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(f => new UiRepairFileItemDto(
-                f.Name,
-                f.Length,
-                f.LastWriteTimeUtc.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", System.Globalization.CultureInfo.InvariantCulture)))
-            .ToList();
-
-        return new UiRepairFilesDto(files);
-    }
-
-    public string? ReadRepairFileSql(string fileName)
-    {
-        if (string.IsNullOrWhiteSpace(fileName) ||
-            !fileName.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) ||
-            fileName.Contains('/') ||
-            fileName.Contains('\\') ||
-            fileName.Contains("..", StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        var repairsDir = Path.GetFullPath(ScriptRepairService.ResolveRepairsDirectory(_loaded.Manager));
-        if (!Directory.Exists(repairsDir))
-        {
-            return null;
-        }
-
-        var fullPath = Path.GetFullPath(Path.Combine(repairsDir, fileName));
-        var normalizedRoot = repairsDir.EndsWith(Path.DirectorySeparatorChar)
-            ? repairsDir
-            : repairsDir + Path.DirectorySeparatorChar;
-        if (!fullPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullPath))
-        {
-            return null;
-        }
-
-        return File.ReadAllText(fullPath);
-    }
-
-    public Task<UiRepairScanDto> ScanRepairAsync(
-        string? registryFilter,
-        CancellationToken ct,
-        string? search = null,
-        int? limit = null,
-        int offset = 0,
-        bool refresh = false) =>
-        _liveDb.ScanRepairAsync(registryFilter, ct, search, limit, offset, refresh);
-
-    public async Task<UiTableLiveDiffDto?> CheckTableLiveDiffAsync(string registryName, string entityName, CancellationToken ct) =>
-        _tableLookup.TryGetValue((registryName, entityName), out var table)
-            ? await _liveDb.CheckTableLiveDiffAsync(registryName, table, ct).ConfigureAwait(false)
-            : null;
-
-    public Task<UiAdaptReportDto> GetAdaptReportAsync(
-        string? registryFilter,
-        CancellationToken ct,
-        int? limit = null,
-        int offset = 0,
-        string? mode = null,
-        string? issueType = null,
-        string? search = null,
-        bool refresh = false) =>
-        _liveDb.GetAdaptReportAsync(registryFilter, ct, limit, offset, mode, issueType, search, refresh);
-
-    public Task<UiAdaptOtherTableInspectionDto> InspectOtherTableAsync(string schema, string tableName, CancellationToken ct) =>
-        _liveDb.InspectOtherTableAsync(schema, tableName, ct);
 }

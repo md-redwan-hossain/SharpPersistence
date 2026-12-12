@@ -499,39 +499,11 @@ internal static class OracleInvalidRoutineReader
             .Replace("%", "\\%", StringComparison.Ordinal)
             .Replace("_", "\\_", StringComparison.Ordinal);
 
-    private static string BuildOwnerInPredicate(IEnumerable<string> values, string columnExpr)
-    {
-        var expanded = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var v in values)
-        {
-            if (string.IsNullOrWhiteSpace(v))
-            {
-                continue;
-            }
+    private static string BuildOwnerInPredicate(IEnumerable<string> values, string columnExpr) =>
+        OracleLiveSchemaReader.BuildSingleBatchInPredicate(values, columnExpr);
 
-            expanded.Add(v);
-            expanded.Add(v.ToUpperInvariant());
-        }
-
-        return BuildExactInPredicate(expanded, columnExpr);
-    }
-
-    private static string BuildExactInPredicate(IEnumerable<string> values, string columnExpr)
-    {
-        var list = values.Where(static v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.Ordinal).ToList();
-        var clauses = new List<string>();
-        foreach (var chunk in list.Chunk(OracleLiveSchemaReader.OracleInChunkSize))
-        {
-            clauses.Add($"{columnExpr} IN ({string.Join(", ", chunk.Select(static o => $"'{EscapeLiteral(o)}'"))})");
-        }
-
-        return clauses.Count switch
-        {
-            0 => "1 = 0",
-            1 => clauses[0],
-            _ => $"({string.Join(" OR ", clauses)})"
-        };
-    }
+    private static string BuildExactInPredicate(IEnumerable<string> values, string columnExpr) =>
+        OracleLiveSchemaReader.BuildExactInPredicate(values, columnExpr);
 
     private static void AddSearchParameter(DbCommand cmd, string search)
     {

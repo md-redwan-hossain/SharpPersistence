@@ -111,6 +111,7 @@ internal static partial class StandaloneSchemaDiffer
 
         return new DbMigratorModel
         {
+            LastScriptId = schema.LastScriptId,
             Extensions = schema.Extensions,
             Enums = schema.Enums,
             Sequences = schema.Sequences,
@@ -639,7 +640,8 @@ internal static partial class StandaloneSchemaDiffer
             static rt => $"{rt.NewSchema ?? string.Empty}.{rt.NewTableName}",
             static (rt, tmp) => new RenameTableOp(rt.OldSchema, rt.OldTableName, rt.OldSchema, tmp),
             static (rt, tmp) => new RenameTableOp(rt.OldSchema, tmp, rt.NewSchema, rt.NewTableName),
-            static (rt, tmp) => $"{rt.OldSchema ?? string.Empty}.{tmp}");
+            static (rt, tmp) => $"{rt.OldSchema ?? string.Empty}.{tmp}",
+            GetRenameKeyComparer(sqlDialect));
 
         var ensuredSchemas = new HashSet<string>(StringComparer.Ordinal);
         foreach (var rt in orderedTableRenames)
@@ -744,23 +746,30 @@ internal static partial class StandaloneSchemaDiffer
         matchedPairs.Add((o, n));
     }
 
+    internal static StringComparer GetRenameKeyComparer(SqlDialect sqlDialect) =>
+        sqlDialect == SqlDialect.PostgreSql
+            ? StringComparer.Ordinal
+            : StringComparer.OrdinalIgnoreCase;
+
     internal static List<T> OrderRenames<T>(
         IReadOnlyList<T> renames,
         Func<T, string> getOldKey,
         Func<T, string> getNewKey,
         Func<T, string, T> toTemp,
         Func<T, string, T> fromTemp,
-        Func<T, string, string> getTempKey)
+        Func<T, string, string> getTempKey,
+        StringComparer? comparer = null)
     {
         if (renames.Count <= 1)
         {
             return [.. renames];
         }
 
+        var keyComparer = comparer ?? StringComparer.OrdinalIgnoreCase;
         var count = renames.Count;
         var items = new (string OldKey, string NewKey, T Op, bool Emitted)[count];
-        var activeOldCounts = new Dictionary<string, int>(count, StringComparer.OrdinalIgnoreCase);
-        var usedKeys = new HashSet<string>(count * 2, StringComparer.OrdinalIgnoreCase);
+        var activeOldCounts = new Dictionary<string, int>(count, keyComparer);
+        var usedKeys = new HashSet<string>(count * 2, keyComparer);
 
         for (var i = 0; i < count; i++)
         {
@@ -773,14 +782,14 @@ internal static partial class StandaloneSchemaDiffer
             usedKeys.Add(newKey);
         }
 
-        var blockedByOldKey = new Dictionary<string, List<int>>(count, StringComparer.OrdinalIgnoreCase);
+        var blockedByOldKey = new Dictionary<string, List<int>>(count, keyComparer);
         var ready = new Queue<int>(count);
 
         for (var i = 0; i < count; i++)
         {
             var item = items[i];
             if (!activeOldCounts.ContainsKey(item.NewKey) ||
-                string.Equals(item.OldKey, item.NewKey, StringComparison.OrdinalIgnoreCase))
+                keyComparer.Equals(item.OldKey, item.NewKey))
             {
                 ready.Enqueue(i);
             }

@@ -49,7 +49,7 @@ internal static class DbContextBindingAnalyzer
         }
 
         var compilation = ctx.SemanticModel.Compilation;
-        var bindAttrDef = compilation.GetTypeByMetadataName(GeneratorConstants.BindEntityRegistryAttributeMetadataName);
+        var bindAttrDef = ManifestDiscoveryCache.GetWellKnownSymbols(compilation).BindEntityRegistry;
         if (bindAttrDef is not null &&
             classSymbol.GetAttributes().Any(a =>
                 a.AttributeClass is { IsGenericType: true } ac &&
@@ -92,8 +92,9 @@ internal static class DbContextBindingAnalyzer
         }
 
         var compilation = ctx.SemanticModel.Compilation;
-        var dbContextBase = compilation.GetTypeByMetadataName(GeneratorConstants.EfCoreDbContextMetadataName);
-        var bindAttrDef = compilation.GetTypeByMetadataName(GeneratorConstants.BindEntityRegistryAttributeMetadataName);
+        var wellKnown = ManifestDiscoveryCache.GetWellKnownSymbols(compilation);
+        var dbContextBase = wellKnown.DbContext;
+        var bindAttrDef = wellKnown.BindEntityRegistry;
         if (dbContextBase is null || bindAttrDef is null)
         {
             return null;
@@ -123,14 +124,14 @@ internal static class DbContextBindingAnalyzer
         }
 
         var boundRegistries = ParseBoundRegistries(dbContextSymbol, bindAttrDef, typeLocation, diagnostics);
-        var itemAttrDef = compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryItemAttributeMetadataName);
+        var itemAttrDef = wellKnown.EntityRegistryItem;
         var itemOverrides = ParseItemOverrides(dbContextSymbol, itemAttrDef, typeLocation, diagnostics);
         var existingMembers = InspectExistingMembers(compilation, dbContextSymbol, dbContextBase);
-        var wiring = AnalyzeWiring(compilation, dbContextSymbol, dbContextBase, typeLocation, diagnostics);
+        var wiring = AnalyzeWiring(compilation, wellKnown, dbContextSymbol, dbContextBase, typeLocation, diagnostics);
 
-        var defaultRegAttr = compilation.GetTypeByMetadataName(GeneratorConstants.EntityRegistryAttributeMetadataName);
-        var genericRegAttr = compilation.GetTypeByMetadataName(GeneratorConstants.GenericEntityRegistryAttributeMetadataName);
-        var replaceAttrDef = compilation.GetTypeByMetadataName(GeneratorConstants.ReplaceEntityAttributeMetadataName);
+        var defaultRegAttr = wellKnown.EntityRegistry;
+        var genericRegAttr = wellKnown.GenericEntityRegistry;
+        var replaceAttrDef = wellKnown.ReplaceEntity;
         var boundGroups = ImmutableArray.CreateBuilder<BoundRegistryGroupInfo>(boundRegistries.Count);
         var declaredReplacements = ImmutableArray.CreateBuilder<EntityReplacementPair>();
         foreach (var reg in boundRegistries)
@@ -159,6 +160,12 @@ internal static class DbContextBindingAnalyzer
             var groupFullName = ResolveRegistryGroupFullName(defaultRegAttr, genericRegAttr, reg.RegistrySymbol);
             if (groupFullName is null)
             {
+                diagnostics.Add(new PendingDiagnostic(
+                    DiagnosticIds.DbContextMissingSchemaWiring,
+                    typeLocation,
+                    dbContextSymbol.Name,
+                    $"binds registry '{reg.RegistrySymbol.Name}' which is not decorated with [EntityRegistry] or [EntityRegistry<TGroup>]; add [EntityRegistry] to '{reg.RegistrySymbol.Name}' or remove [BindEntityRegistry<{reg.RegistrySymbol.Name}>]",
+                    ReasonCode: "UnmarkedRegistry"));
                 continue;
             }
 
@@ -332,8 +339,9 @@ internal static class DbContextBindingAnalyzer
         INamedTypeSymbol dbContextSymbol,
         INamedTypeSymbol dbContextBase)
     {
-        var dbSetDef = compilation.GetTypeByMetadataName(GeneratorConstants.EfCoreDbSetMetadataName);
-        var queryableDef = compilation.GetTypeByMetadataName(GeneratorConstants.SystemQueryableMetadataName);
+        var wellKnown = ManifestDiscoveryCache.GetWellKnownSymbols(compilation);
+        var dbSetDef = wellKnown.DbSet;
+        var queryableDef = wellKnown.Queryable;
         var existingEntityProps = new HashSet<string>(StringComparer.Ordinal);
         var existingMemberNames = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -697,12 +705,13 @@ internal static class DbContextBindingAnalyzer
 
     private static WiringResult AnalyzeWiring(
         Compilation compilation,
+        CompilationWellKnownSymbols wellKnown,
         INamedTypeSymbol dbContextSymbol,
         INamedTypeSymbol dbContextBase,
         SourceLocationInfo? typeLocation,
         ImmutableArray<PendingDiagnostic>.Builder diagnostics)
     {
-        var databaseModelSymbol = compilation.GetTypeByMetadataName(GeneratorConstants.DatabaseModelMetadataName);
+        var databaseModelSymbol = wellKnown.DatabaseModel;
         if (databaseModelSymbol is null)
         {
             return new WiringResult
@@ -714,13 +723,43 @@ internal static class DbContextBindingAnalyzer
             };
         }
 
-        var modelBuilderSymbol = compilation.GetTypeByMetadataName(GeneratorConstants.EfCoreModelBuilderMetadataName);
+        var modelBuilderSymbol = wellKnown.ModelBuilder;
         var hasExplicitConstructor = dbContextSymbol.InstanceConstructors.Any(static c => !c.IsImplicitlyDeclared);
         var existingOnModelCreating = FindCustomOnModelCreating(dbContextSymbol, dbContextBase, modelBuilderSymbol);
         var existingSchemaMember = FindAccessibleDatabaseModelMember(compilation, dbContextSymbol, databaseModelSymbol);
 
         if (!hasExplicitConstructor && existingOnModelCreating is null)
         {
+            var canGenerateCtor = HasCompatibleBaseOptionsConstructor(dbContextSymbol, dbContextBase, wellKnown);
+            if (!canGenerateCtor)
+            {
+                if (existingSchemaMember is not null)
+                {
+                    var providerKindExisting = ResolveProviderBridge(compilation, dbContextSymbol.Name, typeLocation, diagnostics);
+                    return new WiringResult
+                    {
+                        GenerateConstructor = false,
+                        GenerateOnModelCreating = providerKindExisting != EfCoreProviderKind.None,
+                        ExistingSchemaMemberName = existingSchemaMember,
+                        ProviderKind = providerKindExisting
+                    };
+                }
+
+                diagnostics.Add(new PendingDiagnostic(
+                    DiagnosticIds.DbContextMissingSchemaWiring,
+                    typeLocation,
+                    dbContextSymbol.Name,
+                    "inherits a base DbContext without an accessible 1-parameter DbContextOptions constructor, so constructor auto-wiring was skipped; declare a constructor accepting DbMigratorModel and wire OnModelCreating",
+                    ReasonCode: "MissingBaseOptionsCtor"));
+                return new WiringResult
+                {
+                    GenerateConstructor = false,
+                    GenerateOnModelCreating = false,
+                    ExistingSchemaMemberName = null,
+                    ProviderKind = EfCoreProviderKind.None
+                };
+            }
+
             var providerKind = ResolveProviderBridge(compilation, dbContextSymbol.Name, typeLocation, diagnostics);
             var hasProvider = providerKind != EfCoreProviderKind.None;
             return new WiringResult
@@ -750,7 +789,8 @@ internal static class DbContextBindingAnalyzer
                 DiagnosticIds.DbContextMissingSchemaWiring,
                 typeLocation,
                 dbContextSymbol.Name,
-                "declares a custom constructor without a DbMigratorModel field or property, so OnModelCreating was not auto-generated; override OnModelCreating and call modelBuilder.ApplyDatabaseModelForPostgreSql(schema) or modelBuilder.ApplyDatabaseModelForOracle(schema)"));
+                "declares a custom constructor without a DbMigratorModel field or property, so OnModelCreating was not auto-generated; override OnModelCreating and call modelBuilder.ApplyDatabaseModelForPostgreSql(schema) or modelBuilder.ApplyDatabaseModelForOracle(schema)",
+                ReasonCode: "MissingModel"));
             return new WiringResult
             {
                 GenerateConstructor = false,
@@ -767,7 +807,8 @@ internal static class DbContextBindingAnalyzer
                 DiagnosticIds.DbContextMissingSchemaWiring,
                 methodLoc,
                 dbContextSymbol.Name,
-                "overrides OnModelCreating without calling ApplyDatabaseModelForPostgreSql(...) or ApplyDatabaseModelForOracle(...); bound entity schemas may not be applied to EF Core"));
+                "overrides OnModelCreating without calling ApplyDatabaseModelForPostgreSql(...) or ApplyDatabaseModelForOracle(...); bound entity schemas may not be applied to EF Core",
+                ReasonCode: "MissingApplyCall"));
         }
 
         return new WiringResult
@@ -785,8 +826,9 @@ internal static class DbContextBindingAnalyzer
         SourceLocationInfo? typeLocation,
         ImmutableArray<PendingDiagnostic>.Builder diagnostics)
     {
-        var hasPostgres = compilation.GetTypeByMetadataName(GeneratorConstants.PostgresEfCoreModelBridgeMetadataName) is not null;
-        var hasOracle = compilation.GetTypeByMetadataName(GeneratorConstants.OracleEfCoreModelBridgeMetadataName) is not null;
+        var wellKnown = ManifestDiscoveryCache.GetWellKnownSymbols(compilation);
+        var hasPostgres = wellKnown.PostgresBridge is not null;
+        var hasOracle = wellKnown.OracleBridge is not null;
 
         if (hasPostgres && !hasOracle)
         {
@@ -847,15 +889,74 @@ internal static class DbContextBindingAnalyzer
         return null;
     }
 
+    private static bool HasCompatibleBaseOptionsConstructor(
+        INamedTypeSymbol dbContextSymbol,
+        INamedTypeSymbol dbContextBase,
+        CompilationWellKnownSymbols wellKnown)
+    {
+        var baseType = dbContextSymbol.BaseType;
+        if (baseType is null)
+        {
+            return false;
+        }
+
+        if (SymbolEqualityComparer.Default.Equals(baseType, dbContextBase))
+        {
+            return true;
+        }
+
+        var nonGenericOpts = wellKnown.DbContextOptions;
+        var genericOpts = wellKnown.GenericDbContextOptions;
+        var sameAssembly = SymbolEqualityComparer.Default.Equals(dbContextSymbol.ContainingAssembly, baseType.ContainingAssembly);
+
+        foreach (var ctor in baseType.InstanceConstructors)
+        {
+            if (ctor.Parameters.Length != 1)
+            {
+                continue;
+            }
+
+            var accessible = ctor.DeclaredAccessibility is
+                Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal ||
+                (sameAssembly && ctor.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedAndInternal);
+            if (!accessible)
+            {
+                continue;
+            }
+
+            var paramType = ctor.Parameters[0].Type;
+            if (nonGenericOpts is not null && SymbolEqualityComparer.Default.Equals(paramType, nonGenericOpts))
+            {
+                return true;
+            }
+
+            if (genericOpts is not null &&
+                paramType is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } namedParam &&
+                SymbolEqualityComparer.Default.Equals(namedParam.OriginalDefinition, genericOpts) &&
+                SymbolEqualityComparer.Default.Equals(namedParam.TypeArguments[0], dbContextSymbol))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool CallsApplyDatabaseModel(IMethodSymbol onModelCreatingMethod, INamedTypeSymbol dbContextBase)
     {
         var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        var current = onModelCreatingMethod;
+        var queue = new Queue<IMethodSymbol>();
+        queue.Enqueue(onModelCreatingMethod);
 
-        while (current is not null &&
-               !SymbolEqualityComparer.Default.Equals(current.ContainingType, dbContextBase) &&
-               visited.Add(current))
+        while (queue.Count > 0)
         {
+            var current = queue.Dequeue();
+            if (SymbolEqualityComparer.Default.Equals(current.ContainingType, dbContextBase) ||
+                !visited.Add(current))
+            {
+                continue;
+            }
+
             // If inherited from a metadata-only referenced assembly (no syntax refs), assume base class handles wiring.
             if (current.DeclaringSyntaxReferences.IsDefaultOrEmpty)
             {
@@ -868,41 +969,58 @@ internal static class DbContextBindingAnalyzer
                 var syntax = syntaxRef.GetSyntax();
                 foreach (var node in syntax.DescendantNodes())
                 {
-                    if (node is InvocationExpressionSyntax inv)
+                    if (node is not InvocationExpressionSyntax inv)
                     {
-                        var invokedName = inv.Expression switch
-                        {
-                            MemberAccessExpressionSyntax ma => ma.Name.Identifier.ValueText,
-                            IdentifierNameSyntax id => id.Identifier.ValueText,
-                            _ => null
-                        };
-                        if (string.Equals(invokedName, KnownNames.Methods.ApplyDatabaseModelForPostgreSql, StringComparison.Ordinal) ||
-                            string.Equals(invokedName, KnownNames.Methods.ApplyDatabaseModelForOracle, StringComparison.Ordinal))
-                        {
-                            return true;
-                        }
+                        continue;
                     }
 
-                    if (node is InvocationExpressionSyntax
+                    var invokedName = inv.Expression switch
+                    {
+                        MemberAccessExpressionSyntax ma => ma.Name.Identifier.ValueText,
+                        IdentifierNameSyntax id => id.Identifier.ValueText,
+                        _ => null
+                    };
+                    if (string.Equals(invokedName, KnownNames.Methods.ApplyDatabaseModelForPostgreSql, StringComparison.Ordinal) ||
+                        string.Equals(invokedName, KnownNames.Methods.ApplyDatabaseModelForOracle, StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+
+                    if (inv.Expression is MemberAccessExpressionSyntax
                         {
-                            Expression: MemberAccessExpressionSyntax
-                            {
-                                Expression: BaseExpressionSyntax,
-                                Name.Identifier.ValueText: KnownNames.Methods.OnModelCreating
-                            }
+                            Expression: BaseExpressionSyntax,
+                            Name.Identifier.ValueText: KnownNames.Methods.OnModelCreating
                         })
                     {
                         callsBaseOnModelCreating = true;
+                        continue;
+                    }
+
+                    // Trace helper methods invoked on the same DbContext hierarchy (e.g. ConfigureModel(modelBuilder) or this.ApplySchema(...))
+                    if (invokedName is not null &&
+                        (inv.Expression is IdentifierNameSyntax ||
+                         inv.Expression is MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax }))
+                    {
+                        for (var owner = current.ContainingType;
+                             owner is not null && !SymbolEqualityComparer.Default.Equals(owner, dbContextBase);
+                             owner = owner.BaseType)
+                        {
+                            foreach (var member in owner.GetMembers(invokedName))
+                            {
+                                if (member is IMethodSymbol helper && !visited.Contains(helper))
+                                {
+                                    queue.Enqueue(helper);
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            if (!callsBaseOnModelCreating)
+            if (callsBaseOnModelCreating && current.OverriddenMethod is { } overridden)
             {
-                return false;
+                queue.Enqueue(overridden);
             }
-
-            current = current.OverriddenMethod;
         }
 
         return false;

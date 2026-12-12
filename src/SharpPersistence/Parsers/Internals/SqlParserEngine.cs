@@ -73,7 +73,7 @@ internal sealed class SqlParserEngine
                             column: GetColumnPosition(line.Text, StartPrefix),
                             sqlSource: _sqlSource));
                     }
-                    else
+                    else if (activeTag is null)
                     {
                         sqlBlocks[uniqueTag] = new SqlBlockInfo
                         {
@@ -132,15 +132,19 @@ internal sealed class SqlParserEngine
 
         foreach (var (uniqueTag, blockInfo) in sqlBlocks.Where(b => b.Value is { StartFound: true, EndFound: true }))
         {
-            var sqlContent = new StringBuilder();
-
-            for (var i = blockInfo.StartLine; i < blockInfo.EndLine - 1; i++)
+            string finalSql;
+            if (blockInfo.StartLine < blockInfo.EndLine - 1)
             {
-                var (lineStart, lineLen) = lineRanges[i];
-                sqlContent.Append(source.AsSpan(lineStart, lineLen)).AppendLine();
+                var sliceStart = lineRanges[blockInfo.StartLine].Start;
+                var lastLine = lineRanges[blockInfo.EndLine - 2];
+                var sliceEnd = lastLine.Start + lastLine.Length;
+                finalSql = source.AsSpan(sliceStart, sliceEnd - sliceStart).Trim().ToString();
+            }
+            else
+            {
+                finalSql = string.Empty;
             }
 
-            var finalSql = sqlContent.ToString().Trim();
             if (string.IsNullOrEmpty(finalSql))
             {
                 ValidationErrors.Add(FormatParserExceptionMessage(
@@ -212,11 +216,17 @@ internal sealed class SqlParserEngine
             return string.Empty;
         }
 
-        // Extract everything after the prefix
+        // Extract everything after the prefix, stripping any trailing SQL line comment
         var startIndex = prefixIndex + prefix.Length;
         var extractedTag = startIndex < trimmedLine.Length
             ? trimmedLine[startIndex..].Trim()
             : string.Empty;
+
+        var trailingCommentIndex = extractedTag.IndexOf("--", StringComparison.Ordinal);
+        if (trailingCommentIndex >= 0)
+        {
+            extractedTag = extractedTag[..trailingCommentIndex].Trim();
+        }
 
         if (string.IsNullOrWhiteSpace(extractedTag))
         {

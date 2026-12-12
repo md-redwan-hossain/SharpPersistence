@@ -241,3 +241,19 @@ builder.Property(x => x.Id)
 ```
 
 Properties without a setter (such as `public long Id { get; }`) are ignored by convention, matching EF Core. Explicitly referencing them via `HasKey(...)` or `Property(...)` includes them in the schema.
+
+### Virtual vs. Stored Computed Columns
+
+`HasComputedColumnSql(...)` accepts an optional `stored` flag or chained `.IsStored(bool)`. Pass `stored: false` (or `.IsStored(false)`) to emit `GENERATED ALWAYS AS (...) VIRTUAL` (Oracle, PostgreSQL 18+), or `stored: true` for `STORED`:
+
+```csharp
+builder.Property(x => x.FullName)
+    .HasComputedColumnSql("first_name || ' ' || last_name")
+    .IsStored(false); // VIRTUAL computed column
+```
+
+### Untyped `EntityBuilder` & Standalone Model Building
+
+When writing reflection-free convention callbacks in `ConfigureEntities(...)`, the non-generic `EntityBuilder` exposes string-based overloads (`FindProperty(string name)`, `Property(string name)`, and `HasIndex(params string[] propertyNames)`).
+
+To inspect or build a `DbMigratorModel` directly in tests or tooling without running the full DI container, call `DbMigratorModel.Build(Action<DbMigratorOptionsBuilder>)`.

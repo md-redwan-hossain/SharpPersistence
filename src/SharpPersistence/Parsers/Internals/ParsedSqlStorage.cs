@@ -80,7 +80,23 @@ internal sealed class ParsedSqlStorage : IParsedSqlStorage
 
     public override string ToString()
     {
-        var sb = new StringBuilder();
+        var estimatedLength = 0;
+        if (_frozen is not null)
+        {
+            foreach (var kvp in _frozen)
+            {
+                estimatedLength += kvp.Key.Length + kvp.Value.Length + 16;
+            }
+        }
+        else
+        {
+            foreach (var kvp in _sqlStatements)
+            {
+                estimatedLength += kvp.Key.Length + kvp.Value.Length + 16;
+            }
+        }
+
+        var sb = new StringBuilder(estimatedLength);
         foreach (var tagModel in this)
         {
             sb.Append(tagModel.ToString());

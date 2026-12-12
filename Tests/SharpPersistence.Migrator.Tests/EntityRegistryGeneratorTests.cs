@@ -130,8 +130,8 @@ public sealed class EntityRegistryGeneratorTests
         var registryGen = registryTree.GetText(TestContext.Current.CancellationToken).ToString();
 
         Assert.Contains("void global::SharpPersistence.Migrator.Abstractions.IEntityRegistry.Configure(", registryGen);
-        Assert.Contains("registry.Map<global::DemoApp.Role, global::DemoApp.RoleConfiguration>();", registryGen);
-        Assert.Contains("registry.Map<global::DemoApp.UserRole>();", registryGen);
+        Assert.Contains("registry.Map<global::DemoApp.Role>(configClass: new global::DemoApp.RoleConfiguration(), isReadOnly: false);", registryGen);
+        Assert.Contains("registry.Map<global::DemoApp.UserRole>(isReadOnly: false);", registryGen);
         Assert.Contains("Configure(registry);", registryGen);
     }
 
@@ -210,8 +210,8 @@ public sealed class EntityRegistryGeneratorTests
             .GetText(TestContext.Current.CancellationToken)
             .ToString();
 
-        Assert.Contains("registry.Map<global::AccessControl.Domain.Role, global::AccessControl.Infrastructure.RoleConfiguration>();", aclRegistryText);
-        Assert.Contains("registry.Map<global::AccessControl.Domain.UserRole>();", aclRegistryText);
+        Assert.Contains("registry.Map<global::AccessControl.Domain.Role>(configClass: new global::AccessControl.Infrastructure.RoleConfiguration(), isReadOnly: false);", aclRegistryText);
+        Assert.Contains("registry.Map<global::AccessControl.Domain.UserRole>(isReadOnly: false);", aclRegistryText);
         Assert.DoesNotContain("Invoice", aclRegistryText);
 
         // Root startup project via type-safe [assembly: EntityRegistryRoot]
@@ -512,7 +512,7 @@ public sealed class EntityRegistryGeneratorTests
         Assert.Empty(compileErrors);
 
         var generated = string.Join("\n", result.GeneratedTrees.Select(t => t.ToString()));
-        Assert.Contains("registry.Map<global::OneLineDemo.User>();", generated);
+        Assert.Contains("registry.Map<global::OneLineDemo.User>(isReadOnly: false);", generated);
         Assert.DoesNotContain("Configure(registry);", generated);
     }
 
@@ -680,5 +680,108 @@ public sealed class EntityRegistryGeneratorTests
         var generatedSources = string.Join("\n", outputCompilation.SyntaxTrees.Skip(1).Select(t => t.ToString()));
         Assert.Contains("r.Replace<global::MultiReplaceDemo.StubA, global::MultiReplaceDemo.OwnerA>();", generatedSources, StringComparison.Ordinal);
         Assert.Contains("r.Replace<global::MultiReplaceDemo.StubB, global::MultiReplaceDemo.OwnerB>();", generatedSources, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EntityRegistryGenerator_EmitsExplicitIsReadOnly_MatchingAllEntityAttributesSemantics()
+    {
+        const string source = """
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.Builders;
+
+            namespace ReadOnlyEmitDemo;
+
+            public readonly struct GroupA : IEntityGroup;
+            public readonly struct GroupB : IEntityGroup;
+
+            [Entity<GroupA>(ReadOnly = true)]
+            public sealed class ReadOnlyWithConfig { public int Id { get; set; } }
+
+            [EntityConfiguration<ReadOnlyWithConfig>]
+            public sealed class ReadOnlyWithConfigConfiguration : IEntityConfiguration<ReadOnlyWithConfig>
+            {
+                public void Configure(EntityBuilder<ReadOnlyWithConfig> builder) => builder.ToTable("ro_cfg");
+            }
+
+            [Entity<GroupA>(ReadOnly = true)]
+            public sealed class ReadOnlyPlain { public int Id { get; set; } }
+
+            [Entity<GroupA>(ReadOnly = true)]
+            [Entity]
+            public sealed class MixedReadOnly { public int Id { get; set; } }
+
+            [EntityRegistry<GroupA>]
+            public sealed partial class GroupARegistry : IEntityRegistry;
+            """;
+
+        var (outputComp, diags, runResult) = RunGenerators("ReadOnlyEmitDemo", source);
+
+        Assert.Empty(diags);
+        Assert.Empty(outputComp.GetDiagnostics(TestContext.Current.CancellationToken).Where(d => d.Severity == DiagnosticSeverity.Error));
+
+        var registryGen = runResult.GeneratedTrees
+            .Single(t => t.FilePath.EndsWith("GroupARegistry.g.cs", StringComparison.Ordinal))
+            .GetText(TestContext.Current.CancellationToken)
+            .ToString();
+
+        Assert.Contains("registry.Map<global::ReadOnlyEmitDemo.ReadOnlyWithConfig>(configClass: new global::ReadOnlyEmitDemo.ReadOnlyWithConfigConfiguration(), isReadOnly: true);", registryGen);
+        Assert.Contains("registry.Map<global::ReadOnlyEmitDemo.ReadOnlyPlain>(isReadOnly: true);", registryGen);
+        Assert.Contains("registry.Map<global::ReadOnlyEmitDemo.MixedReadOnly>(isReadOnly: false);", registryGen);
+    }
+
+    [Fact]
+    public void EntityIndexGenerator_WhitespaceShiftAndUnrelatedEdit_KeepsIndexCached()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+
+        var entityTree = CSharpSyntaxTree.ParseText("""
+            using SharpPersistence.Abstractions.Attributes;
+            namespace IndexCacheDemo;
+            public readonly struct BillingGroup : IEntityGroup;
+            [Entity<BillingGroup>]
+            public sealed class Invoice { public int Id { get; set; } }
+            """, parseOptions, path: "Invoice.cs", cancellationToken: ct);
+        var helperTree = CSharpSyntaxTree.ParseText("namespace IndexCacheDemo; public static class Helper { public static int V => 1; }", parseOptions, path: "Helper.cs", cancellationToken: ct);
+
+        var compilation = CSharpCompilation.Create(
+            "IndexCacheDemo",
+            [entityTree, helperTree],
+            BaseReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new EntityIndexGenerator().AsSourceGenerator()],
+            parseOptions: parseOptions,
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+
+        driver = driver.RunGenerators(compilation, ct);
+        Assert.Single(driver.GetRunResult().Results[0].GeneratedSources);
+
+        var shiftedEntityTree = CSharpSyntaxTree.ParseText("""
+
+
+            using SharpPersistence.Abstractions.Attributes;
+            namespace IndexCacheDemo;
+            public readonly struct BillingGroup : IEntityGroup;
+            [Entity<BillingGroup>]
+            public sealed class Invoice { public int Id { get; set; } }
+            """, parseOptions, path: "Invoice.cs", cancellationToken: ct);
+        var editedHelperTree = CSharpSyntaxTree.ParseText("namespace IndexCacheDemo; public static class Helper { public static int V => 2; }", parseOptions, path: "Helper.cs", cancellationToken: ct);
+
+        driver = driver.RunGenerators(
+            compilation.ReplaceSyntaxTree(entityTree, shiftedEntityTree).ReplaceSyntaxTree(helperTree, editedHelperTree),
+            ct);
+
+        var reasons = driver.GetRunResult().Results[0].TrackedOutputSteps
+            .SelectMany(kv => kv.Value)
+            .SelectMany(s => s.Outputs)
+            .Select(o => o.Reason)
+            .ToArray();
+
+        Assert.NotEmpty(reasons);
+        Assert.All(reasons, r => Assert.True(r is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged));
     }
 }

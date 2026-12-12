@@ -25,22 +25,36 @@ interface Props {
   onLoaded: (data: UiDryRun) => void;
 }
 
+const OPS_PAGE_SIZE = 100;
+
 export function DryRunView({ dryRun, onLoaded }: Props) {
   const [loading, setLoading] = useState(dryRun === null);
   const [error, setError] = useState<string | null>(null);
   const [selectedRegistry, setSelectedRegistry] = useState<string | null>(null);
   const [sqlTab, setSqlTab] = useState<"main" | "deferred">("main");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [opSearch, setOpSearch] = useState("");
+  const [debouncedOpSearch, setDebouncedOpSearch] = useState("");
+  const [opOffset, setOpOffset] = useState(0);
+  const [opsPage, setOpsPage] = useState<{
+    registry: string;
+    operations: UiDryRunRegistry["operations"];
+    filteredCount: number;
+    totalCount: number;
+  } | null>(null);
+  const [opsLoading, setOpsLoading] = useState(false);
   const mainRef = useRef<HTMLElement | null>(null);
   const manualAbortRef = useRef<AbortController | null>(null);
+  const opsAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       manualAbortRef.current?.abort();
+      opsAbortRef.current?.abort();
     };
   }, []);
 
-  const loadDryRun = () => {
+  const loadDryRun = (refresh = false) => {
     manualAbortRef.current?.abort();
     const controller = new AbortController();
     manualAbortRef.current = controller;
@@ -48,10 +62,16 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
 
     setLoading(true);
     setError(null);
-    fetchValidatedJson(API_ROUTES.dryRun, UiDryRunSchema, signal)
+    fetchValidatedJson(
+      API_ROUTES.dryRun({ offset: 0, limit: OPS_PAGE_SIZE, refresh }),
+      UiDryRunSchema,
+      signal
+    )
       .then((data) => {
         if (signal.aborted) return;
         onLoaded(data);
+        setOpOffset(0);
+        setOpsPage(null);
         setSelectedRegistry((prev) => {
           if (prev && data.registries.some((r) => r.registryName === prev)) return prev;
           return data.registries.find((r) => r.hasChanges)?.registryName ?? data.registries[0]?.registryName ?? null;
@@ -96,9 +116,66 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
 
   useEffect(() => {
     setSqlTab("main");
+    setOpSearch("");
+    setDebouncedOpSearch("");
+    setOpOffset(0);
+    setOpsPage(null);
     mainRef.current?.scrollTo({ top: 0 });
     window.scrollTo({ top: 0 });
   }, [selectedRegistry]);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const next = opSearch.trim();
+      setDebouncedOpSearch((prev) => {
+        if (prev !== next) setOpOffset(0);
+        return next;
+      });
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [opSearch]);
+
+  useEffect(() => {
+    if (!activeItem) return;
+    if (opOffset === 0 && !debouncedOpSearch) {
+      setOpsPage(null);
+      return;
+    }
+
+    opsAbortRef.current?.abort();
+    const controller = new AbortController();
+    opsAbortRef.current = controller;
+    setOpsLoading(true);
+    fetchValidatedJson(
+      API_ROUTES.dryRun({
+        registry: activeItem.registryName,
+        search: debouncedOpSearch || undefined,
+        offset: opOffset,
+        limit: OPS_PAGE_SIZE,
+        includeSql: false,
+      }),
+      UiDryRunSchema,
+      controller.signal
+    )
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const reg = data.registries[0];
+        if (!reg) return;
+        setOpsPage({
+          registry: reg.registryName,
+          operations: reg.operations,
+          filteredCount: reg.filteredOperationCount || reg.operations.length,
+          totalCount: reg.totalOperationCount || reg.operations.length,
+        });
+      })
+      .catch(() => {
+        // Keep current view on abort or transient failure
+      })
+      .finally(() => {
+        if (opsAbortRef.current === controller) setOpsLoading(false);
+      });
+    return () => controller.abort();
+  }, [activeItem, debouncedOpSearch, opOffset]);
 
   if (loading && !dryRun) {
     return (
@@ -132,7 +209,7 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
               All {dryRun.registries.length} registries match your latest snapshots in{" "}
               <code className="font-mono">DbMigrator/Snapshots/</code>.
             </p>
-            <Button variant="outline" size="sm" className="mt-2" disabled={loading} onClick={() => loadDryRun()}>
+            <Button variant="outline" size="sm" className="mt-2" disabled={loading} onClick={() => loadDryRun(true)}>
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               Re-check
             </Button>
@@ -148,7 +225,7 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
         <span className="text-xs font-semibold text-muted-foreground">
           Pending Changes ({changedRegistries.length})
         </span>
-        <Button variant="ghost" size="icon" disabled={loading} onClick={() => loadDryRun()} title="Refresh dry run">
+        <Button variant="ghost" size="icon" disabled={loading} onClick={() => loadDryRun(true)} title="Refresh dry run">
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
         </Button>
       </div>
@@ -176,7 +253,7 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
                 <span className="truncate">{reg.registryName}</span>
               </span>
               <span className="font-mono text-[11px] tabular-nums shrink-0 opacity-80">
-                {reg.operations.length}
+                {reg.totalOperationCount ?? reg.operations.length}
               </span>
             </button>
           );
@@ -257,30 +334,89 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
               )}
 
               {/* Structured Pending Operations */}
-              <Card className="overflow-hidden">
-                <CardHeader>
-                  <CardTitle>
-                    {activeItem.registryName} — Pending Operations ({activeItem.operations.length})
-                  </CardTitle>
-                </CardHeader>
-                <div className="divide-y divide-border/70">
-                  {activeItem.operations.map((op, idx) => (
-                    <div key={idx} className="px-4 sm:px-5 py-2.5 flex flex-wrap items-baseline gap-2 text-xs">
-                      <Badge
-                        variant={op.kind === "Add" ? "success" : op.kind === "Drop" ? "destructive" : "warning"}
-                        className="w-14 justify-center shrink-0"
-                      >
-                        {op.kind.toUpperCase()}
-                      </Badge>
-                      <Badge variant="outline" className="shrink-0">
-                        {op.objectType}
-                      </Badge>
-                      <span className="font-mono font-semibold text-foreground break-words">{op.target}</span>
-                      <span className="font-mono text-muted-foreground break-words">{op.summary}</span>
+              {(() => {
+                const usePaged = opsPage !== null && opsPage.registry === activeItem.registryName;
+                const displayedOps = usePaged ? opsPage.operations : activeItem.operations;
+                const totalOps = usePaged
+                  ? opsPage.totalCount
+                  : (activeItem.totalOperationCount ?? activeItem.operations.length);
+                const filteredOps = usePaged
+                  ? opsPage.filteredCount
+                  : (activeItem.filteredOperationCount ?? totalOps);
+                const hasMore = opOffset + displayedOps.length < filteredOps;
+                return (
+                  <Card className="overflow-hidden">
+                    <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+                      <CardTitle>
+                        {activeItem.registryName} - Pending Operations ({filteredOps}
+                        {filteredOps !== totalOps ? ` of ${totalOps}` : ""})
+                      </CardTitle>
+                      {totalOps > OPS_PAGE_SIZE && (
+                        <input
+                          type="search"
+                          value={opSearch}
+                          onChange={(e) => setOpSearch(e.target.value)}
+                          placeholder="Filter operations..."
+                          className="h-7 w-48 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground"
+                        />
+                      )}
+                    </CardHeader>
+                    {opsLoading && (
+                      <div className="px-4 py-1.5 text-[11px] text-muted-foreground border-b border-border/70 flex items-center gap-1.5">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        Loading operations...
+                      </div>
+                    )}
+                    <div className="divide-y divide-border/70">
+                      {displayedOps.map((op, idx) => (
+                        <div key={`${opOffset + idx}`} className="px-4 sm:px-5 py-2.5 flex flex-wrap items-baseline gap-2 text-xs">
+                          <Badge
+                            variant={op.kind === "Add" ? "success" : op.kind === "Drop" ? "destructive" : "warning"}
+                            className="w-14 justify-center shrink-0"
+                          >
+                            {op.kind.toUpperCase()}
+                          </Badge>
+                          <Badge variant="outline" className="shrink-0">
+                            {op.objectType}
+                          </Badge>
+                          <span className="font-mono font-semibold text-foreground break-words">{op.target}</span>
+                          <span className="font-mono text-muted-foreground break-words">{op.summary}</span>
+                        </div>
+                      ))}
+                      {displayedOps.length === 0 && !opsLoading && (
+                        <div className="px-4 py-4 text-xs text-muted-foreground">No matching operations.</div>
+                      )}
                     </div>
-                  ))}
-                </div>
-              </Card>
+                    {filteredOps > OPS_PAGE_SIZE && (
+                      <div className="px-4 py-2 border-t border-border/70 flex items-center justify-between text-xs text-muted-foreground">
+                        <span>
+                          Showing {filteredOps === 0 ? 0 : opOffset + 1}-{Math.min(opOffset + displayedOps.length, filteredOps)} of {filteredOps}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            disabled={opOffset === 0 || opsLoading}
+                            onClick={() => setOpOffset((prev) => Math.max(0, prev - OPS_PAGE_SIZE))}
+                          >
+                            Previous
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            disabled={!hasMore || opsLoading}
+                            onClick={() => setOpOffset((prev) => prev + OPS_PAGE_SIZE)}
+                          >
+                            Next
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </Card>
+                );
+              })()}
 
               {/* Incremental SQL */}
               {(activeItem.sqlScript || activeItem.deferredSqlScript) && (
@@ -289,6 +425,11 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
                     <CardTitle>
                       <FileCode2 className="w-4 h-4 text-muted-foreground" />
                       Incremental SQL Preview
+                      {activeItem.sqlTruncated && (
+                        <Badge variant="warning" className="ml-2 text-[10px]">
+                          Truncated (256 KB limit)
+                        </Badge>
+                      )}
                     </CardTitle>
                     {activeItem.deferredSqlScript && (
                       <div className="inline-flex rounded-md border border-border bg-muted p-0.5 text-xs">

@@ -43,16 +43,17 @@ Every predicate/built expression implicitly converts to `string` (`HasCheckConst
 
 ## Fluent Operations
 
-- **Comparisons (value, lambda/column, or `SqlBuiltExpression`):** `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `Between`, `NotBetween`, `In`, `NotIn`, `IsNull`, `IsNotNull`.
+- **Comparisons (value, lambda/column, or `SqlBuiltExpression`):** `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `Between` / `NotBetween` (values, column lambdas `Between(x => x.Min, x => x.Max)`, or expressions), `In` / `NotIn` (`params TProp[]` or `IEnumerable<TProp>`), `IsNull`, `IsNotNull`.
   - `EqualTo(null)` / `NotEqualTo(null)` render `IS NULL` / `IS NOT NULL`.
   - Use `*RawColumn` / `*RawColumns` when comparing against a raw string column name (`EqualToRawColumn("usr_Email")`).
   - `SqlBuiltExpression` (from `Case()` or `Raw(...)`) also supports `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `IsNull`, and `IsNotNull`, returning a `SqlPredicate`.
+  - Custom column mapping: set `ColumnNameResolver` on `SqlCheckConstraintBuilder`; `cc.For<Order>()` returns `SqlEntityScope<Order>`.
 - **Column-level raw predicates:**
   - `col.RawPredicate("~ '^ORD-[0-9]+$'")` — appends a postfix/infix raw condition after the rendered column (`"code" ~ '^ORD-[0-9]+$'`).
   - `col.RawPredicate(c => $"REGEXP_LIKE({c}, '^ORD-[0-9]+$')")` — formats a function-wrapped or multi-reference raw predicate using the rendered column without magic placeholders.
 - **String (`string` columns only):** `.Length()` (returns comparisons only—no math), `.Trim()`, `.Lower()`, `.Upper()`, `.Like(pattern)`, `.NotLike(pattern)`.
   - Reject whitespace: `col.Trim().Length().GreaterThan(0)` (for **Oracle**, use `col.Trim().IsNotNull()` because Oracle treats `''` as `NULL`).
-- **Arithmetic (`INumber<T>` / `INumber<T>?` columns only):** `.Math()` unlocks `.Plus(...)`, `.Minus(...)`, `.MultiplyBy(...)`, `.DivideBy(...)`, `.Modulo(...)`, and `.Abs()`, plus numeric comparisons.
+- **Arithmetic (`INumber<T>` / `INumber<T>?` columns only):** `.Math()` unlocks `.Plus(...)`, `.Minus(...)`, `.MultiplyBy(...)`, `.DivideBy(...)`, `.Modulo(...)` (emits `MOD(a, b)` on Oracle), and `.Abs()`, plus numeric comparisons.
 - **Coalesce:** `.Coalesce(fallbackValue)` or `.Coalesce(x => x.FallbackColumn)`.
 - **Value-converter helpers:**
   - Enums: `.EnumAsString()` (`'Draft'`) / `.EnumAsNumeric()` (`1`, default).

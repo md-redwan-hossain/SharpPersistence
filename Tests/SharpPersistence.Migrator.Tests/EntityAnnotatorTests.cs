@@ -139,4 +139,53 @@ public sealed class EntityAnnotatorTests
         Assert.Throws<ArgumentException>(() => EntityAnnotator.ResolveMarkerAttribute("SalesGroup", null));
         Assert.Throws<ArgumentException>(() => EntityAnnotator.ResolveMarkerAttribute(null, "Demo.Sales.Groups"));
     }
+
+    [Fact]
+    public void AnnotateDirectory_DeduplicatesPartialClassesAcrossFiles_AndPreservesNullableDirective()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"sp-annotator-partial-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var part1Path = Path.Combine(tempRoot, "Order.Part1.cs");
+            var part2Path = Path.Combine(tempRoot, "Order.Part2.cs");
+            File.WriteAllText(part1Path, """
+                #nullable enable
+                namespace Demo.Sales;
+
+                public partial class Order
+                {
+                    public int Id { get; set; }
+                }
+                """);
+            File.WriteAllText(part2Path, """
+                namespace Demo.Sales;
+
+                public partial class Order
+                {
+                    public string? Notes { get; set; }
+                }
+                """);
+
+            var result = EntityAnnotator.AnnotateDirectory(tempRoot, dryRun: false);
+            var modified = result.Items.Where(i => i.Modified).ToList();
+            Assert.Single(modified);
+
+            var part1 = File.ReadAllText(part1Path);
+            var part2 = File.ReadAllText(part2Path);
+            Assert.Equal(1, (part1.Contains("[Entity]") ? 1 : 0) + (part2.Contains("[Entity]") ? 1 : 0));
+            if (part1.Contains("using SharpPersistence.Abstractions.Attributes;"))
+            {
+                Assert.True(part1.IndexOf("#nullable enable", StringComparison.Ordinal) <
+                            part1.IndexOf("using SharpPersistence.Abstractions.Attributes;", StringComparison.Ordinal));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

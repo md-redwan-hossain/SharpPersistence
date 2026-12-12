@@ -248,4 +248,43 @@ public class SqlParserTest
         parsed["PostgresArrayWithSpace"].ShouldContain("ARRAY ['a]b', 'c]d']");
         parsed["TrailingQuery"].ShouldContain("SELECT 1;");
     }
+
+    [Fact]
+    public void ParseFromString_HandlesQuotesInsideBrackets_AndNonNestedBlockCommentsForOracle()
+    {
+        const string sql = """
+            -- #start# BracketLiterals
+            SELECT arr["a]b"], ARRAY[$$x]y$$], arr[N'p]q'] FROM t;
+            -- #end# BracketLiterals
+
+            -- #start# OracleNonNestedComment
+            /* outer /* inner */
+            SELECT 42 FROM dual;
+            -- #end# OracleNonNestedComment
+
+            -- #start# AfterComment
+            SELECT 99;
+            -- #end# AfterComment
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql);
+        parsed.Count().ShouldBe(3);
+        parsed["BracketLiterals"].ShouldContain("ARRAY[$$x]y$$]");
+        parsed["OracleNonNestedComment"].ShouldContain("SELECT 42 FROM dual;");
+        parsed["AfterComment"].ShouldContain("SELECT 99;");
+    }
+
+    [Fact]
+    public void ParseFromString_StripsTrailingLineCommentsOnStartAndEndTags()
+    {
+        const string sql = """
+            -- #start# GetUsers -- main query
+            SELECT id, name FROM users;
+            -- #end# GetUsers -- end of query
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql);
+        parsed.Count().ShouldBe(1);
+        parsed["GetUsers"].ShouldContain("SELECT id, name FROM users;");
+    }
 }

@@ -194,14 +194,21 @@ internal static class TargetAssemblyLoader
 
     public static async ValueTask DisposeAsync(object? owner)
     {
-        switch (owner)
+        try
         {
-            case IAsyncDisposable asyncDisposable:
-                await asyncDisposable.DisposeAsync();
-                break;
-            case IDisposable disposable:
-                disposable.Dispose();
-                break;
+            switch (owner)
+            {
+                case IAsyncDisposable asyncDisposable:
+                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
+                    break;
+                case IDisposable disposable:
+                    disposable.Dispose();
+                    break;
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup; never mask the primary load or command exception.
         }
     }
 
@@ -316,12 +323,14 @@ internal static class TargetAssemblyLoader
 
         if (dll is null && Directory.Exists(binDir))
         {
+            var runtimeTfmSegment = $"{Path.DirectorySeparatorChar}net{Environment.Version.Major}.{Environment.Version.Minor}{Path.DirectorySeparatorChar}";
             dll = Directory.EnumerateFiles(binDir, $"{assemblyName}.dll", SearchOption.AllDirectories)
                 .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}ref{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                             !p.Contains($"{Path.DirectorySeparatorChar}refint{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                             !p.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                             !p.Contains($"{Path.DirectorySeparatorChar}publish{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .OrderByDescending(p => p.Contains(runtimeTfmSegment, StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                .ThenByDescending(File.GetLastWriteTimeUtc)
                 .FirstOrDefault();
         }
 

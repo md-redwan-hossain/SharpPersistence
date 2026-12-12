@@ -66,12 +66,13 @@ internal sealed class TableDefinition
     public List<ForeignKeyDefinition> ForeignKeys { get; } = [];
     private bool _isApplyingEntityConventions;
     private HashSet<string>? _checkConstraintsInCurrentPhase;
+    private ConventionScope? _conventionScope;
 
     public IDisposable BeginConventionScope()
     {
         _isApplyingEntityConventions = true;
         _checkConstraintsInCurrentPhase?.Clear();
-        return new ConventionScope(this);
+        return _conventionScope ??= new ConventionScope(this);
     }
 
     private sealed class ConventionScope(TableDefinition owner) : IDisposable
@@ -157,15 +158,17 @@ internal sealed class TableDefinition
         return col;
     }
 
-    private static readonly ConcurrentDictionary<(Type Type, string PropName), PropertyInfo?> PublicPropertyCache = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, ConcurrentDictionary<string, PropertyInfo?>> PublicPropertyCache = new();
 
-    private static PropertyInfo? FindPublicInstanceProperty(Type type, string propName) =>
-        PublicPropertyCache.GetOrAdd((type, propName), static key =>
+    private static PropertyInfo? FindPublicInstanceProperty(Type type, string propName)
+    {
+        var typeProps = PublicPropertyCache.GetOrCreateValue(type);
+        return typeProps.GetOrAdd(propName, static (name, t) =>
         {
-            var current = key.Type;
+            var current = t;
             while (current is not null)
             {
-                var prop = current.GetProperty(key.PropName, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                var prop = current.GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                 if (prop is not null)
                 {
                     return prop;
@@ -175,7 +178,8 @@ internal sealed class TableDefinition
             }
 
             return null;
-        });
+        }, type);
+    }
 
     public void IgnoreProperty(string propName)
     {
@@ -276,7 +280,9 @@ internal sealed class TableDefinition
     }
 
     public string? ResolveMappedColumnName(string propertyName) =>
-        ColumnsByProp.TryGetValue(propertyName, out var col) ? col.ColumnName : null;
+        !IgnoredProperties.Contains(propertyName) && ColumnsByProp.TryGetValue(propertyName, out var col)
+            ? (IsPostgresXmin(col) ? "xmin" : NamingFormatter.TruncateIdentifier(col.ColumnName, Dialect))
+            : null;
 
     public IndexDefinition AddIndex(IReadOnlyList<string> propNames)
     {

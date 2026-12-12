@@ -140,10 +140,10 @@ builder.Services.AddDbMigrator(opt =>
 You can also declare replacements directly on your registry class with **`[ReplaceEntity<TStub, TOwner>]`**, and the source generator automatically emits them inside `AddGeneratedEntityRegistries()`:
 
 ```csharp
-[EntityRegistry("AccessControl")]
+[EntityRegistry]
 [ReplaceEntity<RefUser, User>]
 [ReplaceEntity<RefCompany, Company>]
-public partial class AccessControlRegistry : IEntityRegistry;
+public sealed partial class AccessControlRegistry : IEntityRegistry;
 ```
 
 With `ReplaceEntityTypes` or `[ReplaceEntity<TStub, TOwner>]` in place:

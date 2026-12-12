@@ -126,9 +126,15 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                 compilation.GetTypeByMetadataName(ParsedSqlStorageMetadataName) is not null,
                 compilation.AssemblyName ?? "SharpPersistence"));
 
+        var isActive = options
+            .Combine(compilationMeta)
+            .Select(static (pair, _) => pair.Left.IsEnabled && pair.Right.HasParsedSqlStorage);
+
         var parsedSqlFiles = context.AdditionalTextsProvider
             .Where(static text => text.Path.EndsWith(".sql", StringComparison.OrdinalIgnoreCase))
-            .Select(static (text, ct) => ParseSqlFile(text.Path, text.GetText(ct)?.ToString()))
+            .Combine(isActive)
+            .Where(static pair => pair.Right)
+            .Select(static (pair, ct) => ParseSqlFile(pair.Left.Path, pair.Left.GetText(ct)?.ToString()))
             .Collect()
             .Select(static (arr, _) => new EquatableArray<ParsedSqlFile>(arr));
 
@@ -574,7 +580,13 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
         }
 
         col = idx + prefix.Length;
-        tag = col < len ? lineText.Substring(col).Trim() : string.Empty;
+        var rawTag = col < len ? lineText.Substring(col) : string.Empty;
+        var trailingCommentIdx = rawTag.IndexOf("--", StringComparison.Ordinal);
+        if (trailingCommentIdx >= 0)
+        {
+            rawTag = rawTag.Substring(0, trailingCommentIdx);
+        }
+        tag = rawTag.Trim();
         return true;
     }
 

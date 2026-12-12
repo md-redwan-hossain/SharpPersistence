@@ -175,5 +175,5 @@ To opt an assembly out of JSON payload discovery, add `[assembly: DisableJsonPay
 
 `SharpPersistence.Abstractions` also includes:
 * `IParsedSqlStorage` (see [SQL Parser & ParsedSqlStorage](/core/sql-parser)) and SQL value objects (`ParsedSql`, `SqlFile`, `SqlLine`, `SqlBlockInfo`).
-* Query/projection DTO helpers: `EntityKey<TKey>`, `KeyData<TKey, TData>`, and `PagedData<T>`.
-* `[HideFromDbContextAssemblyScan]` attribute for excluding EF Core `IEntityTypeConfiguration<T>` classes from assembly scanning when migrating gradually.
+* Query/projection DTO helpers: `EntityKey<TKey>`, `KeyData<TKey, TData>`, and `PagedData<T>`, plus `[HideFromDbContextAssemblyScan]` (paired with `ModelBuilder.ApplyScannedConfigurationsFromAssembly(...)` in `SharpPersistence.EfCore`).
+* Pagination extensions: `EnumerableOffsetPaginate` and `QueryableOffsetPaginate` (`OffsetPaginate(pageNo, pageSize)`).

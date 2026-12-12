@@ -157,7 +157,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     }
 
     [Fact]
-    public async Task CodeFix_Does_Not_Add_Duplicate_Bind_When_Invalid_Bind_Exists()
+    public async Task CodeFix_Fixes_Invalid_Bind_InPlace_Without_Adding_Duplicate()
     {
         var constrainedSource = """
             using SharpPersistence.Abstractions.Attributes;
@@ -172,8 +172,12 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
             """;
 
         var (actions, fixedText) = await ApplyCodeFixAsync(constrainedSource);
-        actions.ShouldBeEmpty();
-        fixedText.ShouldBeNull();
+        actions.Length.ShouldBe(1);
+        actions[0].Title.ShouldBe("Fix Bind<T> method signature");
+        fixedText.ShouldNotBeNull();
+        fixedText.ShouldNotContain("where T");
+        fixedText.IndexOf("Bind<T>", StringComparison.Ordinal)
+            .ShouldBe(fixedText.LastIndexOf("Bind<T>", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -221,13 +225,15 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     }
 
     [Fact]
-    public void Reports_SPJP001_For_Array_In_RegisterJsonPayload_And_Respects_DisableDiscovery()
+    public void Accepts_Valid_Array_And_Reports_SPJP001_For_Invalid_Array_Element_And_Respects_DisableDiscovery()
     {
         var ct = TestContext.Current.CancellationToken;
         var arraySource = """
+            using System;
             using SharpPersistence.Abstractions.Attributes;
 
             [assembly: RegisterJsonPayload<int[]>]
+            [assembly: RegisterJsonPayload<IDisposable[]>]
             """;
 
         var arrayCompilation = CSharpCompilation.Create(
@@ -238,7 +244,8 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
 
         GeneratorDriver arrayDriver = CSharpGeneratorDriver.Create(new JsonPayloadGenerator());
         arrayDriver = arrayDriver.RunGeneratorsAndUpdateCompilation(arrayCompilation, out _, out _, ct);
-        arrayDriver.GetRunResult().Diagnostics.ShouldContain(d => d.Id == "SPJP001");
+        var arrayDiagnostics = arrayDriver.GetRunResult().Diagnostics;
+        arrayDiagnostics.Count(d => d.Id == "SPJP001").ShouldBe(1);
 
         var disabledSource = """
             using SharpPersistence.Abstractions.Attributes;

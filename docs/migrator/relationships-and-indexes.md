@@ -50,6 +50,7 @@ builder.HasForeignKey(x => x.PrimaryAddressId)
 * `DbReferentialAction.Restrict`
 * `DbReferentialAction.Cascade`
 * `DbReferentialAction.SetNull`
+* `DbReferentialAction.SetDefault` *(PostgreSQL only; throws `NotSupportedException` on Oracle because Oracle foreign keys do not support `ON DELETE SET DEFAULT`)*
 
 ## Indexes
 

@@ -1,4 +1,4 @@
-@baseUrl = http://localhost:5000
+@baseUrl = http://localhost:5280
 
 ### 1. List categories
 GET {{baseUrl}}/api/categories

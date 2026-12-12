@@ -29,10 +29,13 @@ var cc = new SqlCheckConstraintBuilder
 {
     Dialect = SqlDialect.Oracle,
     IdentifierCase = SqlIdentifierCase.UpperSnakeCase,
-    DelimitIdentifiers = true
+    DelimitIdentifiers = true,
+    // Optional: override column-name resolution (e.g., to match [Column] or migrator naming rules)
+    ColumnNameResolver = null
 };
 
-var order = cc.For<Order>();
+// Returns SqlEntityScope<Order> bound to the parent builder's settings
+SqlEntityScope<Order> order = cc.For<Order>();
 string sql = order.Column(x => x.Total).GreaterThan(0m);
 // -> ("TOTAL" > 0)
 ```
@@ -53,12 +56,16 @@ Supports values, same-entity column lambdas, `SqlColumnBuilder`, and `SqlBuiltEx
 
 * `EqualTo`, `NotEqualTo` (`EqualTo(null)` / `NotEqualTo(null)` emit `IS NULL` / `IS NOT NULL`)
 * `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`
-* `Between`, `NotBetween`, `In`, `NotIn`, `IsNull`, `IsNotNull`
+* `Between`, `NotBetween` (values, column lambdas `Between(x => x.Min, x => x.Max)`, or built expressions)
+* `In`, `NotIn` (`params TProp[]` or `IEnumerable<TProp>`)
+* `IsNull`, `IsNotNull`
 * `*RawColumn` / `*RawColumns` when comparing against a raw column name string
 
 ```csharp
 cc.Column(x => x.EndDate).GreaterThanOrEqual(x => x.StartDate);
 cc.Column(x => x.Discount).Between(0m, 100m);
+cc.Column(x => x.Amount).Between(x => x.MinAmount, x => x.MaxAmount);
+cc.Column(x => x.Currency).In((IEnumerable<string>)allowedCurrencies);
 cc.NestedColumn(x => x.ShippingAddress.Country).Length().In(2, 3);
 cc.RawColumn<Guid>("tenant_id").NotEqualTo(Guid.Empty);
 ```
@@ -77,7 +84,7 @@ cc.Column(x => x.Code).Trim().IsNotNull();
 
 ### Arithmetic & Coalesce
 
-Available on `INumber<T>` columns via `.Math()` (`Plus`, `Minus`, `MultiplyBy`, `DivideBy`, `Modulo`, `Abs`) and `.Coalesce(...)`:
+Available on `INumber<T>` columns via `.Math()` (`Plus`, `Minus`, `MultiplyBy`, `DivideBy`, `Modulo`, `Abs`) and `.Coalesce(...)`. On Oracle, `Modulo` emits `MOD(a, b)` automatically instead of `%`.
 
 ```csharp
 cc.Column(x => x.Subtotal)

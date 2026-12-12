@@ -599,13 +599,14 @@ internal sealed class TranslateEfMigrationCommand : AsyncCommand<TranslateEfSett
 {
     public override async Task<int> ExecuteAsync(CommandContext context, TranslateEfSettings settings)
     {
+        var ct = CliEnvironment.CancellationToken;
         var dir = PathGuard.EnsureReadableDirectory(settings.SourcePath, "--source-path");
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var translated = await CliStatus.RunAsync(
                 "Translating EF Core migrations...",
-                () => manager.TranslateEfCoreMigrationsAsync(dir, dryRun: settings.DryRun)).ConfigureAwait(false);
+                () => manager.TranslateEfCoreMigrationsAsync(dir, dryRun: settings.DryRun, ct: ct)).ConfigureAwait(false);
             if (translated.Count == 0)
             {
                 AnsiConsole.MarkupLine($"[grey]No EF Core migrations found in: {Markup.Escape(dir)}[/]");
@@ -640,7 +641,8 @@ internal sealed class SyncEfCoreHistoryCommand : AsyncCommand<SyncEfCoreHistoryS
 {
     public override async Task<int> ExecuteAsync(CommandContext context, SyncEfCoreHistorySettings settings)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var result = await CliStatus.RunAsync(
@@ -648,7 +650,8 @@ internal sealed class SyncEfCoreHistoryCommand : AsyncCommand<SyncEfCoreHistoryS
                 () => manager.SyncEfCoreHistoryDetailedAsync(
                     dryRun: settings.DryRun,
                     schema: settings.Schema,
-                    efHistoryTable: settings.EfHistoryTable)).ConfigureAwait(false);
+                    efHistoryTable: settings.EfHistoryTable,
+                    ct: ct)).ConfigureAwait(false);
 
             if (result.SyncedScripts.Count == 0)
             {

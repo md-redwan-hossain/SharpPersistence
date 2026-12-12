@@ -95,17 +95,28 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
 
                 case DiagnosticIds.DbContextMissingSchemaWiring:
                     if (node.FirstAncestorOrSelf<MethodDeclarationSyntax>() is { Identifier.ValueText: KnownNames.Methods.OnModelCreating } omcMethod &&
-                        omcMethod.Parent is TypeDeclarationSyntax omcType &&
-                        HasBindEntityRegistryAttribute(omcType))
+                        omcMethod.Parent is TypeDeclarationSyntax omcType)
                     {
-                        context.RegisterCodeFix(
-                            CodeAction.Create(
-                                title: "Convert to partial void OnModelCreatingPartial",
-                                createChangedDocument: ct => ConvertToOnModelCreatingPartialAsync(context.Document, omcMethod, ct),
-                                equivalenceKey: $"{DiagnosticIds.DbContextMissingSchemaWiring}_ConvertToOnModelCreatingPartial"),
-                            diagnostic);
+                        var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
+                        if (HasBindEntityRegistryAttribute(semanticModel, omcType))
+                        {
+                            context.RegisterCodeFix(
+                                CodeAction.Create(
+                                    title: "Convert to partial void OnModelCreatingPartial",
+                                    createChangedDocument: ct => ConvertToOnModelCreatingPartialAsync(context.Document, omcMethod, ct),
+                                    equivalenceKey: $"{DiagnosticIds.DbContextMissingSchemaWiring}_ConvertToOnModelCreatingPartial"),
+                                diagnostic);
+                            break;
+                        }
                     }
-                    else if (node.FirstAncestorOrSelf<ClassDeclarationSyntax>() is { } wiringClass)
+
+                    var canWireModel = diagnostic.Properties.TryGetValue("Reason", out var reason)
+                        ? reason is "MissingModel" or "MissingBaseOptionsCtor"
+                        : !diagnostic.GetMessage().Contains("binds registry", StringComparison.OrdinalIgnoreCase) &&
+                          !diagnostic.GetMessage().Contains("overrides OnModelCreating", StringComparison.OrdinalIgnoreCase);
+
+                    if (canWireModel &&
+                        node.FirstAncestorOrSelf<ClassDeclarationSyntax>() is { } wiringClass)
                     {
                         context.RegisterCodeFix(
                             CodeAction.Create(
@@ -322,8 +333,30 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         }
         else if (updated.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList() is { Count: > 0 } ctors)
         {
-            var delegatingSet = new HashSet<ConstructorDeclarationSyntax>(
-                ctors.Where(c => c.Initializer is { ThisOrBaseKeyword: var kw } && kw.IsKind(SyntaxKind.ThisKeyword)));
+            var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            var delegatingTargets = new Dictionary<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax?>();
+            foreach (var ctor in ctors)
+            {
+                if (ctor.Initializer is { ThisOrBaseKeyword: var kw } init && kw.IsKind(SyntaxKind.ThisKeyword))
+                {
+                    ConstructorDeclarationSyntax? resolvedTarget = null;
+                    if (semanticModel?.GetSymbolInfo(init, cancellationToken).Symbol is IMethodSymbol targetSym)
+                    {
+                        foreach (var candidate in ctors)
+                        {
+                            if (candidate != ctor &&
+                                SymbolEqualityComparer.Default.Equals(semanticModel.GetDeclaredSymbol(candidate, cancellationToken), targetSym))
+                            {
+                                resolvedTarget = candidate;
+                                break;
+                            }
+                        }
+                    }
+
+                    resolvedTarget ??= ctors.FirstOrDefault(c => c != ctor && c.ParameterList.Parameters.Count == init.ArgumentList.Arguments.Count);
+                    delegatingTargets[ctor] = resolvedTarget;
+                }
+            }
 
             updated = updated.ReplaceNodes(ctors, (ctor, _) =>
             {
@@ -331,11 +364,10 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                 var param = CreateDbModelParameter(dbModelType, paramName);
                 var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, param));
 
-                if (delegatingSet.Contains(ctor))
+                if (delegatingTargets.TryGetValue(ctor, out var targetCtor))
                 {
                     if (newCtor.Initializer is { ArgumentList: { } argList } init)
                     {
-                        var targetCtor = ctors.FirstOrDefault(c => c != ctor && c.ParameterList.Parameters.Count == argList.Arguments.Count);
                         var argInsert = targetCtor is not null
                             ? Math.Min(GetDbModelInsertIndex(targetCtor.ParameterList), argList.Arguments.Count)
                             : argList.Arguments.Count;
@@ -390,14 +422,27 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         return document.WithSyntaxRoot(newRoot);
     }
 
-    private static bool HasBindEntityRegistryAttribute(TypeDeclarationSyntax typeDecl) =>
-        typeDecl.AttributeLists
+    private static bool HasBindEntityRegistryAttribute(SemanticModel? semanticModel, TypeDeclarationSyntax typeDecl)
+    {
+        if (semanticModel?.GetDeclaredSymbol(typeDecl) is INamedTypeSymbol symbol)
+        {
+            foreach (var attr in symbol.GetAttributes())
+            {
+                if (attr.AttributeClass is { Name: "BindEntityRegistryAttribute" })
+                {
+                    return true;
+                }
+            }
+        }
+
+        return typeDecl.AttributeLists
             .SelectMany(static list => list.Attributes)
             .Any(static attr =>
             {
                 var text = attr.Name.ToString();
                 return text.Contains("BindEntityRegistry", StringComparison.Ordinal);
             });
+    }
 
     private static string ResolveUniqueParamName(SeparatedSyntaxList<ParameterSyntax> existing, string baseName)
     {

@@ -144,7 +144,7 @@ internal sealed class DoctorEntityValidator(
         if (!tb.ExcludeFromMigrations)
         {
             var colPairs = tb.ColumnsByProp.Values
-                .Select(static c => (c.PropertyName, c.ColumnName))
+                .Select(c => (c.PropertyName, NamingFormatter.TruncateIdentifier(c.ColumnName, tb.Dialect)))
                 .ToList();
             foreach (var (firstProp, secondProp, colName) in SchemaFinalizer.FindColumnNameCollisions(colPairs, tb.Dialect))
             {
@@ -245,7 +245,7 @@ internal sealed class DoctorEntityValidator(
         string? pkName = null;
         if (tb.PkProperties.Count > 0 && tb.PkProperties.All(tb.ColumnsByProp.ContainsKey))
         {
-            pkCols = tb.PkProperties.Select(p => tb.ColumnsByProp[p].ColumnName).ToList();
+            pkCols = tb.PkProperties.Select(p => NamingFormatter.TruncateIdentifier(tb.ColumnsByProp[p].ColumnName, tb.Dialect)).ToList();
             var pkPrefix = NamingFormatter.FormatPrefix("pk", tb.IdentifierCase);
             pkName = NamingFormatter.TruncateIdentifier(tb.PkName ?? $"{pkPrefix}_{tb.TableName}", tb.Dialect);
         }
@@ -254,11 +254,11 @@ internal sealed class DoctorEntityValidator(
             ? tb.TableName
             : $"{tb.Schema}.{tb.TableName}";
 
-        foreach (var collision in SchemaFinalizer.FindIndexCollisions(pkName, pkCols, resolvedIndexes))
+        foreach (var collision in SchemaFinalizer.FindIndexCollisions(pkName, pkCols, resolvedIndexes, tb.Dialect))
         {
             items.Add(new DoctorCheckItem(
                 DoctorSeverity.Error,
-                SchemaFinalizer.FormatIndexCollisionMessage(fullTableName, collision),
+                SchemaFinalizer.FormatIndexCollisionMessage(fullTableName, collision, tb.Dialect),
                 Hint: collision.IsPrimaryKeyOverlap
                     ? "Remove this redundant index; the primary key already creates an index on these columns."
                     : "Remove one of the duplicate HasIndex(...) calls, or add a distinct .HasFilter(...) if a partial index was intended.",
@@ -267,12 +267,13 @@ internal sealed class DoctorEntityValidator(
 
         var colsByName = new Dictionary<string, (string PropertyName, string ColumnName, string SqlType)>(
             tb.ColumnsByProp.Count,
-            StringComparer.OrdinalIgnoreCase);
+            tb.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
         foreach (var col in tb.ColumnsByProp.Values)
         {
             if (resolvedSqlTypes.TryGetValue(col.PropertyName, out var sqlType))
             {
-                colsByName.TryAdd(col.ColumnName, (col.PropertyName, col.ColumnName, sqlType));
+                var truncatedCol = NamingFormatter.TruncateIdentifier(col.ColumnName, tb.Dialect);
+                colsByName.TryAdd(truncatedCol, (col.PropertyName, truncatedCol, sqlType));
             }
         }
 

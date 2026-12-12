@@ -15,6 +15,7 @@ namespace SharpPersistence.Abstractions.CodeFixes;
 public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
 {
     private const string AddBindMethodTitle = "Generate Bind<T> method";
+    private const string FixBindMethodTitle = "Fix Bind<T> method signature";
 
     public override ImmutableArray<string> FixableDiagnosticIds =>
         [JsonPayloadDiagnosticIds.MissingOrInvalidBindMethod];
@@ -40,14 +41,21 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
         diagnostic.Properties.TryGetValue(JsonPayloadKnownNames.ContextTypePropertyKey, out var contextType);
 
         var expectedParamCount = string.IsNullOrEmpty(contextType) ? 0 : 1;
-        var hasExistingBind = classDecl.Members
+        var matchingGenericBind = classDecl.Members
             .OfType<MethodDeclarationSyntax>()
-            .Any(m =>
+            .FirstOrDefault(m =>
                 m.Identifier.Text == JsonPayloadKnownNames.BindMethodName &&
+                m.TypeParameterList?.Parameters.Count == 1 &&
                 m.ParameterList.Parameters.Count == expectedParamCount);
 
-        if (hasExistingBind)
+        if (matchingGenericBind is not null)
         {
+            context.RegisterCodeFix(
+                CodeAction.Create(
+                    title: FixBindMethodTitle,
+                    createChangedDocument: ct => FixBindMethodAsync(context.Document, matchingGenericBind, contextType, ct),
+                    equivalenceKey: FixBindMethodTitle),
+                diagnostic);
             return;
         }
 
@@ -57,6 +65,65 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
                 createChangedDocument: ct => AddBindMethodAsync(context.Document, classDecl, contextType, ct),
                 equivalenceKey: AddBindMethodTitle),
             diagnostic);
+    }
+
+    private static async Task<Document> FixBindMethodAsync(
+        Document document,
+        MethodDeclarationSyntax methodDecl,
+        string? contextType,
+        CancellationToken cancellationToken)
+    {
+        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return document;
+        }
+
+        var updated = methodDecl;
+
+        if (!updated.Modifiers.Any(SyntaxKind.StaticKeyword))
+        {
+            updated = updated.AddModifiers(SyntaxFactory.Token(SyntaxKind.StaticKeyword));
+        }
+
+        if (updated.ReturnType is not PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword })
+        {
+            updated = updated.WithReturnType(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword)));
+            if (updated.ExpressionBody is { Expression: var expr } &&
+                expr is not (InvocationExpressionSyntax or AssignmentExpressionSyntax or ObjectCreationExpressionSyntax or PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax or AwaitExpressionSyntax))
+            {
+                updated = updated
+                    .WithExpressionBody(null)
+                    .WithSemicolonToken(default)
+                    .WithBody(SyntaxFactory.Block());
+            }
+        }
+
+        if (updated.ConstraintClauses.Count > 0)
+        {
+            updated = updated.WithConstraintClauses(default);
+        }
+
+        if (!string.IsNullOrEmpty(contextType) && updated.ParameterList.Parameters.Count == 1)
+        {
+            var existingParam = updated.ParameterList.Parameters[0];
+            var cleanModifiers = SyntaxFactory.TokenList(
+                existingParam.Modifiers.Where(static t =>
+                    !t.IsKind(SyntaxKind.RefKeyword) &&
+                    !t.IsKind(SyntaxKind.OutKeyword) &&
+                    !t.IsKind(SyntaxKind.InKeyword) &&
+                    !t.IsKind(SyntaxKind.ParamsKeyword) &&
+                    !t.IsKind(SyntaxKind.ReadOnlyKeyword) &&
+                    !t.IsKind(SyntaxKind.ScopedKeyword)));
+            var fixedParam = existingParam
+                .WithModifiers(cleanModifiers)
+                .WithType(SyntaxFactory.ParseTypeName(contextType!).WithAdditionalAnnotations(Simplifier.Annotation));
+            updated = updated.WithParameterList(
+                updated.ParameterList.WithParameters(SyntaxFactory.SingletonSeparatedList(fixedParam)));
+        }
+
+        updated = updated.WithAdditionalAnnotations(Formatter.Annotation);
+        return document.WithSyntaxRoot(root.ReplaceNode(methodDecl, updated));
     }
 
     private static async Task<Document> AddBindMethodAsync(

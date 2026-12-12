@@ -542,7 +542,8 @@ internal static partial class UiDdlCatalogChecker
             {
                 var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
                 var oldCol = Unquote(m.Groups[2].Value, dialect);
-                dto = new UiDdlStatementDto(index, "RENAME", "Column", schema, table, oldCol, $"{FormatTarget(schema, table)}.{oldCol}", originalSql);
+                var newCol = Unquote(m.Groups[3].Value, dialect);
+                dto = new UiDdlStatementDto(index, "RENAME", "Column", schema, table, oldCol, $"{FormatTarget(schema, table)}.{oldCol}", originalSql, newCol);
                 return true;
             }
 
@@ -550,28 +551,32 @@ internal static partial class UiDdlCatalogChecker
             {
                 var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
                 var oldCon = Unquote(m.Groups[2].Value, dialect);
-                dto = new UiDdlStatementDto(index, "RENAME", "Constraint", schema, table, oldCon, oldCon, originalSql);
+                var newCon = Unquote(m.Groups[3].Value, dialect);
+                dto = new UiDdlStatementDto(index, "RENAME", "Constraint", schema, table, oldCon, oldCon, originalSql, newCon);
                 return true;
             }
 
             if ((m = RenameTableRx().Match(clean)).Success)
             {
                 var (schema, oldTable) = SplitQualified(m.Groups[1].Value, dialect);
-                dto = new UiDdlStatementDto(index, "RENAME", "Table", schema, oldTable, oldTable, FormatTarget(schema, oldTable), originalSql);
+                var newTable = Unquote(m.Groups[2].Value, dialect);
+                dto = new UiDdlStatementDto(index, "RENAME", "Table", schema, oldTable, oldTable, FormatTarget(schema, oldTable), originalSql, newTable);
                 return true;
             }
 
             if ((m = RenameIndexRx().Match(clean)).Success)
             {
                 var (schema, oldIdx) = SplitQualified(m.Groups[1].Value, dialect);
-                dto = new UiDdlStatementDto(index, "RENAME", "Index", schema, null, oldIdx, FormatTarget(schema, oldIdx), originalSql);
+                var newIdx = Unquote(m.Groups[2].Value, dialect);
+                dto = new UiDdlStatementDto(index, "RENAME", "Index", schema, null, oldIdx, FormatTarget(schema, oldIdx), originalSql, newIdx);
                 return true;
             }
 
             if ((m = RenameSequenceRx().Match(clean)).Success)
             {
                 var (schema, oldSeq) = SplitQualified(m.Groups[1].Value, dialect);
-                dto = new UiDdlStatementDto(index, "RENAME", "Sequence", schema, null, oldSeq, FormatTarget(schema, oldSeq), originalSql);
+                var newSeq = Unquote(m.Groups[2].Value, dialect);
+                dto = new UiDdlStatementDto(index, "RENAME", "Sequence", schema, null, oldSeq, FormatTarget(schema, oldSeq), originalSql, newSeq);
                 return true;
             }
         }
@@ -833,19 +838,19 @@ internal static partial class UiDdlCatalogChecker
     [GeneratedRegex(@"\A\s*DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex DropTypeRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+COLUMN\s+(""(?:[^""]|"""")+""|\w+)\s+TO\s+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+RENAME\s+COLUMN\s+("(?:[^"]|"")+"|\w+)\s+TO\s+("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex RenameColumnRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+CONSTRAINT\s+(""(?:[^""]|"""")+""|\w+)\s+TO\s+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+RENAME\s+CONSTRAINT\s+("(?:[^"]|"")+"|\w+)\s+TO\s+("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex RenameConstraintRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+TO\s+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+RENAME\s+TO\s+("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex RenameTableRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+INDEX\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+TO\s+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+INDEX\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+RENAME\s+TO\s+("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex RenameIndexRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+RENAME\s+TO\s+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+RENAME\s+TO\s+("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex RenameSequenceRx();
 
     [GeneratedRegex(@"\bTHEN\b", RegexOptions.IgnoreCase)]

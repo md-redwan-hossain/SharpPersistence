@@ -37,13 +37,25 @@ export function MigrationsView({
   onAdaptReportLoaded,
 }: Props) {
   const [subTab, setSubTab] = useState<SubTab>("runlist");
+  const [visitedTabs, setVisitedTabs] = useState<Record<SubTab, boolean>>({
+    runlist: true,
+    "dry-run": false,
+    repair: false,
+    adapt: false,
+  });
+
+  const selectSubTab = (next: SubTab) => {
+    setSubTab(next);
+    setVisitedTabs((prev) => (prev[next] ? prev : { ...prev, [next]: true }));
+  };
 
   const missingCount = repairScan
-    ? repairScan.registriesWithMissing.reduce((acc, r) => acc + r.missingObjects.length, 0)
+    ? (repairScan.totalMissingCount ||
+        repairScan.registriesWithMissing.reduce((acc, r) => acc + r.missingObjects.length, 0))
     : 0;
 
   const adaptNeedsAlignment = adaptReport
-    ? adaptReport.tables.filter((t) => !t.isAligned).length
+    ? (adaptReport.needsAlignmentCount || adaptReport.tables.filter((t) => !t.isAligned).length)
     : 0;
 
   return (
@@ -52,7 +64,7 @@ export function MigrationsView({
       <div className="px-3 sm:px-4 py-2 border-b border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex max-w-full overflow-x-auto items-center rounded-lg bg-muted p-0.5 border border-border">
           <button
-            onClick={() => setSubTab("runlist")}
+            onClick={() => selectSubTab("runlist")}
             className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
               subTab === "runlist"
                 ? "bg-background text-foreground shadow-xs"
@@ -77,7 +89,7 @@ export function MigrationsView({
           </button>
 
           <button
-            onClick={() => setSubTab("dry-run")}
+            onClick={() => selectSubTab("dry-run")}
             className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
               subTab === "dry-run"
                 ? "bg-background text-foreground shadow-xs"
@@ -97,7 +109,7 @@ export function MigrationsView({
           </button>
 
           <button
-            onClick={() => setSubTab("repair")}
+            onClick={() => selectSubTab("repair")}
             className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
               subTab === "repair"
                 ? "bg-background text-foreground shadow-xs"
@@ -114,7 +126,7 @@ export function MigrationsView({
           </button>
 
           <button
-            onClick={() => setSubTab("adapt")}
+            onClick={() => selectSubTab("adapt")}
             className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
               subTab === "adapt"
                 ? "bg-background text-foreground shadow-xs"
@@ -142,23 +154,34 @@ export function MigrationsView({
         </span>
       </div>
 
-      {subTab === "runlist" ? (
-        <RunlistView
-          migrationStatus={migrationStatus}
-          onMigrationStatusLoaded={onMigrationStatusLoaded}
-        />
-      ) : subTab === "dry-run" ? (
-        <DryRunView dryRun={dryRun} onLoaded={onDryRunLoaded} />
-      ) : subTab === "repair" ? (
-        <RepairView scan={repairScan} onScanLoaded={onRepairScanLoaded} />
-      ) : (
-        <AdaptView
-          registries={registries}
-          report={adaptReport}
-          scannedRegistry={adaptScannedRegistry}
-          onReportLoaded={onAdaptReportLoaded}
-        />
-      )}
+      <div className={subTab === "runlist" ? "" : "hidden"}>
+        {visitedTabs.runlist && (
+          <RunlistView
+            migrationStatus={migrationStatus}
+            onMigrationStatusLoaded={onMigrationStatusLoaded}
+          />
+        )}
+      </div>
+      <div className={subTab === "dry-run" ? "" : "hidden"}>
+        {visitedTabs["dry-run"] && (
+          <DryRunView dryRun={dryRun} onLoaded={onDryRunLoaded} />
+        )}
+      </div>
+      <div className={subTab === "repair" ? "" : "hidden"}>
+        {visitedTabs.repair && (
+          <RepairView scan={repairScan} onScanLoaded={onRepairScanLoaded} />
+        )}
+      </div>
+      <div className={subTab === "adapt" ? "" : "hidden"}>
+        {visitedTabs.adapt && (
+          <AdaptView
+            registries={registries}
+            report={adaptReport}
+            scannedRegistry={adaptScannedRegistry}
+            onReportLoaded={onAdaptReportLoaded}
+          />
+        )}
+      </div>
     </div>
   );
 }

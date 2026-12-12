@@ -469,7 +469,8 @@ internal sealed class MigrationScriptGenerator(
                     preRegistrySql,
                     isDeferredDropScript: false,
                     pairedWithOtherGlobalScript: hasBoth,
-                    dialect);
+                    dialect,
+                    pairedDeferredScriptId: hasBoth ? deferredDropId : null);
 
                 pendingFileWrites.Add((globalSqlPath, preRegistrySql));
                 pendingFileWrites.Add((GetUndoSqlPath(globalSqlPath), globalUndoSql));
@@ -594,10 +595,45 @@ internal sealed class MigrationScriptGenerator(
                 return string.Empty;
             }
 
-            var joined = string.Join(Environment.NewLine, statements);
-            return wrapInTransaction
-                ? $"BEGIN;{Environment.NewLine}{joined}{Environment.NewLine}COMMIT;{Environment.NewLine}"
-                : joined + Environment.NewLine;
+            if (!wrapInTransaction)
+            {
+                return string.Join(Environment.NewLine, statements) + Environment.NewLine;
+            }
+
+            var sb = new System.Text.StringBuilder();
+            var txBatch = new List<string>();
+
+            void FlushTxBatch()
+            {
+                if (txBatch.Count == 0)
+                {
+                    return;
+                }
+
+                sb.AppendLine("BEGIN;");
+                foreach (var s in txBatch)
+                {
+                    sb.AppendLine(s);
+                }
+                sb.AppendLine("COMMIT;");
+                txBatch.Clear();
+            }
+
+            foreach (var stmt in statements)
+            {
+                if (DbMigrator.ContainsNonOuterTransactionalControl(stmt))
+                {
+                    FlushTxBatch();
+                    sb.AppendLine(stmt);
+                }
+                else
+                {
+                    txBatch.Add(stmt);
+                }
+            }
+
+            FlushTxBatch();
+            return sb.ToString();
         }
 
         return (FormatPartition(preStatements), FormatPartition(dropStatements));

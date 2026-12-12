@@ -76,8 +76,15 @@ internal static class UiDoctorIssuesHelper
         var locCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["db"] = 0, ["model"] = 0, ["mismatch"] = 0 };
 
         var filtered = new List<UiDoctorItemDto>();
+        var allEntityKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in allRegistryItems)
         {
+            var entityKey = item.EntityName ?? item.TableName;
+            if (!string.IsNullOrWhiteSpace(entityKey))
+            {
+                allEntityKeys.Add(entityKey);
+            }
+
             if (sevCounts.ContainsKey(item.Severity)) sevCounts[item.Severity]++;
             if (normSev is not null && !string.Equals(item.Severity, normSev, StringComparison.OrdinalIgnoreCase)) continue;
 
@@ -92,17 +99,19 @@ internal static class UiDoctorIssuesHelper
             filtered.Add(item);
         }
 
-        var totalEntityGroups = GroupItems(allRegistryItems).Groups.Count;
-        var (ungrouped, groups) = GroupItems(filtered);
-        var pagedGroups = groups.Skip(effOffset).Take(effLimit).ToList();
+        var totalEntityGroups = allEntityKeys.Count;
+        var (ungrouped, filteredEntityGroupCount, pagedGroups) = GroupItemsPage(filtered, effOffset, effLimit);
         var pageUngrouped = effOffset == 0 ? ungrouped : [];
 
         return new UiDoctorIssuesPageDto(
-            registryName, effOffset, effLimit, totalEntityGroups, groups.Count, allRegistryItems.Count,
+            registryName, effOffset, effLimit, totalEntityGroups, filteredEntityGroupCount, allRegistryItems.Count,
             sevCounts, typeCounts, locCounts, pageUngrouped, pagedGroups);
     }
 
-    private static (List<UiDoctorItemDto> Ungrouped, List<UiDoctorEntityGroupDto> Groups) GroupItems(IReadOnlyList<UiDoctorItemDto> items)
+    private static (List<UiDoctorItemDto> Ungrouped, int TotalGroupCount, List<UiDoctorEntityGroupDto> PageGroups) GroupItemsPage(
+        IReadOnlyList<UiDoctorItemDto> items,
+        int offset,
+        int limit)
     {
         var ungrouped = new List<UiDoctorItemDto>();
         var byEntity = new Dictionary<string, EntityAccumulator>(StringComparer.OrdinalIgnoreCase);
@@ -140,8 +149,11 @@ internal static class UiDoctorIssuesHelper
             }
         }
 
-        var groups = byEntity
-            .OrderBy(static kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+        var orderedKeys = byEntity.Keys.OrderBy(static k => k, StringComparer.OrdinalIgnoreCase).ToList();
+        var groups = orderedKeys
+            .Skip(offset)
+            .Take(limit)
+            .Select(k => new KeyValuePair<string, EntityAccumulator>(k, byEntity[k]))
             .Select(static kv =>
             {
                 var cols = kv.Value.Cols
@@ -157,7 +169,7 @@ internal static class UiDoctorIssuesHelper
             })
             .ToList();
 
-        return (ungrouped, groups);
+        return (ungrouped, orderedKeys.Count, groups);
     }
 
     private sealed class EntityAccumulator(string? tableName)

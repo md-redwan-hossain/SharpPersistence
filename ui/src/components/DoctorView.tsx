@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, Copy, Database, Loader2, RefreshCw, Search } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import { type DoctorObjectKind } from "../lib/objectTarget";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import {
   fetchValidatedJson,
   UiDoctorIssuesPageSchema,
@@ -46,7 +47,9 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   const [missingSourceFilter, setMissingSourceFilter] = useState<DoctorIssueLocation | "all">("all");
   const [severityFilter, setSeverityFilter] = useState<DoctorSeverityFilter>("all");
   const [search, setSearch] = useState("");
-  const [copiedTarget, setCopiedTarget] = useState<"live-md" | "live-text" | "reg-md" | "reg-text" | null>(null);
+  const { copiedValue: copiedTarget, copy: copyTarget } = useCopyToClipboard<
+    "live-md" | "live-text" | "reg-md" | "reg-text"
+  >(1800);
   const manualAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -158,8 +161,13 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
 
   useEffect(() => {
     const id = setTimeout(() => {
-      setDebouncedSearch(search.trim());
-      setOffset(0);
+      const next = search.trim();
+      setDebouncedSearch((prev) => {
+        if (prev !== next) {
+          setOffset(0);
+        }
+        return next;
+      });
     }, 250);
     return () => clearTimeout(id);
   }, [search]);
@@ -185,6 +193,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
         search: debouncedSearch || undefined,
         offset,
         limit,
+        checkDb: doctor.checkedDatabase,
       }),
       UiDoctorIssuesPageSchema,
       controller.signal
@@ -284,16 +293,7 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
   const copyTextWithFeedback = (
     target: "live-md" | "live-text" | "reg-md" | "reg-text",
     content: string,
-  ) => {
-    if (!navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(content).then(
-      () => {
-        setCopiedTarget(target);
-        setTimeout(() => setCopiedTarget(null), 1800);
-      },
-      () => {},
-    );
-  };
+  ) => copyTarget(content, target);
 
   const handleCopyLiveDb = (items: UiDoctorItem[], mode: "markdown" | "text") => {
     const content = formatLiveDatabaseExport(items, mode === "markdown");
@@ -362,42 +362,19 @@ export function DoctorView({ doctor, onDoctorLoaded }: Props) {
             <TableBody>
               {doctor.registryReports.map((reg) => {
                 const tab = registryTabs.find((t) => t.registryName === reg.registryName);
-                const dbErrorsForReg = doctor.databaseChecks.filter(
-                  (i) => i.severity === "Error" && i.registryName === reg.registryName
-                );
-                const combinedErrors = [
-                  ...reg.items.filter((i) => i.severity === "Error"),
-                  ...dbErrorsForReg,
-                ];
-                const totalErrors = tab?.errorCount ?? combinedErrors.length;
-                const totalWarnings = tab?.warningCount ?? reg.items.filter((i) => i.severity === "Warning").length;
+                const totalErrors = tab?.errorCount ?? reg.errorCount;
+                const totalWarnings = tab?.warningCount ?? reg.warningCount;
 
-                const invalidEntities = new Set(
-                  combinedErrors
-                    .map((i) => i.entityName ?? i.tableName)
-                    .filter((n): n is string => Boolean(n))
-                ).size;
-                const invalidFks = combinedErrors.filter((i) => /\b(fk|foreign key|principal)\b/i.test(i.message)).length;
-                const invalidConstraints = combinedErrors.filter((i) => /\b(constraint|check|exclusion)\b/i.test(i.message)).length;
-                const invalidColKeys = new Set<string>();
-                let unstructuredColErrors = 0;
-                for (const i of combinedErrors) {
-                  if (i.columnName) {
-                    invalidColKeys.add(`${i.entityName ?? i.tableName ?? ""}::${i.columnName}`);
-                  } else if (
-                    /\b(column|computed|property|type)\b/i.test(i.message) &&
-                    !/\b(fk|foreign key|principal|constraint|check|exclusion)\b/i.test(i.message)
-                  ) {
-                    unstructuredColErrors++;
-                  }
-                }
-                const invalidCols = invalidColKeys.size + unstructuredColErrors;
+                const invalidEntities = reg.invalidEntityCount;
+                const invalidFks = reg.invalidFkCount;
+                const invalidConstraints = reg.invalidConstraintCount;
+                const invalidCols = reg.invalidColumnCount;
 
                 return (
                   <TableRow
                     key={reg.registryName}
                     className={totalRegistryIssues > 0 ? "cursor-pointer hover:bg-muted/40" : undefined}
-                    onClick={totalRegistryIssues > 0 ? () => setActiveRegistryTab(reg.registryName) : undefined}
+                    onClick={totalRegistryIssues > 0 ? () => selectRegistry(reg.registryName) : undefined}
                   >
                     <TableCell className="font-mono font-semibold whitespace-nowrap">
                       <div className="flex items-center gap-1.5">

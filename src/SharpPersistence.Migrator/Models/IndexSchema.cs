@@ -7,6 +7,9 @@ internal sealed class IndexKeySchema
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ColumnName { get; set; }
 
+    [JsonIgnore]
+    public string? PropertyName { get; set; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExpressionSql { get; set; }
 

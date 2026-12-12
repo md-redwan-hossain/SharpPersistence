@@ -14,6 +14,8 @@
     <ItemGroup>
         <Compile Include="..\SharpPersistence.Migrator.Generators\EquatableArray.cs"
                  Link="EquatableArray.cs" />
+        <Compile Include="..\SharpPersistence.Migrator.Generators\Polyfills.cs"
+                 Link="Polyfills.cs" />
         <Compile Include="..\SharpPersistence.Migrator.Generators\SharedRoslynHelpers.cs"
                  Link="SharedRoslynHelpers.cs" />
         <Compile Include="..\SharpPersistence\Parsers\Internals\SqlLexicalScanner.cs"

@@ -61,4 +61,14 @@ internal sealed class UndoLockState
     public string PatchPath { get; set; } = string.Empty;
     public int ProcessId { get; set; }
     public DateTimeOffset StartedAtUtc { get; set; }
+    public List<UndoQueuedStep>? RemainingSteps { get; set; }
+}
+
+internal sealed class UndoQueuedStep
+{
+    public string ScriptId { get; set; } = string.Empty;
+    public string Registry { get; set; } = string.Empty;
+    public string SqlPath { get; set; } = string.Empty;
+    public string UndoSqlPath { get; set; } = string.Empty;
+    public string PatchPath { get; set; } = string.Empty;
 }

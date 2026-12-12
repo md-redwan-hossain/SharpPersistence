@@ -6,7 +6,8 @@ internal sealed record PendingDiagnostic(
     string Arg0,
     string Arg1 = "",
     string Arg2 = "",
-    string Arg3 = "");
+    string Arg3 = "",
+    string? ReasonCode = null);
 
 internal readonly record struct LocalDiscoveredEntity
 {
@@ -14,6 +15,7 @@ internal readonly record struct LocalDiscoveredEntity
     public required string FullTypeName { get; init; }
     public required string SimpleName { get; init; }
     public required bool MarkedReadOnly { get; init; }
+    public bool AllEntityAttrsReadOnly { get; init; }
 }
 
 internal readonly record struct GeneratedDbContextProperty
@@ -89,19 +91,6 @@ internal sealed record BoundDbContextSnapshot
     public required EquatableArray<PendingDiagnostic> InitialDiagnostics { get; init; }
     public required bool IsInvalidDeclaration { get; init; }
 
-    public BoundDbContextSnapshot WithoutLocations()
-    {
-        var strippedOverrides = ItemOverrides.Length == 0
-            ? ItemOverrides
-            : new EquatableArray<ItemOverrideSnapshot>([.. ItemOverrides.Select(static o => o with { Location = null })]);
-
-        return this with
-        {
-            TypeLocation = null,
-            ItemOverrides = strippedOverrides,
-            InitialDiagnostics = EquatableArray<PendingDiagnostic>.Empty
-        };
-    }
 }
 
 internal sealed record DbContextEmitModel

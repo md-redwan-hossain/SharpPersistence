@@ -220,8 +220,8 @@ internal static class SqlCheckRenderer
             {
                 SqlIdentifierCase.LowerSnakeCase => col.Name.Underscore().ToLowerInvariant(),
                 SqlIdentifierCase.UpperSnakeCase => col.Name.Underscore().ToUpperInvariant(),
-                SqlIdentifierCase.PascalCase => col.Name.Pascalize(),
-                SqlIdentifierCase.CamelCase => col.Name.Camelize(),
+                SqlIdentifierCase.PascalCase => ToPascalCaseInvariant(col.Name),
+                SqlIdentifierCase.CamelCase => ToCamelCaseInvariant(col.Name),
                 SqlIdentifierCase.LowerCase => col.Name.ToLowerInvariant(),
                 SqlIdentifierCase.UpperCase => col.Name.ToUpperInvariant(),
                 _ => col.Name
@@ -257,7 +257,42 @@ internal static class SqlCheckRenderer
         return $"{rules.QuoteOpen}{escaped}{rules.QuoteClose}";
     }
 
-    private static bool IsValidUnquotedIdentifier(string name)
+    internal static string ToPascalCaseInvariant(string input)
+    {
+        if (string.IsNullOrEmpty(input))
+        {
+            return input;
+        }
+
+        var sb = new System.Text.StringBuilder(input.Length);
+        var capitalizeNext = true;
+        foreach (var c in input)
+        {
+            if (c == '_' || c == ' ')
+            {
+                capitalizeNext = true;
+                continue;
+            }
+
+            sb.Append(capitalizeNext ? char.ToUpperInvariant(c) : c);
+            capitalizeNext = false;
+        }
+
+        return sb.ToString();
+    }
+
+    internal static string ToCamelCaseInvariant(string input)
+    {
+        var pascal = ToPascalCaseInvariant(input);
+        if (pascal.Length == 0)
+        {
+            return pascal;
+        }
+
+        return string.Concat(char.ToLowerInvariant(pascal[0]).ToString(), pascal.AsSpan(1));
+    }
+
+    internal static bool IsValidUnquotedIdentifier(string name)
     {
         if (string.IsNullOrEmpty(name))
         {
@@ -357,8 +392,33 @@ internal static class SqlCheckRenderer
             SqlDialect.PostgreSql => days > 0
                 ? string.Create(CultureInfo.InvariantCulture, $"'{sign}{days} {sign}{timePart}'")
                 : $"'{sign}{timePart}'",
+            SqlDialect.MySql => FormatMySqlTimeSpan(ts, sign, days, hours, minutes, seconds, fracTicks),
+            SqlDialect.SqlServer => isNegative || days > 0
+                ? throw new ArgumentOutOfRangeException(nameof(ts), ts, "SQL Server TIME literals must be non-negative and less than 24 hours.")
+                : $"'{timePart}'",
             _ => $"'{ts.ToString("c", CultureInfo.InvariantCulture)}'"
         };
+    }
+
+    private static string FormatMySqlTimeSpan(
+        TimeSpan ts,
+        string sign,
+        ulong days,
+        ulong hours,
+        ulong minutes,
+        ulong seconds,
+        ulong fracTicks)
+    {
+        var totalHours = days * 24UL + hours;
+        if (totalHours > 838UL || (totalHours == 838UL && (minutes > 59UL || seconds > 59UL || fracTicks > 0UL)))
+        {
+            throw new ArgumentOutOfRangeException(nameof(ts), ts, "MySQL TIME literals must be between -838:59:59 and 838:59:59.");
+        }
+
+        var micros = fracTicks / 10UL;
+        return micros == 0
+            ? string.Create(CultureInfo.InvariantCulture, $"'{sign}{totalHours:00}:{minutes:00}:{seconds:00}'")
+            : string.Create(CultureInfo.InvariantCulture, $"'{sign}{totalHours:00}:{minutes:00}:{seconds:00}.{micros:000000}'");
     }
 
     private static string FormatDateTimeLiteral(DateTime dt, SqlDialect dialect)

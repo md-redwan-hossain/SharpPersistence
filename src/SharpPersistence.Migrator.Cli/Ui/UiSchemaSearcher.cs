@@ -152,11 +152,9 @@ internal static class UiSchemaSearcher
                     }
                 }
 
-                if (entities.Count >= clampedLimit &&
-                    cols.Count >= clampedLimit &&
-                    indexes.Count >= clampedLimit &&
-                    fks.Count >= clampedLimit &&
-                    checks.Count >= clampedLimit)
+                var totalHits = entities.Count + cols.Count + indexes.Count + fks.Count + checks.Count + exclusions.Count;
+                if ((entities.Count >= clampedLimit && totalHits >= clampedLimit * 2) ||
+                    totalHits >= clampedLimit * 3)
                 {
                     allCoreBucketsFull = true;
                     break;

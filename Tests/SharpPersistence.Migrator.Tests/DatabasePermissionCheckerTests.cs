@@ -797,6 +797,58 @@ public sealed class DatabasePermissionCheckerTests
             c.Message.Contains("lacks DELETE, SELECT privilege(s) on existing table 'sales.audit_log'", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task PostgresPermissionChecker_Pg12_SkipsAvailableExtensionVersionsTrustedColumn()
+    {
+        var dialect = new PostgresMigrationDialect();
+        var sql = """
+            CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+            CREATE EXTENSION IF NOT EXISTS "pg_trgm";
+            """;
+
+        var req = SqlPermissionRequirementExtractor.Extract(
+            [sql],
+            new DbMigratorOptions { Dialect = SqlDialect.PostgreSql },
+            dialect,
+            historyTableExists: true);
+
+        var executedQueries = new List<string>();
+        await using var conn = new FakeOracleConnection(query =>
+        {
+            executedQueries.Add(query);
+
+            if (query.Contains("FROM pg_catalog.pg_roles", StringComparison.OrdinalIgnoreCase))
+            {
+                return [["app_user", "appdb", false, true]];
+            }
+
+            if (query.Contains("FROM pg_catalog.pg_extension", StringComparison.OrdinalIgnoreCase))
+            {
+                return [["uuid-ossp", true, false]];
+            }
+
+            if (query.Contains("FROM pg_catalog.pg_namespace", StringComparison.OrdinalIgnoreCase))
+            {
+                return [["public", true, true]];
+            }
+
+            if (query.Contains("FROM pg_catalog.pg_class", StringComparison.OrdinalIgnoreCase))
+            {
+                return [["public", DbMigratorConsts.HistoryTableName, true, true, false, false, false, false]];
+            }
+
+            return [];
+        }, serverVersion: "12.18");
+
+        var checks = await PostgresPermissionChecker.CheckAsync(conn, req, TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(executedQueries, q => q.Contains("pg_available_extension_versions", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(checks, c => c.Message.Contains("uuid-ossp", StringComparison.Ordinal));
+        Assert.Contains(checks, c =>
+            c.Severity == DoctorSeverity.Error &&
+            c.Message.Contains("cannot install PostgreSQL extension 'pg_trgm'", StringComparison.Ordinal));
+    }
+
     private sealed class DummyRegistry : SharpPersistence.Migrator.Abstractions.IEntityRegistry
     {
         public string Name => "Dummy";

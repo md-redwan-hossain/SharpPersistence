@@ -188,6 +188,11 @@ export const UiRunlistScriptSchema = z.object({
 export const UiRunlistSchema = z.object({
   error: z.string().nullable(),
   scripts: z.array(UiRunlistScriptSchema),
+  totalCount: z.number().default(0),
+  filteredCount: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
+  registryCounts: z.record(z.string(), z.number()).optional(),
 });
 
 export const UiMigrationScriptStatusSchema = z.object({
@@ -197,6 +202,9 @@ export const UiMigrationScriptStatusSchema = z.object({
   isApplied: z.boolean(),
   hasChecksumMismatch: z.boolean(),
   appliedAt: z.string().nullable(),
+  order: z.number().default(0),
+  isOverridden: z.boolean().default(false),
+  hasUndoSql: z.boolean().default(false),
 });
 
 export const UiMigrationStatusSchema = z.object({
@@ -204,6 +212,11 @@ export const UiMigrationStatusSchema = z.object({
   pendingCount: z.number(),
   checksumMismatchCount: z.number(),
   scripts: z.array(UiMigrationScriptStatusSchema),
+  totalCount: z.number().default(0),
+  filteredCount: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
+  registryCounts: z.record(z.string(), z.number()).optional(),
 });
 
 export const UiDoctorItemSchema = z.object({
@@ -233,6 +246,10 @@ export const UiDoctorRegistrySchema = z.object({
   warningCount: z.number().default(0),
   infoCount: z.number().default(0),
   totalIssueCount: z.number().default(0),
+  invalidEntityCount: z.number().default(0),
+  invalidColumnCount: z.number().default(0),
+  invalidFkCount: z.number().default(0),
+  invalidConstraintCount: z.number().default(0),
 });
 
 export const UiInvalidRoutineSummarySchema = z.object({
@@ -351,6 +368,11 @@ export const UiDryRunRegistrySchema = z.object({
   operations: z.array(UiDryRunOperationSchema),
   sqlScript: z.string(),
   deferredSqlScript: z.string(),
+  totalOperationCount: z.number().default(0),
+  filteredOperationCount: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
+  sqlTruncated: z.boolean().default(false),
 });
 
 export const UiDryRunSchema = z.object({
@@ -397,6 +419,24 @@ export type UiDryRunRegistry = z.infer<typeof UiDryRunRegistrySchema>;
 export type UiSearchHit = z.infer<typeof UiSearchHitSchema>;
 export type UiSearchResponse = z.infer<typeof UiSearchResponseSchema>;
 
+async function extractHttpErrorMessage(res: Response, url: string): Promise<string> {
+  try {
+    const contentType = res.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      const body = (await res.json()) as { error?: unknown; message?: unknown };
+      if (typeof body?.error === "string" && body.error.trim().length > 0) {
+        return body.error;
+      }
+      if (typeof body?.message === "string" && body.message.trim().length > 0) {
+        return body.message;
+      }
+    }
+  } catch {
+    // Fall back to HTTP status message
+  }
+  return `Request to ${url} failed with HTTP ${res.status}`;
+}
+
 export async function fetchValidatedJson<T>(
   url: string,
   schema: z.ZodType<T>,
@@ -404,7 +444,7 @@ export async function fetchValidatedJson<T>(
 ): Promise<T> {
   const res = await fetch(url, { signal });
   if (!res.ok) {
-    throw new Error(`Request to ${url} failed with HTTP ${res.status}`);
+    throw new Error(await extractHttpErrorMessage(res, url));
   }
 
   const raw: unknown = await res.json();
@@ -435,6 +475,10 @@ export const UiDdlStatementSchema = z.object({
 export const UiScriptDdlsSchema = z.object({
   scriptId: z.string(),
   statements: z.array(UiDdlStatementSchema),
+  totalCount: z.number().default(0),
+  filteredCount: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
 });
 
 export const UiDdlCheckResultSchema = z.object({
@@ -755,7 +799,7 @@ export async function postValidatedJson<T>(
     signal,
   });
   if (!res.ok) {
-    throw new Error(`Request to ${url} failed with HTTP ${res.status}`);
+    throw new Error(await extractHttpErrorMessage(res, url));
   }
   const raw: unknown = await res.json();
   const parsed = schema.safeParse(raw);

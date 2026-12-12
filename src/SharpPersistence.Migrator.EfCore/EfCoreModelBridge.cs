@@ -241,10 +241,11 @@ internal static class EfCoreModelBridge
                 }
             }
 
-            if (owningTable.PrimaryKey is { PropertyNames.Count: > 0 } pk &&
-                pk.PropertyNames.All(propNames.Contains))
+            var hasKey = owningTable.PrimaryKey is { PropertyNames.Count: > 0 } pk &&
+                         pk.PropertyNames.All(propNames.Contains);
+            if (hasKey)
             {
-                entity.HasKey([.. pk.PropertyNames]);
+                entity.HasKey([.. owningTable.PrimaryKey!.PropertyNames]);
             }
             else
             {
@@ -257,11 +258,11 @@ internal static class EfCoreModelBridge
                 if (!col.IsOwnedColumn && propNames.Contains(col.PropertyName))
                 {
                     mappedColumns.Add(col.PropertyName);
-                    ApplyColumnFacets(entity.Property(col.PropertyName), col, providerBridge);
+                    ApplyColumnFacets(ResolvePropertyBuilder(entity, col), col, providerBridge);
                 }
             }
 
-            if (owningTable.OwnedNavigations is { Count: > 0 })
+            if (hasKey && owningTable.OwnedNavigations is { Count: > 0 })
             {
                 var propTypeByName = new Dictionary<string, Type>(props.Length, StringComparer.Ordinal);
                 foreach (var p in props)
@@ -300,6 +301,25 @@ internal static class EfCoreModelBridge
                         entity.OwnsOne(owned.OwnedClrType, owned.NavigationName, ob =>
                             ApplyOwnedNavigation(ob, owned, ownedColsByOwner, ownedIndexesByOwner: null, providerBridge, owned.IsOptional));
                         entity.Navigation(owned.NavigationName).IsRequired(!owned.IsOptional);
+                    }
+                }
+            }
+            else if (!hasKey && owningTable.OwnedNavigations is { Count: > 0 })
+            {
+                var propTypeByName = new Dictionary<string, Type>(props.Length, StringComparer.Ordinal);
+                foreach (var p in props)
+                {
+                    if (p.GetIndexParameters().Length == 0)
+                    {
+                        propTypeByName.TryAdd(p.Name, p.PropertyType);
+                    }
+                }
+
+                foreach (var owned in owningTable.OwnedNavigations)
+                {
+                    if (propTypeByName.TryGetValue(owned.NavigationName, out var propType) && propType == owned.OwnedClrType)
+                    {
+                        entity.Ignore(owned.NavigationName);
                     }
                 }
             }
@@ -540,24 +560,15 @@ internal static class EfCoreModelBridge
                 entity.HasQueryFilter(filterKey, filter);
             }
 
-            if (table.PrimaryKey is not null && table.PrimaryKey.PropertyNames.Count > 0)
-            {
-                entity.HasKey([.. table.PrimaryKey.PropertyNames])
-                      .HasName(table.PrimaryKey.Name);
-            }
-            else
-            {
-                entity.HasNoKey();
-            }
-
-            var hasOwned = table.OwnedNavigations is { Count: > 0 };
+            var hasKey = table.PrimaryKey is not null && table.PrimaryKey.PropertyNames.Count > 0;
+            var hasOwned = hasKey && table.OwnedNavigations is { Count: > 0 };
             Dictionary<string, List<(string LocalProp, ColumnSchema Column)>>? ownedColsByOwner = hasOwned ? [] : null;
 
             foreach (var col in table.Columns)
             {
                 if (!col.IsOwnedColumn)
                 {
-                    ApplyColumnFacets(entity.Property(col.PropertyName), col, providerBridge);
+                    ApplyColumnFacets(ResolvePropertyBuilder(entity, col), col, providerBridge);
                     continue;
                 }
 
@@ -577,6 +588,16 @@ internal static class EfCoreModelBridge
                         list.Add((localProp, col));
                     }
                 }
+            }
+
+            if (hasKey)
+            {
+                entity.HasKey([.. table.PrimaryKey!.PropertyNames])
+                      .HasName(table.PrimaryKey.Name);
+            }
+            else
+            {
+                entity.HasNoKey();
             }
 
             Dictionary<string, List<(string[] LocalProps, IndexSchema Index)>>? ownedIndexesByOwner = null;
@@ -626,7 +647,7 @@ internal static class EfCoreModelBridge
                 }
             }
 
-            if (table.OwnedNavigations is { Count: > 0 })
+            if (hasOwned && table.OwnedNavigations is { Count: > 0 })
             {
                 foreach (var owned in table.OwnedNavigations)
                 {
@@ -634,6 +655,13 @@ internal static class EfCoreModelBridge
                         ApplyOwnedNavigation(ob, owned, ownedColsByOwner!, ownedIndexesByOwner, providerBridge, owned.IsOptional));
 
                     entity.Navigation(owned.NavigationName).IsRequired(!owned.IsOptional);
+                }
+            }
+            else if (table.OwnedNavigations is { Count: > 0 })
+            {
+                foreach (var owned in table.OwnedNavigations)
+                {
+                    entity.Ignore(owned.NavigationName);
                 }
             }
         });
@@ -710,7 +738,7 @@ internal static class EfCoreModelBridge
         var uniqueIndexKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var ix in table.Indexes)
         {
-            if (ix.IsUnique && string.IsNullOrWhiteSpace(ix.FilterSql) && ix.PropertyNames.Count > 0)
+            if (ix.IsUnique && !ix.HasExpressionKeys && string.IsNullOrWhiteSpace(ix.FilterSql) && ix.PropertyNames.Count > 0)
             {
                 uniqueIndexKeys.Add(string.Join('\0', ix.PropertyNames));
             }
@@ -1084,4 +1112,89 @@ internal static class EfCoreModelBridge
         DbReferentialAction.Restrict => DeleteBehavior.Restrict,
         _ => DeleteBehavior.NoAction
     };
+
+    private static PropertyBuilder ResolvePropertyBuilder(EntityTypeBuilder entity, ColumnSchema col)
+    {
+        var clrType = entity.Metadata.ClrType;
+        if (clrType.GetProperty(col.PropertyName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) is not null)
+        {
+            return entity.Property(col.PropertyName);
+        }
+
+        var shadowType = ResolveClrType(col);
+        return shadowType is not null
+            ? entity.Property(shadowType, col.PropertyName)
+            : entity.Property(col.PropertyName);
+    }
+
+    private static Type? ResolveClrType(ColumnSchema col)
+    {
+        if (col.ClrType is not null)
+        {
+            var clrType = col.ClrType;
+            if (col.IsNullable && clrType.IsValueType && Nullable.GetUnderlyingType(clrType) is null)
+            {
+                return typeof(Nullable<>).MakeGenericType(clrType);
+            }
+
+            return clrType;
+        }
+
+        if (col.ProviderClrType is not null)
+        {
+            var providerType = col.ProviderClrType;
+            if (col.IsNullable && providerType.IsValueType && Nullable.GetUnderlyingType(providerType) is null)
+            {
+                return typeof(Nullable<>).MakeGenericType(providerType);
+            }
+
+            return providerType;
+        }
+
+        var raw = col.ClrTypeName?.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return null;
+        }
+
+        var isNullableSuffix = raw.EndsWith('?');
+        var coreName = isNullableSuffix ? raw[..^1] : raw;
+        var baseType = coreName switch
+        {
+            "bool" or "Boolean" or "System.Boolean" => typeof(bool),
+            "byte" or "Byte" or "System.Byte" => typeof(byte),
+            "sbyte" or "SByte" or "System.SByte" => typeof(sbyte),
+            "short" or "Int16" or "System.Int16" => typeof(short),
+            "ushort" or "UInt16" or "System.UInt16" => typeof(ushort),
+            "int" or "Int32" or "System.Int32" => typeof(int),
+            "uint" or "UInt32" or "System.UInt32" => typeof(uint),
+            "long" or "Int64" or "System.Int64" => typeof(long),
+            "ulong" or "UInt64" or "System.UInt64" => typeof(ulong),
+            "float" or "Single" or "System.Single" => typeof(float),
+            "double" or "Double" or "System.Double" => typeof(double),
+            "decimal" or "Decimal" or "System.Decimal" => typeof(decimal),
+            "char" or "Char" or "System.Char" => typeof(char),
+            "string" or "String" or "System.String" => typeof(string),
+            "Guid" or "System.Guid" => typeof(Guid),
+            "DateTime" or "System.DateTime" => typeof(DateTime),
+            "DateTimeOffset" or "System.DateTimeOffset" => typeof(DateTimeOffset),
+            "DateOnly" or "System.DateOnly" => typeof(DateOnly),
+            "TimeOnly" or "System.TimeOnly" => typeof(TimeOnly),
+            "TimeSpan" or "System.TimeSpan" => typeof(TimeSpan),
+            "byte[]" or "Byte[]" or "System.Byte[]" => typeof(byte[]),
+            _ => Type.GetType(coreName, throwOnError: false)
+        };
+
+        if (baseType is null)
+        {
+            return null;
+        }
+
+        if ((isNullableSuffix || col.IsNullable) && baseType.IsValueType && Nullable.GetUnderlyingType(baseType) is null)
+        {
+            return typeof(Nullable<>).MakeGenericType(baseType);
+        }
+
+        return baseType;
+    }
 }

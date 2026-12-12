@@ -364,14 +364,14 @@ builder.HasCheckConstraint("ck_orders_total",
     expr => expr.Column(x => x.Total).GreaterThanOrEqual(0));
 
 // In EntityRegistry:
-builder.HasSequence<long>("order_number_seq", schema: "sales")
+registry.HasSequence<long>("order_number_seq", schema: "sales")
     .StartsAt(1000)
     .IncrementsBy(1);
 ```
 
 ### Runlist & Manual Overrides
 
-Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom orderingâ€”such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
+Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom ordering, such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
 
 ```jsonc
 // DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc
@@ -387,7 +387,7 @@ Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jso
 
 ### Dev-Time Undo Migrations
 
-Every `generate` automatically creates a side-by-side idempotent `*.undo.sql` (excluded from publish output) and an alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` snapshot patch. Undo is **disabled by default**â€”enable it explicitly with a predicate via `AllowMigrationUndoIf(...)`:
+Every `generate` automatically creates a side-by-side idempotent `*.undo.sql` (excluded from publish output) and an alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` snapshot patch. Undo is **disabled by default**; enable it explicitly with a predicate via `AllowMigrationUndoIf(...)`:
 
 ```csharp
 services.AddDbMigrator(opt =>

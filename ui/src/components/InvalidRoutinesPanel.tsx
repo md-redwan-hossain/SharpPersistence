@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, Copy, Loader2, Search, XCircle } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import {
   fetchValidatedJson,
   UiInvalidRoutinePageSchema,
@@ -31,7 +32,7 @@ export function InvalidRoutinesPanel({ summary }: Props) {
   const [schema, setSchema] = useState<string>("ALL");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [copiedHint, setCopiedHint] = useState<string | null>(null);
+  const { copiedValue: copiedHint, copy: copyHint } = useCopyToClipboard<string>(1600);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -44,8 +45,13 @@ export function InvalidRoutinesPanel({ summary }: Props) {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setDebouncedSearch(searchInput.trim());
-      setOffset(0);
+      const next = searchInput.trim();
+      setDebouncedSearch((prev) => {
+        if (prev !== next) {
+          setOffset(0);
+        }
+        return next;
+      });
     }, 300);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
@@ -82,16 +88,7 @@ export function InvalidRoutinesPanel({ summary }: Props) {
     return () => controller.abort();
   }, [summary, offset, limit, objectType, debouncedSearch, schema]);
 
-  const handleCopyHint = (hint: string) => {
-    if (!navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(hint).then(
-      () => {
-        setCopiedHint(hint);
-        window.setTimeout(() => setCopiedHint((cur) => (cur === hint ? null : cur)), 1600);
-      },
-      () => {},
-    );
-  };
+  const handleCopyHint = (hint: string) => copyHint(hint, hint);
 
   const countsByType = page?.countsByType ?? summary.countsByType;
   const scannedSchemas = page?.scannedSchemas ?? summary.scannedSchemas;
@@ -291,7 +288,7 @@ export function InvalidRoutinesPanel({ summary }: Props) {
           returnedCount={items.length}
           loading={loading}
           onOffsetChange={setOffset}
-          onLimitChange={setLimit}
+          onLimitChange={(next) => { setLimit(next); setOffset(0); }}
           itemLabel="objects"
         />
       </div>

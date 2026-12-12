@@ -359,18 +359,26 @@ internal static class PostgresPermissionChecker
         var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var trusted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        var supportsTrustedExtensions = TryParsePgMajor(conn.ServerVersion) is not < 13;
+
         await using var cmd = conn.CreateCommand();
         var placeholders = SqlFormatHelper.AddInParameters(cmd, "ext", extensions);
-        cmd.CommandText = $"""
-            SELECT e.extname, TRUE AS is_installed, FALSE AS is_trusted
-            FROM pg_catalog.pg_extension e
-            WHERE e.extname IN ({placeholders})
-            UNION ALL
-            SELECT a.name, FALSE, COALESCE(bool_or(a.trusted), FALSE)
-            FROM pg_catalog.pg_available_extension_versions a
-            WHERE a.name IN ({placeholders})
-            GROUP BY a.name
-            """;
+        cmd.CommandText = supportsTrustedExtensions
+            ? $"""
+                SELECT e.extname, TRUE AS is_installed, FALSE AS is_trusted
+                FROM pg_catalog.pg_extension e
+                WHERE e.extname IN ({placeholders})
+                UNION ALL
+                SELECT a.name, FALSE, COALESCE(bool_or(a.trusted), FALSE)
+                FROM pg_catalog.pg_available_extension_versions a
+                WHERE a.name IN ({placeholders})
+                GROUP BY a.name
+                """
+            : $"""
+                SELECT e.extname, TRUE AS is_installed, FALSE AS is_trusted
+                FROM pg_catalog.pg_extension e
+                WHERE e.extname IN ({placeholders})
+                """;
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
@@ -431,8 +439,11 @@ internal static class PostgresPermissionChecker
         }
     }
 
+    private static int? TryParsePgMajor(string? serverVersion) =>
+        PostgresMigrationDialect.TryParseMajorVersion(serverVersion, out var major) ? major : null;
+
     private static string NormalizePgSchema(string? schema) =>
-        string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
+        PostgresMigrationDialect.NormalizeSchema(schema);
 
     private sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
     {

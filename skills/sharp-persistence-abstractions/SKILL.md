@@ -14,7 +14,7 @@ Use `IRepositoryCore<TEntity>` (`using SharpPersistence.Abstractions;`) for clea
 
 `repo.Query()` returns `IEntityQuery<TEntity>` (non-tracking by default unless `.EnableTracking()` is called):
 
-- **Filter & Sort:** `.Where(predicate)`, `.OrderBy(selector)`, `.OrderByDesc(selector)`
+- **Filter & Sort:** `.Where(predicate)`, `.OrderBy(selector)`, `.OrderByDesc(selector)`, `.ThenBy(selector)`, `.ThenByDesc(selector)`
 - **Tracking & Filters:** `.EnableTracking()`, `.IgnoreQueryFilters()`, `.IgnoreQueryFilters(filterKeys)`
 - **Pagination & Projection:** `.OffsetPaginate(page, limit)`, `.Select(selector)` *(returns `IProjectedEntityQuery<TResult>`)*
 - **Terminals:**
@@ -23,7 +23,7 @@ Use `IRepositoryCore<TEntity>` (`using SharpPersistence.Abstractions;`) for clea
   - `.GetCountAsync(ct)` -> `Task<long>`
   - `.ExistsAsync(ct)` / `.ExistsAsync(condition, ct)` -> `Task<bool>`
   - `.EveryAsync(condition, ct)` -> `Task<bool>`
-  - `.SumAsync(selector, ct)` *(for `int`, `long`, `decimal`, `double`, `float`)*
+  - `.SumAsync(selector, ct)` *(for `int`, `long`, `float`, `double`, `decimal`, and their nullable counterparts)*
   - `.MinAsync(selector, ct)` / `.MaxAsync(selector, ct)` *(plus `.MinOrNullAsync` / `.MaxOrNullAsync` for nullable struct results on empty queries)*
 
 ## Writes & Tracking
@@ -102,7 +102,6 @@ DateTime? latestOrderAt = await orderRepo.Query()
 - `IUnitOfWork` does **not** inherit `IDisposable` or `IAsyncDisposable` (the DI container owns the `DbContext` lifetime).
 - `BeginTransaction([IsolationLevel])` / `BeginTransactionAsync([IsolationLevel,] ct)` return `IUnitOfWorkTransaction` (EF-Core-free wrapper around `IDbContextTransaction` with `Commit`/`CommitAsync`, `Rollback`/`RollbackAsync`, `IDisposable`/`IAsyncDisposable`, and `DbTransaction UnderlyingTransaction` for Dapper/ADO.NET). `IUnitOfWork.CurrentTransaction` exposes the active `DbTransaction?`.
 - `UseTransactionAsync` accepts either `IUnitOfWorkTransaction` or `DbTransaction`.
-- `UnitOfWork<TDbContext>` (`SharpPersistence.EfCore`, abstract — subclass per `DbContext`) also provides `ExecuteInTransactionAsync(Func<CancellationToken, Task> / Func<CancellationToken, Task<TResult>>)`: nested calls join an active ambient transaction directly, while top-level calls wrap execution in EF Core's `CreateExecutionStrategy()` and call `ChangeTracker.Clear()` before each retry attempt (callers must call `SaveAsync(ct)` inside the delegate).
 
 ```csharp
 await using var tx = await unitOfWork.BeginTransactionAsync(ct);
@@ -121,9 +120,9 @@ var saved = await orderRepo.Query().Where(x => x.Id == order.Id).GetFirstOrDefau
 
 - `[Entity]` - built-in attribute for ungrouped / single-registry projects. Set `[Entity(ReadOnly = true)]` to automatically exclude read-only reference/view entities from migrations.
 - `[Entity<TGroup>]` where `TGroup : struct, IEntityGroup` - typed per-module/group discovery (e.g., `public readonly record struct BillingGroup : IEntityGroup;`), paired 1-to-1 with `[EntityRegistry<TGroup>]` and also supporting `ReadOnly = true`.
-- `[HideFromDbContextAssemblyScan]` - excludes a type from assembly-wide `DbContext` scans.
 - `[assembly: DisableEntityDiscovery]` (or MSBuild `<DisableEntityDiscovery>true</DisableEntityDiscovery>`) - opts an assembly out of source generation.
-- Value objects: `EntityKey<TKey>`, `KeyData<TKey, TData>`, and `PagedData<T>`.
+- `IUnitOfWork`: `Save()`, `SaveAsync(ct)`, `BeginTransaction(...)`, `BeginTransactionAsync(...)`, `UseTransactionAsync(dbTransaction, ct)`, and `CurrentTransaction`.
+- Value objects: `EntityKey<TKey>` (`Id`), `KeyData<TKey, TData>` (`Key`, `Data`), and `PagedData<T>` (`Items`, `TotalCount`, `Page`, `Limit`).
 
 ```csharp
 using SharpPersistence.Abstractions.Attributes;

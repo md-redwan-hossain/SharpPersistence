@@ -1,5 +1,6 @@
 {
   "dialect": "PostgreSql",
+  "lastScriptId": "01a246f894bc7da6961a803bf547a4b8",
   "snapshotVersion": 1,
   "tables": [
     {

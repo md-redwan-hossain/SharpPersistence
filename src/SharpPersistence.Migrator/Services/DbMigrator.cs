@@ -165,37 +165,16 @@ internal sealed class DbMigrator : IDbMigrator
         Guid? toScriptId = null)
     {
         ValidateMigrationTarget(steps, toScriptId);
-        await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
 
         if (dryRun)
         {
+            await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
             progress?.Report("Checking pending migrations...");
             return await GetPendingMigrationsAsync(steps, toScriptId, cancellationToken).ConfigureAwait(false);
         }
 
+        // Fast fail-fast before opening a DB connection; re-checked under the DB lock below.
         MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
-
-        var scripts = _scriptStore.DiscoverScripts();
-        var targetIndex = ResolveTargetScriptIndex(scripts, toScriptId);
-        string[]? precomputedChecksums = null;
-        if (scripts.Count > 0)
-        {
-            progress?.Report($"Verifying checksums for {scripts.Count} migration script(s)...");
-            precomputedChecksums = new string[scripts.Count];
-            await Parallel.ForEachAsync(
-                Enumerable.Range(0, scripts.Count),
-                new ParallelOptions
-                {
-                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
-                    CancellationToken = cancellationToken
-                },
-                async (idx, ct) =>
-                {
-                    precomputedChecksums[idx] = await MigrationScriptStore
-                        .ComputeFileSha256Async(scripts[idx].FullPath, ct)
-                        .ConfigureAwait(false);
-                }).ConfigureAwait(false);
-        }
 
         progress?.Report("Connecting to database and acquiring migration lock...");
         await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -205,6 +184,32 @@ internal sealed class DbMigrator : IDbMigrator
         try
         {
             migrationLock = await _dialect.AcquireLockAsync(conn, _options, cancellationToken).ConfigureAwait(false);
+
+            await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
+            MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
+
+            var scripts = _scriptStore.DiscoverScripts();
+            var targetIndex = ResolveTargetScriptIndex(scripts, toScriptId);
+            string[]? precomputedChecksums = null;
+            if (scripts.Count > 0)
+            {
+                progress?.Report($"Verifying checksums for {scripts.Count} migration script(s)...");
+                precomputedChecksums = new string[scripts.Count];
+                await Parallel.ForEachAsync(
+                    Enumerable.Range(0, scripts.Count),
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
+                        CancellationToken = cancellationToken
+                    },
+                    async (idx, ct) =>
+                    {
+                        precomputedChecksums[idx] = await MigrationScriptStore
+                            .ComputeFileSha256Async(scripts[idx].FullPath, ct)
+                            .ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+            }
+
             var historyExists = await _historyStore.HistoryTableExistsAsync(conn, cancellationToken).ConfigureAwait(false);
             var applied = historyExists
                 ? await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false)

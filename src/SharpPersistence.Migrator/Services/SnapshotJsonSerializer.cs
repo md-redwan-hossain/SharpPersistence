@@ -158,7 +158,7 @@ internal static class SnapshotJsonSerializer
 
         var tablesIdx = snapshotJson.IndexOf("\"tables\"", StringComparison.Ordinal);
         var sliceLen = tablesIdx > 0
-            ? tablesIdx
+            ? Math.Min(snapshotJson.Length, tablesIdx + "\"tables\"".Length + 16)
             : Math.Min(snapshotJson.Length, 65536);
         var headerSpan = snapshotJson.AsSpan(0, sliceLen);
         var isFinal = sliceLen == snapshotJson.Length;
@@ -190,8 +190,9 @@ internal static class SnapshotJsonSerializer
         var nl = snapshotJson.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var tablesKey = $"{nl}  \"tables\":";
         var tablesIdx = snapshotJson.IndexOf(tablesKey, StringComparison.Ordinal);
+        var tailStart = tablesIdx >= 0 ? Math.Max(tablesIdx, snapshotJson.Length - 256) : 0;
         if (tablesIdx >= 0 &&
-            snapshotJson.IndexOf("\"lastScriptId\":", tablesIdx, StringComparison.Ordinal) < 0)
+            snapshotJson.AsSpan(tailStart).IndexOf("\"lastScriptId\":", StringComparison.Ordinal) < 0)
         {
             var headerSlice = snapshotJson.AsSpan(0, tablesIdx);
             var existingKey = $"{nl}  \"lastScriptId\":";

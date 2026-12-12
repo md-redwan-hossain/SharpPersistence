@@ -368,7 +368,9 @@ internal static class OraclePermissionChecker
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
-                quotas[reader.GetString(0)] = (Convert.ToInt64(reader.GetValue(1)), Convert.ToInt64(reader.GetValue(2)));
+                quotas[reader.GetString(0)] = (
+                    Convert.ToInt64(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
+                    Convert.ToInt64(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture));
             }
         }
 

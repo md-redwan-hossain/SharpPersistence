@@ -55,6 +55,8 @@ function getDdlStatusBadge(
   }
 }
 
+const DDL_PAGE_SIZE = 100;
+
 export function RunlistDdlPanel({
   scriptId,
   ddlsUrl,
@@ -62,9 +64,14 @@ export function RunlistDdlPanel({
   showHistoryBadge = true,
   fullHeight = false,
 }: Props) {
-  const resolvedDdlsUrl = ddlsUrl ?? API_ROUTES.runlistDdls(scriptId);
+  const [ddlOffset, setDdlOffset] = useState(0);
+  const resolvedDdlsUrl = ddlsUrl
+    ? `${ddlsUrl}${ddlsUrl.includes("?") ? "&" : "?"}offset=${ddlOffset}&limit=${DDL_PAGE_SIZE}`
+    : API_ROUTES.runlistDdls(scriptId, { offset: ddlOffset, limit: DDL_PAGE_SIZE });
   const resolvedCheckLiveUrl = checkLiveUrl ?? API_ROUTES.runlistCheckLive(scriptId);
-  const [ddlCache, setDdlCache] = useState<Record<string, UiDdlStatement[]>>({});
+  const [ddlCache, setDdlCache] = useState<
+    Record<string, { statements: UiDdlStatement[]; totalCount: number }>
+  >({});
   const [results, setResults] = useState<Record<number, UiDdlCheckResult>>({});
   const [checkingRow, setCheckingRow] = useState<Record<number, boolean>>({});
   const [checkingAll, setCheckingAll] = useState(false);
@@ -77,13 +84,17 @@ export function RunlistDdlPanel({
   const checkOneAbortsRef = useRef<Map<number, AbortController>>(new Map());
   const checkAllAbortRef = useRef<AbortController | null>(null);
 
-  const statements = ddlCache[scriptId] ?? [];
+  const cacheKey = `${scriptId}::${ddlOffset}`;
+  const cachedPage = ddlCache[cacheKey];
+  const statements = cachedPage?.statements ?? [];
+  const totalDdlCount = cachedPage?.totalCount ?? statements.length;
 
   useEffect(() => {
     activeScriptRef.current = scriptId;
     for (const c of checkOneAbortsRef.current.values()) c.abort();
     checkOneAbortsRef.current.clear();
     checkAllAbortRef.current?.abort();
+    setDdlOffset(0);
     setResults({});
     setCheckingRow({});
     setCheckingAll(false);
@@ -99,7 +110,7 @@ export function RunlistDdlPanel({
     };
   }, [scriptId]);
 
-  const hasCachedDdls = ddlCache[scriptId] !== undefined;
+  const hasCachedDdls = cachedPage !== undefined;
 
   useEffect(() => {
     if (hasCachedDdls) return;
@@ -108,7 +119,13 @@ export function RunlistDdlPanel({
     fetchValidatedJson(resolvedDdlsUrl, UiScriptDdlsSchema, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
-        setDdlCache((prev) => ({ ...prev, [scriptId]: data.statements }));
+        setDdlCache((prev) => ({
+          ...prev,
+          [cacheKey]: {
+            statements: data.statements,
+            totalCount: data.totalCount || data.statements.length,
+          },
+        }));
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -116,7 +133,7 @@ export function RunlistDdlPanel({
       });
 
     return () => controller.abort();
-  }, [scriptId, hasCachedDdls, resolvedDdlsUrl]);
+  }, [cacheKey, hasCachedDdls, resolvedDdlsUrl]);
 
   useEffect(() => {
     if (!modalStmt) return;
@@ -236,7 +253,7 @@ export function RunlistDdlPanel({
       <div className={fullHeight ? "flex flex-col flex-1 min-h-0 bg-muted/10" : "border-b border-border bg-muted/20"}>
         <div className="px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/70">
           <div className="flex items-center gap-2 text-xs font-semibold">
-            <span>DDL Operations ({statements.length})</span>
+            <span>DDL Operations ({totalDdlCount})</span>
             {showHistoryBadge && historyStatus !== null && (
               <Badge variant={historyStatus ? "success" : "warning"}>
                 {historyStatus ? "In history" : "Not in history"}
@@ -298,6 +315,33 @@ export function RunlistDdlPanel({
             );
           })}
         </div>
+        {totalDdlCount > DDL_PAGE_SIZE && (
+          <div className="px-4 py-2 border-t border-border bg-card flex items-center justify-between text-xs text-muted-foreground shrink-0">
+            <span>
+              Showing {ddlOffset + 1}-{Math.min(ddlOffset + statements.length, totalDdlCount)} of {totalDdlCount} DDL statements
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                disabled={ddlOffset === 0}
+                onClick={() => setDdlOffset((prev) => Math.max(0, prev - DDL_PAGE_SIZE))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                disabled={ddlOffset + statements.length >= totalDdlCount}
+                onClick={() => setDdlOffset((prev) => prev + DDL_PAGE_SIZE)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {modalStmt && (

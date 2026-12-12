@@ -8,6 +8,119 @@ namespace SharpPersistence.Migrator.Diffing;
 
 internal static partial class StandaloneSchemaDiffer
 {
+    private static List<T> DiffNamedItemsTwoPass<T, TShape>(
+        IReadOnlyList<T> oldItems,
+        IReadOnlyList<T> newItems,
+        Func<T, string> getName,
+        Func<T, TShape> getOldShape,
+        Func<T, TShape> getNewShape,
+        Func<T, T, bool> areEqual,
+        Action<T, T>? onMatched,
+        Action<T, T> onRenamed,
+        Action<T> onDropped,
+        Func<T, bool>? isNewBlocked = null,
+        IEqualityComparer<TShape>? shapeComparer = null)
+        where TShape : notnull
+    {
+        var oldMatched = new bool[oldItems.Count];
+        var newMatched = new bool[newItems.Count];
+
+        bool[]? newBlocked = null;
+        if (isNewBlocked is not null)
+        {
+            newBlocked = new bool[newItems.Count];
+            for (var j = 0; j < newItems.Count; j++)
+            {
+                newBlocked[j] = isNewBlocked(newItems[j]);
+            }
+        }
+
+        // Pass 1: exact name + definition match.
+        var newByName = BuildIndexBuckets(newItems, getName);
+        for (var i = 0; i < oldItems.Count; i++)
+        {
+            var o = oldItems[i];
+            if (!newByName.TryGetValue(getName(o), out var candidates))
+            {
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] && (newBlocked is null || !newBlocked[j]) && areEqual(o, newItems[j]))
+                {
+                    onMatched?.Invoke(o, newItems[j]);
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        // Pass 2: structural shape-bucket match for renames.
+        var unmatchedNewByShape = new Dictionary<TShape, List<int>>(shapeComparer);
+        for (var j = 0; j < newItems.Count; j++)
+        {
+            if (newMatched[j] || (newBlocked is not null && newBlocked[j]))
+            {
+                continue;
+            }
+
+            var shapeKey = getNewShape(newItems[j]);
+            if (!unmatchedNewByShape.TryGetValue(shapeKey, out var bucket))
+            {
+                bucket = [];
+                unmatchedNewByShape[shapeKey] = bucket;
+            }
+
+            bucket.Add(j);
+        }
+
+        for (var i = 0; i < oldItems.Count; i++)
+        {
+            if (oldMatched[i])
+            {
+                continue;
+            }
+
+            var o = oldItems[i];
+            if (!unmatchedNewByShape.TryGetValue(getOldShape(o), out var candidates))
+            {
+                continue;
+            }
+
+            foreach (var j in candidates)
+            {
+                if (!newMatched[j] && areEqual(o, newItems[j]))
+                {
+                    onRenamed(o, newItems[j]);
+                    oldMatched[i] = true;
+                    newMatched[j] = true;
+                    break;
+                }
+            }
+        }
+
+        for (var i = 0; i < oldItems.Count; i++)
+        {
+            if (!oldMatched[i])
+            {
+                onDropped(oldItems[i]);
+            }
+        }
+
+        var added = new List<T>();
+        for (var j = 0; j < newItems.Count; j++)
+        {
+            if (!newMatched[j])
+            {
+                added.Add(newItems[j]);
+            }
+        }
+
+        return added;
+    }
+
     private static List<ForeignKeySchema> DiffForeignKeysDropAndRename(
         TableSchema oldTable,
         TableSchema newTable,
@@ -19,110 +132,34 @@ internal static partial class StandaloneSchemaDiffer
         IReadOnlyDictionary<string, HashSet<string>> principalTypeChangedColsByOldTable,
         IMigrationDialect dialect)
     {
-        var oldFks = oldTable.ForeignKeys;
-        var newFks = newTable.ForeignKeys;
-        var oldMatched = new bool[oldFks.Count];
-        var newMatched = new bool[newFks.Count];
-
-        // Pass 1: exact name + definition match in O(F).
-        var newByName = BuildIndexBuckets(newFks, static f => f.Name);
-        for (var i = 0; i < oldFks.Count; i++)
-        {
-            var o = oldFks[i];
-            if (!newByName.TryGetValue(o.Name, out var candidates))
+        return DiffNamedItemsTwoPass(
+            oldTable.ForeignKeys,
+            newTable.ForeignKeys,
+            static f => f.Name,
+            o =>
             {
-                continue;
-            }
-
-            foreach (var j in candidates)
+                var oKey = NormalizeQualifiedKey(dialect, o.PrincipalSchema, o.PrincipalTable);
+                var mappedKey = renamedTableMap.TryGetValue(oKey, out var renamedTarget) ? renamedTarget : oKey;
+                return (mappedKey, o.OnDelete, o.DependentColumns.Count, o.PrincipalColumns.Count);
+            },
+            n => (NormalizeQualifiedKey(dialect, n.PrincipalSchema, n.PrincipalTable), n.OnDelete, n.DependentColumns.Count, n.PrincipalColumns.Count),
+            (o, n) => ForeignKeyEquals(o, n, renamedTableMap, depColRenameMap, depTypeChangedCols, principalColRenamesByOldTable, principalTypeChangedColsByOldTable, dialect),
+            onMatched: (o, n) =>
             {
-                if (!newMatched[j] &&
-                    ForeignKeyEquals(o, newFks[j], renamedTableMap, depColRenameMap, depTypeChangedCols, principalColRenamesByOldTable, principalTypeChangedColsByOldTable, dialect))
+                if (o.IsNotValid && !n.IsNotValid)
                 {
-                    if (o.IsNotValid && !newFks[j].IsNotValid)
-                    {
-                        ops.Add(new ValidateConstraintOp(oldTable.Schema, oldTable.TableName, newFks[j].Name));
-                    }
-
-                    oldMatched[i] = true;
-                    newMatched[j] = true;
-                    break;
+                    ops.Add(new ValidateConstraintOp(oldTable.Schema, oldTable.TableName, n.Name));
                 }
-            }
-        }
-
-        // Pass 2: structural match for constraint renames in O(F) via principal/arity buckets.
-        var unmatchedNewByShape = new Dictionary<(string PrincipalKey, DbReferentialAction OnDelete, int DepCount, int PrinCount), List<int>>();
-        for (var j = 0; j < newFks.Count; j++)
-        {
-            if (newMatched[j])
+            },
+            onRenamed: (o, n) =>
             {
-                continue;
-            }
-
-            var n = newFks[j];
-            var key = (NormalizeQualifiedKey(dialect, n.PrincipalSchema, n.PrincipalTable), n.OnDelete, n.DependentColumns.Count, n.PrincipalColumns.Count);
-            if (!unmatchedNewByShape.TryGetValue(key, out var bucket))
-            {
-                bucket = [];
-                unmatchedNewByShape[key] = bucket;
-            }
-
-            bucket.Add(j);
-        }
-
-        for (var i = 0; i < oldFks.Count; i++)
-        {
-            if (oldMatched[i])
-            {
-                continue;
-            }
-
-            var o = oldFks[i];
-            var oKey = NormalizeQualifiedKey(dialect, o.PrincipalSchema, o.PrincipalTable);
-            var mappedKey = renamedTableMap.TryGetValue(oKey, out var renamedTarget) ? renamedTarget : oKey;
-            var shapeKey = (mappedKey, o.OnDelete, o.DependentColumns.Count, o.PrincipalColumns.Count);
-            if (!unmatchedNewByShape.TryGetValue(shapeKey, out var candidates))
-            {
-                continue;
-            }
-
-            foreach (var j in candidates)
-            {
-                if (!newMatched[j] &&
-                    ForeignKeyEquals(o, newFks[j], renamedTableMap, depColRenameMap, depTypeChangedCols, principalColRenamesByOldTable, principalTypeChangedColsByOldTable, dialect))
+                ops.Add(new RenameConstraintOp(oldTable.Schema, oldTable.TableName, o.Name, n.Name));
+                if (o.IsNotValid && !n.IsNotValid)
                 {
-                    ops.Add(new RenameConstraintOp(oldTable.Schema, oldTable.TableName, o.Name, newFks[j].Name));
-                    if (o.IsNotValid && !newFks[j].IsNotValid)
-                    {
-                        ops.Add(new ValidateConstraintOp(oldTable.Schema, oldTable.TableName, newFks[j].Name));
-                    }
-
-                    oldMatched[i] = true;
-                    newMatched[j] = true;
-                    break;
+                    ops.Add(new ValidateConstraintOp(oldTable.Schema, oldTable.TableName, n.Name));
                 }
-            }
-        }
-
-        for (var i = 0; i < oldFks.Count; i++)
-        {
-            if (!oldMatched[i])
-            {
-                ops.Add(new DropForeignKeyOp(oldTable.Schema, oldTable.TableName, oldFks[i].Name));
-            }
-        }
-
-        var added = new List<ForeignKeySchema>();
-        for (var j = 0; j < newFks.Count; j++)
-        {
-            if (!newMatched[j])
-            {
-                added.Add(newFks[j]);
-            }
-        }
-
-        return added;
+            },
+            onDropped: o => ops.Add(new DropForeignKeyOp(oldTable.Schema, oldTable.TableName, o.Name)));
     }
 
     private static void DiffTable(
@@ -174,12 +211,12 @@ internal static partial class StandaloneSchemaDiffer
         var recreatedComputedCols = ComputeRecreatedComputedColumns(columnPlan, supportsComputedStorageMode);
         var dependentDroppedCols = columnPlan.TypeChangedColumns.Count == 0
             ? recreatedComputedCols
-            : new HashSet<string>(recreatedComputedCols.Concat(columnPlan.TypeChangedColumns), StringComparer.Ordinal);
+            : new HashSet<string>(recreatedComputedCols.Concat(columnPlan.TypeChangedColumns), StringComparer.OrdinalIgnoreCase);
 
         var addedCks = DiffCheckConstraintsDropAndRename(oldTable, newTable, dependentDroppedCols, ops);
         var addedExs = DiffExclusionConstraintsDropAndRename(oldTable, newTable, dependentDroppedCols, ops);
         var addedIndexes = DiffIndexesDropAndRename(oldTable, newTable, columnPlan.RenameMap, dependentDroppedCols, ops, sqlDialect);
-        DiffColumns(newTable, columnPlan, recreatedComputedCols, supportsComputedStorageMode, ops);
+        DiffColumns(newTable, columnPlan, recreatedComputedCols, supportsComputedStorageMode, sqlDialect, ops);
 
         if (addPk && newTable.PrimaryKey is not null)
         {
@@ -237,106 +274,33 @@ internal static partial class StandaloneSchemaDiffer
         IReadOnlySet<string> recreatedComputedCols,
         List<SchemaOperation> ops)
     {
-        var oldCks = oldTable.CheckConstraints;
-        var newCks = newTable.CheckConstraints;
-        var oldMatched = new bool[oldCks.Count];
-        var newMatched = new bool[newCks.Count];
-
-        // Exclude any constraint referencing a recreated computed column so it is dropped before DROP COLUMN and re-added after ADD COLUMN.
-        var newBlocked = new bool[newCks.Count];
-        if (recreatedComputedCols.Count > 0)
-        {
-            for (var j = 0; j < newCks.Count; j++)
+        return DiffNamedItemsTwoPass(
+            oldTable.CheckConstraints,
+            newTable.CheckConstraints,
+            static c => c.Name,
+            static o => o.Sql,
+            static n => n.Sql,
+            static (o, n) => string.Equals(o.Sql, n.Sql, StringComparison.Ordinal),
+            onMatched: (o, n) =>
             {
-                newBlocked[j] = ExpressionReferencesAnyColumn(newCks[j].Sql, recreatedComputedCols);
-            }
-        }
-
-        var newByName = BuildIndexBuckets(newCks, static c => c.Name);
-        for (var i = 0; i < oldCks.Count; i++)
-        {
-            var o = oldCks[i];
-            if (!newByName.TryGetValue(o.Name, out var candidates))
-            {
-                continue;
-            }
-
-            foreach (var j in candidates)
-            {
-                if (!newMatched[j] && !newBlocked[j] && string.Equals(o.Sql, newCks[j].Sql, StringComparison.Ordinal))
+                if (o.IsNotValid && !n.IsNotValid)
                 {
-                    if (o.IsNotValid && !newCks[j].IsNotValid)
-                    {
-                        ops.Add(new ValidateConstraintOp(newTable.Schema, newTable.TableName, newCks[j].Name));
-                    }
-
-                    oldMatched[i] = true;
-                    newMatched[j] = true;
-                    break;
+                    ops.Add(new ValidateConstraintOp(newTable.Schema, newTable.TableName, n.Name));
                 }
-            }
-        }
-
-        var unmatchedNewBySql = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
-        for (var j = 0; j < newCks.Count; j++)
-        {
-            if (newMatched[j] || newBlocked[j])
+            },
+            onRenamed: (o, n) =>
             {
-                continue;
-            }
-
-            if (!unmatchedNewBySql.TryGetValue(newCks[j].Sql, out var queue))
-            {
-                queue = new Queue<int>();
-                unmatchedNewBySql[newCks[j].Sql] = queue;
-            }
-
-            queue.Enqueue(j);
-        }
-
-        for (var i = 0; i < oldCks.Count; i++)
-        {
-            if (oldMatched[i] || !unmatchedNewBySql.TryGetValue(oldCks[i].Sql, out var queue))
-            {
-                continue;
-            }
-
-            while (queue.Count > 0)
-            {
-                var j = queue.Dequeue();
-                if (!newMatched[j])
+                ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, o.Name, n.Name));
+                if (o.IsNotValid && !n.IsNotValid)
                 {
-                    ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, oldCks[i].Name, newCks[j].Name));
-                    if (oldCks[i].IsNotValid && !newCks[j].IsNotValid)
-                    {
-                        ops.Add(new ValidateConstraintOp(newTable.Schema, newTable.TableName, newCks[j].Name));
-                    }
-
-                    oldMatched[i] = true;
-                    newMatched[j] = true;
-                    break;
+                    ops.Add(new ValidateConstraintOp(newTable.Schema, newTable.TableName, n.Name));
                 }
-            }
-        }
-
-        for (var i = 0; i < oldCks.Count; i++)
-        {
-            if (!oldMatched[i])
-            {
-                ops.Add(new DropCheckConstraintOp(newTable.Schema, newTable.TableName, oldCks[i].Name));
-            }
-        }
-
-        var added = new List<CheckConstraintSchema>();
-        for (var j = 0; j < newCks.Count; j++)
-        {
-            if (!newMatched[j])
-            {
-                added.Add(newCks[j]);
-            }
-        }
-
-        return added;
+            },
+            onDropped: o => ops.Add(new DropCheckConstraintOp(newTable.Schema, newTable.TableName, o.Name)),
+            isNewBlocked: recreatedComputedCols.Count > 0
+                ? n => ExpressionReferencesAnyColumn(n.Sql, recreatedComputedCols)
+                : null,
+            shapeComparer: StringComparer.Ordinal);
     }
 
     private static List<ExclusionConstraintSchema> DiffExclusionConstraintsDropAndRename(
@@ -345,103 +309,19 @@ internal static partial class StandaloneSchemaDiffer
         IReadOnlySet<string> recreatedComputedCols,
         List<SchemaOperation> ops)
     {
-        var oldExs = oldTable.ExclusionConstraints ?? [];
-        var newExs = newTable.ExclusionConstraints ?? [];
-        var oldMatched = new bool[oldExs.Count];
-        var newMatched = new bool[newExs.Count];
-
-        var newBlocked = new bool[newExs.Count];
-        if (recreatedComputedCols.Count > 0)
-        {
-            for (var j = 0; j < newExs.Count; j++)
-            {
-                newBlocked[j] = ExclusionConstraintReferencesAnyColumn(newExs[j], recreatedComputedCols);
-            }
-        }
-
-        var newByName = BuildIndexBuckets(newExs, static e => e.Name);
-        for (var i = 0; i < oldExs.Count; i++)
-        {
-            var o = oldExs[i];
-            if (!newByName.TryGetValue(o.Name, out var candidates))
-            {
-                continue;
-            }
-
-            foreach (var j in candidates)
-            {
-                if (!newMatched[j] && !newBlocked[j] && ExclusionConstraintEquals(o, newExs[j]))
-                {
-                    oldMatched[i] = true;
-                    newMatched[j] = true;
-                    break;
-                }
-            }
-        }
-
-        var unmatchedNewByShape = new Dictionary<(string Method, int ElementsCount, string Filter), List<int>>();
-        for (var j = 0; j < newExs.Count; j++)
-        {
-            if (newMatched[j] || newBlocked[j])
-            {
-                continue;
-            }
-
-            var e = newExs[j];
-            var key = (e.Method.ToUpperInvariant(), e.Elements.Count, e.FilterSql ?? string.Empty);
-            if (!unmatchedNewByShape.TryGetValue(key, out var bucket))
-            {
-                bucket = [];
-                unmatchedNewByShape[key] = bucket;
-            }
-
-            bucket.Add(j);
-        }
-
-        for (var i = 0; i < oldExs.Count; i++)
-        {
-            if (oldMatched[i])
-            {
-                continue;
-            }
-
-            var o = oldExs[i];
-            var key = (o.Method.ToUpperInvariant(), o.Elements.Count, o.FilterSql ?? string.Empty);
-            if (!unmatchedNewByShape.TryGetValue(key, out var candidates))
-            {
-                continue;
-            }
-
-            foreach (var j in candidates)
-            {
-                if (!newMatched[j] && ExclusionConstraintEquals(o, newExs[j]))
-                {
-                    ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, o.Name, newExs[j].Name));
-                    oldMatched[i] = true;
-                    newMatched[j] = true;
-                    break;
-                }
-            }
-        }
-
-        for (var i = 0; i < oldExs.Count; i++)
-        {
-            if (!oldMatched[i])
-            {
-                ops.Add(new DropExclusionConstraintOp(newTable.Schema, newTable.TableName, oldExs[i].Name));
-            }
-        }
-
-        var added = new List<ExclusionConstraintSchema>();
-        for (var j = 0; j < newExs.Count; j++)
-        {
-            if (!newMatched[j])
-            {
-                added.Add(newExs[j]);
-            }
-        }
-
-        return added;
+        return DiffNamedItemsTwoPass(
+            oldTable.ExclusionConstraints ?? [],
+            newTable.ExclusionConstraints ?? [],
+            static e => e.Name,
+            static o => (o.Method.ToUpperInvariant(), o.Elements.Count, o.FilterSql ?? string.Empty),
+            static n => (n.Method.ToUpperInvariant(), n.Elements.Count, n.FilterSql ?? string.Empty),
+            ExclusionConstraintEquals,
+            onMatched: null,
+            onRenamed: (o, n) => ops.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, o.Name, n.Name)),
+            onDropped: o => ops.Add(new DropExclusionConstraintOp(newTable.Schema, newTable.TableName, o.Name)),
+            isNewBlocked: recreatedComputedCols.Count > 0
+                ? n => ExclusionConstraintReferencesAnyColumn(n, recreatedComputedCols)
+                : null);
     }
 
     private static void DiffStorageParameters(TableSchema oldTable, TableSchema newTable, List<SchemaOperation> ops)
@@ -462,91 +342,10 @@ internal static partial class StandaloneSchemaDiffer
         List<SchemaOperation> ops,
         SqlDialect sqlDialect)
     {
-        var oldList = oldTable.Indexes;
-        var newList = newTable.Indexes;
-        var oldMatched = new bool[oldList.Count];
-        var newMatched = new bool[newList.Count];
-
-        var newBlocked = new bool[newList.Count];
-        if (recreatedComputedCols.Count > 0)
-        {
-            for (var j = 0; j < newList.Count; j++)
-            {
-                newBlocked[j] = IndexReferencesAnyColumn(newList[j], recreatedComputedCols);
-            }
-        }
-
-        var newByName = BuildIndexBuckets(newList, static ix => ix.Name);
-        for (var i = 0; i < oldList.Count; i++)
-        {
-            var o = oldList[i];
-            if (!newByName.TryGetValue(o.Name, out var candidates))
-            {
-                continue;
-            }
-
-            foreach (var j in candidates)
-            {
-                if (!newMatched[j] && !newBlocked[j] && IndexDefinitionEquals(o, newList[j], colRenameMap))
-                {
-                    EmitSurvivingIndexUpdates(newTable.Schema, newTable.TableName, o, newList[j], sqlDialect, ops);
-                    oldMatched[i] = true;
-                    newMatched[j] = true;
-                    break;
-                }
-            }
-        }
-
-        var unmatchedNewByShape = new Dictionary<(bool IsUnique, int ColCount, string Method), List<int>>();
-        for (var j = 0; j < newList.Count; j++)
-        {
-            if (newMatched[j] || newBlocked[j])
-            {
-                continue;
-            }
-
-            var ix = newList[j];
-            var key = (ix.IsUnique, ix.Keys.Count, (ix.Method ?? string.Empty).ToUpperInvariant());
-            if (!unmatchedNewByShape.TryGetValue(key, out var bucket))
-            {
-                bucket = [];
-                unmatchedNewByShape[key] = bucket;
-            }
-
-            bucket.Add(j);
-        }
-
-        for (var i = 0; i < oldList.Count; i++)
-        {
-            if (oldMatched[i])
-            {
-                continue;
-            }
-
-            var o = oldList[i];
-            var key = (o.IsUnique, o.Keys.Count, (o.Method ?? string.Empty).ToUpperInvariant());
-            if (!unmatchedNewByShape.TryGetValue(key, out var candidates))
-            {
-                continue;
-            }
-
-            foreach (var j in candidates)
-            {
-                if (!newMatched[j] && IndexDefinitionEquals(o, newList[j], colRenameMap))
-                {
-                    ops.Add(new RenameIndexOp(newTable.Schema, newTable.TableName, o.Name, newList[j].Name));
-                    EmitSurvivingIndexUpdates(newTable.Schema, newTable.TableName, o, newList[j], sqlDialect, ops);
-                    oldMatched[i] = true;
-                    newMatched[j] = true;
-                    break;
-                }
-            }
-        }
-
         HashSet<string>? newConcurrentDropNames = null;
         if (!newTable.UseConcurrentIndexDropStrategy)
         {
-            foreach (var n in newList)
+            foreach (var n in newTable.Indexes)
             {
                 if (n.IsDroppedConcurrently)
                 {
@@ -556,29 +355,32 @@ internal static partial class StandaloneSchemaDiffer
             }
         }
 
-        for (var i = 0; i < oldList.Count; i++)
-        {
-            if (!oldMatched[i])
+        return DiffNamedItemsTwoPass(
+            oldTable.Indexes,
+            newTable.Indexes,
+            static ix => ix.Name,
+            static o => (o.IsUnique, o.Keys.Count, (o.Method ?? string.Empty).ToUpperInvariant()),
+            static n => (n.IsUnique, n.Keys.Count, (n.Method ?? string.Empty).ToUpperInvariant()),
+            (o, n) => IndexDefinitionEquals(o, n, colRenameMap),
+            onMatched: (o, n) => EmitSurvivingIndexUpdates(newTable.Schema, newTable.TableName, o, n, sqlDialect, ops),
+            onRenamed: (o, n) =>
+            {
+                ops.Add(new RenameIndexOp(newTable.Schema, newTable.TableName, o.Name, n.Name));
+                EmitSurvivingIndexUpdates(newTable.Schema, newTable.TableName, o, n, sqlDialect, ops);
+            },
+            onDropped: o =>
             {
                 var isConcurrentDrop = newTable.UseConcurrentIndexDropStrategy
-                    || oldList[i].IsDroppedConcurrently
-                    || (newConcurrentDropNames is not null && newConcurrentDropNames.Contains(oldList[i].Name));
-                var dropSchema = isConcurrentDrop ? oldTable.Schema : newTable.Schema;
-                var dropTable = isConcurrentDrop ? oldTable.TableName : newTable.TableName;
-                ops.Add(new DropIndexOp(dropSchema, dropTable, oldList[i].Name, isConcurrentDrop));
-            }
-        }
-
-        var added = new List<IndexSchema>();
-        for (var j = 0; j < newList.Count; j++)
-        {
-            if (!newMatched[j])
-            {
-                added.Add(newList[j]);
-            }
-        }
-
-        return added;
+                    || o.IsDroppedConcurrently
+                    || (newConcurrentDropNames is not null && newConcurrentDropNames.Contains(o.Name));
+                var usePreRenameLocation = isConcurrentDrop && sqlDialect == SqlDialect.PostgreSql;
+                var dropSchema = usePreRenameLocation ? oldTable.Schema : newTable.Schema;
+                var dropTable = usePreRenameLocation ? oldTable.TableName : newTable.TableName;
+                ops.Add(new DropIndexOp(dropSchema, dropTable, o.Name, isConcurrentDrop));
+            },
+            isNewBlocked: recreatedComputedCols.Count > 0
+                ? n => IndexReferencesAnyColumn(n, recreatedComputedCols)
+                : null);
     }
 
     private static void EmitSurvivingIndexUpdates(

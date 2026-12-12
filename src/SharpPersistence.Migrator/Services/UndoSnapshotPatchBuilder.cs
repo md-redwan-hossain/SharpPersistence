@@ -84,7 +84,8 @@ internal static class UndoSnapshotPatchBuilder
         bool isDeferredDropScript,
         bool pairedWithOtherGlobalScript,
         IMigrationDialect dialect,
-        Guid? pairedPreGlobalScriptId = null)
+        Guid? pairedPreGlobalScriptId = null,
+        Guid? pairedDeferredScriptId = null)
     {
         var patch = new UndoSnapshotPatch
         {
@@ -94,7 +95,10 @@ internal static class UndoSnapshotPatchBuilder
             GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
             PostSnapshotChecksum = pairedWithOtherGlobalScript
                 ? null
-                : SnapshotJsonSerializer.ComputeSha256(updatedGlobalJson)
+                : SnapshotJsonSerializer.ComputeSha256(updatedGlobalJson),
+            PairedDeferredScriptId = pairedDeferredScriptId is { } defId && defId != Guid.Empty
+                ? defId.ToString("N")
+                : null
         };
 
         var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new DbMigratorModel();
@@ -514,10 +518,11 @@ internal static class UndoSnapshotPatchBuilder
             Extensions = next.Extensions is not null ? [.. next.Extensions] : null
         };
 
-        var prevEnums = (prev.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
-        var nextEnums = (next.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
-        var prevExts = (prev.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
-        var nextExts = (next.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
+        var keyComparer = GetKeyComparer(migrationDialect);
+        var prevEnums = (prev.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), keyComparer);
+        var nextEnums = (next.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), keyComparer);
+        var prevExts = (prev.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), keyComparer);
+        var nextExts = (next.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), keyComparer);
 
         if (!isDeferredDropScript)
         {
@@ -638,13 +643,14 @@ internal static class UndoSnapshotPatchBuilder
             return snapshotJson;
         }
 
-        var removeByTable = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var keyComparer = GetKeyComparer(dialect);
+        var removeByTable = new Dictionary<string, HashSet<string>>(keyComparer);
         foreach (var op in fkOps)
         {
             var tableKey = Key(dialect, op.Schema, op.TableName);
             if (!removeByTable.TryGetValue(tableKey, out var names))
             {
-                names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                names = new HashSet<string>(keyComparer);
                 removeByTable[tableKey] = names;
             }
 
@@ -730,21 +736,25 @@ internal static class UndoSnapshotPatchBuilder
         }
     }
 
+    private static StringComparer GetKeyComparer(IMigrationDialect dialect) =>
+        dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
     private static void ApplyPatchToModel(UndoSnapshotPatch patch, DbMigratorModel model, IMigrationDialect dialect)
     {
+        var keyComparer = GetKeyComparer(dialect);
         model.LastScriptId = patch.PreviousLastScriptId;
 
         if (patch.RemoveTables is { Count: > 0 })
         {
-            var removeSet = patch.RemoveTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removeSet = patch.RemoveTables.ToHashSet(keyComparer);
             model.Tables.RemoveAll(t => removeSet.Contains(Key(dialect, t.Schema, t.TableName)));
         }
 
-        RestoreItemsInPlace(model.Tables, patch.RestoreTables, t => Key(dialect, t.Schema, t.TableName));
+        RestoreItemsInPlace(model.Tables, patch.RestoreTables, t => Key(dialect, t.Schema, t.TableName), keyComparer);
 
         if (patch.RemoveSequences is { Count: > 0 } && model.Sequences is not null)
         {
-            var removeSet = patch.RemoveSequences.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removeSet = patch.RemoveSequences.ToHashSet(keyComparer);
             model.Sequences.RemoveAll(s => removeSet.Contains(Key(dialect, s.Schema, s.Name)));
             if (model.Sequences.Count == 0)
             {
@@ -755,12 +765,12 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreSequences is { Count: > 0 })
         {
             model.Sequences ??= [];
-            RestoreItemsInPlace(model.Sequences, patch.RestoreSequences, s => Key(dialect, s.Schema, s.Name));
+            RestoreItemsInPlace(model.Sequences, patch.RestoreSequences, s => Key(dialect, s.Schema, s.Name), keyComparer);
         }
 
         if (patch.RemoveEnums is { Count: > 0 } && model.Enums is not null)
         {
-            var removeSet = patch.RemoveEnums.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removeSet = patch.RemoveEnums.ToHashSet(keyComparer);
             model.Enums.RemoveAll(e => removeSet.Contains(Key(dialect, e.Schema, e.Name)));
             if (model.Enums.Count == 0)
             {
@@ -771,12 +781,12 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreEnums is { Count: > 0 })
         {
             model.Enums ??= [];
-            RestoreItemsInPlace(model.Enums, patch.RestoreEnums, e => Key(dialect, e.Schema, e.Name));
+            RestoreItemsInPlace(model.Enums, patch.RestoreEnums, e => Key(dialect, e.Schema, e.Name), keyComparer);
         }
 
         if (patch.RemoveExtensions is { Count: > 0 } && model.Extensions is not null)
         {
-            var removeSet = patch.RemoveExtensions.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removeSet = patch.RemoveExtensions.ToHashSet(keyComparer);
             model.Extensions.RemoveAll(e => removeSet.Contains(Key(dialect, e.Schema, e.Name)));
             if (model.Extensions.Count == 0)
             {
@@ -787,18 +797,22 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreExtensions is { Count: > 0 })
         {
             model.Extensions ??= [];
-            RestoreItemsInPlace(model.Extensions, patch.RestoreExtensions, e => Key(dialect, e.Schema, e.Name));
+            RestoreItemsInPlace(model.Extensions, patch.RestoreExtensions, e => Key(dialect, e.Schema, e.Name), keyComparer);
         }
     }
 
-    private static void RestoreItemsInPlace<T>(List<T> target, List<T>? restoredItems, Func<T, string> getKey)
+    private static void RestoreItemsInPlace<T>(
+        List<T> target,
+        List<T>? restoredItems,
+        Func<T, string> getKey,
+        StringComparer keyComparer)
     {
         if (restoredItems is not { Count: > 0 })
         {
             return;
         }
 
-        var indexByKey = new Dictionary<string, int>(target.Count, StringComparer.OrdinalIgnoreCase);
+        var indexByKey = new Dictionary<string, int>(target.Count, keyComparer);
         var duplicatesToRemove = default(HashSet<int>);
         for (var i = 0; i < target.Count; i++)
         {

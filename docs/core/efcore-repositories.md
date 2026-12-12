@@ -26,10 +26,11 @@ services.AddScoped<IUnitOfWork, AppUnitOfWork>();
 `repo.Query()` returns `IEntityQuery<TEntity>` with **non-tracking enabled by default** (`AsNoTracking`). Calling `Select<TResult>(...)` narrows the query to `IProjectedEntityQuery<TResult>`, which intentionally omits `EnableTracking()` and `IgnoreQueryFilters(...)` so entity-level options are enforced at compile time to run before projection.
 
 ```csharp
-// Filtered, sorted, paginated projection (no change tracking)
+// Filtered, multi-key sorted, paginated projection (no change tracking)
 var summaries = await orderRepo.Query()
     .Where(x => x.CustomerId == customerId && x.IsActive)
     .OrderByDesc(x => x.CreatedAt)
+    .ThenBy(x => x.Id)
     .OffsetPaginate(page: 1, limit: 20)
     .Select(x => new OrderSummary(x.Id, x.Total))
     .GetAllAsync(ct);
@@ -88,13 +89,20 @@ DateTime? latest = await orderRepo.Query()
     .MaxOrNullAsync(x => x.CreatedAt, ct);
 ```
 
-## Writes, Bulk Deletes & Transactions
+## Writes, Tracking, Bulk Deletes & Transactions
 
 ```csharp
-// Add / Update / Remove
+// Single & batch Add / Update / Remove
 await orderRepo.CreateAsync(newOrder, ct);
+await orderRepo.CreateManyAsync(newOrders, ct);
 orderRepo.Update(existingOrder);
+orderRepo.UpdateMany(existingOrders);
 orderRepo.Remove(obsoleteOrder);
+orderRepo.RemoveMany(obsoleteOrders);
+
+// Attach detached entities to the EF Core change tracker without marking all columns modified
+orderRepo.TrackEntity(detachedOrder);
+orderRepo.TrackEntities(detachedOrders);
 
 // Direct SQL bulk delete without loading entities
 int purged = await orderRepo.RemoveManyDirectAsync(
@@ -107,10 +115,13 @@ int hardDeleted = await orderRepo.RemoveManyDirectIgnoringFiltersAsync(
     [AppDbContext.SoftDeleteFilter],
     ct);
 
-// Unit of Work transaction (returns IUnitOfWorkTransaction; use tx.UnderlyingTransaction for Dapper/ADO.NET)
+// Manual transaction (returns IUnitOfWorkTransaction; use tx.UnderlyingTransaction for Dapper/ADO.NET)
 await using var tx = await unitOfWork.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
 await unitOfWork.SaveAsync(ct);
 await tx.CommitAsync(ct);
+
+// Enlist in an existing ADO.NET DbTransaction (or inspect unitOfWork.CurrentTransaction)
+await unitOfWork.UseTransactionAsync(existingDbTransaction, ct);
 ```
 
 ## Migrating from `IRepositoryBase<TEntity>`

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import {
   AlertTriangle,
   Check,
@@ -46,7 +47,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
   const [fileSql, setFileSql] = useState<string>("");
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const { copied: copiedCmd, copy: copyCli } = useCopyToClipboard(1800);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -179,16 +180,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
       ? `db-migrator repair --registry ${selection.registryName}`
       : "db-migrator repair";
 
-  const copyCliCommand = () => {
-    if (!navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(cliCommand).then(
-      () => {
-        setCopiedCmd(true);
-        window.setTimeout(() => setCopiedCmd(false), 1800);
-      },
-      () => {},
-    );
-  };
+  const copyCliCommand = () => copyCli(cliCommand);
 
   const sidebarContent = (
     <div className="flex flex-col h-full p-2 space-y-3 overflow-y-auto">
@@ -218,6 +210,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
           className="w-full justify-center gap-1.5 text-xs"
           disabled={scanning}
           onClick={() => {
+            setSelection({ kind: "all" });
             setOffset(0);
             void runLiveScan({ offset: 0, refresh: Boolean(scan) });
           }}

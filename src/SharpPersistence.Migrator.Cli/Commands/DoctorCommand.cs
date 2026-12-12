@@ -13,10 +13,11 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, DoctorSettings settings)
     {
+        var ct = CliEnvironment.CancellationToken;
         LoadedMigrationContext loaded;
         try
         {
-            loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
+            loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -43,7 +44,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
                         if (settings.CheckDb)
                         {
                             progress.Report("Reading applied migrations from database...");
-                            applied = await concreteManager.GetAppliedMigrationsAsync().ConfigureAwait(false);
+                            applied = await concreteManager.GetAppliedMigrationsAsync(ct).ConfigureAwait(false);
                         }
 
                         progress.Report("Validating migration runlist and script dependencies...");

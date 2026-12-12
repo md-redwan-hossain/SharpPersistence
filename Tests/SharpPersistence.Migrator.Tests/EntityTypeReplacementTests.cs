@@ -207,10 +207,10 @@ public sealed class EntityTypeReplacementTests
         var validator = new DoctorCrossRegistryValidator(options, dialect);
 
         var userDef = SchemaScanner.BuildSingleTableDefinition(
-            typeof(User), null, "access_control",
+            typeof(User), default, "access_control",
             options.Dialect, options.IdentifierCase, options.PropertyConventions, options.SqlExpressionOptions);
         var refUserDef = SchemaScanner.BuildSingleTableDefinition(
-            typeof(RefUser), typeof(RefUserConfig), null,
+            typeof(RefUser), MappedEntityRegistration.Create<RefUser>(new RefUserConfig()), null,
             options.Dialect, options.IdentifierCase, options.PropertyConventions, options.SqlExpressionOptions);
 
         var allTables = new Dictionary<Type, (string, TableDefinition)>

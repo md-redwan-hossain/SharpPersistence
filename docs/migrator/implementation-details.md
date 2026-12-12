@@ -4,19 +4,21 @@ This article explains how `SharpPersistence.Migrator` discovers entities at comp
 
 ## Generator Packaging Split
 
-Compile-time code generation is split into two independent Roslyn generator assemblies so domain projects stay free of infrastructure dependencies and MSBuild never loads duplicate analyzers:
+Compile-time code generation and diagnostics are split across five independent Roslyn analyzer/generator/codefix assemblies so domain projects stay free of infrastructure dependencies and MSBuild never loads duplicate analyzers:
 
-| Generator Assembly | Packed In | Runs In | Responsibility |
+| Generator / Analyzer Assembly | Packed In | Runs In | Responsibility |
 | --- | --- | --- | --- |
 | `SharpPersistence.Abstractions.Generators.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Runs `EntityIndexGenerator` (`SPM006`) to index `[Entity]` / `[Entity<TGroup>]` types |
-| `SharpPersistence.Migrator.Generators.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Runs `EntityRegistryGenerator`, `DbContextBindingGenerator`, and `MigratorUsageAnalyzer` (`SPM001`–`SPM017`) |
+| `SharpPersistence.Abstractions.CodeFixes.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Provides IDE quick-fixes for domain-layer `SPM006` diagnostics |
+| `SharpPersistence.Generators.dll` | `SharpPersistence` | Shared & infrastructure projects | Generates typed `SqlStorage` extensions from `.sql` files and emits `SPSQL001`-`SPSQL005` diagnostics |
+| `SharpPersistence.Migrator.Generators.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Runs `EntityRegistryGenerator`, `DbContextBindingGenerator`, and `MigratorUsageAnalyzer` (`SPM001`-`SPM003`, `SPM005`-`SPM017`; `SPM004` is unused) |
 | `SharpPersistence.Migrator.CodeFixes.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Provides IDE quick-fixes for `SPM` diagnostics |
 
 ## O(1) Cross-Assembly Compile-Time Indexing
 
-In large solutions, walking every namespace and type across all referenced assemblies during compilation is prohibitively slow. Instead, each layer emits a single static index class in the `SharpPersistence.Migrator.Generated` namespace using a deterministic name derived from the assembly name (`Sanitize(assemblyName)` replaces non-alphanumeric characters with `_` and prepends `_` if the name starts with a digit).
+In large solutions, walking every namespace and type across all referenced assemblies during compilation is prohibitively slow. Instead, each layer emits a single static index class in the `SharpPersistence.Migrator.Generated` namespace using a deterministic collision-free name derived from `SanitizeAssemblyNameWithHash(assemblyName)` (sanitizes non-alphanumeric characters to `_`, prepends `_` if starting with a digit, and appends an 8-character hex hash of the original assembly name).
 
-### 1. Domain Layer (`EntityIndex_<AssemblyName>`)
+### 1. Domain Layer (`EntityIndex_<SanitizedAssemblyName>_<Hash>`)
 
 When a Domain project compiles, `EntityIndexGenerator` emits `SharpPersistence.Migrator.EntityIndex.g.cs`:
 
@@ -27,14 +29,14 @@ namespace SharpPersistence.Migrator.Generated;
     typeof(global::MyApp.Billing.Domain.BillingGroup),
     typeof(global::MyApp.Billing.Domain.Entities.Invoice),
     typeof(global::MyApp.Billing.Domain.Entities.InvoiceLine))]
-public static class EntityIndex_MyApp_Billing_Domain
+public static class EntityIndex_MyApp_Billing_Domain_a1b2c3d4
 {
 }
 ```
 
-### 2. Infrastructure Layer (`EntityRegistryIndex_<AssemblyName>`)
+### 2. Infrastructure Layer (`EntityRegistryIndex_<SanitizedAssemblyName>_<Hash>`)
 
-When an Infrastructure project compiles, `EntityRegistryGenerator` performs one O(1) metadata lookup per non-framework referenced assembly (`refAsm.GetTypeByMetadataName("SharpPersistence.Migrator.Generated.EntityIndex_" + sanitized)`) and generates:
+When an Infrastructure project compiles, `EntityRegistryGenerator` performs one O(1) metadata lookup per non-framework referenced assembly (`refAsm.GetTypeByMetadataName("SharpPersistence.Migrator.Generated.EntityIndex_" + SanitizeAssemblyNameWithHash(asmName))`) and generates:
 
 1. A `partial` implementation for each `[EntityRegistry]` class wiring `registry.Map<TEntity, TConfig>()` calls.
 2. `SharpPersistence.Migrator.EntityRegistryIndex.g.cs` listing all registries in that assembly:
@@ -44,14 +46,14 @@ namespace SharpPersistence.Migrator.Generated;
 
 [global::SharpPersistence.Migrator.Attributes.EntityRegistryIndexAttribute(
     typeof(global::MyApp.Billing.Infrastructure.Persistence.BillingRegistry))]
-public static class EntityRegistryIndex_MyApp_Billing_Infrastructure
+public static class EntityRegistryIndex_MyApp_Billing_Infrastructure_e5f60718
 {
 }
 ```
 
 ### 3. Migrator Root Project (`AddGeneratedEntityRegistries`)
 
-In the dedicated migrator console project marked with `[assembly: EntityRegistryRoot]` (or `<EntityRegistryRoot>true</EntityRegistryRoot>`), `EntityRegistryGenerator` looks up `EntityRegistryIndex_<AssemblyName>` in each referenced assembly and emits `GeneratedEntityRegistryExtensions.AddGeneratedEntityRegistries()`.
+In the dedicated migrator console project marked with `[assembly: EntityRegistryRoot]` (or `<EntityRegistryRoot>true</EntityRegistryRoot>`), `EntityRegistryGenerator` looks up `EntityRegistryIndex_<SanitizedAssemblyName>_<8HexHash>` in each referenced assembly and emits `GeneratedEntityRegistryExtensions.AddGeneratedEntityRegistries()`.
 
 ::: info Framework Assembly Filtering & Scoped Analyzers
 Both `EntityRegistryGenerator` and `DbContextBindingGenerator` skip framework assemblies (`System.*`, `Microsoft.*`, `netstandard`, `mscorlib`) when inspecting references, and `ManifestDiscoveryCache` caches decoded cross-assembly manifests per `IAssemblySymbol` via `ConditionalWeakTable`. `MigratorUsageAnalyzer` uses syntax-first `RegisterSyntaxNodeAction` pre-filtering so Roslyn never allocates `IOperation` trees for unrelated methods across 30,000–40,000+ classes.
@@ -97,8 +99,8 @@ For each entity, configuration executes in deterministic order (later steps over
 2. Global `ConfigureProperties<TProperty>(...)` → Registry `ConfigureProperties<TProperty>(...)`.
 3. Global `ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)` → Registry `ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, ...)`.
 4. Per-entity `IEntityConfiguration<TEntity>.Configure(...)`.
-5. Global `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`
-6. Global `ConfigureProperties<TProperty>(ModelCreationPhase.AfterEntityConfigClass, ...)` -> Registry `ConfigureProperties<TProperty>(ModelCreationPhase.AfterEntityConfigClass, ...)`. → Registry `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`.
+5. Global `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)` -> Registry `ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, ...)`.
+6. Global `ConfigureProperties<TProperty>(ModelCreationPhase.AfterEntityConfigClass, ...)` -> Registry `ConfigureProperties<TProperty>(ModelCreationPhase.AfterEntityConfigClass, ...)`.
 
 ## Runtime Execution, Locking & Safety
 

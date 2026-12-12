@@ -70,7 +70,7 @@ internal static class SqlTransactionScanner
 
             UpdateBlockDepth(stmt, ref atomicDepth, ref plsqlDepth, ref caseDepth);
 
-            if (!startsWithBlockEnd && atomicDepth == 0 && IsTransactionControlOrNonTransactionalStatement(stmt))
+            if (!startsWithBlockEnd && atomicDepth == 0 && plsqlDepth == 0 && IsTransactionControlOrNonTransactionalStatement(stmt))
             {
                 return true;
             }
@@ -420,12 +420,58 @@ internal static class SqlTransactionScanner
 
         if (first.Equals("ALTER", StringComparison.OrdinalIgnoreCase))
         {
-            return second.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase);
+            if (second.Equals("SYSTEM", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (second.Equals("TYPE", StringComparison.OrdinalIgnoreCase))
+            {
+                return ContainsAlterTypeAddValue(stmt[pos..]);
+            }
+
+            return false;
         }
 
         if (first.Equals("DISCARD", StringComparison.OrdinalIgnoreCase))
         {
             return second.Equals("ALL", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
+
+    private static bool ContainsAlterTypeAddValue(ReadOnlySpan<char> rest)
+    {
+        var pos = 0;
+        var prevWasAdd = false;
+        while (pos < rest.Length)
+        {
+            if (rest[pos] == '"')
+            {
+                SkipDoubleQuotedIdentifier(rest, ref pos);
+                prevWasAdd = false;
+                continue;
+            }
+
+            if (char.IsLetter(rest[pos]) || rest[pos] == '_')
+            {
+                var token = ReadSqlKeywordToken(rest, ref pos);
+                if (prevWasAdd && token.Equals("VALUE", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                prevWasAdd = token.Equals("ADD", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (!char.IsWhiteSpace(rest[pos]))
+            {
+                prevWasAdd = false;
+            }
+
+            pos++;
         }
 
         return false;

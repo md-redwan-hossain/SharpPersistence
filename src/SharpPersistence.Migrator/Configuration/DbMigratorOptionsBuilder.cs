@@ -191,17 +191,47 @@ public class DbMigratorOptionsBuilder
         State.Options.PostgreSql.Enums = State.EnumRegistrations
             .GroupBy(e => e.EnumType)
             .Select(g => g.Last())
-            .Select(e => new PostgresEnumSchema
+            .Select(e =>
             {
-                Name = e.Name ?? NamingFormatter.Format(e.EnumType.Name, identifierCase),
-                Schema = e.Schema,
-                ClrTypeName = e.EnumType.FullName ?? e.EnumType.Name,
-                Labels = Enum.GetNames(e.EnumType)
-                    .Select(l => NamingFormatter.Format(l, identifierCase))
-                    .ToList()
+                var rawNames = Enum.GetNames(e.EnumType);
+                var formattedLabels = new List<string>(rawNames.Length);
+                var seen = new Dictionary<string, string>(rawNames.Length, StringComparer.Ordinal);
+                foreach (var raw in rawNames)
+                {
+                    var formatted = NamingFormatter.TruncateIdentifier(
+                        NamingFormatter.Format(raw, identifierCase),
+                        SqlDialect.PostgreSql);
+                    if (!seen.TryAdd(formatted, raw))
+                    {
+                        throw new InvalidOperationException(
+                            $"PostgreSQL enum '{e.EnumType.FullName ?? e.EnumType.Name}' has duplicate formatted label '{formatted}' " +
+                            $"produced by both '{seen[formatted]}' and '{raw}' under identifier case '{identifierCase}'.");
+                    }
+
+                    formattedLabels.Add(formatted);
+                }
+
+                return new PostgresEnumSchema
+                {
+                    Name = NamingFormatter.TruncateIdentifier(e.Name ?? NamingFormatter.Format(e.EnumType.Name, identifierCase), SqlDialect.PostgreSql),
+                    Schema = e.Schema,
+                    ClrTypeName = e.EnumType.FullName ?? e.EnumType.Name,
+                    Labels = formattedLabels
+                };
             })
             .OrderBy(e => e.QualifiedName, StringComparer.Ordinal)
             .ToList();
+
+        var seenEnumsByName = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pgEnum in State.Options.PostgreSql.Enums)
+        {
+            if (!seenEnumsByName.TryAdd(pgEnum.QualifiedName, pgEnum.ClrTypeName))
+            {
+                throw new InvalidOperationException(
+                    $"Duplicate PostgreSQL enum '{pgEnum.QualifiedName}' registered by both '{seenEnumsByName[pgEnum.QualifiedName]}' and '{pgEnum.ClrTypeName}'. " +
+                    $"Specify distinct enum names or schemas via HasPostgresEnum<TEnum>(name, schema).");
+            }
+        }
         return State.Options;
     }
 }

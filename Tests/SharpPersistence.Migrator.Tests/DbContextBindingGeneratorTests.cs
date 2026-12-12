@@ -1176,4 +1176,142 @@ public sealed class DbContextBindingGeneratorTests
         var (_, diagnostics, _) = RunGenerators("MultiGroupReplaceAsm", source);
         Assert.DoesNotContain(diagnostics, d => d.Id == "SPM015");
     }
+
+    [Fact]
+    public void Pluralizer_PreservesUppercaseAcronymsEndingInS()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            namespace AcronymDemo
+            {
+                [Entity] public sealed class CompanyDNS { public int Id { get; set; } }
+                [Entity] public sealed class OrderSMS { public int Id { get; set; } }
+
+                [EntityRegistry]
+                public sealed partial class AppRegistry : IEntityRegistry;
+
+                [BindEntityRegistry<AppRegistry>]
+                public sealed partial class AppDbContext : DbContext;
+            }
+            """;
+
+        var (_, _, runResult) = RunGenerators("AcronymAsm", source);
+        var generated = string.Join("\n", runResult.GeneratedTrees.Select(t => t.ToString()));
+        Assert.Contains("DbSet<global::AcronymDemo.CompanyDNS> CompanyDNS", generated, StringComparison.Ordinal);
+        Assert.Contains("DbSet<global::AcronymDemo.OrderSMS> OrderSMS", generated, StringComparison.Ordinal);
+        Assert.DoesNotContain("CompanyDNs", generated, StringComparison.Ordinal);
+        Assert.DoesNotContain("OrderSMs", generated, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OnModelCreating_DelegatingToHelperMethod_DoesNotReportSpm013()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+            using SharpPersistence.Migrator.EfCore.PostgreSql;
+            using SharpPersistence.Migrator.Models;
+
+            namespace HelperDelegateDemo
+            {
+                [Entity] public sealed class Item { public int Id { get; set; } }
+
+                [EntityRegistry]
+                public sealed partial class AppRegistry : IEntityRegistry;
+
+                [BindEntityRegistry<AppRegistry>]
+                public sealed partial class AppDbContext : DbContext
+                {
+                    private readonly DbMigratorModel _model;
+
+                    public AppDbContext(DbContextOptions<AppDbContext> options, DbMigratorModel model) : base(options)
+                    {
+                        _model = model;
+                    }
+
+                    protected override void OnModelCreating(ModelBuilder modelBuilder)
+                    {
+                        ConfigureSchema(modelBuilder);
+                    }
+
+                    private void ConfigureSchema(ModelBuilder modelBuilder)
+                    {
+                        modelBuilder.ApplyDatabaseModelForPostgreSql(_model);
+                    }
+                }
+            }
+            """;
+
+        var (outputComp, diagnostics, _) = RunGenerators("HelperDelegateAsm", source);
+        Assert.DoesNotContain(diagnostics, d => d.Id == "SPM013");
+        Assert.Empty(outputComp.GetDiagnostics(TestContext.Current.CancellationToken)
+            .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+    }
+
+    [Fact]
+    public void CustomBaseDbContextWithoutOneArgOptionsCtor_SkipsConstructorGeneration()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.Attributes;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            namespace CustomBaseCtorDemo
+            {
+                [Entity] public sealed class Item { public int Id { get; set; } }
+
+                [EntityRegistry]
+                public sealed partial class AppRegistry : IEntityRegistry;
+
+                public abstract class BaseTenantDbContext : DbContext
+                {
+                    protected BaseTenantDbContext() { }
+                }
+
+                [BindEntityRegistry<AppRegistry>]
+                public sealed partial class TenantDbContext : BaseTenantDbContext;
+            }
+            """;
+
+        var (outputComp, diagnostics, runResult) = RunGenerators("CustomBaseCtorAsm", source);
+        Assert.Contains(diagnostics, d => d.Id == "SPM013");
+        var generated = string.Join("\n", runResult.GeneratedTrees.Select(t => t.ToString()));
+        Assert.DoesNotContain(": base(options)", generated, StringComparison.Ordinal);
+        Assert.Empty(outputComp.GetDiagnostics(TestContext.Current.CancellationToken)
+            .Where(d => d.Id == "CS7036"));
+    }
+
+    [Fact]
+    public void BindEntityRegistry_UnattributedManualRegistry_ReportsDiagnostic()
+    {
+        const string source = """
+            using Microsoft.EntityFrameworkCore;
+            using SharpPersistence.Migrator.Abstractions;
+            using SharpPersistence.Migrator.EfCore.Attributes;
+
+            namespace ManualRegistryDemo
+            {
+                public sealed class ManualRegistry : IEntityRegistry
+                {
+                    public void Configure(IEntityRegistryBuilder builder) { }
+                }
+
+                [BindEntityRegistry<ManualRegistry>]
+                public sealed partial class AppDbContext : DbContext;
+            }
+            """;
+
+        var (_, diagnostics, _) = RunGenerators("ManualRegistryAsm", source);
+        Assert.Contains(diagnostics, d => d.Id == "SPM013");
+    }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Filter, Loader2, Mouse, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { Filter, Loader2, Mouse, RotateCcw, Search, ZoomIn, ZoomOut } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
+import { usePanZoom } from "../hooks/usePanZoom";
 import {
   fetchValidatedJson,
   UiErdSchema,
@@ -171,6 +172,13 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
 
   const [activeRegistry, setActiveRegistry] = useState<string>(defaultFilter);
   const [entityMode, setEntityMode] = useState<EntityFilterMode>("regular");
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(id);
+  }, [search]);
 
   useEffect(() => {
     if (initialRegistry) {
@@ -186,13 +194,27 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
   const [erdCache, setErdCache] = useState<Record<string, UiErd>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 36, y: 36 });
-  const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const {
+    zoom,
+    pan,
+    setPan,
+    dragging,
+    setDragging,
+    wheelZoomEnabled,
+    setWheelZoomEnabled,
+    canvasRef,
+    zoomIn,
+    zoomOut,
+    reset: resetView,
+  } = usePanZoom({
+    initialPan: { x: 36, y: 36 },
+    minZoom: 0.35,
+    maxZoom: 2,
+    wheelStep: 0.08,
+    zoomStep: 0.15,
+  });
   const [viewport, setViewport] = useState({ width: 1200, height: 800 });
-  const canvasRef = useRef<HTMLDivElement | null>(null);
 
-  const [wheelZoomEnabled, setWheelZoomEnabled] = useState(false);
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set());
   const [selectedCardKey, setSelectedCardKey] = useState<string | null>(null);
   const didDragRef = useRef(false);
@@ -233,22 +255,6 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     };
   }, []);
 
-  useEffect(() => {
-    const el = canvasRef.current;
-    if (!el || !wheelZoomEnabled) return;
-
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.08 : -0.08;
-      setZoom((z) => Math.min(2, Math.max(0.35, +(z + delta).toFixed(2))));
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-
-    return () => {
-      el.removeEventListener("wheel", onWheel);
-    };
-  }, [wheelZoomEnabled]);
-
   const registryColorMap = useMemo(() => {
     const map = new Map<string, string>();
     overview.registries.forEach((r, idx) => {
@@ -257,7 +263,8 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     return map;
   }, [overview.registries]);
 
-  const erd = erdCache[activeRegistry] ?? null;
+  const cacheKey = `${activeRegistry}::${debouncedSearch}`;
+  const erd = erdCache[cacheKey] ?? null;
   const hasCachedErd = Boolean(erd);
 
   useEffect(() => {
@@ -274,12 +281,12 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    const url = API_ROUTES.erd(activeRegistry);
+    const url = API_ROUTES.erd(activeRegistry, debouncedSearch);
 
     fetchValidatedJson(url, UiErdSchema, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
-        setErdCache((prev) => ({ ...prev, [activeRegistry]: data }));
+        setErdCache((prev) => ({ ...prev, [cacheKey]: data }));
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -290,7 +297,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       });
 
     return () => controller.abort();
-  }, [activeRegistry, hasCachedErd]);
+  }, [activeRegistry, debouncedSearch, cacheKey, hasCachedErd]);
 
   const { modeCounts, registryFilteredCounts } = useMemo(() => {
     const regCounts = new Map<string, number>();
@@ -446,6 +453,18 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
             className="min-w-52"
           />
 
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search tables or entities..."
+              aria-label="Search ERD tables"
+              className="h-8 w-52 sm:w-60 rounded-md border border-border bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+          </div>
+
           <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5 text-xs">
             {(
               [
@@ -477,7 +496,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
             <Button
               size="icon"
               variant="outline"
-              onClick={() => setZoom((z) => Math.max(0.35, +(z - 0.15).toFixed(2)))}
+              onClick={zoomOut}
               title="Zoom out"
             >
               <ZoomOut className="w-3.5 h-3.5" />
@@ -486,7 +505,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
             <Button
               size="icon"
               variant="outline"
-              onClick={() => setZoom((z) => Math.min(2, +(z + 0.15).toFixed(2)))}
+              onClick={zoomIn}
               title="Zoom in"
             >
               <ZoomIn className="w-3.5 h-3.5" />
@@ -494,10 +513,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
             <Button
               size="icon"
               variant="outline"
-              onClick={() => {
-                setZoom(1);
-                setPan({ x: 36, y: 36 });
-              }}
+              onClick={resetView}
               title="Reset view"
             >
               <RotateCcw className="w-3.5 h-3.5" />

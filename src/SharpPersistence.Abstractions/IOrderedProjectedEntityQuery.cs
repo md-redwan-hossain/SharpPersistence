@@ -11,4 +11,6 @@ public interface IOrderedProjectedEntityQuery<T> : IProjectedEntityQuery<T>
     IOrderedProjectedEntityQuery<T> ThenBy<TKey>(Expression<Func<T, TKey>> keySelector);
 
     IOrderedProjectedEntityQuery<T> ThenByDesc<TKey>(Expression<Func<T, TKey>> keySelector);
+
+    IPaginatedEntityQuery<T> OffsetPaginate(int page, int limit);
 }

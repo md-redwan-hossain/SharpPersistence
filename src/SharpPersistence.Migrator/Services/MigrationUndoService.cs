@@ -322,23 +322,68 @@ internal sealed partial class MigrationUndoService
             snapshotName = patch.SnapshotName;
         }
 
-        var appliedIds = lockState.Stage == UndoLockStage.DbPending
+        var hasRemainingSteps = lockState.RemainingSteps is { Count: > 0 };
+        var appliedIds = lockState.Stage == UndoLockStage.DbPending || hasRemainingSteps
             ? await ReadAppliedIdsIfReachableAsync(allowOffline, ct).ConfigureAwait(false)
             : [];
 
-        var item = new UndoMigrationPlanItem(
-            scriptId,
-            lockState.Registry,
-            Path.GetFileName(lockState.SqlPath),
-            lockState.SqlPath,
-            lockState.UndoSqlPath,
-            lockState.PatchPath,
-            snapshotName,
-            appliedIds.Contains(scriptId),
-            undoSql,
-            [$"Resuming interrupted undo from stage '{lockState.Stage}'."]);
+        var items = new List<UndoMigrationPlanItem>(1 + (lockState.RemainingSteps?.Count ?? 0))
+        {
+            new(
+                scriptId,
+                lockState.Registry,
+                Path.GetFileName(lockState.SqlPath),
+                lockState.SqlPath,
+                lockState.UndoSqlPath,
+                lockState.PatchPath,
+                snapshotName,
+                appliedIds.Contains(scriptId),
+                undoSql,
+                [$"Resuming interrupted undo from stage '{lockState.Stage}'."])
+        };
 
-        return new UndoMigrationPlan(lockState.Registry, IsResume: true, [item]);
+        if (hasRemainingSteps)
+        {
+            foreach (var queued in lockState.RemainingSteps!)
+            {
+                if (!Guid.TryParse(queued.ScriptId, out var queuedId))
+                {
+                    throw new InvalidOperationException(
+                        $"Corrupted undo lock file '{lockPath}': invalid remaining step scriptId '{queued.ScriptId}'.");
+                }
+
+                var queuedUndoSql = File.Exists(queued.UndoSqlPath)
+                    ? await File.ReadAllTextAsync(queued.UndoSqlPath, ct).ConfigureAwait(false)
+                    : string.Empty;
+
+                EnsureNoUnresolvedUndoNotSupportedMarkers(
+                    queuedUndoSql,
+                    $"{queued.Registry}/{Path.GetFileName(queued.SqlPath)}",
+                    queued.UndoSqlPath);
+
+                var queuedSnapshotName = queued.Registry;
+                if (File.Exists(queued.PatchPath))
+                {
+                    var queuedPatch = UndoSnapshotPatchBuilder.DeserializePatch(
+                        await File.ReadAllTextAsync(queued.PatchPath, ct).ConfigureAwait(false));
+                    queuedSnapshotName = queuedPatch.SnapshotName;
+                }
+
+                items.Add(new UndoMigrationPlanItem(
+                    queuedId,
+                    queued.Registry,
+                    Path.GetFileName(queued.SqlPath),
+                    queued.SqlPath,
+                    queued.UndoSqlPath,
+                    queued.PatchPath,
+                    queuedSnapshotName,
+                    appliedIds.Contains(queuedId),
+                    queuedUndoSql,
+                    ["Queued step from interrupted multi-step undo."]));
+            }
+        }
+
+        return new UndoMigrationPlan(lockState.Registry, IsResume: true, items);
     }
 
     private static void EnsureNoUnresolvedUndoNotSupportedMarkers(
@@ -431,6 +476,7 @@ internal sealed partial class MigrationUndoService
                 if (i == 0 && lockHeld)
                 {
                     lockState = ReadLockState(lockPath);
+                    lockState.RemainingSteps = BuildRemainingSteps(plan.Items, i + 1);
                 }
                 else
                 {
@@ -443,7 +489,8 @@ internal sealed partial class MigrationUndoService
                         UndoSqlPath = item.UndoSqlPath,
                         PatchPath = item.PatchPath,
                         ProcessId = Environment.ProcessId,
-                        StartedAtUtc = DateTimeOffset.UtcNow
+                        StartedAtUtc = DateTimeOffset.UtcNow,
+                        RemainingSteps = BuildRemainingSteps(plan.Items, i + 1)
                     };
                     if (!lockHeld)
                     {
@@ -1015,6 +1062,32 @@ internal sealed partial class MigrationUndoService
                 $"Snapshot '{patch.SnapshotName}.json' has drifted from the state recorded by '{scriptLabel}' " +
                 "(expected checksum mismatch). Restore the snapshot or resolve drift before undoing.");
         }
+    }
+
+    private static List<UndoQueuedStep>? BuildRemainingSteps(
+        IReadOnlyList<UndoMigrationPlanItem> items,
+        int startIndex)
+    {
+        if (startIndex >= items.Count)
+        {
+            return null;
+        }
+
+        var remaining = new List<UndoQueuedStep>(items.Count - startIndex);
+        for (var j = startIndex; j < items.Count; j++)
+        {
+            var next = items[j];
+            remaining.Add(new UndoQueuedStep
+            {
+                ScriptId = next.ScriptId.ToString("N"),
+                Registry = next.RegistryName,
+                SqlPath = next.SqlPath,
+                UndoSqlPath = next.UndoSqlPath,
+                PatchPath = next.PatchPath
+            });
+        }
+
+        return remaining;
     }
 
     private static void CreateLockExclusive(string lockPath, UndoLockState state)

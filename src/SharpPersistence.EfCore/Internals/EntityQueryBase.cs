@@ -1,49 +1,36 @@
 using System.Linq.Expressions;
-using System.Numerics;
 using Microsoft.EntityFrameworkCore;
 using SharpPersistence.Abstractions;
 
 namespace SharpPersistence.EfCore.Internals;
 
 /// <summary>
-/// Shared base class for <see cref="EntityQuery{T}"/> and <see cref="EntityProjectedQuery{T}"/>
+/// Terminal query base implementing <see cref="IPaginatedEntityQuery{T}"/>.
 /// </summary>
-internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
+internal abstract class EntityTerminalQueryBase<T> : IPaginatedEntityQuery<T>
 {
     protected readonly IQueryable<T> Query;
 
-    protected EntityQueryBase(IQueryable<T> query)
+    protected EntityTerminalQueryBase(IQueryable<T> query)
     {
         Query = query;
     }
 
-    protected abstract IProjectedEntityQuery<T> WithQuery(IQueryable<T> query);
-
-    protected abstract IOrderedProjectedEntityQuery<T> WithOrderedQuery(IOrderedQueryable<T> query);
-
-    public IProjectedEntityQuery<T> Where(Expression<Func<T, bool>> condition) =>
-        WithQuery(Query.Where(condition));
-
-    public IOrderedProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector) =>
-        WithOrderedQuery(Query.OrderBy(keySelector));
-
-    public IOrderedProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector) =>
-        WithOrderedQuery(Query.OrderByDescending(keySelector));
-
-    public IProjectedEntityQuery<T> OffsetPaginate(int page, int limit)
+    IPaginatedEntityQuery<TResult> IPaginatedEntityQuery<T>.Select<TResult>(Expression<Func<T, TResult>> selector)
     {
-        var (skip, normalizedLimit) = SharpPersistence.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
-        return WithQuery(Query.Skip(skip).Take(normalizedLimit));
-    }
-
-    public IProjectedEntityQuery<TResult> Select<TResult>(Expression<Func<T, TResult>> selector)
-    {
-        return new EntityProjectedQuery<TResult>(Query.Select(selector));
+        ArgumentNullException.ThrowIfNull(selector);
+        return new PaginatedEntityQuery<TResult>(Query.Select(selector));
     }
 
     public Task<T?> GetFirstOrDefaultAsync(CancellationToken cancellationToken = default)
     {
         return Query.FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<(bool Found, T Value)> TryGetFirstAsync(CancellationToken cancellationToken = default)
+    {
+        var items = await Query.Take(1).ToListAsync(cancellationToken).ConfigureAwait(false);
+        return items.Count > 0 ? (true, items[0]) : (false, default!);
     }
 
     public async Task<IList<T>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -63,78 +50,101 @@ internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
 
     public Task<bool> ExistsAsync(Expression<Func<T, bool>> condition, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(condition);
         return Query.AnyAsync(condition, cancellationToken);
     }
 
     public Task<bool> EveryAsync(Expression<Func<T, bool>> condition, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(condition);
         return Query.AllAsync(condition, cancellationToken);
     }
 
-    public async Task<TNumber> SumAsync<TNumber>(
-        Expression<Func<T, TNumber>> selector,
+    public Task<int> SumAsync(
+        Expression<Func<T, int>> selector,
         CancellationToken cancellationToken = default)
-        where TNumber : INumber<TNumber>
     {
         ArgumentNullException.ThrowIfNull(selector);
+        return Query.SumAsync(selector, cancellationToken);
+    }
 
-        if (typeof(TNumber) == typeof(decimal))
-        {
-            var res = await Query.SumAsync((Expression<Func<T, decimal>>)(object)selector, cancellationToken).ConfigureAwait(false);
-            return (TNumber)(object)res;
-        }
+    public Task<long> SumAsync(
+        Expression<Func<T, long>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return Query.SumAsync(selector, cancellationToken);
+    }
 
-        if (typeof(TNumber) == typeof(int))
-        {
-            var res = await Query.SumAsync((Expression<Func<T, int>>)(object)selector, cancellationToken).ConfigureAwait(false);
-            return (TNumber)(object)res;
-        }
+    public Task<decimal> SumAsync(
+        Expression<Func<T, decimal>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return Query.SumAsync(selector, cancellationToken);
+    }
 
-        if (typeof(TNumber) == typeof(long))
-        {
-            var res = await Query.SumAsync((Expression<Func<T, long>>)(object)selector, cancellationToken).ConfigureAwait(false);
-            return (TNumber)(object)res;
-        }
+    public Task<float> SumAsync(
+        Expression<Func<T, float>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return Query.SumAsync(selector, cancellationToken);
+    }
 
-        if (typeof(TNumber) == typeof(double))
-        {
-            var res = await Query.SumAsync((Expression<Func<T, double>>)(object)selector, cancellationToken).ConfigureAwait(false);
-            return (TNumber)(object)res;
-        }
+    public Task<double> SumAsync(
+        Expression<Func<T, double>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return Query.SumAsync(selector, cancellationToken);
+    }
 
-        if (typeof(TNumber) == typeof(float))
-        {
-            var res = await Query.SumAsync((Expression<Func<T, float>>)(object)selector, cancellationToken).ConfigureAwait(false);
-            return (TNumber)(object)res;
-        }
+    public async Task<int> SumAsync(
+        Expression<Func<T, int?>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return await Query.SumAsync(selector, cancellationToken).ConfigureAwait(false) ?? 0;
+    }
 
-        if (typeof(TNumber) == typeof(byte) || typeof(TNumber) == typeof(sbyte) ||
-            typeof(TNumber) == typeof(short) || typeof(TNumber) == typeof(ushort) ||
-            typeof(TNumber) == typeof(uint))
-        {
-            var converted = Expression.Lambda<Func<T, long>>(
-                Expression.Convert(selector.Body, typeof(long)),
-                selector.Parameters);
-            var longSum = await Query.SumAsync(converted, cancellationToken).ConfigureAwait(false);
-            return TNumber.CreateChecked(longSum);
-        }
+    public async Task<long> SumAsync(
+        Expression<Func<T, long?>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return await Query.SumAsync(selector, cancellationToken).ConfigureAwait(false) ?? 0L;
+    }
 
-        if (typeof(TNumber) == typeof(ulong))
-        {
-            var converted = Expression.Lambda<Func<T, decimal>>(
-                Expression.Convert(selector.Body, typeof(decimal)),
-                selector.Parameters);
-            var decimalSum = await Query.SumAsync(converted, cancellationToken).ConfigureAwait(false);
-            return TNumber.CreateChecked(decimalSum);
-        }
+    public async Task<decimal> SumAsync(
+        Expression<Func<T, decimal?>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return await Query.SumAsync(selector, cancellationToken).ConfigureAwait(false) ?? 0m;
+    }
 
-        throw new NotSupportedException($"SumAsync is not supported for {typeof(TNumber).Name}.");
+    public async Task<float> SumAsync(
+        Expression<Func<T, float?>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return await Query.SumAsync(selector, cancellationToken).ConfigureAwait(false) ?? 0f;
+    }
+
+    public async Task<double> SumAsync(
+        Expression<Func<T, double?>> selector,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return await Query.SumAsync(selector, cancellationToken).ConfigureAwait(false) ?? 0d;
     }
 
     public Task<TResult> MinAsync<TResult>(
         Expression<Func<T, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(selector);
         return Query.MinAsync(selector, cancellationToken);
     }
 
@@ -142,6 +152,7 @@ internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
         Expression<Func<T, TResult>> selector,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(selector);
         return Query.MaxAsync(selector, cancellationToken);
     }
 
@@ -189,5 +200,48 @@ internal abstract class EntityQueryBase<T> : IProjectedEntityQuery<T>
     {
         ArgumentNullException.ThrowIfNull(selector);
         return Query.MaxAsync(selector, cancellationToken);
+    }
+}
+
+/// <summary>
+/// Paginated terminal query that only exposes projection and execution methods.
+/// </summary>
+internal sealed class PaginatedEntityQuery<T>(IQueryable<T> query) : EntityTerminalQueryBase<T>(query);
+
+/// <summary>
+/// Shared base class for <see cref="EntityQuery{T}"/> and <see cref="EntityProjectedQuery{T}"/>.
+/// </summary>
+internal abstract class EntityQueryBase<T> : EntityTerminalQueryBase<T>, IProjectedEntityQuery<T>
+{
+    protected EntityQueryBase(IQueryable<T> query) : base(query)
+    {
+    }
+
+    protected abstract IProjectedEntityQuery<T> WithQuery(IQueryable<T> query);
+
+    protected abstract IOrderedProjectedEntityQuery<T> WithOrderedQuery(IOrderedQueryable<T> query);
+
+    public IProjectedEntityQuery<T> Where(Expression<Func<T, bool>> condition)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        return WithQuery(Query.Where(condition));
+    }
+
+    public virtual IOrderedProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector)
+    {
+        ArgumentNullException.ThrowIfNull(keySelector);
+        return WithOrderedQuery(Query.OrderBy(keySelector));
+    }
+
+    public virtual IOrderedProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector)
+    {
+        ArgumentNullException.ThrowIfNull(keySelector);
+        return WithOrderedQuery(Query.OrderByDescending(keySelector));
+    }
+
+    public IProjectedEntityQuery<TResult> Select<TResult>(Expression<Func<T, TResult>> selector)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return new EntityProjectedQuery<TResult>(Query.Select(selector));
     }
 }

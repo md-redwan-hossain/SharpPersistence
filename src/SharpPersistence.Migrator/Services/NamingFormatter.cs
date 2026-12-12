@@ -26,8 +26,8 @@ internal static class NamingFormatter
 
         var formatted = convention switch
         {
-            SqlIdentifierCase.PascalCase => identifier.Pascalize(),
-            SqlIdentifierCase.CamelCase => identifier.Camelize(),
+            SqlIdentifierCase.PascalCase => ToPascalCaseInvariant(identifier),
+            SqlIdentifierCase.CamelCase => ToCamelCaseInvariant(identifier),
             SqlIdentifierCase.LowerCase => identifier.ToLowerInvariant(),
             SqlIdentifierCase.UpperCase => identifier.ToUpperInvariant(),
             SqlIdentifierCase.UpperSnakeCase => identifier.Underscore().ToUpperInvariant(),
@@ -41,6 +41,41 @@ internal static class NamingFormatter
         }
 
         return formatted;
+    }
+
+    private static string ToPascalCaseInvariant(string input)
+    {
+        if (string.IsNullOrEmpty(input))
+        {
+            return input;
+        }
+
+        var sb = new StringBuilder(input.Length);
+        var capitalizeNext = true;
+        foreach (var c in input)
+        {
+            if (c == '_' || c == ' ')
+            {
+                capitalizeNext = true;
+                continue;
+            }
+
+            sb.Append(capitalizeNext ? char.ToUpperInvariant(c) : c);
+            capitalizeNext = false;
+        }
+
+        return sb.ToString();
+    }
+
+    private static string ToCamelCaseInvariant(string input)
+    {
+        var pascal = ToPascalCaseInvariant(input);
+        if (pascal.Length == 0)
+        {
+            return pascal;
+        }
+
+        return string.Concat(char.ToLowerInvariant(pascal[0]).ToString(), pascal.AsSpan(1));
     }
 
     public static string FormatPrefix(string prefix, SqlIdentifierCase convention)

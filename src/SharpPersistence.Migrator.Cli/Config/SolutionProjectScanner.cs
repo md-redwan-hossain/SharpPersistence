@@ -349,6 +349,14 @@ internal static partial class SolutionProjectScanner
 
     private static void ScanProjectSourceFiles(string dir, ref bool isMigratorRoot)
     {
+        // Fast path: check root Program.cs first so large repos short-circuit immediately.
+        var programCs = Path.Combine(dir, "Program.cs");
+        if (File.Exists(programCs) && ContainsMigratorMarker(programCs))
+        {
+            isMigratorRoot = true;
+            return;
+        }
+
         var found = 0;
         Parallel.ForEach(SourceFileEnumerator.EnumerateFiles(dir, "*.cs"), (csFile, loopState) =>
         {
@@ -358,36 +366,45 @@ internal static partial class SolutionProjectScanner
                 return;
             }
 
-            try
+            if (string.Equals(csFile, programCs, StringComparison.OrdinalIgnoreCase))
             {
-                var content = File.ReadAllText(csFile);
-                if (!content.Contains("EntityRegistryRoot", StringComparison.Ordinal) &&
-                    !content.Contains("AddDbMigrator", StringComparison.Ordinal) &&
-                    !content.Contains("IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
-                {
-                    return;
-                }
-
-                var cleaned = StripCSharpComments(content);
-                if (cleaned.Contains("[assembly: EntityRegistryRoot", StringComparison.Ordinal) ||
-                    cleaned.Contains(".AddDbMigrator(", StringComparison.Ordinal) ||
-                    cleaned.Contains(": IDesignTimeDbMigratorFactory", StringComparison.Ordinal) ||
-                    cleaned.Contains(", IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
-                {
-                    Interlocked.Exchange(ref found, 1);
-                    loopState.Stop();
-                    return;
-                }
+                return;
             }
-            catch
+
+            if (ContainsMigratorMarker(csFile))
             {
-                // Ignore unreadable files
+                Interlocked.Exchange(ref found, 1);
+                loopState.Stop();
             }
         });
 
         if (found != 0)
         {
             isMigratorRoot = true;
+        }
+    }
+
+    private static bool ContainsMigratorMarker(string csFile)
+    {
+        try
+        {
+            var content = File.ReadAllText(csFile);
+            if (!content.Contains("EntityRegistryRoot", StringComparison.Ordinal) &&
+                !content.Contains("AddDbMigrator", StringComparison.Ordinal) &&
+                !content.Contains("IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var cleaned = StripCSharpComments(content);
+            return cleaned.Contains("[assembly: EntityRegistryRoot", StringComparison.Ordinal) ||
+                   cleaned.Contains(".AddDbMigrator(", StringComparison.Ordinal) ||
+                   cleaned.Contains(": IDesignTimeDbMigratorFactory", StringComparison.Ordinal) ||
+                   cleaned.Contains(", IDesignTimeDbMigratorFactory", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
         }
     }
 

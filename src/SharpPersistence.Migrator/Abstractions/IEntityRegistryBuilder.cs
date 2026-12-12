@@ -7,9 +7,13 @@ public interface IEntityRegistryBuilder
 {
     IEntityRegistryBuilder HasDefaultSchema(string schema);
 
-    IEntityRegistryBuilder Map<TEntity>() where TEntity : class;
+    IEntityRegistryBuilder Map<TEntity>(bool? isReadOnly = null) where TEntity : class;
 
-    IEntityRegistryBuilder Map<TEntity, TConfig>()
+    IEntityRegistryBuilder Map<TEntity>(
+        IEntityConfiguration<TEntity> configClass,
+        bool? isReadOnly = null) where TEntity : class;
+
+    IEntityRegistryBuilder Map<TEntity, TConfig>(bool? isReadOnly = null)
         where TEntity : class
         where TConfig : class, IEntityConfiguration<TEntity>, new();
 

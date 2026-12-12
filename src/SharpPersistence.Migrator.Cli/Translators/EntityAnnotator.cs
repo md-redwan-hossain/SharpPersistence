@@ -72,32 +72,40 @@ internal static class EntityAnnotator
         var warnings = new List<string>();
 
         var files = SourceFileEnumerator.EnumerateFiles(fullDir, "*.cs").ToList();
-        var parsedFiles = new (string File, string Source, CompilationUnitSyntax Root, string Newline)[files.Count];
+
+        // Pass 1: stream files to collect already-marked partial class keys without retaining syntax trees in memory.
+        var alreadyMarkedPartials = new HashSet<string>(StringComparer.Ordinal);
+        var partialLock = new Lock();
         Parallel.For(0, files.Count, i =>
         {
             var source = File.ReadAllText(files[i]);
-            var newline = DetectNewLine(source);
-            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
-            parsedFiles[i] = (files[i], source, root, newline);
-        });
+            if (!source.Contains("partial", StringComparison.Ordinal))
+            {
+                return;
+            }
 
-        // Pre-scan partial declarations so [Entity] is never duplicated across partial files (CS0579).
-        var alreadyMarkedPartials = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (_, _, root, _) in parsedFiles)
-        {
+            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
             foreach (var cls in EnumerateEligibleClasses(root))
             {
                 if (cls.Modifiers.Any(SyntaxKind.PartialKeyword) &&
                     EntityAnnotationSyntaxRewriter.HasMarkerAttribute(cls, marker))
                 {
-                    alreadyMarkedPartials.Add(BuildClassKey(cls));
+                    var key = BuildClassKey(cls);
+                    lock (partialLock)
+                    {
+                        alreadyMarkedPartials.Add(key);
+                    }
                 }
             }
-        }
+        });
 
+        // Pass 2: stream files one by one to rewrite and write to disk.
         var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        foreach (var (file, source, root, newline) in parsedFiles)
+        foreach (var file in files)
         {
+            var source = File.ReadAllText(file);
+            var newline = DetectNewLine(source);
+            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
             var rewriter = new EntityAnnotationSyntaxRewriter(marker, readOnly, newline, alreadyMarkedPartials);
             var (updated, changes, modified) = AnnotateParsedRoot(source, root, marker, newline, rewriter);
             if (changes.Count == 0)

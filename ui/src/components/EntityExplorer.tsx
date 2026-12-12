@@ -2,19 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
-  Code2,
-  Database,
-  HardDrive,
   Hash,
-  KeyRound,
-  Layers,
-  Link2,
-  ListFilter,
   Loader2,
   PanelLeft,
   Search,
-  ShieldCheck,
-  SlidersHorizontal,
   Table2,
 } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
@@ -33,12 +24,12 @@ import {
 } from "../schemas/apiSchemas";
 import { LiveDbDiffModal } from "./LiveDbDiffModal";
 import { ProvenanceModal, type ProvenanceTarget } from "./ProvenanceModal";
+import { EntityDetailPane } from "./entity-explorer/EntityDetailPane";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
+import { Card, CardContent } from "./ui/card";
 import { Input } from "./ui/input";
 import { Sheet, SheetContent } from "./ui/sheet";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
 
 interface Props {
   overview: UiOverview;
@@ -50,14 +41,9 @@ export function tableKey(t: Pick<UiTableSummary, "registryName" | "entityName">)
   return `${t.registryName}::${t.entityName}`;
 }
 
-function sameColumnSet(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length || a.length === 0) return false;
-  const setA = new Set(a.map((c) => c.toLowerCase()));
-  if (setA.size !== b.length) return false;
-  return b.every((c) => setA.has(c.toLowerCase()));
-}
 
 const SIDEBAR_PAGE_SIZE = 100;
+const REGISTRY_FETCH_PAGE_SIZE = 200;
 
 export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) {
   const [searchInput, setSearchInput] = useState("");
@@ -78,23 +64,57 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
   const [loadingProvenance, setLoadingProvenance] = useState(false);
   const [provenanceError, setProvenanceError] = useState<string | null>(null);
   const [loadedTablesByRegistry, setLoadedTablesByRegistry] = useState<Record<string, UiTableSummary[]>>({});
+  const [registryOffsets, setRegistryOffsets] = useState<Record<string, number>>({});
+  const [registryHasMore, setRegistryHasMore] = useState<Record<string, boolean>>({});
   const [loadingRegistries, setLoadingRegistries] = useState<Record<string, boolean>>({});
+  const [registryLoadErrors, setRegistryLoadErrors] = useState<Record<string, string | null>>({});
+  const [searchedTablesByRegistry, setSearchedTablesByRegistry] = useState<Record<string, UiTableSummary[]>>({});
   const loadingRegistriesRef = useRef<Set<string>>(new Set());
 
-  const ensureRegistryLoaded = (regName: string) => {
+  const loadRegistryPage = (regName: string, offset: number) => {
     const reg = overview.registries.find((r) => r.name === regName);
-    if (!reg || (reg.tablesLoaded ?? true) || loadedTablesByRegistry[regName] || loadingRegistriesRef.current.has(regName)) {
+    if (!reg || (reg.tablesLoaded ?? true) || loadingRegistriesRef.current.has(regName)) {
       return;
     }
 
     loadingRegistriesRef.current.add(regName);
     setLoadingRegistries((prev) => ({ ...prev, [regName]: true }));
-    fetchValidatedJson(API_ROUTES.registryTables(regName), UiTableSummaryArraySchema)
-      .then((tables) => {
-        setLoadedTablesByRegistry((prev) => ({ ...prev, [regName]: tables }));
+    setRegistryLoadErrors((prev) => ({ ...prev, [regName]: null }));
+    fetchValidatedJson(
+      API_ROUTES.registryTables(regName, { offset, limit: REGISTRY_FETCH_PAGE_SIZE }),
+      UiTableSummaryArraySchema
+    )
+      .then((page) => {
+        const totalExpected = reg.totalTableCount ?? page.length;
+        const nextOffset = offset + page.length;
+        setLoadedTablesByRegistry((prev) => {
+          const existing = prev[regName] ?? [];
+          if (offset === 0) {
+            const pageSeen = new Set(page.map((t) => t.entityName));
+            const preserved = existing.filter((t) => !pageSeen.has(t.entityName));
+            return { ...prev, [regName]: [...page, ...preserved] };
+          }
+          const seen = new Set(existing.map((t) => t.entityName));
+          const merged = [...existing];
+          for (const item of page) {
+            if (!seen.has(item.entityName)) {
+              merged.push(item);
+              seen.add(item.entityName);
+            }
+          }
+          return { ...prev, [regName]: merged };
+        });
+        setRegistryOffsets((prev) => ({ ...prev, [regName]: nextOffset }));
+        setRegistryHasMore((prev) => ({
+          ...prev,
+          [regName]: page.length >= REGISTRY_FETCH_PAGE_SIZE && nextOffset < totalExpected,
+        }));
       })
-      .catch(() => {
-        // Keep unloaded on transient error so user can retry on next expand
+      .catch((err: unknown) => {
+        setRegistryLoadErrors((prev) => ({
+          ...prev,
+          [regName]: err instanceof Error ? err.message : String(err),
+        }));
       })
       .finally(() => {
         loadingRegistriesRef.current.delete(regName);
@@ -102,12 +122,47 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
       });
   };
 
+  const ensureRegistryLoaded = (regName: string) => {
+    const reg = overview.registries.find((r) => r.name === regName);
+    if (!reg || (reg.tablesLoaded ?? true) || loadedTablesByRegistry[regName] || loadingRegistriesRef.current.has(regName)) {
+      return;
+    }
+    loadRegistryPage(regName, 0);
+  };
+
   useEffect(() => {
     if (!selectedKey) return;
     const sep = selectedKey.indexOf("::");
-    if (sep > 0) {
-      ensureRegistryLoaded(selectedKey.slice(0, sep));
-    }
+    if (sep <= 0) return;
+    const regName = selectedKey.slice(0, sep);
+    const entityName = selectedKey.slice(sep + 2);
+    ensureRegistryLoaded(regName);
+
+    const reg = overview.registries.find((r) => r.name === regName);
+    if (!reg || (reg.tablesLoaded ?? true) || !entityName) return;
+    const existing = loadedTablesByRegistry[regName];
+    if (existing?.some((t) => t.entityName === entityName)) return;
+
+    const controller = new AbortController();
+    fetchValidatedJson(
+      API_ROUTES.registryTables(regName, { search: entityName, offset: 0, limit: 25 }),
+      UiTableSummaryArraySchema,
+      controller.signal
+    )
+      .then((matches) => {
+        if (controller.signal.aborted || matches.length === 0) return;
+        setLoadedTablesByRegistry((prev) => {
+          const cur = prev[regName] ?? [];
+          const seen = new Set(cur.map((t) => t.entityName));
+          const additions = matches.filter((m) => !seen.has(m.entityName));
+          if (additions.length === 0) return prev;
+          return { ...prev, [regName]: [...cur, ...additions] };
+        });
+      })
+      .catch(() => {
+        // Non-fatal; ensureRegistryLoaded already surfaces errors on the registry
+      });
+    return () => controller.abort();
   }, [selectedKey, overview.registries]);
 
   const effectiveRegistries = useMemo(
@@ -190,17 +245,41 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
             : entityMode === "readonly"
               ? r.readOnlyCount
               : r.totalCount;
+        const orig = overview.registries.find((o) => o.name === r.name);
+        const isPartiallyLoaded = !(orig?.tablesLoaded ?? true) && (registryHasMore[r.name] ?? !r.tablesLoaded);
 
         if (!r.tablesLoaded) {
+          const searchKey = `${r.name}::${q}`;
+          const serverSearchTables = q ? searchedTablesByRegistry[searchKey] : undefined;
+          if (serverSearchTables) {
+            const matched = serverSearchTables.filter((t) => {
+              if (entityMode === "regular" && t.excludeFromMigrations) return false;
+              if (entityMode === "readonly" && !t.excludeFromMigrations) return false;
+              return true;
+            });
+            return {
+              ...r,
+              tables: matched,
+              badgeCount: matched.length,
+              hasMoreFromServer: false,
+            };
+          }
           const nameMatches = !q || r.name.toLowerCase().includes(q) || serverMatchedRegistries.has(r.name);
+          const pendingServerSearch = Boolean(q) && !searchedTablesByRegistry[`${r.name}::${q}`];
           return {
             ...r,
             tables: [] as UiTableSummary[],
-            badgeCount: nameMatches ? modeCount : 0,
+            badgeCount: nameMatches || pendingServerSearch ? modeCount : 0,
+            hasMoreFromServer: true,
           };
         }
 
-        const matchedTables = r.tables.filter((t) => {
+        const sourceTables =
+          q && isPartiallyLoaded && searchedTablesByRegistry[`${r.name}::${q}`]
+            ? searchedTablesByRegistry[`${r.name}::${q}`]
+            : r.tables;
+
+        const matchedTables = sourceTables.filter((t) => {
           if (entityMode === "regular" && t.excludeFromMigrations) return false;
           if (entityMode === "readonly" && !t.excludeFromMigrations) return false;
           if (!q) return true;
@@ -216,30 +295,72 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
         return {
           ...r,
           tables: matchedTables,
-          badgeCount: matchedTables.length,
+          badgeCount: !q && isPartiallyLoaded ? modeCount : matchedTables.length,
+          hasMoreFromServer: !q && isPartiallyLoaded,
         };
       })
-      .filter((r) => r.badgeCount > 0);
-  }, [effectiveRegistries, search, entityMode, serverMatchedRegistries]);
+      .filter((r) => r.badgeCount > 0 || (search.trim().length > 0 && serverMatchedRegistries.has(r.name)));
+  }, [effectiveRegistries, overview.registries, search, entityMode, serverMatchedRegistries, registryHasMore, searchedTablesByRegistry]);
+
+  const inFlightSearchRef = useRef<Map<string, AbortController>>(new Map());
 
   useEffect(() => {
-    if (!search.trim()) return;
-    let triggered = 0;
+    return () => {
+      for (const c of inFlightSearchRef.current.values()) {
+        c.abort();
+      }
+      inFlightSearchRef.current.clear();
+    };
+  }, [search]);
+
+  useEffect(() => {
+    const q = search.trim();
+    const qLower = q.toLowerCase();
+    if (!q) return;
+    const inFlight = inFlightSearchRef.current;
     for (const reg of filteredRegistries) {
-      if (!reg.tablesLoaded && triggered < 5) {
-        ensureRegistryLoaded(reg.name);
-        triggered++;
+      if (inFlight.size >= 5) break;
+      const orig = overview.registries.find((r) => r.name === reg.name);
+      const needsServerSearch = !(orig?.tablesLoaded ?? true) && (!reg.tablesLoaded || (registryHasMore[reg.name] ?? false));
+      const cacheKey = `${reg.name}::${qLower}`;
+      if (needsServerSearch && !searchedTablesByRegistry[cacheKey] && !inFlight.has(cacheKey)) {
+        const controller = new AbortController();
+        inFlight.set(cacheKey, controller);
+        fetchValidatedJson(
+          API_ROUTES.registryTables(reg.name, { search: q, offset: 0, limit: REGISTRY_FETCH_PAGE_SIZE }),
+          UiTableSummaryArraySchema,
+          controller.signal
+        )
+          .then((matches) => {
+            if (inFlight.get(cacheKey) === controller) {
+              inFlight.delete(cacheKey);
+            }
+            if (controller.signal.aborted) return;
+            setSearchedTablesByRegistry((prev) => ({ ...prev, [cacheKey]: matches }));
+          })
+          .catch(() => {
+            if (inFlight.get(cacheKey) === controller) {
+              inFlight.delete(cacheKey);
+            }
+            if (controller.signal.aborted) return;
+            setSearchedTablesByRegistry((prev) => ({ ...prev, [cacheKey]: [] }));
+          });
       }
     }
-  }, [search, filteredRegistries]);
+  }, [search, filteredRegistries, overview.registries, registryHasMore, searchedTablesByRegistry]);
 
   const activeSummary = useMemo(() => {
     if (selectedKey) {
       const found = allSummaries.find((t) => tableKey(t) === selectedKey);
       if (found) return found;
+      if (selectedKey.endsWith("::")) {
+        const regName = selectedKey.slice(0, -2);
+        const regFirst = effectiveRegistries.find((r) => r.name === regName)?.tables[0];
+        if (regFirst) return regFirst;
+      }
     }
     return filteredRegistries[0]?.tables[0] ?? allSummaries[0] ?? null;
-  }, [allSummaries, filteredRegistries, selectedKey]);
+  }, [allSummaries, effectiveRegistries, filteredRegistries, selectedKey]);
 
   const activeKey = activeSummary ? tableKey(activeSummary) : null;
   const activeDetail = activeKey ? detailCache[activeKey] ?? null : null;
@@ -400,7 +521,31 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
       allSummaries.find((t) => t.entityName.toLowerCase() === principalEntity.toLowerCase());
     if (target) {
       onSelectTable(tableKey(target));
+      return;
     }
+
+    const q = principalEntity || principalTable;
+    if (!q) return;
+    fetchValidatedJson(API_ROUTES.search(q), UiSearchResponseSchema)
+      .then((res) => {
+        const hit =
+          res.hits.find(
+            (h) =>
+              h.kind === "Entity" &&
+              h.entityName.toLowerCase() === principalEntity.toLowerCase()
+          ) ??
+          res.hits.find(
+            (h) =>
+              h.kind === "Entity" &&
+              (h.qualifiedName.split(".").pop() ?? h.qualifiedName).toLowerCase() === principalTable.toLowerCase()
+          );
+        if (hit) {
+          onSelectTable(`${hit.registryName}::${hit.entityName}`);
+        }
+      })
+      .catch(() => {
+        // Ignore transient lookup failure on FK jump
+      });
   };
 
   const sidebarContent = (
@@ -493,6 +638,19 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                         <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                         <span>Loading entities...</span>
                       </div>
+                    ) : registryLoadErrors[reg.name] ? (
+                      <div className="px-2.5 py-2 text-xs text-rose-600 dark:text-rose-400 space-y-1">
+                        <div className="truncate" title={registryLoadErrors[reg.name] ?? undefined}>
+                          Failed to load: {registryLoadErrors[reg.name]}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => loadRegistryPage(reg.name, 0)}
+                          className="text-primary hover:underline cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      </div>
                     ) : (
                       <button
                         type="button"
@@ -536,17 +694,42 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
                     );
                   })}
 
-                  {remainingCount > 0 && (
+                  {reg.tablesLoaded && registryLoadErrors[reg.name] && (
+                    <div className="px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-400 flex items-center justify-between gap-2">
+                      <span className="truncate">{registryLoadErrors[reg.name]}</span>
+                      <button
+                        type="button"
+                        onClick={() => loadRegistryPage(reg.name, registryOffsets[reg.name] ?? reg.tables.length)}
+                        className="text-primary hover:underline shrink-0 cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {(remainingCount > 0 || (reg.tablesLoaded && reg.hasMoreFromServer)) && (
                     <button
-                      onClick={() =>
-                        setVisibleLimits((prev) => ({
-                          ...prev,
-                          [reg.name]: (prev[reg.name] ?? SIDEBAR_PAGE_SIZE) + SIDEBAR_PAGE_SIZE,
-                        }))
-                      }
-                      className="w-full text-left px-2.5 py-1.5 text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                      disabled={Boolean(loadingRegistries[reg.name])}
+                      onClick={() => {
+                        if (remainingCount > 0) {
+                          setVisibleLimits((prev) => ({
+                            ...prev,
+                            [reg.name]: (prev[reg.name] ?? SIDEBAR_PAGE_SIZE) + SIDEBAR_PAGE_SIZE,
+                          }));
+                        } else if (reg.hasMoreFromServer) {
+                          setVisibleLimits((prev) => ({
+                            ...prev,
+                            [reg.name]: (prev[reg.name] ?? SIDEBAR_PAGE_SIZE) + REGISTRY_FETCH_PAGE_SIZE,
+                          }));
+                          loadRegistryPage(reg.name, registryOffsets[reg.name] ?? reg.tables.length);
+                        }
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
                     >
-                      Show {Math.min(SIDEBAR_PAGE_SIZE, remainingCount)} more ({remainingCount} remaining)
+                      {loadingRegistries[reg.name] && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
+                      {remainingCount > 0
+                        ? `Show ${Math.min(SIDEBAR_PAGE_SIZE, remainingCount)} more (${remainingCount} loaded remaining)`
+                        : `Load more (${Math.max(0, reg.badgeCount - visibleTables.length)} remaining)`}
                     </button>
                   )}
                 </div>
@@ -604,10 +787,6 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
     </div>
   );
 
-  const tableStorageEntries = activeDetail?.storageParameters
-    ? Object.entries(activeDetail.storageParameters)
-    : [];
-
   return (
     <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-3.5rem)] lg:overflow-hidden">
       {/* Mobile trigger bar */}
@@ -649,497 +828,14 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
             Loading {activeSummary.shortEntityName} metadata...
           </div>
         ) : activeDetail ? (
-          <div className="max-w-6xl mx-auto space-y-5">
-            {/* Entity Header Card */}
-            <Card>
-              <CardContent className="space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                      <span className="font-medium break-words">{activeDetail.registryName}</span>
-                      {activeDetail.excludeFromMigrations ? (
-                        <Badge variant="warning">Excluded from Migrations</Badge>
-                      ) : (
-                        <Badge variant="success">Managed</Badge>
-                      )}
-                      {activeDetail.isUnlogged && <Badge variant="violet">UNLOGGED</Badge>}
-                    </div>
-                    <h1 className="text-xl sm:text-2xl font-bold tracking-tight break-words">
-                      {activeDetail.shortEntityName}
-                    </h1>
-
-                    {/* Row 1: Code & Table Pills */}
-                    <div className="pt-0.5 flex flex-wrap items-center gap-2">
-                      <span
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted border border-border font-mono text-xs text-foreground max-w-full break-words"
-                        title={activeDetail.entityName}
-                      >
-                        <Code2 className="w-3.5 h-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
-                        <span className="min-w-0 break-words">
-                          {activeDetail.entityName.split(".").map((part, idx, arr) => (
-                            <span key={idx}>
-                              {part}
-                              {idx < arr.length - 1 && (
-                                <>
-                                  .<wbr />
-                                </>
-                              )}
-                            </span>
-                          ))}
-                        </span>
-                      </span>
-
-                      <span className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted border border-border text-xs text-foreground max-w-full">
-                        <Database className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                        <span className="font-mono break-all">{activeDetail.qualifiedName}</span>
-                        {activeDetail.comment && (
-                          <span className="text-muted-foreground break-words">({activeDetail.comment})</span>
-                        )}
-                      </span>
-                    </div>
-
-                    {/* Row 2: Tablespace & Storage Parameters Pills (only when configured) */}
-                    {(Boolean(activeDetail.tablespace?.trim()) || tableStorageEntries.length > 0) && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        {Boolean(activeDetail.tablespace?.trim()) && (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted border border-border text-xs text-muted-foreground max-w-full">
-                            <HardDrive className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                            <span className="inline-flex items-baseline gap-1.5 leading-none">
-                              <span>Tablespace:</span>
-                              <span className="font-mono font-medium text-foreground">
-                                {activeDetail.tablespace}
-                              </span>
-                            </span>
-                          </span>
-                        )}
-
-                        {tableStorageEntries.length > 0 && (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-muted border border-border text-xs text-muted-foreground max-w-full">
-                            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                            <span className="inline-flex flex-wrap items-baseline gap-1.5 leading-none">
-                              <span>Storage Parameters:</span>
-                              <span className="font-mono font-medium text-foreground break-words">
-                                {tableStorageEntries.map(([k, v]) => `${k}=${v}`).join(", ")}
-                              </span>
-                            </span>
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-col items-end gap-2 shrink-0">
-                    <div className="grid grid-cols-4 gap-2 text-center">
-                      <StatBox label="Cols" value={activeDetail.columns.length} />
-                      <StatBox label="FKs" value={activeDetail.foreignKeys.length} />
-                      <StatBox label="Idx" value={activeDetail.indexes.length} />
-                      <StatBox
-                        label="Checks"
-                        value={activeDetail.checkConstraints.length + activeDetail.exclusionConstraints.length}
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={runLiveDiff}
-                        className="text-xs"
-                      >
-                        <Database className="w-3.5 h-3.5" />
-                        Live DB Diff
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => openProvenance({ kind: "entity" })}
-                        className="text-xs"
-                      >
-                        <Layers className="w-3.5 h-3.5" />
-                        Config Sources
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Columns Card */}
-            <Card className="overflow-hidden">
-              <CardHeader>
-                <CardTitle>
-                  <Table2 className="w-4 h-4 text-muted-foreground" />
-                  Columns ({activeDetail.columns.length})
-                </CardTitle>
-                {activeDetail.primaryKey && (
-                  <button
-                    type="button"
-                    onClick={() => openProvenance({ kind: "pk" })}
-                    title="Inspect primary key configuration source"
-                    className="text-[11px] font-mono text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    {activeDetail.primaryKey.name} ({activeDetail.primaryKey.columns.join(", ")})
-                  </button>
-                )}
-              </CardHeader>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-10">Source</TableHead>
-                    <TableHead>DB Column</TableHead>
-                    <TableHead>CLR Property</TableHead>
-                    <TableHead>DB Data Type</TableHead>
-                    <TableHead>Nullability</TableHead>
-                    <TableHead>Indexes</TableHead>
-                    <TableHead>Default / Computed</TableHead>
-                    <TableHead>Comment</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {activeDetail.columns.map((c, idx) => {
-                    const colIndexes = columnIndexesMap.get(c.columnName.toLowerCase()) ?? [];
-                    return (
-                      <TableRow key={`${c.columnName}::${idx}`}>
-                        <TableCell className="whitespace-nowrap">
-                          <SourceTriggerButton
-                            title={`Inspect configuration source for ${c.columnName} (${c.propertyName})`}
-                            onClick={() =>
-                              openProvenance({
-                                kind: "column",
-                                columnName: c.columnName,
-                                propertyName: c.propertyName,
-                              })
-                            }
-                          />
-                        </TableCell>
-                        <TableCell className="font-mono whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-semibold text-foreground">{c.columnName}</span>
-                            {c.isPrimaryKey && <Badge variant="warning">PK</Badge>}
-                            {c.isForeignKey && <Badge variant="info">FK</Badge>}
-                            {c.isIdentity && <Badge variant="success">ID</Badge>}
-                            {c.isOwnedColumn && <Badge variant="violet">OWNED</Badge>}
-                            {c.isRowVersion && <Badge variant="destructive">VER</Badge>}
-                            {c.isConcurrencyToken && !c.isRowVersion && <Badge variant="destructive">CONC</Badge>}
-                          </div>
-                        </TableCell>
-                        <TableCell className="font-mono text-muted-foreground whitespace-nowrap">
-                          {c.propertyName}
-                          <span className="ml-1.5 opacity-70">({c.clrTypeName})</span>
-                        </TableCell>
-                        <TableCell className="font-mono text-sky-700 dark:text-sky-400 whitespace-nowrap">
-                          {c.sqlType}
-                        </TableCell>
-                        <TableCell className="font-mono whitespace-nowrap">
-                          {c.isNullable ? (
-                            <span className="text-muted-foreground">NULL</span>
-                          ) : (
-                            <span className="font-semibold text-emerald-700 dark:text-emerald-400">NOT NULL</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="font-mono whitespace-nowrap">
-                          {colIndexes.length > 0 ? (
-                            <span title={colIndexes.join("\n")}>
-                              <Badge variant="secondary" className="tabular-nums">
-                                {colIndexes.length}
-                              </Badge>
-                            </span>
-                          ) : (
-                            <span className="opacity-40">{"\u2014"}</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="font-mono text-muted-foreground">
-                          {c.computedColumnSql ? (
-                            <span>
-                              <Badge variant="violet">{c.isComputedStored ? "STORED" : "VIRTUAL"}</Badge>{" "}
-                              {c.computedColumnSql}
-                            </span>
-                          ) : c.defaultValueSql ? (
-                            c.defaultValueSql
-                          ) : (
-                            <span className="opacity-40">{"\u2014"}</span>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-muted-foreground max-w-xs">
-                          {c.comment ?? <span className="opacity-40">{"\u2014"}</span>}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </Card>
-
-            {/* Foreign Keys */}
-            {activeDetail.foreignKeys.length > 0 && (
-              <Card className="overflow-hidden">
-                <CardHeader>
-                  <CardTitle>
-                    <Link2 className="w-4 h-4 text-muted-foreground" />
-                    Foreign Keys ({activeDetail.foreignKeys.length})
-                  </CardTitle>
-                </CardHeader>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-10">Source</TableHead>
-                      <TableHead>Constraint Name</TableHead>
-                      <TableHead>Dependent Columns</TableHead>
-                      <TableHead>References</TableHead>
-                      <TableHead>Relation</TableHead>
-                      <TableHead>On Delete</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {activeDetail.foreignKeys.map((fk, idx) => {
-                      const isRequired =
-                        fk.dependentColumns.length > 0 &&
-                        fk.dependentColumns.every((col) => columnNullabilityMap.get(col.toLowerCase()) === false);
-
-                      const matchesPk =
-                        activeDetail.primaryKey !== null &&
-                        sameColumnSet(activeDetail.primaryKey.columns, fk.dependentColumns);
-                      const matchesUniqueIx = activeDetail.indexes.some(
-                        (ix) => ix.isUnique && !ix.filterSql && sameColumnSet(ix.columns, fk.dependentColumns)
-                      );
-                      const isOneToOne = matchesPk || matchesUniqueIx;
-
-                      return (
-                        <TableRow key={`${fk.name}::${idx}`}>
-                          <TableCell className="whitespace-nowrap">
-                            <SourceTriggerButton
-                              title={`Inspect configuration source for ${fk.name}`}
-                              onClick={() => openProvenance({ kind: "fk", name: fk.name })}
-                            />
-                          </TableCell>
-                          <TableCell className="font-mono font-semibold whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <span>{fk.name}</span>
-                              {fk.isCircular && <Badge variant="warning">CIRCULAR</Badge>}
-                            </div>
-                          </TableCell>
-                          <TableCell className="font-mono whitespace-nowrap">
-                            <div className="text-foreground">{fk.dependentColumns.join(", ")}</div>
-                            {fk.dependentProperties.length > 0 && (
-                              <div className="text-[11px] text-muted-foreground">
-                                {fk.dependentProperties.join(", ")}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell className="font-mono whitespace-nowrap">
-                            <button
-                              onClick={() => jumpToTarget(fk.principalTable, fk.principalSchema, fk.principalEntityName)}
-                              className="text-sky-600 dark:text-sky-400 hover:underline font-semibold cursor-pointer text-left"
-                            >
-                              {fk.principalQualifiedName}({fk.principalColumns.join(", ")})
-                            </button>
-                            {fk.principalProperties.length > 0 && (
-                              <div className="text-[11px] text-muted-foreground">
-                                {(fk.principalEntityName.split(/[.+]/).pop() ?? fk.principalEntityName)}
-                                ({fk.principalProperties.join(", ")})
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <Badge variant={isOneToOne ? "violet" : "info"}>
-                                {isOneToOne ? "1:1 One-to-One" : "N:1 Many-to-One"}
-                              </Badge>
-                              <Badge variant={isRequired ? "success" : "secondary"}>
-                                {isRequired ? "Required" : "Optional"}
-                              </Badge>
-                            </div>
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap">
-                            <Badge variant="outline">{fk.onDelete.toUpperCase()}</Badge>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </Card>
-            )}
-
-            {/* Indexes */}
-            {activeDetail.indexes.length > 0 && (
-              <Card className="overflow-hidden">
-                <CardHeader>
-                  <CardTitle>
-                    <ListFilter className="w-4 h-4 text-muted-foreground" />
-                    Indexes ({activeDetail.indexes.length})
-                  </CardTitle>
-                </CardHeader>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-10">Source</TableHead>
-                      <TableHead>Index Name</TableHead>
-                      <TableHead>Key Columns (Order &amp; Operator)</TableHead>
-                      <TableHead>Included Columns</TableHead>
-                      <TableHead>Filter (WHERE)</TableHead>
-                      <TableHead>Storage &amp; Tablespace</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {activeDetail.indexes.map((ix, idx) => {
-                      const storageEntries = ix.storageParameters ? Object.entries(ix.storageParameters) : [];
-                      return (
-                        <TableRow key={`${ix.name}::${idx}`}>
-                          <TableCell className="whitespace-nowrap">
-                            <SourceTriggerButton
-                              title={`Inspect configuration source for ${ix.name}`}
-                              onClick={() => openProvenance({ kind: "index", name: ix.name })}
-                            />
-                          </TableCell>
-                          <TableCell className="font-mono whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-foreground">{ix.name}</span>
-                              {ix.isUnique && <Badge variant="success">UNIQUE</Badge>}
-                              <Badge variant="violet">{(ix.method ?? "btree").toUpperCase()}</Badge>
-                            </div>
-                          </TableCell>
-                          <TableCell className="font-mono">
-                            <div className="flex flex-wrap gap-1.5">
-                              {ix.columns.map((col, idx) => {
-                                const dir = ix.isDescending?.[idx] ? "DESC" : "ASC";
-                                const op = ix.operatorsByColumn?.[col];
-                                const prop = ix.properties?.[idx];
-                                return (
-                                  <span
-                                    key={`${col}-${idx}`}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted border border-border text-[11px]"
-                                  >
-                                    <span className="font-medium text-foreground">{col}</span>
-                                    {prop && prop !== col && (
-                                      <span className="text-muted-foreground">({prop})</span>
-                                    )}
-                                    <span className={dir === "DESC" ? "text-amber-600 dark:text-amber-400 font-semibold" : "text-muted-foreground"}>
-                                      {dir}
-                                    </span>
-                                    {op && (
-                                      <Badge variant="info" className="px-1 py-0 text-[10px]">
-                                        {op}
-                                      </Badge>
-                                    )}
-                                  </span>
-                                );
-                              })}
-                            </div>
-                          </TableCell>
-                          <TableCell className="font-mono text-muted-foreground">
-                            {ix.includedColumns && ix.includedColumns.length > 0 ? (
-                              <div className="flex flex-wrap gap-1">
-                                {ix.includedColumns.map((col, idx) => {
-                                  const prop = ix.includedProperties?.[idx];
-                                  return (
-                                    <Badge key={`${col}-${idx}`} variant="secondary" className="font-mono">
-                                      {col}
-                                      {prop && prop !== col ? ` (${prop})` : ""}
-                                    </Badge>
-                                  );
-                                })}
-                              </div>
-                            ) : (
-                              <span className="opacity-40">{"\u2014"}</span>
-                            )}
-                          </TableCell>
-                          <TableCell className="font-mono text-amber-600 dark:text-amber-400 max-w-xs break-words">
-                            {ix.filterSql ?? <span className="text-muted-foreground opacity-40">{"\u2014"}</span>}
-                          </TableCell>
-                          <TableCell className="font-mono">
-                            {ix.tablespace || storageEntries.length > 0 ? (
-                              <div className="flex flex-wrap gap-1">
-                                {ix.tablespace && (
-                                  <Badge variant="outline">TABLESPACE {ix.tablespace}</Badge>
-                                )}
-                                {storageEntries.map(([k, v]) => (
-                                  <Badge key={k} variant="outline">
-                                    {k}={v}
-                                  </Badge>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="opacity-40">{"\u2014"}</span>
-                            )}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </Card>
-            )}
-
-            {/* Check & Exclusion Constraints */}
-            {(activeDetail.checkConstraints.length > 0 || activeDetail.exclusionConstraints.length > 0) && (
-              <Card className="overflow-hidden">
-                <CardHeader>
-                  <CardTitle>
-                    <ShieldCheck className="w-4 h-4 text-muted-foreground" />
-                    Constraints ({activeDetail.checkConstraints.length + activeDetail.exclusionConstraints.length})
-                  </CardTitle>
-                </CardHeader>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-10">Source</TableHead>
-                      <TableHead>Type</TableHead>
-                      <TableHead>Constraint Name</TableHead>
-                      <TableHead>Expression / Definition</TableHead>
-                      <TableHead>Filter (WHERE)</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {activeDetail.checkConstraints.map((ck) => (
-                      <TableRow key={ck.name}>
-                        <TableCell className="whitespace-nowrap">
-                          <SourceTriggerButton
-                            title={`Inspect configuration source for ${ck.name}`}
-                            onClick={() => openProvenance({ kind: "check", name: ck.name })}
-                          />
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <Badge variant="success">CHECK</Badge>
-                        </TableCell>
-                        <TableCell className="font-mono font-semibold whitespace-nowrap">
-                          {ck.name}
-                        </TableCell>
-                        <TableCell className="font-mono text-muted-foreground break-words">
-                          {ck.sql}
-                        </TableCell>
-                        <TableCell className="font-mono text-muted-foreground">
-                          <span className="opacity-40">{"\u2014"}</span>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                    {activeDetail.exclusionConstraints.map((ex) => (
-                      <TableRow key={ex.name}>
-                        <TableCell className="whitespace-nowrap">
-                          <SourceTriggerButton
-                            title={`Inspect configuration source for ${ex.name}`}
-                            onClick={() => openProvenance({ kind: "exclusion", name: ex.name })}
-                          />
-                        </TableCell>
-                        <TableCell className="whitespace-nowrap">
-                          <Badge variant="violet">EXCLUDE ({ex.method.toUpperCase()})</Badge>
-                        </TableCell>
-                        <TableCell className="font-mono font-semibold whitespace-nowrap">
-                          {ex.name}
-                        </TableCell>
-                        <TableCell className="font-mono text-muted-foreground break-words">
-                          {ex.elements.join(", ")}
-                        </TableCell>
-                        <TableCell className="font-mono text-amber-600 dark:text-amber-400 break-words">
-                          {ex.filterSql ?? <span className="text-muted-foreground opacity-40">{"\u2014"}</span>}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </Card>
-            )}
-          </div>
+          <EntityDetailPane
+            activeDetail={activeDetail}
+            columnIndexesMap={columnIndexesMap}
+            columnNullabilityMap={columnNullabilityMap}
+            onRunLiveDiff={runLiveDiff}
+            onOpenProvenance={openProvenance}
+            onJumpToTarget={jumpToTarget}
+          />
         ) : null}
       </main>
 
@@ -1161,28 +857,6 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
         onRefresh={runLiveDiff}
         onClose={() => setLiveDiffOpen(false)}
       />
-    </div>
-  );
-}
-
-function SourceTriggerButton({ title, onClick }: { title: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-background hover:bg-accent text-[11px] font-medium text-muted-foreground hover:text-foreground transition cursor-pointer"
-    >
-      <Layers className="w-3 h-3" />
-    </button>
-  );
-}
-
-function StatBox({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="px-2.5 py-1.5 rounded-lg bg-muted/60 border border-border min-w-14">
-      <div className="text-sm font-bold font-mono tabular-nums">{value}</div>
-      <div className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</div>
     </div>
   );
 }

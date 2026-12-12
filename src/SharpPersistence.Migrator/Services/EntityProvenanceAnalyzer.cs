@@ -19,10 +19,11 @@ internal static class EntityProvenanceAnalyzer
         Type entityType,
         Type? configType,
         DbMigratorOptions options,
-        TableSchema? finalizedTable = null)
+        TableSchema? finalizedTable = null,
+        EntityRegistryBuilder? preEvaluatedRegistry = null)
     {
         var registryName = registry.GetType().Name;
-        var evaluated = EntityRegistryBuilder.Evaluate(registry);
+        var evaluated = preEvaluatedRegistry ?? EntityRegistryBuilder.Evaluate(registry);
         var defaultSchema = string.IsNullOrWhiteSpace(evaluated.DefaultSchema) ? null : evaluated.DefaultSchema;
         var enumLookup = SchemaFinalizer.BuildEnumLookup(options.PostgreSql.Enums);
 
@@ -70,7 +71,9 @@ internal static class EntityProvenanceAnalyzer
             propertyConventions: null,
             nullabilityContext: new NullabilityInfoContext());
 
-        if (SchemaScanner.IsEntityReadOnly(entityType))
+        evaluated.Mappings.TryGetValue(entityType, out var registration);
+
+        if (registration.IsReadOnly ?? SchemaScanner.IsEntityReadOnly(entityType))
         {
             tb.ExcludeFromMigrations = true;
         }
@@ -97,11 +100,27 @@ internal static class EntityProvenanceAnalyzer
         ApplyEntityRules(tb, evaluated.EntityConventions, ModelCreationPhase.BeforeEntityConfigClass, "Registry", tracker, matchedEntityRules);
 
         // 3. Entity config class
-        if (configType is not null)
+        var effectiveConfigType = configType ?? registration.ConfigInvoker?.ConfigType;
+        if (registration.ConfigInvoker is not null || effectiveConfigType is not null)
         {
             var preConfigProps = tb.ColumnsByProp.Keys.ToHashSet(StringComparer.Ordinal);
-            var label = $"Entity Config: {configType.Name}";
-            SchemaScanner.InvokeEntityConfig(entityType, configType, tb);
+            var label = $"Entity Config: {effectiveConfigType!.Name}";
+            if (registration.ConfigInvoker is not null)
+            {
+                registration.ConfigInvoker.Invoke(tb);
+            }
+            else if (effectiveConfigType is not null)
+            {
+                var configInstance = Activator.CreateInstance(effectiveConfigType, nonPublic: true);
+                if (configInstance is not null)
+                {
+                    var invokerType = typeof(EntityConfigInvoker<>).MakeGenericType(entityType);
+                    if (Activator.CreateInstance(invokerType, configInstance) is IEntityConfigInvoker fallbackInvoker)
+                    {
+                        fallbackInvoker.Invoke(tb);
+                    }
+                }
+            }
             tracker.RecordDiff(label);
 
             // Apply before-phase property conventions to any newly added owned columns, then preserve optional navigation nullability.
@@ -149,8 +168,8 @@ internal static class EntityProvenanceAnalyzer
             entityType.FullName ?? entityType.Name,
             entityType.Name,
             qualifiedName,
-            configType?.Name,
-            configType?.FullName,
+            effectiveConfigType?.Name,
+            effectiveConfigType?.FullName,
             matchedPropRules,
             matchedEntityRules,
             replaced,
@@ -200,11 +219,7 @@ internal static class EntityProvenanceAnalyzer
 
             foreach (var col in columns)
             {
-                var unwrapped = Nullable.GetUnderlyingType(col.ClrType) ?? col.ClrType;
-                var isMatch = rule.TargetClrType == col.ClrType
-                              || rule.TargetClrType == unwrapped
-                              || (rule.TargetClrType == typeof(Enum) && unwrapped.IsEnum);
-                if (!isMatch)
+                if (!SchemaScanner.MatchesPropertyConvention(rule.TargetClrType, col.ClrType))
                 {
                     continue;
                 }
