@@ -1,4 +1,3 @@
-using System.Data.Common;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;

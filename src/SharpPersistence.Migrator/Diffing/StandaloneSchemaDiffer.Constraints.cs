@@ -1,8 +1,6 @@
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Dialects;
-using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
-using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Diffing;
 

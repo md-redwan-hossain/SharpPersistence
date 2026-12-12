@@ -1,5 +1,3 @@
-using SharpPersistence.Migrator.Models;
-
 namespace SharpPersistence.Migrator.Cli.Ui;
 
 internal static class UiDoctorIssuesHelper

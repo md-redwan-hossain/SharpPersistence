@@ -6,11 +6,9 @@ using SharpPersistence.Abstractions.Attributes;
 using SharpPersistence.Abstractions.Generators;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.EfCore;
 using SharpPersistence.Migrator.EfCore.Attributes;
 using SharpPersistence.Migrator.EfCore.PostgreSql;
 using SharpPersistence.Migrator.Generators;
-using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Tests;

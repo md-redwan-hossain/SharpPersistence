@@ -4,7 +4,6 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using SharpPersistence.Abstractions.Attributes;
 using SharpPersistence.Abstractions.Generators;
-using SharpPersistence.Abstractions.ValueObjects;
 using Shouldly;
 
 namespace SharpPersistence.Tests;

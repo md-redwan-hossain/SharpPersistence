@@ -1,6 +1,5 @@
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Models;

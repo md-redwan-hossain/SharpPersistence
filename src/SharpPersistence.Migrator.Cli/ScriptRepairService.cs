@@ -5,7 +5,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Cli.Ui;
-using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Cli;

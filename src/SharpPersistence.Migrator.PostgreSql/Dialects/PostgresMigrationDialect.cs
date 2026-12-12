@@ -1,4 +1,3 @@
-using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Services;
 using System.Data.Common;
 using System.Security.Cryptography;

@@ -1,7 +1,6 @@
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
-using Xunit;
 
 namespace SharpPersistence.Migrator.Tests;
 

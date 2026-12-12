@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using SharpPersistence.Migrator.Cli.Translators;
-using SharpPersistence.Migrator.Models;
 using Spectre.Console;
 using Spectre.Console.Cli;
 

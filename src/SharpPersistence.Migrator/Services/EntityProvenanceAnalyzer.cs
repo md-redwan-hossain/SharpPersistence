@@ -1,7 +1,5 @@
 using System.Reflection;
 using Humanizer;
-using SharpPersistence.Abstractions.Attributes;
-using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;

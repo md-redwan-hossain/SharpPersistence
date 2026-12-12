@@ -5,11 +5,9 @@ using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Cli;
 using SharpPersistence.Migrator.Cli.Ui;
 using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.PostgreSql;
 using SharpPersistence.Migrator.Services;
 using Shouldly;
 using Testcontainers.PostgreSql;
-using Xunit;
 
 namespace SharpPersistence.Migrator.Tests;
 

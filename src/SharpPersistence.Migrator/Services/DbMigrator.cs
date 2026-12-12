@@ -1,5 +1,4 @@
 using System.Data.Common;
-using System.Reflection;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;

@@ -1,5 +1,4 @@
 using System.Text.Json;
-using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
 using Spectre.Console;
 using Spectre.Console.Cli;

@@ -1,9 +1,6 @@
-using System.Collections.Concurrent;
-using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using SharpPersistence.Migrator.Cli.Config;
 
 namespace SharpPersistence.Migrator.Cli.Translators;
 

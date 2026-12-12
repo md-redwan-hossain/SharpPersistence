@@ -5,7 +5,6 @@ using System.Diagnostics.CodeAnalysis;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Cli.Ui;
 using SharpPersistence.Migrator.Configuration;
-using Xunit;
 
 namespace SharpPersistence.Migrator.Tests;
 

@@ -1,5 +1,4 @@
 using System.Data.Common;
-using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Dialects;
 

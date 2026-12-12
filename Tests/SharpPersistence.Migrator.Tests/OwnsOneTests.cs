@@ -6,7 +6,6 @@ using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
-using SharpPersistence.Migrator.EfCore;
 using SharpPersistence.Migrator.EfCore.PostgreSql;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;

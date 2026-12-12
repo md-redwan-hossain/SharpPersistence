@@ -1,4 +1,3 @@
-using SharpPersistence.Abstractions;
 using SharpPersistence.Abstractions.Attributes;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
@@ -11,7 +10,6 @@ using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
-using SharpPersistence.Migrator.PostgreSql;
 using SharpPersistence.Migrator.Services;
 using Shouldly;
 
