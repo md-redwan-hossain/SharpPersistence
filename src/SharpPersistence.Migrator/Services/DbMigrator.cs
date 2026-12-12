@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.RegularExpressions;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
@@ -6,7 +7,7 @@ using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Services;
 
-internal sealed class DbMigrator : IDbMigrator
+internal sealed partial class DbMigrator : IDbMigrator
 {
     private readonly DbMigratorOptions _options;
     private readonly IServiceProvider _serviceProvider;
@@ -635,10 +636,7 @@ internal sealed class DbMigrator : IDbMigrator
     internal static bool TryParseConcurrentIndexTarget(string stmt, out string? schema, out string indexName)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt);
-        var match = System.Text.RegularExpressions.Regex.Match(
-            sanitized,
-            @"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""(?:""""|[^""])+""|[A-Za-z_][A-Za-z0-9_$]*)",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var match = ConcurrentIndexTargetRegex().Match(sanitized);
         if (!match.Success)
         {
             schema = null;
@@ -1115,6 +1113,9 @@ internal sealed class DbMigrator : IDbMigrator
         public int StatementNumber { get; } = statementNumber;
         public string SqlSnippet { get; } = sqlSnippet;
     }
+
+    [GeneratedRegex(@"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""(?:""""|[^""])+""|[A-Za-z_][A-Za-z0-9_$]*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ConcurrentIndexTargetRegex();
 }
 
 internal sealed record EfCoreHistorySyncResult(IReadOnlyList<string> SyncedScripts, int TranslatedScriptCount, IReadOnlyList<string> DiscoveredTables, int TotalEfCoreMigrationIds, int AlreadySyncedCount);

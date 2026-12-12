@@ -1,6 +1,7 @@
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Services;
 using System.Text;
+using System.Text.RegularExpressions;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Diffing;
@@ -10,7 +11,7 @@ using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Dialects;
 
-internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
+internal sealed partial class PostgresDialectGenerator : ISqlDialectGenerator
 {
     public string GenerateSql(IReadOnlyList<SchemaOperation> ops) =>
         GenerateSql(ops, leadingComments: null);
@@ -1301,10 +1302,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
 
         if (trimmed.StartsWith("OPERATOR(", StringComparison.OrdinalIgnoreCase))
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(
-                    trimmed,
-                    @"^OPERATOR\((?:[A-Za-z_][A-Za-z0-9_$]*\.)?[+\-*/<>=~!@#%^&|`?]+\)$",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            if (!QualifiedExclusionOperatorRegex().IsMatch(trimmed))
             {
                 throw new ArgumentException($"Invalid PostgreSQL exclusion operator '{op}'.", nameof(op));
             }
@@ -1395,4 +1393,7 @@ internal sealed class PostgresDialectGenerator : ISqlDialectGenerator
         inner.AppendLine("    END IF;");
         AppendDoBlock(sb, inner.ToString());
     }
+
+    [GeneratedRegex(@"^OPERATOR\((?:[A-Za-z_][A-Za-z0-9_$]*\.)?[+\-*/<>=~!@#%^&|`?]+\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex QualifiedExclusionOperatorRegex();
 }

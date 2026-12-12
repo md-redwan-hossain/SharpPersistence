@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -23,24 +24,25 @@ internal sealed record TranslatedEfCoreConfig(
 internal static partial class EfCoreConfigTranslator
 {
     public const string DefaultOutputDirectoryName = "TranslatedEfConfigs";
-    private static readonly HashSet<string> EfOnlyMethods = new(StringComparer.Ordinal)
-    {
-        "HasMany",
-        "OwnsMany",
-        "HasDiscriminator",
-        "UsePropertyAccessMode",
-        "HasData",
-        "Navigation",
-        "HasTrigger",
-        "HasNoKey",
-        "ToView",
-        "ToSqlQuery",
-        "ToFunction",
-        "HasAlternateKey",
-        "ComplexProperty"
-    };
+    private static readonly FrozenSet<string> EfOnlyMethods = FrozenSet.ToFrozenSet(
+        [
+            "HasMany",
+            "OwnsMany",
+            "HasDiscriminator",
+            "UsePropertyAccessMode",
+            "HasData",
+            "Navigation",
+            "HasTrigger",
+            "HasNoKey",
+            "ToView",
+            "ToSqlQuery",
+            "ToFunction",
+            "HasAlternateKey",
+            "ComplexProperty"
+        ],
+        StringComparer.Ordinal);
 
-    private static readonly Dictionary<string, string> PgMethodMap = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenDictionary<string, string> PgMethodMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         ["btree"] = "PostgresIndexMethod.BTree",
         ["hash"] = "PostgresIndexMethod.Hash",
@@ -48,7 +50,7 @@ internal static partial class EfCoreConfigTranslator
         ["spgist"] = "PostgresIndexMethod.SpGist",
         ["gin"] = "PostgresIndexMethod.Gin",
         ["brin"] = "PostgresIndexMethod.Brin"
-    };
+    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     public static TranslatedEfCoreConfig? TranslateSource(
         string sourceCode,

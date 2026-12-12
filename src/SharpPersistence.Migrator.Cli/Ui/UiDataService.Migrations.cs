@@ -103,7 +103,7 @@ internal sealed partial class UiDataService
     }
 
 
-    private readonly object _migrationStatusCacheLock = new();
+    private readonly Lock _migrationStatusCacheLock = new();
     private List<UiMigrationScriptStatusDto>? _cachedMigrationStatuses;
 
     public async Task<UiMigrationStatusDto> BuildMigrationStatusAsync(
@@ -210,7 +210,7 @@ internal sealed partial class UiDataService
             RegistryCounts: registryCounts);
     }
 
-    private readonly object _dryRunCacheLock = new();
+    private readonly Lock _dryRunCacheLock = new();
     private UiDryRunDto? _cachedDryRunDto;
     private const int MaxInlineDryRunSqlChars = 256 * 1024;
 

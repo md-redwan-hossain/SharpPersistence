@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -30,21 +31,13 @@ internal static class EfCoreCheckConstraintTranslator
     private const string MethodIn = "In";
     private const string MethodNotIn = "NotIn";
 
-    private static readonly HashSet<string> ComparisonMethods = new(StringComparer.Ordinal)
-    {
-        "EqualTo",
-        "NotEqualTo",
-        "GreaterThan",
-        "GreaterThanOrEqual",
-        "LessThan",
-        "LessThanOrEqual"
-    };
+    private static readonly FrozenSet<string> ComparisonMethods = FrozenSet.ToFrozenSet(
+        ["EqualTo", "NotEqualTo", "GreaterThan", "GreaterThanOrEqual", "LessThan", "LessThanOrEqual"],
+        StringComparer.Ordinal);
 
-    private static readonly HashSet<string> StringLengthDataTypes = new(StringComparer.Ordinal)
-    {
-        "VarChar",
-        "Text"
-    };
+    private static readonly FrozenSet<string> StringLengthDataTypes = FrozenSet.ToFrozenSet(
+        ["VarChar", "Text"],
+        StringComparer.Ordinal);
 
     /// <summary>
     /// Detects whether a local variable declaration initializes a <c>SqlCheckConstraintGenerator</c>

@@ -25,7 +25,7 @@ internal sealed class ConfigSettings : CliSettingsBase
 
 internal sealed class ConfigCommand : Command<ConfigSettings>
 {
-    public override int Execute(CommandContext context, ConfigSettings settings)
+    public override int Execute(CommandContext context, ConfigSettings settings, CancellationToken cancellationToken)
     {
         if (settings.Generate)
         {

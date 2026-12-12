@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -16,18 +17,19 @@ internal static class EfCoreFilterExpressionTranslator
     private const string ColumnPlaceholderPrefix = "__SP_COL_";
     private const string ColumnPlaceholderSuffix = "__";
 
-    private static readonly HashSet<string> SupportedNameTransformMethods = new(StringComparer.Ordinal)
-    {
-        "Underscore",
-        "ToLowerInvariant",
-        "ToLower",
-        "ToUpperInvariant",
-        "ToUpper",
-        "ToSnakeCase",
-        "ToCamelCase",
-        "ToPascalCase",
-        "Trim"
-    };
+    private static readonly FrozenSet<string> SupportedNameTransformMethods = FrozenSet.ToFrozenSet(
+        [
+            "Underscore",
+            "ToLowerInvariant",
+            "ToLower",
+            "ToUpperInvariant",
+            "ToUpper",
+            "ToSnakeCase",
+            "ToCamelCase",
+            "ToPascalCase",
+            "Trim"
+        ],
+        StringComparer.Ordinal);
 
     /// <summary>
     /// Extracts the C# property name from an expression rooted in <c>nameof(Entity.Prop)</c> or

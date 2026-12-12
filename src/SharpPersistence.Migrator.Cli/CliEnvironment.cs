@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Data.Common;
 using System.Net.Sockets;
 using System.Reflection;
@@ -9,6 +10,8 @@ namespace SharpPersistence.Migrator.Cli;
 
 internal static class CliEnvironment
 {
+    private static readonly SearchValues<char> InvalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
+
     private static readonly string[] CiEnvVars = ["CI", "GITHUB_ACTIONS", "TF_BUILD", "GITLAB_CI"];
     private static volatile bool _verboseFlag;
     private static CancellationToken _cancellationToken = CancellationToken.None;
@@ -76,8 +79,7 @@ internal static class CliEnvironment
             return $"{optionName} cannot contain path separators ('/', '\\') or '..'.";
         }
 
-        var invalidChars = Path.GetInvalidFileNameChars();
-        if (trimmed.IndexOfAny(invalidChars) >= 0)
+        if (trimmed.AsSpan().IndexOfAny(InvalidFileNameChars) >= 0)
         {
             return $"{optionName} contains characters that are invalid in filenames.";
         }

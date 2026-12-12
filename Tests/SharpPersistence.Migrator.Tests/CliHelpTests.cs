@@ -31,7 +31,7 @@ public sealed class CliHelpTests
     public async Task AllCommands_HelpFlag_ExitsZeroWithoutMarkupErrors(params string[] args)
     {
         var app = CliAppFactory.Create();
-        var exitCode = await app.RunAsync(args);
+        var exitCode = await app.RunAsync(args, TestContext.Current.CancellationToken);
         exitCode.ShouldBe(0);
     }
 
@@ -118,6 +118,6 @@ public sealed class CliHelpTests
     public async Task AllCommands_UnknownOption_FailsFastUnderStrictParsing(params string[] args)
     {
         var app = CliAppFactory.Create();
-        await Assert.ThrowsAsync<Spectre.Console.Cli.CommandParseException>(() => app.RunAsync(args));
+        await Assert.ThrowsAsync<Spectre.Console.Cli.CommandParseException>(() => app.RunAsync(args, TestContext.Current.CancellationToken));
     }
 }

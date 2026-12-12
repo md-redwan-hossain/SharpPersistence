@@ -13,7 +13,7 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    public override async Task<int> ExecuteAsync(CommandContext context, AdaptSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, AdaptSettings settings, CancellationToken cancellationToken)
     {
         var ct = CliEnvironment.CancellationToken;
         var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);

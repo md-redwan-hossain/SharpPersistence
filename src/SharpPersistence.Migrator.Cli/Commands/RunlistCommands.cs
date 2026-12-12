@@ -5,7 +5,7 @@ namespace SharpPersistence.Migrator.Cli;
 
 internal sealed class RunlistShowCommand : AsyncCommand<RunlistShowSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, RunlistShowSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, RunlistShowSettings settings, CancellationToken cancellationToken)
     {
         var ct = CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
@@ -55,7 +55,7 @@ internal sealed class RunlistShowCommand : AsyncCommand<RunlistShowSettings>
 
 internal sealed class RunlistSyncCommand : AsyncCommand<RunlistSyncSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, RunlistSyncSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, RunlistSyncSettings settings, CancellationToken cancellationToken)
     {
         var ct = CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);

@@ -90,7 +90,7 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
         }
     }
 
-    public override async Task<int> ExecuteAsync(CommandContext context, UiSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, UiSettings settings, CancellationToken cancellationToken)
     {
         var ct = CliEnvironment.CancellationToken;
         var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);

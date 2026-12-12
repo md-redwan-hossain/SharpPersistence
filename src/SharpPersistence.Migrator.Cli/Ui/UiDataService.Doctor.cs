@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
 
@@ -5,7 +6,7 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 
 internal sealed partial class UiDataService
 {
-    private readonly object _doctorCacheLock = new();
+    private readonly Lock _doctorCacheLock = new();
     private long _offlineDoctorGeneration;
     private long _completedOfflineDoctorGeneration;
     private UiDoctorDto? _cachedOfflineDoctorDto;
@@ -253,10 +254,8 @@ internal sealed partial class UiDataService
             }
 
             var msg = item.Message ?? string.Empty;
-            var isFk = System.Text.RegularExpressions.Regex.IsMatch(
-                msg, @"\b(fk|foreign key|principal)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            var isConstraint = System.Text.RegularExpressions.Regex.IsMatch(
-                msg, @"\b(constraint|check|exclusion)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var isFk = FkMessageRegex().IsMatch(msg);
+            var isConstraint = ConstraintMessageRegex().IsMatch(msg);
             if (isFk) invalidFks++;
             if (isConstraint) invalidConstraints++;
 
@@ -264,8 +263,7 @@ internal sealed partial class UiDataService
             {
                 invalidColKeys.Add($"{entityKey ?? string.Empty}::{item.ColumnName}");
             }
-            else if (!isFk && !isConstraint && System.Text.RegularExpressions.Regex.IsMatch(
-                msg, @"\b(column|computed|property|type)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            else if (!isFk && !isConstraint && ColumnMessageRegex().IsMatch(msg))
             {
                 unstructuredColErrors++;
             }
@@ -407,4 +405,13 @@ internal sealed partial class UiDataService
 
         return result;
     }
+
+    [GeneratedRegex(@"\b(fk|foreign key|principal)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex FkMessageRegex();
+
+    [GeneratedRegex(@"\b(constraint|check|exclusion)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ConstraintMessageRegex();
+
+    [GeneratedRegex(@"\b(column|computed|property|type)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ColumnMessageRegex();
 }

@@ -5,7 +5,7 @@ namespace SharpPersistence.Migrator.Cli;
 
 internal sealed class UndoCommand : AsyncCommand<UndoSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, UndoSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, UndoSettings settings, CancellationToken cancellationToken)
     {
         var ct = CliEnvironment.CancellationToken;
         var isInteractive = CliEnvironment.IsInteractive(settings.NonInteractive);

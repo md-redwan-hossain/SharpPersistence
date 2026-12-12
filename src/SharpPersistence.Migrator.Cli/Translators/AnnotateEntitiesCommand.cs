@@ -46,7 +46,7 @@ internal sealed class AnnotateEntitiesSettings : CliSettingsBase
 
 internal sealed class AnnotateEntitiesCommand : Command<AnnotateEntitiesSettings>
 {
-    public override int Execute(CommandContext context, AnnotateEntitiesSettings settings)
+    public override int Execute(CommandContext context, AnnotateEntitiesSettings settings, CancellationToken cancellationToken)
     {
         var result = CliStatus.Run(
             "Scanning and annotating entity classes...",

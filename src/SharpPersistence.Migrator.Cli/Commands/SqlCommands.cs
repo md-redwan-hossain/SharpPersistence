@@ -7,14 +7,13 @@ using Spectre.Console.Cli;
 
 namespace SharpPersistence.Migrator.Cli;
 
-internal sealed class SqlMigratorUserSettings : CliSettingsBase
+internal sealed partial class SqlMigratorUserSettings : CliSettingsBase
 {
-    private static readonly Regex OracleIdentifierRegex = new(
-        @"\A[A-Za-z][A-Za-z0-9_$#]{0,127}\z",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\A[A-Za-z][A-Za-z0-9_$#]{0,127}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex OracleIdentifierRegex();
 
     internal static bool IsValidOracleIdentifier(string value) =>
-        !string.IsNullOrEmpty(value) && OracleIdentifierRegex.IsMatch(value);
+        !string.IsNullOrEmpty(value) && OracleIdentifierRegex().IsMatch(value);
 
     [CommandOption("-d|--dialect <DIALECT>")]
     [Description("Target SQL dialect (required; currently only 'oracle' is supported).")]
@@ -85,7 +84,7 @@ internal sealed class SqlMigratorUserCommand : Command<SqlMigratorUserSettings>
     private const string SymbolChars = "!#%^&*-_=+";
     private const string AllPasswordChars = UpperChars + LowerChars + DigitChars + SymbolChars;
 
-    public override int Execute(CommandContext context, SqlMigratorUserSettings settings)
+    public override int Execute(CommandContext context, SqlMigratorUserSettings settings, CancellationToken cancellationToken)
     {
         var user = string.IsNullOrWhiteSpace(settings.User) ? "DB_MIGRATOR" : settings.User;
         var password = string.IsNullOrEmpty(settings.Password) ? GenerateSecurePassword() : settings.Password;
@@ -239,7 +238,7 @@ internal sealed class SqlCrudUserSettings : CliSettingsBase
 
 internal sealed class SqlCrudUserCommand : Command<SqlCrudUserSettings>
 {
-    public override int Execute(CommandContext context, SqlCrudUserSettings settings)
+    public override int Execute(CommandContext context, SqlCrudUserSettings settings, CancellationToken cancellationToken)
     {
         var user = string.IsNullOrWhiteSpace(settings.User) ? "APP_USER" : settings.User;
         var password = string.IsNullOrEmpty(settings.Password)

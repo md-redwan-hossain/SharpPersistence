@@ -11,7 +11,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
     private const string ArrowIcon = "\u2192";
     private const string DotIcon = "\u2022";
 
-    public override async Task<int> ExecuteAsync(CommandContext context, DoctorSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, DoctorSettings settings, CancellationToken cancellationToken)
     {
         var ct = CliEnvironment.CancellationToken;
         LoadedMigrationContext loaded;
