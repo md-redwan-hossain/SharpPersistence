@@ -99,7 +99,7 @@ internal static class UiDoctorIssuesHelper
 
         var totalEntityGroups = allEntityKeys.Count;
         var (ungrouped, filteredEntityGroupCount, pagedGroups) = GroupItemsPage(filtered, effOffset, effLimit);
-        var pageUngrouped = effOffset == 0 ? ungrouped : [];
+        var pageUngrouped = ungrouped.Skip(effOffset).Take(effLimit).ToList();
 
         return new UiDoctorIssuesPageDto(
             registryName, effOffset, effLimit, totalEntityGroups, filteredEntityGroupCount, allRegistryItems.Count,

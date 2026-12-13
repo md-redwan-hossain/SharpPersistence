@@ -18,9 +18,16 @@ internal sealed partial class UiDataService : IDisposable
     private readonly LoadedMigrationContext _loaded;
     private readonly UiLiveDbService _liveDb;
 
-    public void Dispose() => _liveDb.Dispose();
+    public void Dispose()
+    {
+        _migrationStatusGate.Dispose();
+        _dryRunCacheGate.Dispose();
+        _liveDb.Dispose();
+    }
+
     private readonly string? _scanError;
     private readonly IReadOnlyList<(string RegistryName, DbMigratorModel Model)> _scannedRegistries;
+    private readonly Dictionary<string, (string RegistryName, IReadOnlyList<(TableSchema Table, string ShortEntityName)> Tables)> _sortedRegistryTables;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
     private readonly ConcurrentDictionary<(string Registry, string Entity), EntityProvenanceReport> _provenanceCache = new(TupleKeyComparer.Instance);
@@ -38,6 +45,7 @@ internal sealed partial class UiDataService : IDisposable
         _liveDb = new UiLiveDbService(loaded);
         var options = loaded.Manager.Options;
         var scanned = new List<(string, DbMigratorModel)>();
+        var sortedTables = new Dictionary<string, (string RegistryName, IReadOnlyList<(TableSchema Table, string ShortEntityName)> Tables)>(StringComparer.OrdinalIgnoreCase);
         var lookup = new Dictionary<(string, string), TableSchema>(TupleKeyComparer.Instance);
 
         try
@@ -47,16 +55,23 @@ internal sealed partial class UiDataService : IDisposable
                 options,
                 validationErrors: scanWarnings);
             scanned.Capacity = scannedByRegistry.Count;
+            var duplicateSimpleNames = MigrationScriptGenerator.FindDuplicateSimpleRegistryNames(
+                scannedByRegistry.Select(static x => x.Registry).ToList());
 
             foreach (var (registry, model) in scannedByRegistry)
             {
-                var registryName = registry.GetType().Name;
+                var registryName = MigrationScriptGenerator.GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
                 scanned.Add((registryName, model));
 
+                var preSorted = new List<(TableSchema Table, string ShortEntityName)>(model.Tables.Count);
                 foreach (var table in model.Tables)
                 {
                     lookup[(registryName, table.EntityName)] = table;
+                    preSorted.Add((table, GetShortName(table.EntityName)));
                 }
+
+                preSorted.Sort(static (a, b) => string.CompareOrdinal(a.ShortEntityName, b.ShortEntityName));
+                sortedTables[registryName] = (registryName, preSorted);
             }
 
             if (scanWarnings.Count > 0)
@@ -72,6 +87,7 @@ internal sealed partial class UiDataService : IDisposable
         }
 
         _scannedRegistries = scanned;
+        _sortedRegistryTables = sortedTables;
         _tableLookup = lookup;
         _dependenciesCache = new Lazy<UiDependenciesDto>(
             () => UiDependencyGraphBuilder.Build(_scannedRegistries, _loaded.Manager.Options));
@@ -126,8 +142,8 @@ internal sealed partial class UiDataService : IDisposable
             var readOnlyCount = model.Tables.Count(static t => t.ExcludeFromMigrations);
             var regularCount = model.Tables.Count - readOnlyCount;
             var includeTables = !lazyRegistries || (i == 0 && model.Tables.Count <= eagerTableThreshold);
-            IReadOnlyList<UiTableSummaryDto> tableSummaries = includeTables
-                ? MapTableSummaries(registryName, model.Tables)
+            IReadOnlyList<UiTableSummaryDto> tableSummaries = includeTables && _sortedRegistryTables.TryGetValue(registryName, out var sortedEntry)
+                ? MapTableSummaries(sortedEntry.RegistryName, sortedEntry.Tables)
                 : [];
 
             registrySummaries.Add(new UiRegistrySummaryDto(
@@ -163,64 +179,61 @@ internal sealed partial class UiDataService : IDisposable
         int? offset = null,
         int? limit = null)
     {
-        var match = _scannedRegistries.FirstOrDefault(r =>
-            string.Equals(r.RegistryName, registryName, StringComparison.OrdinalIgnoreCase));
-        if (match.Model is null)
+        if (!_sortedRegistryTables.TryGetValue(registryName, out var entry))
         {
             return null;
         }
 
-        IEnumerable<TableSchema> tables = match.Model.Tables;
+        IEnumerable<(TableSchema Table, string ShortEntityName)> tables = entry.Tables;
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
-            tables = tables.Where(t =>
-                t.EntityName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                t.TableName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                t.QualifiedName.Contains(term, StringComparison.OrdinalIgnoreCase));
+            tables = tables.Where(item =>
+                item.Table.EntityName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                item.Table.TableName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                item.Table.QualifiedName.Contains(term, StringComparison.OrdinalIgnoreCase));
         }
 
-        var ordered = tables.OrderBy(static t => GetShortName(t.EntityName), StringComparer.Ordinal);
-        IEnumerable<TableSchema> sliced = ordered;
         if (offset is > 0)
         {
-            sliced = sliced.Skip(offset.Value);
+            tables = tables.Skip(offset.Value);
         }
 
         if (limit is > 0)
         {
-            sliced = sliced.Take(Math.Min(limit.Value, 1000));
+            tables = tables.Take(Math.Min(limit.Value, 1000));
         }
 
-        return sliced
-            .Select(t => new UiTableSummaryDto(
-                RegistryName: match.RegistryName,
-                EntityName: t.EntityName,
-                ShortEntityName: GetShortName(t.EntityName),
-                TableName: t.TableName,
-                Schema: t.Schema,
-                QualifiedName: t.QualifiedName,
-                ExcludeFromMigrations: t.ExcludeFromMigrations,
-                ColumnCount: t.Columns.Count,
-                ForeignKeyCount: t.ForeignKeys.Count,
-                IndexCount: t.Indexes.Count))
+        return tables
+            .Select(item => new UiTableSummaryDto(
+                RegistryName: entry.RegistryName,
+                EntityName: item.Table.EntityName,
+                ShortEntityName: item.ShortEntityName,
+                TableName: item.Table.TableName,
+                Schema: item.Table.Schema,
+                QualifiedName: item.Table.QualifiedName,
+                ExcludeFromMigrations: item.Table.ExcludeFromMigrations,
+                ColumnCount: item.Table.Columns.Count,
+                ForeignKeyCount: item.Table.ForeignKeys.Count,
+                IndexCount: item.Table.Indexes.Count))
             .ToList();
     }
 
-    private static List<UiTableSummaryDto> MapTableSummaries(string registryName, IReadOnlyList<TableSchema> tables) =>
-        tables
-            .OrderBy(static t => GetShortName(t.EntityName), StringComparer.Ordinal)
-            .Select(t => new UiTableSummaryDto(
+    private static List<UiTableSummaryDto> MapTableSummaries(
+        string registryName,
+        IReadOnlyList<(TableSchema Table, string ShortEntityName)> sortedTables) =>
+        sortedTables
+            .Select(item => new UiTableSummaryDto(
                 RegistryName: registryName,
-                EntityName: t.EntityName,
-                ShortEntityName: GetShortName(t.EntityName),
-                TableName: t.TableName,
-                Schema: t.Schema,
-                QualifiedName: t.QualifiedName,
-                ExcludeFromMigrations: t.ExcludeFromMigrations,
-                ColumnCount: t.Columns.Count,
-                ForeignKeyCount: t.ForeignKeys.Count,
-                IndexCount: t.Indexes.Count))
+                EntityName: item.Table.EntityName,
+                ShortEntityName: item.ShortEntityName,
+                TableName: item.Table.TableName,
+                Schema: item.Table.Schema,
+                QualifiedName: item.Table.QualifiedName,
+                ExcludeFromMigrations: item.Table.ExcludeFromMigrations,
+                ColumnCount: item.Table.Columns.Count,
+                ForeignKeyCount: item.Table.ForeignKeys.Count,
+                IndexCount: item.Table.Indexes.Count))
             .ToList();
 
     public UiTableDetailDto? GetTableDetail(string registryName, string entityName)

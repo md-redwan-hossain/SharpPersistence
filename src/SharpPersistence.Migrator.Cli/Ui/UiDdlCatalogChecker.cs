@@ -188,22 +188,8 @@ internal static partial class UiDdlCatalogChecker
         bool includeRenames,
         SqlDialect dialect)
     {
-        if (AddColumnRx().Match(clean) is { Success: true } addMatch)
+        if (TryAppendAlterTableClauses(clean, originalSql, output, dialect))
         {
-            var (schema, table) = SplitQualified(addMatch.Groups[1].Value, dialect);
-            var cols = ExtractAdditionalAddColumns(clean, addMatch, dialect);
-            foreach (var col in cols)
-            {
-                output.Add(new UiDdlStatementDto(
-                    output.Count,
-                    "ADD",
-                    "Column",
-                    schema,
-                    table,
-                    col,
-                    $"{FormatTarget(schema, table)}.{col}",
-                    originalSql));
-            }
             return;
         }
 
@@ -213,54 +199,144 @@ internal static partial class UiDdlCatalogChecker
         }
     }
 
-    private static List<string> ExtractAdditionalAddColumns(string clean, Match firstMatch, SqlDialect dialect)
+    private static bool TryAppendAlterTableClauses(
+        string clean,
+        string originalSql,
+        List<UiDdlStatementDto> output,
+        SqlDialect dialect)
     {
-        var cols = new List<string> { Unquote(firstMatch.Groups[2].Value, dialect) };
-        var seen = new HashSet<string>(cols, StringComparer.OrdinalIgnoreCase);
-
-        var addIdx = clean.IndexOf("ADD", firstMatch.Groups[1].Index + firstMatch.Groups[1].Length, StringComparison.OrdinalIgnoreCase);
-        if (addIdx < 0)
+        var alterMatch = AlterTableHeaderRx().Match(clean);
+        if (!alterMatch.Success)
         {
-            return cols;
+            return false;
         }
 
-        var tail = clean[(addIdx + 3)..].TrimStart();
-        if (tail.StartsWith('('))
+        var (schema, table) = SplitQualified(alterMatch.Groups[1].Value, dialect);
+        var remainder = clean[alterMatch.Length..].Trim();
+        if (remainder.Length == 0)
         {
-            var parenEnd = FindMatchingParen(tail, 0);
-            if (parenEnd > 1)
+            return false;
+        }
+
+        var initialCount = output.Count;
+        foreach (var rawClause in SplitTopLevelCommas(remainder))
+        {
+            var clause = rawClause.Trim();
+            if (clause.Length == 0)
             {
-                foreach (var item in SplitTopLevelCommas(tail[1..parenEnd]))
+                continue;
+            }
+
+            if (AlterAddConstraintClauseRx().Match(clause) is { Success: true } addConMatch)
+            {
+                var con = Unquote(addConMatch.Groups[1].Value, dialect);
+                output.Add(new UiDdlStatementDto(output.Count, "ADD", "Constraint", schema, table, con, con, originalSql));
+                continue;
+            }
+
+            if (AlterDropConstraintClauseRx().Match(clause) is { Success: true } dropConMatch)
+            {
+                var con = Unquote(dropConMatch.Groups[1].Value, dialect);
+                output.Add(new UiDdlStatementDto(output.Count, "DROP", "Constraint", schema, table, con, con, originalSql));
+                continue;
+            }
+
+            if (AlterAddParenClauseRx().IsMatch(clause))
+            {
+                AppendParenthesizedColumns(clause, "ADD", schema, table, originalSql, output, dialect);
+                continue;
+            }
+
+            if (MultiAddClauseRx().Match(clause) is { Success: true } addColMatch)
+            {
+                var col = Unquote(addColMatch.Groups[1].Value, dialect);
+                if (!IsConstraintKeyword(col))
                 {
-                    var nameMatch = LeadingIdentRx().Match(item);
-                    if (nameMatch.Success)
-                    {
-                        var candidate = Unquote(nameMatch.Groups[1].Value, dialect);
-                        if (!IsConstraintKeyword(candidate) && seen.Add(candidate))
-                        {
-                            cols.Add(candidate);
-                        }
-                    }
+                    output.Add(new UiDdlStatementDto(
+                        output.Count,
+                        "ADD",
+                        "Column",
+                        schema,
+                        table,
+                        col,
+                        $"{FormatTarget(schema, table)}.{col}",
+                        originalSql));
+                }
+
+                continue;
+            }
+
+            if (AlterDropParenClauseRx().IsMatch(clause))
+            {
+                AppendParenthesizedColumns(clause, "DROP", schema, table, originalSql, output, dialect);
+                continue;
+            }
+
+            if (AlterDropColumnClauseRx().Match(clause) is { Success: true } dropColMatch)
+            {
+                var col = Unquote(dropColMatch.Groups[1].Value, dialect);
+                if (!IsConstraintKeyword(col))
+                {
+                    output.Add(new UiDdlStatementDto(
+                        output.Count,
+                        "DROP",
+                        "Column",
+                        schema,
+                        table,
+                        col,
+                        $"{FormatTarget(schema, table)}.{col}",
+                        originalSql));
                 }
             }
         }
-        else
+
+        return output.Count > initialCount;
+    }
+
+    private static void AppendParenthesizedColumns(
+        string clause,
+        string action,
+        string? schema,
+        string table,
+        string originalSql,
+        List<UiDdlStatementDto> output,
+        SqlDialect dialect)
+    {
+        var openParen = clause.IndexOf('(');
+        if (openParen < 0)
         {
-            foreach (var item in SplitTopLevelCommas(clean[(addIdx)..]))
-            {
-                var m = MultiAddClauseRx().Match(item);
-                if (m.Success)
-                {
-                    var candidate = Unquote(m.Groups[1].Value, dialect);
-                    if (!IsConstraintKeyword(candidate) && seen.Add(candidate))
-                    {
-                        cols.Add(candidate);
-                    }
-                }
-            }
+            return;
         }
 
-        return cols;
+        var closeParen = FindMatchingParen(clause, openParen);
+        if (closeParen <= openParen + 1)
+        {
+            return;
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in SplitTopLevelCommas(clause[(openParen + 1)..closeParen]))
+        {
+            var nameMatch = LeadingIdentRx().Match(item);
+            if (!nameMatch.Success)
+            {
+                continue;
+            }
+
+            var col = Unquote(nameMatch.Groups[1].Value, dialect);
+            if (!IsConstraintKeyword(col) && seen.Add(col))
+            {
+                output.Add(new UiDdlStatementDto(
+                    output.Count,
+                    action,
+                    "Column",
+                    schema,
+                    table,
+                    col,
+                    $"{FormatTarget(schema, table)}.{col}",
+                    originalSql));
+            }
+        }
     }
 
     private static bool IsConstraintKeyword(string ident) =>
@@ -460,14 +536,6 @@ internal static partial class UiDdlCatalogChecker
             var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
             var con = Unquote(m.Groups[2].Value, dialect);
             dto = new UiDdlStatementDto(index, "DROP", "Constraint", schema, table, con, con, originalSql);
-            return true;
-        }
-
-        if ((m = AddColumnRx().Match(clean)).Success)
-        {
-            var (schema, table) = SplitQualified(m.Groups[1].Value, dialect);
-            var col = Unquote(m.Groups[2].Value, dialect);
-            dto = new UiDdlStatementDto(index, "ADD", "Column", schema, table, col, $"{FormatTarget(schema, table)}.{col}", originalSql);
             return true;
         }
 
@@ -717,7 +785,7 @@ internal static partial class UiDdlCatalogChecker
 
     internal static void ApplyCatalogCommandTimeout(DbCommand cmd)
     {
-        if (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
+        if (cmd.CommandTimeout <= 0 || cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
         {
             cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
         }
@@ -802,8 +870,23 @@ internal static partial class UiDdlCatalogChecker
     [GeneratedRegex(@"\A\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
     private static partial Regex DropTableRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+ADD\s+(?:COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?|(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|SUPPLEMENTAL|PERIOD)\b)(?:IF\s+NOT\s+EXISTS\s+)?)(?:\(\s*)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
-    private static partial Regex AddColumnRx();
+    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex AlterTableHeaderRx();
+
+    [GeneratedRegex(@"\A\s*ADD\s+CONSTRAINT\s+(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    private static partial Regex AlterAddConstraintClauseRx();
+
+    [GeneratedRegex(@"\A\s*DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    private static partial Regex AlterDropConstraintClauseRx();
+
+    [GeneratedRegex(@"\A\s*ADD\s*\(", RegexOptions.IgnoreCase)]
+    private static partial Regex AlterAddParenClauseRx();
+
+    [GeneratedRegex(@"\A\s*DROP\s*\(", RegexOptions.IgnoreCase)]
+    private static partial Regex AlterDropParenClauseRx();
+
+    [GeneratedRegex(@"\A\s*DROP\s+(?:COLUMN\s+(?:IF\s+EXISTS\s+)?|(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|SUPPLEMENTAL|PERIOD)\b)(?:IF\s+EXISTS\s+)?)(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    private static partial Regex AlterDropColumnClauseRx();
 
     [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
     private static partial Regex DropColumnRx();

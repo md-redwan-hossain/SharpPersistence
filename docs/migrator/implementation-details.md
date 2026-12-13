@@ -8,15 +8,15 @@ Compile-time code generation and diagnostics are split across five independent R
 
 | Generator / Analyzer Assembly | Packed In | Runs In | Responsibility |
 | --- | --- | --- | --- |
-| `SharpPersistence.Abstractions.Generators.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Runs `EntityIndexGenerator` (`SPM006`) to index `[Entity]` / `[Entity<TGroup>]` types |
-| `SharpPersistence.Abstractions.CodeFixes.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Provides IDE quick-fixes for domain-layer `SPM006` diagnostics |
+| `SharpPersistence.Abstractions.Generators.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Runs `EntityIndexGenerator` (`SPM006`) to index `[Entity]` / `[Entity<TGroup>]` types, plus `JsonPayloadGenerator` and `JsonPayloadBinderAnalyzer` (`SPJP001`-`SPJP003`) to emit `JsonPayloadIndex_*` (in `SharpPersistence.Generated`) and `[GenerateJsonPayloadBindings]` binders |
+| `SharpPersistence.Abstractions.CodeFixes.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Provides IDE quick-fixes for domain-layer `SPM006` diagnostics and `JsonPayloadBinderCodeFixProvider` for `SPJP003` |
 | `SharpPersistence.Generators.dll` | `SharpPersistence` | Shared & infrastructure projects | Generates typed `SqlStorage` extensions from `.sql` files and emits `SPSQL001`-`SPSQL005` diagnostics |
-| `SharpPersistence.Migrator.Generators.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Runs `EntityRegistryGenerator`, `DbContextBindingGenerator`, and `MigratorUsageAnalyzer` (`SPM001`-`SPM003`, `SPM005`-`SPM017`; `SPM004` is unused) |
+| `SharpPersistence.Migrator.Generators.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Runs `EntityRegistryGenerator`, `DbContextBindingGenerator`, `DbContextBindingAnalyzer`, and `MigratorUsageAnalyzer` (`SPM001`-`SPM003`, `SPM005`, `SPM007`-`SPM017`; `SPM004` is unused and `SPM006` runs in `SharpPersistence.Abstractions.Generators`) |
 | `SharpPersistence.Migrator.CodeFixes.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Provides IDE quick-fixes for `SPM` diagnostics |
 
 ## O(1) Cross-Assembly Compile-Time Indexing
 
-In large solutions, walking every namespace and type across all referenced assemblies during compilation is prohibitively slow. Instead, each layer emits a single static index class in the `SharpPersistence.Migrator.Generated` namespace using a deterministic collision-free name derived from `SanitizeAssemblyNameWithHash(assemblyName)` (sanitizes non-alphanumeric characters to `_`, prepends `_` if starting with a digit, and appends an 8-character hex hash of the original assembly name).
+In large solutions, walking every namespace and type across all referenced assemblies during compilation is prohibitively slow. Instead, each layer emits a single static index class in the `SharpPersistence.Migrator.Generated` namespace (or `SharpPersistence.Generated` for `JsonPayloadIndex_*`) using a deterministic collision-free name derived from `SanitizeAssemblyNameWithHash(assemblyName)` (sanitizes non-alphanumeric characters to `_`, prepends `_` if starting with a digit, and appends an 8-character hex hash of the original assembly name).
 
 ### 1. Domain Layer (`EntityIndex_<SanitizedAssemblyName>_<Hash>`)
 

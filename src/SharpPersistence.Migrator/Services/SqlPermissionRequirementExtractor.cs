@@ -319,18 +319,45 @@ internal static class SqlPermissionRequirementExtractor
             }
         }
 
+        if (stmt.Contains("TRUNCATE", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (Match m in SqlDdlPatterns.TruncateTable().Matches(stmt))
+            {
+                var (schema, name) = SqlDdlPatterns.ParseQualified(m, 1, defaultSchema);
+                AddSchema(req.DmlDeleteSchemas, schema);
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    var qualified = new QualifiedObjectName(schema, name);
+                    req.TableDrops.Add(qualified);
+                    req.DmlDeleteTables.Add(qualified);
+                }
+                AddSchema(req.SchemasTouched, schema);
+            }
+        }
+
         if (stmt.Contains("MERGE", StringComparison.OrdinalIgnoreCase))
         {
+            var hasDeleteClause = stmt.Contains("DELETE", StringComparison.OrdinalIgnoreCase) &&
+                SqlDdlPatterns.MergeDeleteClause().IsMatch(stmt);
             foreach (Match m in SqlDdlPatterns.MergeDml().Matches(stmt))
             {
                 var (schema, name) = SqlDdlPatterns.ParseQualified(m, 1, defaultSchema);
                 AddSchema(req.DmlInsertSchemas, schema);
                 AddSchema(req.DmlUpdateSchemas, schema);
                 AddSchema(req.DmlSelectSchemas, schema);
+                if (hasDeleteClause)
+                {
+                    AddSchema(req.DmlDeleteSchemas, schema);
+                }
                 if (!string.IsNullOrWhiteSpace(name))
                 {
-                    req.DmlInsertTables.Add(new QualifiedObjectName(schema, name));
-                    req.DmlUpdateTables.Add(new QualifiedObjectName(schema, name));
+                    var qualified = new QualifiedObjectName(schema, name);
+                    req.DmlInsertTables.Add(qualified);
+                    req.DmlUpdateTables.Add(qualified);
+                    if (hasDeleteClause)
+                    {
+                        req.DmlDeleteTables.Add(qualified);
+                    }
                 }
                 AddSchema(req.SchemasTouched, schema);
             }
@@ -350,6 +377,15 @@ internal static class SqlPermissionRequirementExtractor
                 if (!string.IsNullOrWhiteSpace(extSchema))
                 {
                     AddSchema(req.SchemasTouched, extSchema);
+                }
+            }
+
+            foreach (Match m in SqlDdlPatterns.DropExtension().Matches(stmt))
+            {
+                var extName = SqlDdlPatterns.FirstNonEmpty(m, 1, 2);
+                if (!string.IsNullOrWhiteSpace(extName))
+                {
+                    req.Extensions.Add(extName);
                 }
             }
         }

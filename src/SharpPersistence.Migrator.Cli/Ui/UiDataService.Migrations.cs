@@ -4,29 +4,64 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 
 internal sealed partial class UiDataService
 {
+    private static readonly TimeSpan RunlistCacheTtl = TimeSpan.FromSeconds(5);
+    private readonly Lock _runlistCacheLock = new();
+    private CachedRunlistEntries? _cachedRunlist;
+
+    private sealed record CachedRunlistEntries(
+        DateTimeOffset CachedAtUtc,
+        List<UiRunlistScriptDto> Scripts,
+        Dictionary<Guid, string> PathById);
+
+    private CachedRunlistEntries GetOrRefreshRunlistEntries(bool refresh = false)
+    {
+        lock (_runlistCacheLock)
+        {
+            if (!refresh &&
+                _cachedRunlist is { } cached &&
+                DateTimeOffset.UtcNow - cached.CachedAtUtc <= RunlistCacheTtl)
+            {
+                return cached;
+            }
+        }
+
+        var entries = _loaded.Manager.CreateRunlistManager().ResolveEffectiveOrder();
+        var allScripts = new List<UiRunlistScriptDto>(entries.Count);
+        var pathById = new Dictionary<Guid, string>(entries.Count);
+
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            var undoPath = ResolveUndoSqlPath(e.FullPath);
+            pathById[e.Id] = e.FullPath;
+            allScripts.Add(new UiRunlistScriptDto(
+                Order: i + 1,
+                Id: e.Id.ToString("N"),
+                RegistryName: e.RegistryName,
+                ScriptName: e.ScriptName,
+                IsOverridden: e.IsOverridden,
+                HasUndoSql: undoPath is not null && File.Exists(undoPath)));
+        }
+
+        var fresh = new CachedRunlistEntries(DateTimeOffset.UtcNow, allScripts, pathById);
+        lock (_runlistCacheLock)
+        {
+            _cachedRunlist = fresh;
+        }
+
+        return fresh;
+    }
+
     public UiRunlistDto BuildRunlist(
         string? search = null,
         string? registry = null,
         int? offset = null,
-        int? limit = null)
+        int? limit = null,
+        bool refresh = false)
     {
         try
         {
-            var entries = _loaded.Manager.CreateRunlistManager().ResolveEffectiveOrder();
-            var allScripts = new List<UiRunlistScriptDto>(entries.Count);
-
-            for (var i = 0; i < entries.Count; i++)
-            {
-                var e = entries[i];
-                var undoPath = ResolveUndoSqlPath(e.FullPath);
-                allScripts.Add(new UiRunlistScriptDto(
-                    Order: i + 1,
-                    Id: e.Id.ToString("N"),
-                    RegistryName: e.RegistryName,
-                    ScriptName: e.ScriptName,
-                    IsOverridden: e.IsOverridden,
-                    HasUndoSql: undoPath is not null && File.Exists(undoPath)));
-            }
+            var allScripts = GetOrRefreshRunlistEntries(refresh).Scripts;
 
             IEnumerable<UiRunlistScriptDto> filtered = allScripts;
             if (!string.IsNullOrWhiteSpace(registry) && !string.Equals(registry, "ALL", StringComparison.OrdinalIgnoreCase))
@@ -71,24 +106,70 @@ internal sealed partial class UiDataService
         }
     }
 
+    private readonly UiSqlChunkReader _sqlChunkReader = new();
+
     public string? ReadRunlistScriptSql(string scriptId, bool undo = false)
+    {
+        var path = ResolveRunlistScriptPath(scriptId, undo);
+        if (path is null || !File.Exists(path))
+        {
+            return null;
+        }
+
+        return File.ReadAllText(path);
+    }
+
+    public string? ResolveRunlistSqlPath(string scriptId, bool undo = false)
+    {
+        var path = ResolveRunlistScriptPath(scriptId, undo);
+        return path is not null && File.Exists(path) ? path : null;
+    }
+
+    public async Task<UiSqlMetaDto?> GetRunlistSqlMetaAsync(string scriptId, bool undo, CancellationToken ct)
+    {
+        var path = ResolveRunlistSqlPath(scriptId, undo);
+        return path is not null ? await _sqlChunkReader.GetMetaAsync(path, ct).ConfigureAwait(false) : null;
+    }
+
+    public async Task<UiSqlChunkDto?> GetRunlistSqlChunkAsync(
+        string scriptId,
+        bool undo,
+        int lineOffset,
+        int lineCount,
+        CancellationToken ct)
+    {
+        var path = ResolveRunlistSqlPath(scriptId, undo);
+        return path is not null
+            ? await _sqlChunkReader.ReadChunkAsync(path, lineOffset, lineCount, ct).ConfigureAwait(false)
+            : null;
+    }
+
+    public UiScriptDdlsDto? GetRunlistScriptDdls(string scriptId, string? search = null, int? offset = null, int? limit = null)
+    {
+        var path = ResolveRunlistScriptPath(scriptId, undo: false);
+        return path is not null && File.Exists(path)
+            ? GetPagedFileDdls(scriptId, path, search, offset, limit)
+            : null;
+    }
+
+    private string? ResolveRunlistScriptPath(string scriptId, bool undo)
     {
         if (!Guid.TryParse(scriptId, out var targetId))
         {
             return null;
         }
 
-        var entries = _loaded.Manager.CreateRunlistManager().ResolveEffectiveOrder();
-        var match = entries.FirstOrDefault(e => e.Id == targetId);
-        if (match is null)
+        var cached = GetOrRefreshRunlistEntries();
+        if (!cached.PathById.TryGetValue(targetId, out var fullPath))
         {
-            return null;
+            cached = GetOrRefreshRunlistEntries(refresh: true);
+            if (!cached.PathById.TryGetValue(targetId, out fullPath))
+            {
+                return null;
+            }
         }
 
-        var path = undo ? ResolveUndoSqlPath(match.FullPath) : match.FullPath;
-        return path is not null && File.Exists(path)
-            ? File.ReadAllText(path)
-            : null;
+        return undo ? ResolveUndoSqlPath(fullPath) : fullPath;
     }
 
     private static string? ResolveUndoSqlPath(string fullPath)
@@ -102,9 +183,13 @@ internal sealed partial class UiDataService
         return MigrationScriptGenerator.GetUndoSqlPath(fullPath);
     }
 
+    private sealed record CachedMigrationStatuses(
+        DateTimeOffset CachedAtUtc,
+        List<UiMigrationScriptStatusDto> Scripts);
 
     private readonly Lock _migrationStatusCacheLock = new();
-    private List<UiMigrationScriptStatusDto>? _cachedMigrationStatuses;
+    private readonly SemaphoreSlim _migrationStatusGate = new(1, 1);
+    private CachedMigrationStatuses? _cachedMigrationStatuses;
 
     public async Task<UiMigrationStatusDto> BuildMigrationStatusAsync(
         CancellationToken ct,
@@ -115,44 +200,71 @@ internal sealed partial class UiDataService
         int? limit = null,
         bool refresh = false)
     {
-        List<UiMigrationScriptStatusDto>? allScripts;
+        List<UiMigrationScriptStatusDto>? allScripts = null;
         lock (_migrationStatusCacheLock)
         {
-            allScripts = refresh ? null : _cachedMigrationStatuses;
+            if (!refresh &&
+                _cachedMigrationStatuses is { } cached &&
+                DateTimeOffset.UtcNow - cached.CachedAtUtc <= UiLiveDbService.LiveCacheTtl)
+            {
+                allScripts = cached.Scripts;
+            }
         }
 
         if (allScripts is null)
         {
-            var statuses = await _loaded.Manager.GetStatusAsync(ct).ConfigureAwait(false);
-            var entries = _loaded.Manager.CreateRunlistManager().ResolveEffectiveOrder();
-            var entryMetaById = new Dictionary<Guid, (int Order, bool IsOverridden, bool HasUndoSql)>(entries.Count);
-            for (var i = 0; i < entries.Count; i++)
+            await _migrationStatusGate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                var e = entries[i];
-                var undoPath = ResolveUndoSqlPath(e.FullPath);
-                entryMetaById[e.Id] = (i + 1, e.IsOverridden, undoPath is not null && File.Exists(undoPath));
-            }
+                lock (_migrationStatusCacheLock)
+                {
+                    if (!refresh &&
+                        _cachedMigrationStatuses is { } cached &&
+                        DateTimeOffset.UtcNow - cached.CachedAtUtc <= UiLiveDbService.LiveCacheTtl)
+                    {
+                        allScripts = cached.Scripts;
+                    }
+                }
 
-            allScripts = new List<UiMigrationScriptStatusDto>(statuses.Count);
-            for (var i = 0; i < statuses.Count; i++)
-            {
-                var s = statuses[i];
-                var hasMeta = entryMetaById.TryGetValue(s.ScriptId, out var meta);
-                allScripts.Add(new UiMigrationScriptStatusDto(
-                    Id: s.ScriptId.ToString("N"),
-                    RegistryName: s.RegistryName,
-                    ScriptName: s.ScriptName,
-                    IsApplied: s.IsApplied,
-                    HasChecksumMismatch: s.HasChecksumMismatch,
-                    AppliedAt: s.AppliedAt,
-                    Order: hasMeta ? meta.Order : i + 1,
-                    IsOverridden: hasMeta && meta.IsOverridden,
-                    HasUndoSql: hasMeta && meta.HasUndoSql));
-            }
+                if (allScripts is null)
+                {
+                    var statuses = await _loaded.Manager.GetStatusAsync(ct).ConfigureAwait(false);
+                    var runlist = GetOrRefreshRunlistEntries(refresh);
+                    var entryMetaById = new Dictionary<string, (int Order, bool IsOverridden, bool HasUndoSql)>(
+                        runlist.Scripts.Count,
+                        StringComparer.OrdinalIgnoreCase);
+                    foreach (var item in runlist.Scripts)
+                    {
+                        entryMetaById[item.Id] = (item.Order, item.IsOverridden, item.HasUndoSql);
+                    }
 
-            lock (_migrationStatusCacheLock)
+                    allScripts = new List<UiMigrationScriptStatusDto>(statuses.Count);
+                    for (var i = 0; i < statuses.Count; i++)
+                    {
+                        var s = statuses[i];
+                        var idText = s.ScriptId.ToString("N");
+                        var hasMeta = entryMetaById.TryGetValue(idText, out var meta);
+                        allScripts.Add(new UiMigrationScriptStatusDto(
+                            Id: idText,
+                            RegistryName: s.RegistryName,
+                            ScriptName: s.ScriptName,
+                            IsApplied: s.IsApplied,
+                            HasChecksumMismatch: s.HasChecksumMismatch,
+                            AppliedAt: s.AppliedAt,
+                            Order: hasMeta ? meta.Order : i + 1,
+                            IsOverridden: hasMeta && meta.IsOverridden,
+                            HasUndoSql: hasMeta && meta.HasUndoSql));
+                    }
+
+                    lock (_migrationStatusCacheLock)
+                    {
+                        _cachedMigrationStatuses = new CachedMigrationStatuses(DateTimeOffset.UtcNow, allScripts);
+                    }
+                }
+            }
+            finally
             {
-                _cachedMigrationStatuses = allScripts;
+                _migrationStatusGate.Release();
             }
         }
 
@@ -193,7 +305,7 @@ internal sealed partial class UiDataService
 
         var filteredList = filtered.ToList();
         var effOffset = Math.Max(0, offset ?? 0);
-        var effLimit = limit is > 0 ? limit.Value : filteredList.Count;
+        var effLimit = limit is > 0 ? Math.Min(limit.Value, 1000) : filteredList.Count;
         var paged = (offset is > 0 || limit is > 0)
             ? filteredList.Skip(effOffset).Take(effLimit).ToList()
             : filteredList;
@@ -210,9 +322,15 @@ internal sealed partial class UiDataService
             RegistryCounts: registryCounts);
     }
 
-    private readonly Lock _dryRunCacheLock = new();
-    private UiDryRunDto? _cachedDryRunDto;
-    private const int MaxInlineDryRunSqlChars = 256 * 1024;
+    private static readonly TimeSpan DryRunCacheTtl = TimeSpan.FromSeconds(30);
+    private readonly SemaphoreSlim _dryRunCacheGate = new(1, 1);
+    private CachedDryRun? _cachedDryRun;
+    private const int MaxParsedDdlCacheEntries = 50;
+
+    private sealed record CachedDryRun(DateTimeOffset CachedAtUtc, UiDryRunDto Dto)
+    {
+        public System.Collections.Concurrent.ConcurrentDictionary<(string Registry, bool Deferred), (long TotalBytes, List<string> Lines)> SplitSqlCache { get; } = new();
+    }
 
     public UiDryRunDto BuildDryRun(
         string? registry = null,
@@ -220,17 +338,52 @@ internal sealed partial class UiDataService
         int? offset = null,
         int? limit = null,
         bool refresh = false,
+        bool includeSql = true) =>
+        BuildDryRunAsync(CancellationToken.None, registry, search, offset, limit, refresh, includeSql)
+            .GetAwaiter()
+            .GetResult();
+
+    public async Task<UiDryRunDto> BuildDryRunAsync(
+        CancellationToken ct,
+        string? registry = null,
+        string? search = null,
+        int? offset = null,
+        int? limit = null,
+        bool refresh = false,
         bool includeSql = true)
     {
-        UiDryRunDto full;
-        lock (_dryRunCacheLock)
+        UiDryRunDto? full = null;
+        if (!refresh &&
+            Volatile.Read(ref _cachedDryRun) is { } cached &&
+            DateTimeOffset.UtcNow - cached.CachedAtUtc <= DryRunCacheTtl)
         {
-            if (refresh || _cachedDryRunDto is null)
-            {
-                _cachedDryRunDto = UiDryRunBuilder.Build(_scannedRegistries, _loaded.Manager.Options);
-            }
+            full = cached.Dto;
+        }
 
-            full = _cachedDryRunDto;
+        if (full is null)
+        {
+            await _dryRunCacheGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (!refresh &&
+                    Volatile.Read(ref _cachedDryRun) is { } rechecked &&
+                    DateTimeOffset.UtcNow - rechecked.CachedAtUtc <= DryRunCacheTtl)
+                {
+                    full = rechecked.Dto;
+                }
+                else
+                {
+                    var built = await Task.Run(
+                        () => UiDryRunBuilder.Build(_scannedRegistries, _loaded.Manager.Options),
+                        ct).ConfigureAwait(false);
+                    Volatile.Write(ref _cachedDryRun, new CachedDryRun(DateTimeOffset.UtcNow, built));
+                    full = built;
+                }
+            }
+            finally
+            {
+                _dryRunCacheGate.Release();
+            }
         }
 
         IEnumerable<UiDryRunRegistryDto> regs = full.Registries;
@@ -259,31 +412,8 @@ internal sealed partial class UiDataService
                 ? filteredOps.Skip(effOffset).Take(effLimit).ToList()
                 : filteredOps;
 
-            var sql = string.Empty;
-            var deferredSql = string.Empty;
-            var sqlTruncated = false;
-            if (includeSql)
-            {
-                if (reg.SqlScript.Length > MaxInlineDryRunSqlChars)
-                {
-                    sql = reg.SqlScript[..MaxInlineDryRunSqlChars] + "\n-- [Truncated for browser display; run `db-migrator generate --dry-run` for full SQL]";
-                    sqlTruncated = true;
-                }
-                else
-                {
-                    sql = reg.SqlScript;
-                }
-
-                if (reg.DeferredSqlScript.Length > MaxInlineDryRunSqlChars)
-                {
-                    deferredSql = reg.DeferredSqlScript[..MaxInlineDryRunSqlChars] + "\n-- [Truncated for browser display]";
-                    sqlTruncated = true;
-                }
-                else
-                {
-                    deferredSql = reg.DeferredSqlScript;
-                }
-            }
+            var sql = includeSql ? reg.SqlScript : string.Empty;
+            var deferredSql = includeSql ? reg.DeferredSqlScript : string.Empty;
 
             filteredRegistries.Add(reg with
             {
@@ -294,11 +424,121 @@ internal sealed partial class UiDataService
                 FilteredOperationCount = filteredOps.Count,
                 Offset = effOffset,
                 Limit = effLimit,
-                SqlTruncated = sqlTruncated
+                SqlTruncated = false
             });
         }
 
         return full with { Registries = filteredRegistries };
+    }
+
+    public async Task<UiSqlChunkDto?> GetDryRunSqlChunkAsync(
+        string registry,
+        bool deferred,
+        int lineOffset,
+        int lineCount,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveDryRunSqlAsync(registry, deferred, ct).ConfigureAwait(false);
+        if (resolved is null)
+        {
+            return null;
+        }
+
+        var (fileName, sql, version, cacheEntry, canonicalRegistry) = resolved.Value;
+        if (cacheEntry is null)
+        {
+            return UiSqlChunkReader.ReadStringChunk(sql, fileName, lineOffset, lineCount, version);
+        }
+
+        var (totalBytes, lines) = cacheEntry.SplitSqlCache.GetOrAdd(
+            (canonicalRegistry, deferred),
+            _ => SplitSqlLines(sql));
+
+        if (lines.Count == 0)
+        {
+            return new UiSqlChunkDto(0, 0, 0, totalBytes, fileName, [], version);
+        }
+
+        var clampedOffset = Math.Clamp(lineOffset, 0, Math.Max(0, lines.Count - 1));
+        var clampedCount = lineCount <= 0 ? 500 : Math.Clamp(lineCount, 1, 10_000);
+        var sliceCount = Math.Min(clampedCount, lines.Count - clampedOffset);
+        var slice = lines.GetRange(clampedOffset, sliceCount);
+        return new UiSqlChunkDto(
+            LineOffset: clampedOffset,
+            LineCount: slice.Count,
+            TotalLines: lines.Count,
+            TotalBytes: totalBytes,
+            FileName: fileName,
+            Lines: slice,
+            FileVersion: version);
+    }
+
+    private static (long TotalBytes, List<string> Lines) SplitSqlLines(string sql)
+    {
+        var totalBytes = System.Text.Encoding.UTF8.GetByteCount(sql);
+        var lines = new List<string>();
+        if (sql.Length > 0)
+        {
+            using var sr = new StringReader(sql);
+            while (sr.ReadLine() is { } line)
+            {
+                lines.Add(line);
+            }
+        }
+
+        return (totalBytes, lines);
+    }
+
+    public async Task<(string FileName, string Sql)?> GetDryRunSqlRawAsync(
+        string registry,
+        bool deferred,
+        CancellationToken ct)
+    {
+        var resolved = await ResolveDryRunSqlAsync(registry, deferred, ct).ConfigureAwait(false);
+        return resolved is null ? null : (resolved.Value.FileName, resolved.Value.Sql);
+    }
+
+    public async IAsyncEnumerable<System.Net.ServerSentEvents.SseItem<object>> StreamDryRunSqlSearchAsync(
+        string registry,
+        bool deferred,
+        string query,
+        int fromLine,
+        int maxMatches,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var resolved = await ResolveDryRunSqlAsync(registry, deferred, ct).ConfigureAwait(false);
+        if (resolved is null)
+        {
+            yield return new System.Net.ServerSentEvents.SseItem<object>(
+                new UiSqlSearchErrorDto($"Dry-run SQL for registry '{registry}' not found."),
+                eventType: "error");
+            yield break;
+        }
+
+        await foreach (var item in UiSqlChunkReader.StreamStringSearchMatchesAsync(resolved.Value.Sql, query, ct, fromLine, maxMatches).ConfigureAwait(false))
+        {
+            yield return item;
+        }
+    }
+
+    private async Task<(string FileName, string Sql, string Version, CachedDryRun? CacheEntry, string CanonicalRegistry)?> ResolveDryRunSqlAsync(
+        string registry,
+        bool deferred,
+        CancellationToken ct)
+    {
+        var dto = await BuildDryRunAsync(ct, registry: registry, includeSql: true).ConfigureAwait(false);
+        var reg = dto.Registries.FirstOrDefault(r => string.Equals(r.RegistryName, registry, StringComparison.OrdinalIgnoreCase));
+        if (reg is null)
+        {
+            return null;
+        }
+
+        var sql = deferred ? reg.DeferredSqlScript : reg.SqlScript;
+        var suffix = deferred ? "-deferred.sql" : ".sql";
+        var fileName = $"dry-run-{reg.RegistryName}{suffix}";
+        var cacheEntry = Volatile.Read(ref _cachedDryRun);
+        var cachedAt = cacheEntry?.CachedAtUtc.UtcTicks ?? 0L;
+        return (fileName, sql, $"{cachedAt}:{sql.Length}", cacheEntry, reg.RegistryName);
     }
 
     public UiRepairFilesDto ListRepairFiles()
@@ -321,10 +561,110 @@ internal sealed partial class UiDataService
         return new UiRepairFilesDto(files);
     }
 
-    public string? ReadRepairFileSql(string fileName)
-        => ReadRepairFileSqlFromDirectory(ScriptRepairService.ResolveRepairsDirectory(_loaded.Manager), fileName);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime LastWriteTimeUtc, long LastAccessTicks, IReadOnlyList<UiDdlStatementDto> Statements)> _parsedDdlCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    public UiScriptDdlsDto? GetRepairFileDdls(string fileName, string? search = null, int? offset = null, int? limit = null)
+    {
+        var path = ResolveRepairFilePath(ScriptRepairService.ResolveRepairsDirectory(_loaded.Manager), fileName);
+        return path is not null
+            ? GetPagedFileDdls(fileName, path, search, offset, limit)
+            : null;
+    }
+
+    private UiScriptDdlsDto GetPagedFileDdls(
+        string scriptIdentifier,
+        string filePath,
+        string? search,
+        int? offset,
+        int? limit)
+    {
+        var lastWriteTimeUtc = File.GetLastWriteTimeUtc(filePath);
+        var nowTicks = DateTime.UtcNow.Ticks;
+        IReadOnlyList<UiDdlStatementDto> allStmts;
+        if (_parsedDdlCache.TryGetValue(filePath, out var cached) && cached.LastWriteTimeUtc == lastWriteTimeUtc)
+        {
+            allStmts = cached.Statements;
+            _parsedDdlCache[filePath] = (lastWriteTimeUtc, nowTicks, allStmts);
+        }
+        else
+        {
+            var sql = File.ReadAllText(filePath);
+            allStmts = UiDdlCatalogChecker.ParseScriptDdls(sql, _loaded.Manager.Options.Dialect);
+            _parsedDdlCache[filePath] = (lastWriteTimeUtc, nowTicks, allStmts);
+            EvictExcessParsedDdlEntries(filePath);
+        }
+
+        IEnumerable<UiDdlStatementDto> filtered = allStmts;
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            filtered = filtered.Where(s =>
+                s.Target.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                s.Action.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                s.ObjectType.Contains(term, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var filteredList = filtered.ToList();
+        var effOffset = Math.Max(0, offset ?? 0);
+        var effLimit = limit is > 0 ? Math.Min(limit.Value, 1000) : filteredList.Count;
+        var paged = (offset is > 0 || limit is > 0)
+            ? filteredList.Skip(effOffset).Take(effLimit).ToList()
+            : filteredList;
+
+        return new UiScriptDdlsDto(scriptIdentifier, paged, allStmts.Count, filteredList.Count, effOffset, effLimit);
+    }
+
+    private void EvictExcessParsedDdlEntries(string keepPath)
+    {
+        if (_parsedDdlCache.Count <= MaxParsedDdlCacheEntries)
+        {
+            return;
+        }
+
+        var oldest = _parsedDdlCache
+            .Where(kv => !string.Equals(kv.Key, keepPath, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(static kv => kv.Value.LastAccessTicks)
+            .ToList();
+
+        var toRemove = _parsedDdlCache.Count - MaxParsedDdlCacheEntries;
+        for (var i = 0; i < oldest.Count && toRemove > 0; i++, toRemove--)
+        {
+            _parsedDdlCache.TryRemove(oldest[i].Key, out _);
+        }
+    }
+
+    public string? ReadRepairFileSql(string fileName) =>
+        ReadRepairFileSqlFromDirectory(ScriptRepairService.ResolveRepairsDirectory(_loaded.Manager), fileName);
+
+    public string? ResolveRepairSqlPath(string fileName) =>
+        ResolveRepairFilePath(ScriptRepairService.ResolveRepairsDirectory(_loaded.Manager), fileName);
+
+    public async Task<UiSqlMetaDto?> GetRepairSqlMetaAsync(string fileName, CancellationToken ct)
+    {
+        var path = ResolveRepairSqlPath(fileName);
+        return path is not null ? await _sqlChunkReader.GetMetaAsync(path, ct).ConfigureAwait(false) : null;
+    }
+
+    public async Task<UiSqlChunkDto?> GetRepairSqlChunkAsync(
+        string fileName,
+        int lineOffset,
+        int lineCount,
+        CancellationToken ct)
+    {
+        var path = ResolveRepairSqlPath(fileName);
+        return path is not null
+            ? await _sqlChunkReader.ReadChunkAsync(path, lineOffset, lineCount, ct).ConfigureAwait(false)
+            : null;
+    }
 
     internal static string? ReadRepairFileSqlFromDirectory(string repairsDirectory, string fileName)
+    {
+        var fullPath = ResolveRepairFilePath(repairsDirectory, fileName);
+        return fullPath is not null ? File.ReadAllText(fullPath) : null;
+    }
+
+    private static string? ResolveRepairFilePath(string repairsDirectory, string fileName)
     {
         if (string.IsNullOrWhiteSpace(fileName) ||
             !fileName.EndsWith(".sql", StringComparison.OrdinalIgnoreCase) ||
@@ -365,7 +705,7 @@ internal sealed partial class UiDataService
             }
         }
 
-        return File.ReadAllText(fullPath);
+        return fullPath;
     }
 
     public Task<UiRepairScanDto> ScanRepairAsync(
@@ -374,8 +714,32 @@ internal sealed partial class UiDataService
         string? search = null,
         int? limit = null,
         int offset = 0,
-        bool refresh = false) =>
-        _liveDb.ScanRepairAsync(registryFilter, ct, search, limit, offset, refresh);
+        bool refresh = false,
+        bool includeSql = true) =>
+        _liveDb.ScanRepairAsync(registryFilter, ct, search, limit, offset, refresh, includeSql);
+
+    public Task<UiSqlChunkDto> GetRepairScanSqlChunkAsync(
+        string? registryFilter,
+        string? search,
+        int lineOffset,
+        int lineCount,
+        CancellationToken ct) =>
+        _liveDb.GetRepairScanSqlChunkAsync(registryFilter, search, lineOffset, lineCount, ct);
+
+    public Task<(string FileName, string Sql)> GetRepairScanSqlRawAsync(
+        string? registryFilter,
+        string? search,
+        CancellationToken ct) =>
+        _liveDb.GetRepairScanSqlRawAsync(registryFilter, search, ct);
+
+    public IAsyncEnumerable<System.Net.ServerSentEvents.SseItem<object>> StreamRepairScanSqlSearchAsync(
+        string? registryFilter,
+        string? search,
+        string query,
+        int fromLine,
+        int maxMatches,
+        CancellationToken ct) =>
+        _liveDb.StreamRepairScanSqlSearchAsync(registryFilter, search, query, fromLine, maxMatches, ct);
 
     public async Task<UiTableLiveDiffDto?> CheckTableLiveDiffAsync(string registryName, string entityName, CancellationToken ct) =>
         _tableLookup.TryGetValue((registryName, entityName), out var table)

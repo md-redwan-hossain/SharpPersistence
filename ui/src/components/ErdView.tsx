@@ -263,7 +263,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     return map;
   }, [overview.registries]);
 
-  const cacheKey = `${activeRegistry}::${debouncedSearch}`;
+  const cacheKey = `${activeRegistry}::${entityMode}::${debouncedSearch}`;
   const erd = erdCache[cacheKey] ?? null;
   const hasCachedErd = Boolean(erd);
 
@@ -281,12 +281,22 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    const url = API_ROUTES.erd(activeRegistry, debouncedSearch);
+    const url = API_ROUTES.erd(activeRegistry, debouncedSearch, entityMode);
 
     fetchValidatedJson(url, UiErdSchema, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
-        setErdCache((prev) => ({ ...prev, [cacheKey]: data }));
+        setErdCache((prev) => {
+          const next = { ...prev, [cacheKey]: data };
+          const keys = Object.keys(next);
+          if (keys.length > 30) {
+            const overflow = keys.length - 30;
+            for (let i = 0; i < overflow; i++) {
+              if (keys[i] !== cacheKey) delete next[keys[i]];
+            }
+          }
+          return next;
+        });
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -297,7 +307,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
       });
 
     return () => controller.abort();
-  }, [activeRegistry, debouncedSearch, cacheKey, hasCachedErd]);
+  }, [activeRegistry, entityMode, debouncedSearch, cacheKey, hasCachedErd]);
 
   const { modeCounts, registryFilteredCounts } = useMemo(() => {
     const regCounts = new Map<string, number>();
@@ -531,6 +541,14 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
           </div>
       </div>
 
+      {erd && typeof erd.totalMatchingNodes === "number" && erd.totalMatchingNodes > erd.nodes.length && (
+        <div className="px-3 py-1.5 bg-amber-500/10 border-b border-amber-500/30 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2 shrink-0">
+          <span>
+            Showing {erd.nodes.length} of {erd.totalMatchingNodes} matching entities (ERD view is capped at {erd.nodes.length} nodes). Narrow the search filter to inspect specific entities.
+          </span>
+        </div>
+      )}
+
       {/* Pan/Zoom SVG Canvas */}
       <div
         ref={canvasRef}
@@ -647,7 +665,7 @@ export function ErdView({ overview, initialRegistry, onInspectTable }: Props) {
                     key={key}
                     transform={`translate(${pos.x}, ${pos.y})`}
                     opacity={isDimmed ? 0.28 : 1}
-                    style={isDimmed ? { filter: "blur(1.2px)", transition: "opacity 150ms ease, filter 150ms ease" } : { transition: "opacity 150ms ease, filter 150ms ease" }}
+                    style={{ transition: "opacity 150ms ease" }}
                     className="cursor-pointer"
                     onClick={(e) => {
                       e.stopPropagation();

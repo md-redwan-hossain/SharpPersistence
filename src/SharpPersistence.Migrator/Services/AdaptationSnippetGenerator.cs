@@ -15,8 +15,30 @@ internal static class AdaptationSnippetGenerator
             return "Column";
         }
 
-        var parts = columnName.Split(['_', '-', ' '], StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0)
+        var parts = new List<string>();
+        var start = -1;
+        for (var i = 0; i < columnName.Length; i++)
+        {
+            if (char.IsLetterOrDigit(columnName[i]))
+            {
+                if (start < 0)
+                {
+                    start = i;
+                }
+            }
+            else if (start >= 0)
+            {
+                parts.Add(columnName[start..i]);
+                start = -1;
+            }
+        }
+
+        if (start >= 0)
+        {
+            parts.Add(columnName[start..]);
+        }
+
+        if (parts.Count == 0)
         {
             return "Column";
         }

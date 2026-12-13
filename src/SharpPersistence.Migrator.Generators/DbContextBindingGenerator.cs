@@ -30,7 +30,11 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
             .Where(static x => x is not null)
             .Select(static (x, _) => x!);
 
-        var hasAnyBoundDbContext = boundDbContexts
+        // Location-free projection so line shifts above a DbContext never re-run FinalizeModel across referenced assemblies.
+        var emitInputs = boundDbContexts
+            .Select(static (snapshot, _) => snapshot.ToEmitInput());
+
+        var hasAnyBoundDbContext = emitInputs
             .Collect()
             .Select(static (arr, _) => arr.Length > 0);
 
@@ -84,7 +88,7 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
 
         var localEntities = localDefaultEntities.Combine(localGroupedEntities);
 
-        var finalizedModels = boundDbContexts
+        var finalizedModels = emitInputs
             .Combine(localEntities)
             .Combine(crossAssemblyState)
             .Where(static tuple => !tuple.Right.IsDisabled)
@@ -111,16 +115,42 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
             .Where(static pair => !pair.Right.Left && !pair.Right.Right)
             .Select(static (pair, _) => pair.Left);
 
-        var bindingDiagnostics = finalizedModels
-            .Select(static (finalized, _) => finalized.Diagnostics)
-            .Where(static diags => diags.Length > 0);
+        var initialBindingDiagnostics = boundDbContexts
+            .Select(static (snapshot, _) => snapshot.InitialDiagnostics)
+            .Where(static diags => diags.Length > 0)
+            .Combine(isDisabled.Combine(hasDisableDiscoveryAttr))
+            .Where(static pair => !pair.Right.Left && !pair.Right.Right)
+            .Select(static (pair, _) => pair.Left);
+
+        var deferredDiagnosticSets = finalizedModels
+            .Where(static finalized => finalized.DeferredDiagnostics.Length > 0)
+            .Select(static (finalized, _) => (finalized.HintName, finalized.DeferredDiagnostics))
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<(string HintName, EquatableArray<DeferredPendingDiagnostic> Diagnostics)>(arr));
+
+        var dbContextLocations = boundDbContexts
+            .Select(static (snapshot, _) => snapshot.ToDiagnosticLocations())
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<BoundDbContextDiagnosticLocations>(arr));
+
+        var deferredBindingDiagnostics = deferredDiagnosticSets
+            .Combine(dbContextLocations)
+            .Select(static (pair, _) => ResolveDeferredDiagnostics(pair.Left, pair.Right));
 
         context.RegisterSourceOutput(emitModels, static (spc, model) =>
         {
             spc.AddSource(model.HintName, DbContextBindingEmitter.Emit(model));
         });
 
-        context.RegisterSourceOutput(bindingDiagnostics, static (spc, diagnostics) =>
+        context.RegisterSourceOutput(initialBindingDiagnostics, static (spc, diagnostics) =>
+        {
+            foreach (var diag in diagnostics)
+            {
+                ReportDiagnostic(spc, diag);
+            }
+        });
+
+        context.RegisterSourceOutput(deferredBindingDiagnostics, static (spc, diagnostics) =>
         {
             foreach (var diag in diagnostics)
             {
@@ -135,6 +165,54 @@ public sealed class DbContextBindingGenerator : IIncrementalGenerator
                 ReportDiagnostic(spc, diag);
             }
         });
+    }
+
+    private static EquatableArray<PendingDiagnostic> ResolveDeferredDiagnostics(
+        EquatableArray<(string HintName, EquatableArray<DeferredPendingDiagnostic> Diagnostics)> deferredSets,
+        EquatableArray<BoundDbContextDiagnosticLocations> locations)
+    {
+        if (deferredSets.Length == 0)
+        {
+            return EquatableArray<PendingDiagnostic>.Empty;
+        }
+
+        var locByHint = new Dictionary<string, BoundDbContextDiagnosticLocations>(locations.Length, StringComparer.Ordinal);
+        foreach (var loc in locations)
+        {
+            locByHint[loc.HintName] = loc;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<PendingDiagnostic>();
+        foreach (var (hintName, diags) in deferredSets)
+        {
+            locByHint.TryGetValue(hintName, out var ctxLoc);
+            foreach (var d in diags)
+            {
+                SourceLocationInfo? resolvedLoc = ctxLoc?.TypeLocation;
+                if (d.LocationEntityFullName is not null && ctxLoc is not null)
+                {
+                    foreach (var entry in ctxLoc.ItemOverrideLocations)
+                    {
+                        if (string.Equals(entry.EntityFullName, d.LocationEntityFullName, StringComparison.Ordinal))
+                        {
+                            resolvedLoc = entry.Location;
+                            break;
+                        }
+                    }
+                }
+
+                builder.Add(new PendingDiagnostic(
+                    d.DiagnosticId,
+                    resolvedLoc,
+                    d.Arg0,
+                    d.Arg1,
+                    d.Arg2,
+                    d.Arg3,
+                    d.ReasonCode));
+            }
+        }
+
+        return new EquatableArray<PendingDiagnostic>(builder.ToImmutable());
     }
 
     private static void ReportDiagnostic(SourceProductionContext spc, PendingDiagnostic diag)

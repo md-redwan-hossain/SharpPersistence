@@ -10,11 +10,69 @@ internal static partial class SchemaFinalizer
     internal static void ValidateSchemaWideIndexNames(
         IReadOnlyList<TableSchema> tables,
         SqlDialect dialect,
-        ICollection<string>? validationErrors)
+        ICollection<string>? validationErrors,
+        IReadOnlyList<SequenceSchema>? sequences = null)
     {
         var dialectMeta = MigrationDialectRegistry.Get(dialect);
         var comparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
-        var seenIndexes = new Dictionary<string, (string TableName, string IndexName)>(comparer);
+        var seenIndexes = new Dictionary<string, (string TableName, string Kind, string Name)>(comparer);
+        var seenOracleConstraints = dialect == SqlDialect.Oracle
+            ? new Dictionary<string, (string TableName, string Kind, string Name)>(comparer)
+            : null;
+
+        void ReportError(string msg)
+        {
+            if (validationErrors is null)
+            {
+                throw new InvalidOperationException(msg);
+            }
+
+            validationErrors.Add(msg);
+        }
+
+        void TrackRelation(string normSchema, string tableName, string kind, string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            var key = $"{normSchema}.{name}";
+            var schemaLabel = normSchema.Length == 0 ? "<default>" : normSchema;
+            if (seenIndexes.TryGetValue(key, out var existing))
+            {
+                var msg = existing.Kind == "index" && kind == "index"
+                    ? (comparer.Equals(existing.TableName, tableName)
+                        ? $"Duplicate index name '{name}' in schema '{schemaLabel}' on table '{tableName}'."
+                        : $"Duplicate index name '{name}' in schema '{schemaLabel}' shared by tables '{existing.TableName}' and '{tableName}'.")
+                    : $"Duplicate {kind} name '{name}' in schema '{schemaLabel}' on table '{tableName}' conflicts with {existing.Kind} on table '{existing.TableName}'.";
+                ReportError(msg);
+            }
+            else
+            {
+                seenIndexes[key] = (tableName, kind, name);
+            }
+        }
+
+        void TrackOracleConstraint(string normSchema, string tableName, string kind, string? name)
+        {
+            if (seenOracleConstraints is null || string.IsNullOrWhiteSpace(name))
+            {
+                return;
+            }
+
+            var key = $"{normSchema}.{name}";
+            var schemaLabel = normSchema.Length == 0 ? "<default>" : normSchema;
+            if (seenOracleConstraints.TryGetValue(key, out var existing))
+            {
+                ReportError(
+                    $"Duplicate constraint name '{name}' ({kind}) in schema '{schemaLabel}' on table '{tableName}' conflicts with {existing.Kind} on table '{existing.TableName}'.");
+            }
+            else
+            {
+                seenOracleConstraints[key] = (tableName, kind, name);
+            }
+        }
 
         foreach (var table in tables)
         {
@@ -24,29 +82,48 @@ internal static partial class SchemaFinalizer
             }
 
             var normSchema = dialectMeta.NormalizeSchemaName(table.Schema) ?? string.Empty;
+            if (dialect is SqlDialect.PostgreSql or SqlDialect.Oracle)
+            {
+                TrackRelation(normSchema, table.QualifiedName, "table", table.TableName);
+            }
+
             foreach (var ix in table.Indexes)
             {
-                if (string.IsNullOrWhiteSpace(ix.Name))
-                {
-                    continue;
-                }
+                TrackRelation(normSchema, table.QualifiedName, "index", ix.Name);
+            }
 
-                var key = $"{normSchema}.{ix.Name}";
-                if (seenIndexes.TryGetValue(key, out var existing) &&
-                    !comparer.Equals(existing.TableName, table.QualifiedName))
+            if (dialect == SqlDialect.PostgreSql)
+            {
+                TrackRelation(normSchema, table.QualifiedName, "primary key", table.PrimaryKey?.Name);
+                if (table.ExclusionConstraints is not null)
                 {
-                    var msg = $"Duplicate index name '{ix.Name}' in schema '{(normSchema.Length == 0 ? "<default>" : normSchema)}' shared by tables '{existing.TableName}' and '{table.QualifiedName}'.";
-                    if (validationErrors is null)
+                    foreach (var ex in table.ExclusionConstraints)
                     {
-                        throw new InvalidOperationException(msg);
+                        TrackRelation(normSchema, table.QualifiedName, "exclusion constraint", ex.Name);
                     }
-
-                    validationErrors.Add(msg);
                 }
-                else
+            }
+            else if (dialect == SqlDialect.Oracle)
+            {
+                TrackOracleConstraint(normSchema, table.QualifiedName, "primary key", table.PrimaryKey?.Name);
+                foreach (var fk in table.ForeignKeys)
                 {
-                    seenIndexes[key] = (table.QualifiedName, ix.Name);
+                    TrackOracleConstraint(normSchema, table.QualifiedName, "foreign key", fk.Name);
                 }
+
+                foreach (var ck in table.CheckConstraints)
+                {
+                    TrackOracleConstraint(normSchema, table.QualifiedName, "check constraint", ck.Name);
+                }
+            }
+        }
+
+        if (dialect is SqlDialect.PostgreSql or SqlDialect.Oracle && sequences is { Count: > 0 })
+        {
+            foreach (var seq in sequences)
+            {
+                var normSchema = dialectMeta.NormalizeSchemaName(seq.Schema) ?? string.Empty;
+                TrackRelation(normSchema, seq.QualifiedName, "sequence", seq.Name);
             }
         }
     }
@@ -467,7 +544,16 @@ internal static partial class SchemaFinalizer
                 continue;
             }
 
-            var fullSignature = $"{method}||{filter}||{keySignature}";
+            var includeSig = ix.IncludedColumnNames is { Count: > 0 }
+                ? string.Join(",", ix.IncludedColumnNames.Select(c => isPg ? c.Trim() : c.Trim().ToLowerInvariant()))
+                : string.Empty;
+            var nullsDistinctSig = ix.AreNullsDistinct switch
+            {
+                false => "nulls_not_distinct",
+                true => "nulls_distinct",
+                null => "nulls_default"
+            };
+            var fullSignature = $"{method}||{filter}||{keySignature}||{includeSig}||{nullsDistinctSig}";
             if (seenBySignature.TryGetValue(fullSignature, out var existingIndexName))
             {
                 collisions.Add(new IndexCollision(

@@ -5,6 +5,7 @@ namespace SharpPersistence.Migrator.Diffing;
 internal abstract record SchemaOperation;
 
 internal sealed record EnsureExtensionOp(string Name, string? Schema) : SchemaOperation;
+internal sealed record AlterExtensionSchemaOp(string Name, string? NewSchema) : SchemaOperation;
 
 internal sealed record DropExtensionOp(string Name) : SchemaOperation;
 

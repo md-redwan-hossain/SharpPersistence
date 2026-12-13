@@ -551,6 +551,7 @@ public class SqlBuiltExpression : ISqlExpressionNode
     {
         SqlExpression expr => expr,
         ISqlExpressionNode node => node.Node,
+        SqlNumericValue num => num.Expression ?? throw new ArgumentException("Numeric value cannot be uninitialized.", nameof(value)),
         _ => new SqlLiteralExpression(value)
     };
 
@@ -699,8 +700,17 @@ public class SqlBuiltExpression : ISqlExpressionNode
     private SqlPredicate Compare(string op, SqlExpression right)
         => new(new SqlBinaryExpression(Node, op, right), Context);
 
-    public static implicit operator string(SqlBuiltExpression expression) => expression.ToString();
-    public static implicit operator SqlExpression(SqlBuiltExpression expression) => expression.Node;
+    public static implicit operator string(SqlBuiltExpression expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        return expression.ToString();
+    }
+
+    public static implicit operator SqlExpression(SqlBuiltExpression expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        return expression.Node;
+    }
 }
 
 /// <summary>
@@ -815,7 +825,8 @@ internal sealed class SqlCheckCaseBuilder :
             or SqlBetweenExpression or SqlInExpression => true,
         SqlBinaryExpression binary => binary.Operator is SqlOperators.Equal or SqlOperators.NotEqual
             or SqlOperators.GreaterThan or SqlOperators.GreaterThanOrEqual
-            or SqlOperators.LessThan or SqlOperators.LessThanOrEqual,
+            or SqlOperators.LessThan or SqlOperators.LessThanOrEqual
+            or SqlOperators.Like or SqlOperators.NotLike,
         _ => false
     };
 

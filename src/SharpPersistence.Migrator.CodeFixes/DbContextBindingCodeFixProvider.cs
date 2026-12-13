@@ -98,7 +98,8 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                         omcMethod.Parent is TypeDeclarationSyntax omcType)
                     {
                         var semanticModel = await context.Document.GetSemanticModelAsync(context.CancellationToken).ConfigureAwait(false);
-                        if (HasBindEntityRegistryAttribute(semanticModel, omcType))
+                        if (HasBindEntityRegistryAttribute(semanticModel, omcType) &&
+                            CanAutoGenerateOnModelCreatingAfterPartialConversion(semanticModel, omcType))
                         {
                             context.RegisterCodeFix(
                                 CodeAction.Create(
@@ -111,7 +112,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                     }
 
                     var canWireModel = diagnostic.Properties.TryGetValue("Reason", out var reason)
-                        ? reason is "MissingModel" or "MissingBaseOptionsCtor"
+                        ? string.Equals(reason, "MissingModel", StringComparison.Ordinal)
                         : !diagnostic.GetMessage().Contains("binds registry", StringComparison.OrdinalIgnoreCase) &&
                           !diagnostic.GetMessage().Contains("overrides OnModelCreating", StringComparison.OrdinalIgnoreCase);
 
@@ -317,10 +318,8 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                     var newCtor = ctor.WithParameterList(InsertDbModelParameter(ctor.ParameterList, ctorParam));
                     if (newCtor.Initializer is { ArgumentList: { } argList } init)
                     {
-                        var argInsert = Math.Min(insertArgIdx, argList.Arguments.Count);
-                        var newArg = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(ctorParamName));
                         newCtor = newCtor.WithInitializer(
-                            init.WithArgumentList(argList.WithArguments(argList.Arguments.Insert(argInsert, newArg))));
+                            init.WithArgumentList(InsertDelegatingArgument(argList, insertArgIdx, paramName, ctorParamName)));
                     }
 
                     return newCtor;
@@ -368,12 +367,14 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                 {
                     if (newCtor.Initializer is { ArgumentList: { } argList } init)
                     {
-                        var argInsert = targetCtor is not null
-                            ? Math.Min(GetDbModelInsertIndex(targetCtor.ParameterList), argList.Arguments.Count)
+                        var targetInsertIdx = targetCtor is not null
+                            ? GetDbModelInsertIndex(targetCtor.ParameterList)
                             : argList.Arguments.Count;
-                        var newArg = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(paramName));
+                        var targetParamName = targetCtor is not null
+                            ? ResolveUniqueParamName(targetCtor.ParameterList.Parameters, "schema")
+                            : "schema";
                         newCtor = newCtor.WithInitializer(
-                            init.WithArgumentList(argList.WithArguments(argList.Arguments.Insert(argInsert, newArg))));
+                            init.WithArgumentList(InsertDelegatingArgument(argList, targetInsertIdx, targetParamName, paramName)));
                     }
 
                     return newCtor;
@@ -404,6 +405,13 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         }
         else
         {
+            var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            if (semanticModel?.GetDeclaredSymbol(classDecl, cancellationToken) is INamedTypeSymbol classSymbol &&
+                classSymbol.InstanceConstructors.Any(static c => !c.IsImplicitlyDeclared))
+            {
+                return document;
+            }
+
             var param = CreateDbModelParameter(dbModelType, "schema");
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
@@ -420,6 +428,111 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         var newRoot = root.ReplaceNode(classDecl, updated.WithAdditionalAnnotations(Formatter.Annotation));
         newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorModels);
         return document.WithSyntaxRoot(newRoot);
+    }
+
+    private static bool CanAutoGenerateOnModelCreatingAfterPartialConversion(
+        SemanticModel? semanticModel,
+        TypeDeclarationSyntax typeDecl)
+    {
+        if (semanticModel?.GetDeclaredSymbol(typeDecl) is not INamedTypeSymbol symbol)
+        {
+            return true;
+        }
+
+        // Only safe to convert to partial void OnModelCreatingPartial if the generator will emit
+        // the defining partial declaration (requires either no explicit constructor or an accessible DbMigratorModel member).
+        var hasExplicitCtor = symbol.InstanceConstructors.Any(static c => !c.IsImplicitlyDeclared);
+        if (!hasExplicitCtor)
+        {
+            return true;
+        }
+
+        var dbModelSymbol = semanticModel.Compilation.GetTypeByMetadataName(
+            $"{KnownNames.Namespaces.MigratorModels}.{KnownNames.Types.DbMigratorModel}");
+        if (dbModelSymbol is null)
+        {
+            return false;
+        }
+
+        var compilation = semanticModel.Compilation;
+        for (var current = symbol; current is not null; current = current.BaseType)
+        {
+            foreach (var member in current.GetMembers())
+            {
+                if (member.IsImplicitlyDeclared ||
+                    member.IsStatic ||
+                    !compilation.IsSymbolAccessibleWithin(member, symbol))
+                {
+                    continue;
+                }
+
+                if (member is IFieldSymbol field && SymbolEqualityComparer.Default.Equals(field.Type, dbModelSymbol))
+                {
+                    return true;
+                }
+
+                if (member is IPropertySymbol { IsIndexer: false, GetMethod: not null } prop &&
+                    compilation.IsSymbolAccessibleWithin(prop.GetMethod, symbol) &&
+                    SymbolEqualityComparer.Default.Equals(prop.Type, dbModelSymbol))
+                {
+                    return true;
+                }
+            }
+        }
+
+        foreach (var ctor in symbol.InstanceConstructors)
+        {
+            if (ctor.IsImplicitlyDeclared || ctor.DeclaringSyntaxReferences.IsDefaultOrEmpty)
+            {
+                continue;
+            }
+
+            foreach (var syntaxRef in ctor.DeclaringSyntaxReferences)
+            {
+                if (syntaxRef.GetSyntax() is TypeDeclarationSyntax)
+                {
+                    foreach (var param in ctor.Parameters)
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(param.Type, dbModelSymbol))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static ArgumentListSyntax InsertDelegatingArgument(
+        ArgumentListSyntax argList,
+        int targetInsertIndex,
+        string targetParamName,
+        string argIdentifier)
+    {
+        var argInsert = Math.Min(targetInsertIndex, argList.Arguments.Count);
+        var hasNamedBefore = false;
+        for (var i = 0; i < argInsert; i++)
+        {
+            if (argList.Arguments[i].NameColon is not null)
+            {
+                hasNamedBefore = true;
+                break;
+            }
+        }
+
+        if (hasNamedBefore)
+        {
+            var namedArg = SyntaxFactory.Argument(
+                SyntaxFactory.NameColon(SyntaxFactory.IdentifierName(targetParamName)),
+                default,
+                SyntaxFactory.IdentifierName(argIdentifier));
+            return argList.WithArguments(argList.Arguments.Add(namedArg));
+        }
+
+        var positionalArg = SyntaxFactory.Argument(SyntaxFactory.IdentifierName(argIdentifier));
+        return argList.WithArguments(argList.Arguments.Insert(argInsert, positionalArg));
     }
 
     private static bool HasBindEntityRegistryAttribute(SemanticModel? semanticModel, TypeDeclarationSyntax typeDecl)

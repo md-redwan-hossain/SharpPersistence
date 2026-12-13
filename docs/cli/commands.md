@@ -19,7 +19,7 @@ dotnet tool install --global SharpPersistence.Migrator.Cli
 | `--ignore-version-mismatch` | Bypass `CliVersionGuard` when the CLI version differs from the target project's `SharpPersistence.Migrator` package version (also via `DB_MIGRATOR_IGNORE_VERSION_MISMATCH=1`) |
 | `-n`, `--name <NAME>` | Migration or repair label name (on `generate`, `repair`) |
 | `-r`, `--registry <REGISTRY>` / `[REGISTRY]` | Target registry filter (`<REGISTRY>` required when passing `-r` on `generate` and `undo`; optional interactive picker when omitted on `doctor`, `pending-model-changes`, `repair`, `adapt`) |
-| Short flags | Command-specific short aliases include `-g` (`--generate` on `config`), `-s` (`--source-path` on `translate-ef-configs`), `-o` (`--output-path` on `translate-ef-configs`), `-f` (`--force`), `-p` (`--port` on `ui`, `--password` on `sql`), and `-d` (`--dialect` on `sql`, `--directory` on `annotate-entities`) |
+| Short flags | Command-specific short aliases include `-g` (`--generate` on `config`), `-s` (`--source-path` on `translate-ef-configs`), `-o` (`--output-path` on `translate-ef-configs`), `-f` (`--force`), `-p` (`--port` on `ui`, `--password` on `sql`), `-d` (`--dialect` on `sql`, `--directory` on `annotate-entities`), `-u` (`--user` on `sql`), and `-t` (`--tablespace` on `sql migrator-user`) |
 
 ## Commands
 
@@ -140,7 +140,7 @@ db-migrator migrate --steps 1 --project DbMigrator/DbMigrator.csproj
 db-migrator migrate --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01 --project DbMigrator/DbMigrator.csproj
 ```
 
-Options: `--steps <COUNT>` (apply at most `COUNT` pending scripts and pause), `--to <SCRIPT_ID>` (apply pending scripts up to and including `<SCRIPT_ID>`), `--dry-run`, `--sync-ef-history`, `--skip-permission-check` (bypass the automatic catalog permission preflight, e.g. in ephemeral integration-test containers), `--ci`, `--non-interactive`.
+Options: `--steps <COUNT>` (apply at most `COUNT` pending scripts and pause), `--to [SCRIPT_ID]` (apply pending scripts up to and including `SCRIPT_ID`; opens an interactive picker when omitted), `--dry-run`, `--sync-ef-history`, `--skip-permission-check` (bypass the automatic catalog permission preflight, e.g. in ephemeral integration-test containers), `--ci`, `--non-interactive`.
 
 Before executing statement #1 (or creating `__db_migrator_logs`), `migrate` automatically runs a read-only catalog preflight against the pending scripts for both PostgreSQL and Oracle and aborts with copy-pasteable `GRANT` / `ALTER USER` hints if any required privilege is missing.
 
@@ -334,9 +334,3 @@ db-migrator sql crud-user --dialect oracle --user APP_USER
 Options: `-d|--dialect <DIALECT>` (required; currently only `oracle` is supported), `-u|--user <USER>` (optional; defaults to `DB_MIGRATOR` for `migrator-user` and `APP_USER` for `crud-user`), `-p|--password <PASSWORD>` (optional; generates a random 24-character secure password when omitted), `-t|--tablespace <TABLESPACE>` (`migrator-user` only; Oracle default: `USERS`).
 
 Validation rules: `--user` and `--tablespace` must be valid unquoted SQL identifiers (letters, digits, `_`, `$`, `#`, starting with a letter, max 128 characters), and `--password` cannot contain double quotes (`"`), control characters, or newlines so emitted Oracle `IDENTIFIED BY "..."` statements remain injection-safe.
-
-### `repair`, `adapt`, & `ui`
-
-- **`repair`** scans applied migration scripts against the live database and generates an idempotent repair `.sql` script for missing objects (`--name`, `--registry`, `--dry-run`).
-- **`adapt`** compares the live database against compiled C# entity registries (DB as source of truth) and reports alignment suggestions, including same-column / different-name index clashes (`--registry`, `--only-issues`, `--json`).
-- **`ui`** launches the interactive browser UI for exploring entities, DB metadata, single-registry ERD, runlist, and Doctor checks (`--port`, `--no-open`).

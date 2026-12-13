@@ -162,6 +162,30 @@ internal static partial class ScriptRepairService
 
             var normSchema = NormalizeSchema(schema, dialect);
             var normTable = NormalizeName(tableName, dialect);
+
+            var tableKey = $"TABLE|{normSchema}|{normTable}";
+            if (!_byKey.TryGetValue(tableKey, out var tableEntry) &&
+                dialect == SqlDialect.Oracle &&
+                !string.IsNullOrEmpty(normSchema))
+            {
+                tableKey = $"TABLE||{normTable}";
+                _byKey.TryGetValue(tableKey, out tableEntry);
+            }
+
+            if (tableEntry is not null &&
+                string.Equals(tableEntry.Statement.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+            {
+                var rewrittenTableSql = RewriteRenamedColumnInParentheses(
+                    tableEntry.Statement.Sql,
+                    oldColumnName,
+                    newColumnName,
+                    isCreateTable: true);
+                if (!string.Equals(rewrittenTableSql, tableEntry.Statement.Sql, StringComparison.Ordinal))
+                {
+                    _byKey[tableKey] = tableEntry with { Statement = tableEntry.Statement with { Sql = rewrittenTableSql } };
+                }
+            }
+
             if (!_byTableChildren.TryGetValue((normSchema, normTable), out var childKeys))
             {
                 return;
@@ -275,11 +299,15 @@ internal static partial class ScriptRepairService
         }
 
         var tok = tokens[targetIndex];
-        var replacement = tok.IsQuoted ? $"\"{newName}\"" : newName;
+        var replacement = FormatRenamedIdentifier(newName, tok.IsQuoted);
         return string.Concat(sql.AsSpan(0, tok.Start), replacement, sql.AsSpan(tok.Start + tok.Length));
     }
 
-    private static string RewriteRenamedColumnInParentheses(string sql, string oldColumnName, string newColumnName)
+    private static string RewriteRenamedColumnInParentheses(
+        string sql,
+        string oldColumnName,
+        string newColumnName,
+        bool isCreateTable = false)
     {
         if (string.IsNullOrWhiteSpace(sql) || string.IsNullOrWhiteSpace(oldColumnName) || string.IsNullOrWhiteSpace(newColumnName) ||
             string.Equals(oldColumnName, newColumnName, StringComparison.Ordinal))
@@ -292,6 +320,9 @@ internal static partial class ScriptRepairService
         var lastPos = 0;
         var parenDepth = 0;
         var afterReferences = false;
+        var referencesDepth = -1;
+        var inWhereClause = false;
+        var atCreateTableItemStart = false;
 
         for (var i = 0; i < tokens.Count; i++)
         {
@@ -299,36 +330,99 @@ internal static partial class ScriptRepairService
             if (tok.RawText == ";")
             {
                 afterReferences = false;
+                referencesDepth = -1;
+                inWhereClause = false;
+                atCreateTableItemStart = false;
+                continue;
+            }
+
+            if (!tok.IsQuoted && tok.IsIdentifier &&
+                string.Equals(tok.RawText, "REFERENCES", StringComparison.OrdinalIgnoreCase))
+            {
+                afterReferences = true;
+                referencesDepth = parenDepth;
                 continue;
             }
 
             if (parenDepth == 0 && !tok.IsQuoted && tok.IsIdentifier &&
-                string.Equals(tok.RawText, "REFERENCES", StringComparison.OrdinalIgnoreCase))
+                string.Equals(tok.RawText, "WHERE", StringComparison.OrdinalIgnoreCase))
             {
-                afterReferences = true;
+                inWhereClause = true;
+                continue;
+            }
+
+            if (tok.RawText == ",")
+            {
+                if (afterReferences && parenDepth == referencesDepth)
+                {
+                    afterReferences = false;
+                    referencesDepth = -1;
+                }
+
+                if (isCreateTable && parenDepth == 1)
+                {
+                    atCreateTableItemStart = true;
+                }
+
                 continue;
             }
 
             if (tok.RawText == "(")
             {
                 parenDepth++;
+                if (isCreateTable && parenDepth == 1)
+                {
+                    atCreateTableItemStart = true;
+                }
+
                 continue;
             }
 
             if (tok.RawText == ")")
             {
                 if (parenDepth > 0) parenDepth--;
+                if (afterReferences && parenDepth < referencesDepth)
+                {
+                    afterReferences = false;
+                    referencesDepth = -1;
+                }
+
+                if (isCreateTable && parenDepth == 0)
+                {
+                    atCreateTableItemStart = false;
+                }
+
                 continue;
             }
 
+            var isCreateTableColumnDefName = isCreateTable && parenDepth == 1 && atCreateTableItemStart;
+            if (isCreateTable && parenDepth == 1 && atCreateTableItemStart)
+            {
+                atCreateTableItemStart = false;
+                if (!tok.IsQuoted && tok.IsIdentifier &&
+                    (string.Equals(tok.RawText, "CONSTRAINT", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(tok.RawText, "PRIMARY", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(tok.RawText, "UNIQUE", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(tok.RawText, "FOREIGN", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(tok.RawText, "CHECK", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(tok.RawText, "EXCLUDE", StringComparison.OrdinalIgnoreCase)))
+                {
+                    isCreateTableColumnDefName = false;
+                }
+            }
+
+            var eligiblePosition = isCreateTable
+                ? (isCreateTableColumnDefName || parenDepth >= 2)
+                : (parenDepth > 0 || inWhereClause);
+
             if (!afterReferences &&
-                parenDepth > 0 &&
+                eligiblePosition &&
                 tok.IsIdentifier &&
                 string.Equals(tok.UnquotedText, oldColumnName, StringComparison.OrdinalIgnoreCase) &&
-                !(i + 1 < tokens.Count && tokens[i + 1].RawText == "."))
+                !(i + 1 < tokens.Count && tokens[i + 1].RawText is "." or "("))
             {
                 sb.Append(sql, lastPos, tok.Start - lastPos);
-                sb.Append(tok.IsQuoted ? $"\"{newColumnName}\"" : newColumnName);
+                sb.Append(FormatRenamedIdentifier(newColumnName, tok.IsQuoted));
                 lastPos = tok.Start + tok.Length;
             }
         }
@@ -340,6 +434,41 @@ internal static partial class ScriptRepairService
 
         sb.Append(sql, lastPos, sql.Length - lastPos);
         return sb.ToString();
+    }
+
+    private static string FormatRenamedIdentifier(string newName, bool wasQuoted)
+    {
+        if (wasQuoted || !IsValidUnquotedIdentifier(newName))
+        {
+            return $"\"{newName.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+        }
+
+        return newName;
+    }
+
+    private static bool IsValidUnquotedIdentifier(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+
+        var first = name[0];
+        if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_'))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < name.Length; i++)
+        {
+            var c = name[i];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private readonly record struct SqlRenameToken(int Start, int Length, string RawText, string UnquotedText, bool IsIdentifier, bool IsQuoted);
@@ -701,7 +830,15 @@ internal static partial class ScriptRepairService
             }
 
             var appliedRecords = await historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
-            var appliedById = appliedRecords.ToDictionary(r => r.ScriptId, r => r);
+            var appliedById = new Dictionary<Guid, DateTimeOffset>(appliedRecords.Count);
+            foreach (var record in appliedRecords)
+            {
+                if (!appliedById.TryGetValue(record.ScriptId, out var existingAppliedAt) ||
+                    record.AppliedAt > existingAppliedAt)
+                {
+                    appliedById[record.ScriptId] = record.AppliedAt;
+                }
+            }
 
             var survivingMap = new SurvivingDdlIndex();
             var order = 0;
@@ -710,7 +847,7 @@ internal static partial class ScriptRepairService
 
             foreach (var entry in effectiveOrder)
             {
-                if (!appliedById.TryGetValue(entry.Id, out var applied))
+                if (!appliedById.TryGetValue(entry.Id, out var appliedAt))
                 {
                     pendingCount++;
                     continue;
@@ -723,7 +860,7 @@ internal static partial class ScriptRepairService
                     entry.Id,
                     entry.RegistryName,
                     entry.ScriptName,
-                    applied.AppliedAt,
+                    appliedAt,
                     sql,
                     options.Dialect,
                     ref order);
@@ -785,7 +922,7 @@ internal static partial class ScriptRepairService
                 missing,
                 repairSql);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
             var root = MigrationDoctor.UnwrapException(ex);
@@ -1012,29 +1149,41 @@ internal static partial class ScriptRepairService
             }
         }
 
-        var schema = EscapeSqlLiteral(string.IsNullOrWhiteSpace(stmt.Schema) ? "public" : stmt.Schema.Trim());
-        var table = EscapeSqlLiteral((stmt.TableName ?? string.Empty).Trim());
-        var obj = EscapeSqlLiteral(stmt.ObjectName.Trim());
+        static string PgMatch(string column, string rawValue)
+        {
+            var trimmed = rawValue.Trim();
+            var lower = trimmed.ToLowerInvariant();
+            if (string.Equals(trimmed, lower, StringComparison.Ordinal))
+            {
+                return $"{column} = '{EscapeSqlLiteral(trimmed)}'";
+            }
+
+            return $"{column} IN ('{EscapeSqlLiteral(trimmed)}', '{EscapeSqlLiteral(lower)}')";
+        }
+
+        var rawSchema = string.IsNullOrWhiteSpace(stmt.Schema) ? "public" : stmt.Schema.Trim();
+        var rawTable = (stmt.TableName ?? string.Empty).Trim();
+        var rawObj = stmt.ObjectName.Trim();
 
         var existsQuery = stmt.ObjectType switch
         {
             "Schema" =>
-                $"SELECT 1 FROM information_schema.schemata WHERE schema_name = '{obj}'",
+                $"SELECT 1 FROM information_schema.schemata WHERE {PgMatch("schema_name", rawObj)}",
             "Extension" =>
-                $"SELECT 1 FROM pg_extension WHERE extname = '{obj}'",
+                $"SELECT 1 FROM pg_extension WHERE {PgMatch("extname", rawObj)}",
             "Table" =>
-                $"SELECT 1 FROM information_schema.tables WHERE table_schema = '{schema}' AND table_name = '{obj}'",
+                $"SELECT 1 FROM information_schema.tables WHERE {PgMatch("table_schema", rawSchema)} AND {PgMatch("table_name", rawObj)}",
             "Column" =>
-                $"SELECT 1 FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name = '{table}' AND column_name = '{obj}'",
-            "Constraint" => string.IsNullOrEmpty(table)
-                ? $"SELECT 1 FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = '{schema}' AND c.conname = '{obj}'"
-                : $"SELECT 1 FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE n.nspname = '{schema}' AND cl.relname = '{table}' AND c.conname = '{obj}'",
+                $"SELECT 1 FROM information_schema.columns WHERE {PgMatch("table_schema", rawSchema)} AND {PgMatch("table_name", rawTable)} AND {PgMatch("column_name", rawObj)}",
+            "Constraint" => string.IsNullOrEmpty(rawTable)
+                ? $"SELECT 1 FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("c.conname", rawObj)}"
+                : $"SELECT 1 FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("cl.relname", rawTable)} AND {PgMatch("c.conname", rawObj)}",
             "Index" =>
-                $"SELECT 1 FROM pg_indexes WHERE schemaname = '{schema}' AND indexname = '{obj}'",
+                $"SELECT 1 FROM pg_indexes WHERE {PgMatch("schemaname", rawSchema)} AND {PgMatch("indexname", rawObj)}",
             "Sequence" =>
-                $"SELECT 1 FROM information_schema.sequences WHERE sequence_schema = '{schema}' AND sequence_name = '{obj}'",
+                $"SELECT 1 FROM information_schema.sequences WHERE {PgMatch("sequence_schema", rawSchema)} AND {PgMatch("sequence_name", rawObj)}",
             "Type" =>
-                $"SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = '{schema}' AND t.typname = '{obj}'",
+                $"SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("t.typname", rawObj)}",
             _ => null,
         };
 

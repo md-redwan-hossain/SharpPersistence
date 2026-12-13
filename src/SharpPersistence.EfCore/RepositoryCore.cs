@@ -86,6 +86,17 @@ public abstract class RepositoryCore<TEntity, TDbContext> : IRepositoryCore<TEnt
 
     public virtual Task<int> RemoveManyDirectIgnoringFiltersAsync(
         Expression<Func<TEntity, bool>> condition,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        return EntityDbSet
+            .IgnoreQueryFilters()
+            .Where(condition)
+            .ExecuteDeleteAsync(cancellationToken);
+    }
+
+    public virtual Task<int> RemoveManyDirectIgnoringFiltersAsync(
+        Expression<Func<TEntity, bool>> condition,
         IReadOnlyCollection<string> filterKeys,
         CancellationToken cancellationToken = default)
     {

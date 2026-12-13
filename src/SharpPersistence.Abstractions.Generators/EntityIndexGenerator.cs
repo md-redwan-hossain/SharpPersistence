@@ -159,26 +159,13 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
                 input.Right));
     }
 
-    private static bool HasGenericTypeInHierarchy(INamedTypeSymbol symbol)
-    {
-        for (var current = symbol; current is not null; current = current.ContainingType)
-        {
-            if (current.IsGenericType)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private static IndexEntry? ExtractDefaultEntityEntry(GeneratorAttributeSyntaxContext ctx)
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             ctx.TargetNode is not TypeDeclarationSyntax typeDecl ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            HasGenericTypeInHierarchy(symbol))
+            SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol))
         {
             return null;
         }
@@ -203,7 +190,7 @@ public sealed class EntityIndexGenerator : IIncrementalGenerator
             ctx.TargetNode is not TypeDeclarationSyntax typeDecl ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
-            HasGenericTypeInHierarchy(symbol))
+            SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol))
         {
             return EquatableArray<IndexEntry>.Empty;
         }

@@ -7,7 +7,7 @@ internal sealed class RunlistShowCommand : AsyncCommand<RunlistShowSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RunlistShowSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -57,7 +57,7 @@ internal sealed class RunlistSyncCommand : AsyncCommand<RunlistSyncSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RunlistSyncSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {

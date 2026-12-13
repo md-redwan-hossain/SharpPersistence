@@ -150,10 +150,12 @@ internal static class JsonPayloadValidation
     }
 
     public static string EscapeIdentifier(string identifier) =>
-        SyntaxFacts.GetKeywordKind(identifier) != SyntaxKind.None ||
-        SyntaxFacts.GetContextualKeywordKind(identifier) != SyntaxKind.None
-            ? "@" + identifier
-            : identifier;
+        string.IsNullOrEmpty(identifier) || identifier[0] == '@'
+            ? identifier
+            : SyntaxFacts.GetKeywordKind(identifier) != SyntaxKind.None ||
+              SyntaxFacts.GetContextualKeywordKind(identifier) != SyntaxKind.None
+                ? "@" + identifier
+                : identifier;
 
     public static string? FormatNamespace(INamespaceSymbol? ns)
     {

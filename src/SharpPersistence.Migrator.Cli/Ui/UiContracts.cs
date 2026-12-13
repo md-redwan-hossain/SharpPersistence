@@ -54,7 +54,8 @@ internal sealed record UiTableDetailDto(
 internal sealed record UiErdDto(
     string? RegistryFilter,
     IReadOnlyList<UiErdNodeDto> Nodes,
-    IReadOnlyList<UiErdEdgeDto> Edges);
+    IReadOnlyList<UiErdEdgeDto> Edges,
+    int? TotalMatchingNodes = null);
 
 internal sealed record UiErdNodeDto(
     string Key,

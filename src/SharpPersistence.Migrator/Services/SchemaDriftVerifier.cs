@@ -793,7 +793,7 @@ internal sealed class SchemaDriftVerifier
         return columns.Count > 0 ? $"{prefix} ({string.Join(", ", columns)})" : prefix;
     }
 
-    private static bool AreIndexExpressionsEqual(
+    internal static bool AreIndexExpressionsEqual(
         IReadOnlyList<string> expectedKeys,
         IReadOnlyList<string> liveKeys,
         bool expectedHasExpr,
@@ -845,9 +845,29 @@ internal sealed class SchemaDriftVerifier
 
         var sb = new System.Text.StringBuilder(trimmed.Length);
         var prevSpace = false;
+        var inSingleQuote = false;
         for (var i = 0; i < trimmed.Length; i++)
         {
             var ch = trimmed[i];
+            if (inSingleQuote)
+            {
+                sb.Append(ch);
+                if (ch == '\'')
+                {
+                    if (i + 1 < trimmed.Length && trimmed[i + 1] == '\'')
+                    {
+                        sb.Append('\'');
+                        i++;
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
             if (char.IsWhiteSpace(ch))
             {
                 prevSpace = true;
@@ -861,6 +881,10 @@ internal sealed class SchemaDriftVerifier
 
             sb.Append(ch);
             prevSpace = false;
+            if (ch == '\'')
+            {
+                inSingleQuote = true;
+            }
         }
 
         return sb.ToString();
@@ -869,13 +893,36 @@ internal sealed class SchemaDriftVerifier
     private static bool HasMatchingOuterParens(string text)
     {
         var depth = 0;
+        var inSingleQuote = false;
         for (var i = 0; i < text.Length; i++)
         {
-            if (text[i] == '(')
+            var ch = text[i];
+            if (inSingleQuote)
+            {
+                if (ch == '\'')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '\'')
+                    {
+                        i++;
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                continue;
+            }
+
+            if (ch == '\'')
+            {
+                inSingleQuote = true;
+            }
+            else if (ch == '(')
             {
                 depth++;
             }
-            else if (text[i] == ')')
+            else if (ch == ')')
             {
                 depth--;
                 if (depth == 0 && i < text.Length - 1)

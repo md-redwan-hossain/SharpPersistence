@@ -316,8 +316,7 @@ internal static partial class StandaloneSchemaDiffer
 
         foreach (var (name, newExt) in newExts)
         {
-            if (!oldExts.TryGetValue(name, out var oldExt) ||
-                !string.Equals(oldExt.Schema, newExt.Schema, StringComparison.Ordinal))
+            if (!oldExts.TryGetValue(name, out var oldExt))
             {
                 if (!string.IsNullOrWhiteSpace(newExt.Schema))
                 {
@@ -325,6 +324,15 @@ internal static partial class StandaloneSchemaDiffer
                 }
 
                 ops.Add(new EnsureExtensionOp(newExt.Name, newExt.Schema));
+            }
+            else if (!string.Equals(oldExt.Schema, newExt.Schema, StringComparison.Ordinal))
+            {
+                if (!string.IsNullOrWhiteSpace(newExt.Schema))
+                {
+                    ops.Add(new EnsureSchemaOp(newExt.Schema));
+                }
+
+                ops.Add(new AlterExtensionSchemaOp(newExt.Name, newExt.Schema));
             }
         }
 
@@ -582,6 +590,7 @@ internal static partial class StandaloneSchemaDiffer
         var columnPlans = new List<ColumnPlan>(matchedPairs.Count);
         var principalColRenamesByOldTable = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
         var principalTypeChangedColsByOldTable = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var pkRecreatedColsByOldTable = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (var (oldTable, newTable) in matchedPairs)
         {
             var plan = PlanColumns(oldTable, newTable, confirmRename);
@@ -595,6 +604,14 @@ internal static partial class StandaloneSchemaDiffer
             if (plan.TypeChangedColumns.Count > 0)
             {
                 principalTypeChangedColsByOldTable[oldTableKey] = plan.TypeChangedColumns;
+            }
+
+            if (oldTable.PrimaryKey is not null &&
+                (newTable.PrimaryKey is null ||
+                 !MapColumns(oldTable.PrimaryKey.ColumnNames, plan.RenameMap)
+                     .SequenceEqual(newTable.PrimaryKey.ColumnNames, StringComparer.Ordinal)))
+            {
+                pkRecreatedColsByOldTable[oldTableKey] = new HashSet<string>(oldTable.PrimaryKey.ColumnNames, StringComparer.Ordinal);
             }
         }
 
@@ -612,6 +629,7 @@ internal static partial class StandaloneSchemaDiffer
                 columnPlans[i].TypeChangedColumns,
                 principalColRenamesByOldTable,
                 principalTypeChangedColsByOldTable,
+                pkRecreatedColsByOldTable,
                 dialect));
         }
 
@@ -634,11 +652,11 @@ internal static partial class StandaloneSchemaDiffer
 
         var orderedTableRenames = OrderRenames(
             pendingRenames,
-            static rt => $"{rt.OldSchema ?? string.Empty}.{rt.OldTableName}",
-            static rt => $"{rt.NewSchema ?? string.Empty}.{rt.NewTableName}",
+            rt => $"{dialect.NormalizeSchemaName(rt.OldSchema) ?? string.Empty}.{rt.OldTableName}",
+            rt => $"{dialect.NormalizeSchemaName(rt.NewSchema) ?? string.Empty}.{rt.NewTableName}",
             static (rt, tmp) => new RenameTableOp(rt.OldSchema, rt.OldTableName, rt.OldSchema, tmp),
             static (rt, tmp) => new RenameTableOp(rt.OldSchema, tmp, rt.NewSchema, rt.NewTableName),
-            static (rt, tmp) => $"{rt.OldSchema ?? string.Empty}.{tmp}",
+            (rt, tmp) => $"{dialect.NormalizeSchemaName(rt.OldSchema) ?? string.Empty}.{tmp}",
             GetRenameKeyComparer(sqlDialect));
 
         var ensuredSchemas = new HashSet<string>(StringComparer.Ordinal);
@@ -655,6 +673,7 @@ internal static partial class StandaloneSchemaDiffer
         }
 
         var pendingForeignKeys = new List<AddForeignKeyOp>();
+        var pendingNewTableObjects = new List<SchemaOperation>();
         foreach (var newTable in unmatchedNew)
         {
             if (!string.IsNullOrWhiteSpace(newTable.Schema) && ensuredSchemas.Add(newTable.Schema))
@@ -678,7 +697,7 @@ internal static partial class StandaloneSchemaDiffer
 
             foreach (var ix in newTable.Indexes)
             {
-                ops.Add(new CreateIndexOp(newTable.Schema, newTable.TableName, ix));
+                pendingNewTableObjects.Add(new CreateIndexOp(newTable.Schema, newTable.TableName, ix));
             }
 
             foreach (var fk in newTable.ForeignKeys)
@@ -688,14 +707,14 @@ internal static partial class StandaloneSchemaDiffer
 
             foreach (var ck in newTable.CheckConstraints)
             {
-                ops.Add(new AddCheckConstraintOp(newTable.Schema, newTable.TableName, ck));
+                pendingNewTableObjects.Add(new AddCheckConstraintOp(newTable.Schema, newTable.TableName, ck));
             }
 
             if (newTable.ExclusionConstraints is { Count: > 0 })
             {
                 foreach (var ex in newTable.ExclusionConstraints)
                 {
-                    ops.Add(new AddExclusionConstraintOp(newTable.Schema, newTable.TableName, ex));
+                    pendingNewTableObjects.Add(new AddExclusionConstraintOp(newTable.Schema, newTable.TableName, ex));
                 }
             }
         }
@@ -706,6 +725,7 @@ internal static partial class StandaloneSchemaDiffer
             DiffTable(oldTable, newTable, addedFksByPair[i], columnPlans[i], ops, pendingForeignKeys, sqlDialect);
         }
 
+        ops.AddRange(pendingNewTableObjects);
         ops.AddRange(pendingForeignKeys);
         ops.AddRange(droppedSeqs);
         ops.AddRange(droppedEnums);

@@ -253,6 +253,11 @@ internal static class CodeFixSyntaxHelpers
 
     private static string StripQualifierSegments(string typeText)
     {
+        if (typeText.StartsWith("global::", StringComparison.Ordinal))
+        {
+            typeText = typeText.Substring("global::".Length);
+        }
+
         var ltIdx = typeText.IndexOf('<');
         if (ltIdx < 0)
         {

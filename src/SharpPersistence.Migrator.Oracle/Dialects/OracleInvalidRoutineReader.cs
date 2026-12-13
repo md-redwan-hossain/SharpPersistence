@@ -104,6 +104,7 @@ internal static class OracleInvalidRoutineReader
     {
         var ownerPredicate = scope.UseUserViews ? null : BuildOwnerInPredicate(scope.Owners, "OWNER");
         await using var cmd = conn.CreateCommand();
+        OracleLiveSchemaReader.ApplyCatalogCommandTimeout(cmd);
         cmd.CommandText = BuildCountsByTypeSql(scope.UseUserViews, ownerPredicate);
 
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -226,6 +227,7 @@ internal static class OracleInvalidRoutineReader
         CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
+        OracleLiveSchemaReader.ApplyCatalogCommandTimeout(cmd);
         OracleCommandHelper.EnableBindByName(cmd);
         cmd.CommandText = BuildFilteredCountSql(useUserViews, ownerPredicate, objectTypeFilter, hasSearch: true);
         AddSearchParameter(cmd, search);
@@ -246,6 +248,7 @@ internal static class OracleInvalidRoutineReader
     {
         var result = new List<RoutineKey>(limit);
         await using var cmd = conn.CreateCommand();
+        OracleLiveSchemaReader.ApplyCatalogCommandTimeout(cmd);
         OracleCommandHelper.EnableBindByName(cmd);
         cmd.CommandText = BuildPageSql(useUserViews, ownerPredicate, objectTypeFilter, search is not null);
 
@@ -290,6 +293,7 @@ internal static class OracleInvalidRoutineReader
             : BuildExactInPredicate(pageObjects.Select(static o => o.Owner).Distinct(StringComparer.Ordinal), "OWNER");
 
         await using var cmd = conn.CreateCommand();
+        OracleLiveSchemaReader.ApplyCatalogCommandTimeout(cmd);
         cmd.CommandText = BuildErrorsSql(useUserViews, ownerPredicate, namePredicate);
 
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);

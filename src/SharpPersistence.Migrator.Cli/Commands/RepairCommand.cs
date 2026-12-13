@@ -7,7 +7,7 @@ internal sealed class RepairCommand : AsyncCommand<RepairSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RepairSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         try
         {

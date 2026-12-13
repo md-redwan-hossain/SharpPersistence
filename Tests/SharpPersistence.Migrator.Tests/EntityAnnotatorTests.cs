@@ -51,7 +51,7 @@ public sealed class EntityAnnotatorTests
                 public class Ignored { }
                 """);
 
-            var first = EntityAnnotator.AnnotateDirectory(tempRoot);
+            var first = EntityAnnotator.AnnotateDirectory(tempRoot, cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Empty(first.Warnings);
             Assert.Equal(2, first.Items.Count);
@@ -66,7 +66,7 @@ public sealed class EntityAnnotatorTests
             Assert.DoesNotContain("[Entity]\n    public sealed class NestedHelper", customerUpdated);
 
             // Second run must be idempotent
-            var second = EntityAnnotator.AnnotateDirectory(tempRoot);
+            var second = EntityAnnotator.AnnotateDirectory(tempRoot, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(2, second.Items.Count);
             Assert.All(second.Items, i => Assert.True(i.AlreadyAnnotated && !i.Modified));
         }
@@ -104,7 +104,8 @@ public sealed class EntityAnnotatorTests
                 entityGroupName: "SalesGroup",
                 entityGroupNamespace: "Demo.Sales.Groups",
                 readOnly: true,
-                dryRun: true);
+                dryRun: true,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             var dryItem = Assert.Single(dry.Items);
             Assert.True(dryItem.Modified);
@@ -116,7 +117,8 @@ public sealed class EntityAnnotatorTests
                 entityGroupName: "SalesGroup",
                 entityGroupNamespace: "Demo.Sales.Groups",
                 readOnly: true,
-                dryRun: false);
+                dryRun: false,
+                cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Single(applied.Items, i => i.EntityName == "RefUser" && i.Modified);
             var updated = File.ReadAllText(refUserPath);
@@ -167,7 +169,7 @@ public sealed class EntityAnnotatorTests
                 }
                 """);
 
-            var result = EntityAnnotator.AnnotateDirectory(tempRoot, dryRun: false);
+            var result = EntityAnnotator.AnnotateDirectory(tempRoot, dryRun: false, cancellationToken: TestContext.Current.CancellationToken);
             var modified = result.Items.Where(i => i.Modified).ToList();
             Assert.Single(modified);
 
@@ -187,5 +189,32 @@ public sealed class EntityAnnotatorTests
                 Directory.Delete(tempRoot, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void AnnotateSource_SkipsFileScopedClassDeclarations()
+    {
+        const string source = """
+            namespace MyApp.Domain;
+
+            file class LocalHelper
+            {
+                public int Id { get; set; }
+            }
+
+            public class Customer
+            {
+                public int Id { get; set; }
+            }
+            """;
+
+        var marker = EntityAnnotator.ResolveMarkerAttribute(null);
+        var (updated, changes, modified) = EntityAnnotator.AnnotateSource(source, marker);
+
+        Assert.True(modified);
+        var change = Assert.Single(changes);
+        Assert.Equal("Customer", change.EntityName);
+        Assert.DoesNotContain("[Entity]\nfile class LocalHelper", updated.Replace("\r\n", "\n", StringComparison.Ordinal));
+        Assert.Contains("[Entity]\npublic class Customer", updated.Replace("\r\n", "\n", StringComparison.Ordinal));
     }
 }

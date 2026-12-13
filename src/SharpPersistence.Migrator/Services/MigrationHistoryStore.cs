@@ -31,7 +31,7 @@ internal sealed class MigrationHistoryStore
         cmd.CommandTimeout = _options.CommandTimeoutSeconds;
         cmd.CommandText = $"""
             SELECT "script_id", "script_name", "checksum_sha256", "applied_at"
-            FROM {Qualify(_options.HistorySchema, DbMigratorConsts.HistoryTableName)}
+            FROM {Qualify(_dialect.NormalizeSchemaName(_options.HistorySchema), DbMigratorConsts.HistoryTableName)}
             ORDER BY "applied_at", "script_id"
             """;
 

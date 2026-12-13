@@ -11,7 +11,7 @@ internal sealed class SqlParserEngine
     internal ParsedSqlStorage ParsedSqlStatements { get; } = new();
     internal List<string> ValidationErrors { get; } = [];
 
-    internal void Parse(string source, string sqlSource)
+    internal void Parse(string source, string sqlSource, bool allowNestedBlockComments = false, bool allowBackslashEscapes = false)
     {
         _sqlSource = sqlSource;
         ArgumentNullException.ThrowIfNull(source);
@@ -41,7 +41,18 @@ internal sealed class SqlParserEngine
             var (start, length) = lineRanges[i];
             var lineSpan = source.AsSpan(start, length);
             var wasInsideMultiLineToken = inSingleQuote || inDoubleQuote || inBacktickQuote || bracketDepth > 0 || blockCommentDepth > 0 || dollarTag is not null;
-            SqlLexicalScanner.Advance(source, start, length, ref inSingleQuote, ref inDoubleQuote, ref inBacktickQuote, ref bracketDepth, ref blockCommentDepth, ref dollarTag);
+            SqlLexicalScanner.Advance(
+                source,
+                start,
+                length,
+                ref inSingleQuote,
+                ref inDoubleQuote,
+                ref inBacktickQuote,
+                ref bracketDepth,
+                ref blockCommentDepth,
+                ref dollarTag,
+                allowNestedBlockComments: allowNestedBlockComments,
+                allowBackslashEscapes: allowBackslashEscapes);
 
             if (wasInsideMultiLineToken || lineSpan.IsWhiteSpace())
             {

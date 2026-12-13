@@ -415,7 +415,8 @@ internal static class SqlTransactionScanner
         if (first.Equals("CREATE", StringComparison.OrdinalIgnoreCase) ||
             first.Equals("DROP", StringComparison.OrdinalIgnoreCase))
         {
-            return second.Equals("DATABASE", StringComparison.OrdinalIgnoreCase);
+            return second.Equals("DATABASE", StringComparison.OrdinalIgnoreCase) ||
+                   second.Equals("TABLESPACE", StringComparison.OrdinalIgnoreCase);
         }
 
         if (first.Equals("ALTER", StringComparison.OrdinalIgnoreCase))

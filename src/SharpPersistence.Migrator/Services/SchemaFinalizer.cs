@@ -165,9 +165,9 @@ internal static partial class SchemaFinalizer
         }
 
         schema.Tables.Sort((a, b) => string.CompareOrdinal(a.QualifiedName, b.QualifiedName));
-        if (!skipDuplicateCheck && schema.Tables.Count > 1)
+        if (!skipDuplicateCheck && (schema.Tables.Count > 0 || schema.Sequences is { Count: > 0 }))
         {
-            ValidateSchemaWideIndexNames(schema.Tables, firstDialect, validationErrors);
+            ValidateSchemaWideIndexNames(schema.Tables, firstDialect, validationErrors, schema.Sequences);
         }
 
         return schema;
@@ -180,7 +180,9 @@ internal static partial class SchemaFinalizer
             EntityName = clrType.FullName ?? clrType.Name,
             TableName = NamingFormatter.TruncateIdentifier(tb.TableName, tb.Dialect),
             Schema = tableSchemaName,
-            PreviousTableName = tb.PreviousTableName,
+            PreviousTableName = string.IsNullOrWhiteSpace(tb.PreviousTableName)
+                ? tb.PreviousTableName
+                : NamingFormatter.TruncateIdentifier(tb.PreviousTableName, tb.Dialect),
             PreviousSchema = tb.PreviousSchema,
             Comment = tb.Comment,
             ExcludeFromMigrations = tb.ExcludeFromMigrations,
@@ -236,7 +238,9 @@ internal static partial class SchemaFinalizer
             {
                 PropertyName = cb.PropertyName,
                 ColumnName = isPgXmin ? "xmin" : NamingFormatter.TruncateIdentifier(cb.ColumnName, tb.Dialect),
-                PreviousColumnName = cb.PreviousColumnName,
+                PreviousColumnName = string.IsNullOrWhiteSpace(cb.PreviousColumnName)
+                    ? cb.PreviousColumnName
+                    : NamingFormatter.TruncateIdentifier(cb.PreviousColumnName, tb.Dialect),
                 ClrTypeName = FormatCleanClrTypeName(cb.ClrType),
                 ClrType = cb.ClrType,
                 IsEnum = (Nullable.GetUnderlyingType(cb.ClrType) ?? cb.ClrType).IsEnum,

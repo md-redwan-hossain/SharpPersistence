@@ -6,10 +6,10 @@
         <Nullable>enable</Nullable>
         <Version>11.2.0</Version>
         <Title>SharpPersistence.EfCore</Title>
-        <PackageTags>sql database repository generic-repository unit-of-work check-constraint</PackageTags>
+        <PackageTags>efcore entity-framework-core repository generic-repository unit-of-work pagination</PackageTags>
         <NoWarn>CS1591</NoWarn>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
-        <Description>SharpPersistence.EfCore contains utility classes to work with relational database systems</Description>
+        <Description>Entity Framework Core implementations of RepositoryCore, fluent entity queries, pagination, and UnitOfWork for SharpPersistence.Abstractions.</Description>
     </PropertyGroup>
 
     <ItemGroup>

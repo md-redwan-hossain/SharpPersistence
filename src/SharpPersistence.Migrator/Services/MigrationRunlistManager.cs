@@ -323,6 +323,14 @@ internal sealed class MigrationRunlistManager
             }
         }
 
+        if (trx is not null)
+        {
+            foreach (var (sourcePath, destPath) in pendingMoves)
+            {
+                trx.MoveFile(sourcePath, destPath);
+            }
+        }
+
         var untracked = allEntries.Where(e => !preservedSet.Contains(e.Id)).ToList();
         IReadOnlyList<RunlistScriptEntry> sortedUntracked;
         if (untracked.Count > 1)
@@ -345,11 +353,6 @@ internal sealed class MigrationRunlistManager
 
         if (trx is not null)
         {
-            foreach (var (sourcePath, destPath) in pendingMoves)
-            {
-                trx.MoveFile(sourcePath, destPath);
-            }
-
             if (shouldWriteRunlist)
             {
                 await WriteRunlistAsync(finalIds, scriptsById, ct, trx).ConfigureAwait(false);
@@ -996,11 +999,21 @@ internal sealed class MigrationRunlistManager
         {
             for (var i = 0; i < seq.Count; i++)
             {
+                if (!indexById.TryGetValue(seq[i], out var fromIdx))
+                {
+                    throw new InvalidOperationException(
+                        $"Override sequence in '{DbMigratorConsts.RunlistOverridesFileName}' references script ID '{seq[i]:N}' which is not present in '{DbMigratorConsts.RunlistFileName}'. Run 'db-migrator runlist sync' to reconcile the runlist.");
+                }
+
                 overriddenIds.Add(seq[i]);
                 if (i + 1 < seq.Count)
                 {
-                    var fromIdx = indexById[seq[i]];
-                    var toIdx = indexById[seq[i + 1]];
+                    if (!indexById.TryGetValue(seq[i + 1], out var toIdx))
+                    {
+                        throw new InvalidOperationException(
+                            $"Override sequence in '{DbMigratorConsts.RunlistOverridesFileName}' references script ID '{seq[i + 1]:N}' which is not present in '{DbMigratorConsts.RunlistFileName}'. Run 'db-migrator runlist sync' to reconcile the runlist.");
+                    }
+
                     if (adj[fromIdx].Add(toIdx))
                     {
                         inDegree[toIdx]++;

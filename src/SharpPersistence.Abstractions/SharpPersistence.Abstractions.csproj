@@ -7,10 +7,10 @@
         <RootNamespace>SharpPersistence</RootNamespace>
         <Version>3.0.0</Version>
         <Title>SharpPersistence.Abstractions</Title>
-        <PackageTags>sql database repository generic-repository unit-of-work check-constraint</PackageTags>
+        <PackageTags>repository generic-repository unit-of-work entity-discovery json-payload source-generator</PackageTags>
         <NoWarn>CS1591</NoWarn>
         <GenerateDocumentationFile>true</GenerateDocumentationFile>
-        <Description>SharpPersistence.Abstractions contains the Dependencies for SharpPersistence</Description>
+        <Description>Zero-dependency repository, query, and unit-of-work abstractions, plus compile-time entity discovery and JSON payload binding attributes and Roslyn generators.</Description>
     </PropertyGroup>
 
     <ItemGroup>

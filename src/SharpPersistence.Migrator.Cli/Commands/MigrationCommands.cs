@@ -116,7 +116,7 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, DiffSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -226,6 +226,7 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
 {
     public override int Execute(CommandContext context, TranslateEfConfigsSettings settings, CancellationToken cancellationToken)
     {
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var inputDir = Path.GetFullPath(settings.SourcePath);
         var outputDir = EfCoreConfigTranslator.ResolveOutputDirectory(inputDir, settings.OutputPath);
         var translated = CliStatus.Run(
@@ -236,7 +237,8 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
                 dryRun: settings.DryRun,
                 addEntityConfigurationAttribute: !settings.NoAttribute,
                 targetNamespace: settings.Namespace,
-                overwrite: settings.Force));
+                overwrite: settings.Force,
+                cancellationToken: ct));
 
         if (translated.Count == 0)
         {
@@ -316,7 +318,7 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, MigrateSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -435,7 +437,7 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, SharedSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -482,7 +484,7 @@ internal sealed class PendingScriptsCommand : AsyncCommand<PendingScriptsSetting
 {
     public override async Task<int> ExecuteAsync(CommandContext context, PendingScriptsSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -515,7 +517,7 @@ internal sealed class PendingModelChangesCommand : AsyncCommand<PendingModelChan
 
     public override async Task<int> ExecuteAsync(CommandContext context, PendingModelChangesSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -598,7 +600,7 @@ internal sealed class TranslateEfMigrationCommand : AsyncCommand<TranslateEfSett
 {
     public override async Task<int> ExecuteAsync(CommandContext context, TranslateEfSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var dir = PathGuard.EnsureReadableDirectory(settings.SourcePath, "--source-path");
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
@@ -640,7 +642,7 @@ internal sealed class SyncEfCoreHistoryCommand : AsyncCommand<SyncEfCoreHistoryS
 {
     public override async Task<int> ExecuteAsync(CommandContext context, SyncEfCoreHistorySettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {

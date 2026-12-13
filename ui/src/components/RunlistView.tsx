@@ -15,7 +15,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent } from "./ui/card";
 import { Combobox } from "./ui/combobox";
 import { Input } from "./ui/input";
-import { SqlCodeBlock } from "./ui/sql-code-block";
+import { ChunkedSqlViewer } from "./ChunkedSqlViewer";
 import { RunlistDdlPanel } from "./RunlistDdlPanel";
 
 const REGISTRY_PILL_STYLES = [
@@ -100,12 +100,6 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
   const [registryFilter, setRegistryFilter] = useState<string>("__all__");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<"up" | "undo" | "ddl">("up");
-  const [sqlCache, setSqlCache] = useState<Record<string, string>>({});
-  const [sqlError, setSqlError] = useState<string | null>(null);
-  const [loadingSql, setLoadingSql] = useState(false);
-  const [undoSqlCache, setUndoSqlCache] = useState<Record<string, string>>({});
-  const [undoSqlError, setUndoSqlError] = useState<string | null>(null);
-  const [loadingUndoSql, setLoadingUndoSql] = useState(false);
   const statusAbortRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const lastLoadedLiveQueryKeyRef = useRef<string | null>(null);
@@ -397,74 +391,8 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
     return rows[0] ?? null;
   }, [rows, selectedId]);
 
-  useEffect(() => {
-    setSqlError(null);
-    if (!activeScript || sqlCache[activeScript.id] !== undefined) {
-      setLoadingSql(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    setLoadingSql(true);
-    fetch(API_ROUTES.runlistSql(activeScript.id), { signal: controller.signal })
-      .then(async (res) => {
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        return res.text();
-      })
-      .then((text) => setSqlCache((prev) => ({ ...prev, [activeScript.id]: text })))
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setSqlError("-- Failed to load SQL script");
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingSql(false);
-      });
-
-    return () => controller.abort();
-  }, [activeScript, sqlCache]);
-
   const effectiveDetailTab: "up" | "undo" | "ddl" =
     detailTab === "undo" && !activeScript?.hasUndoSql ? "up" : detailTab;
-
-  useEffect(() => {
-    setUndoSqlError(null);
-    if (
-      effectiveDetailTab !== "undo" ||
-      !activeScript ||
-      !activeScript.hasUndoSql ||
-      undoSqlCache[activeScript.id] !== undefined
-    ) {
-      setLoadingUndoSql(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    setLoadingUndoSql(true);
-    fetch(API_ROUTES.runlistUndoSql(activeScript.id), { signal: controller.signal })
-      .then(async (res) => {
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        return res.text();
-      })
-      .then((text) => setUndoSqlCache((prev) => ({ ...prev, [activeScript.id]: text })))
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setUndoSqlError("-- Failed to load undo SQL script");
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingUndoSql(false);
-      });
-
-    return () => controller.abort();
-  }, [activeScript, effectiveDetailTab, undoSqlCache]);
-
-  const activeSql = activeScript ? sqlCache[activeScript.id] ?? sqlError ?? "" : "";
-  const activeUndoSql = activeScript ? undoSqlCache[activeScript.id] ?? undoSqlError ?? "" : "";
 
   if (loading && !runlist && !migrationStatus) {
     return (
@@ -774,14 +702,24 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
               <RunlistDdlPanel scriptId={activeScript.id} fullHeight />
             ) : (
               <div className="flex-1 overflow-auto">
-                {(effectiveDetailTab === "undo" ? loadingUndoSql : loadingSql) ? (
-                  <div className="p-4 flex items-center gap-2 text-xs text-muted-foreground">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {effectiveDetailTab === "undo" ? "Loading undo SQL..." : "Loading SQL..."}
-                  </div>
-                ) : (
-                  <SqlCodeBlock code={effectiveDetailTab === "undo" ? activeUndoSql : activeSql} />
-                )}
+                <ChunkedSqlViewer
+                  cacheKey={`${activeScript.id}:${effectiveDetailTab}`}
+                  chunkUrl={(offset, lines) =>
+                    effectiveDetailTab === "undo"
+                      ? API_ROUTES.runlistUndoSqlChunk(activeScript.id, offset, lines)
+                      : API_ROUTES.runlistSqlChunk(activeScript.id, offset, lines)
+                  }
+                  rawUrl={
+                    effectiveDetailTab === "undo"
+                      ? API_ROUTES.runlistUndoSqlRaw(activeScript.id)
+                      : API_ROUTES.runlistSqlRaw(activeScript.id)
+                  }
+                  searchUrl={(query, fromLine, maxMatches) =>
+                    effectiveDetailTab === "undo"
+                      ? API_ROUTES.runlistUndoSqlSearch(activeScript.id, query, fromLine, maxMatches)
+                      : API_ROUTES.runlistSqlSearch(activeScript.id, query, fromLine, maxMatches)
+                  }
+                />
               </div>
             )}
           </>

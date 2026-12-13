@@ -24,6 +24,8 @@ internal sealed record LoadedMigrationContext(
 
 internal static class TargetAssemblyLoader
 {
+    private static readonly SemaphoreSlim BootstrapGate = new(1, 1);
+
     public static async Task<(object? ServiceScopeOwner, DbMigrator Manager, string RootPath)> CreateManagerAsync(
         SharedSettings settings,
         CancellationToken cancellationToken = default)
@@ -92,6 +94,7 @@ internal static class TargetAssemblyLoader
                 $"Bootstrapping IDbMigrator via {factoryType.Name}...",
                 async () =>
                 {
+                    await BootstrapGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                     var prevBaseDir = AppContext.GetData("APP_CONTEXT_BASE_DIRECTORY") as string;
                     AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", assemblyDir);
                     IDesignTimeDbMigratorFactory? designFactory = null;
@@ -129,6 +132,7 @@ internal static class TargetAssemblyLoader
                     finally
                     {
                         AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", prevBaseDir);
+                        BootstrapGate.Release();
                     }
                 }).ConfigureAwait(false);
 
@@ -139,11 +143,20 @@ internal static class TargetAssemblyLoader
 
         // Tier 2: Resolve IHost / IServiceProvider from Program.Main via Microsoft.Extensions.Hosting DiagnosticListener
         var hostSw = Stopwatch.StartNew();
-        var host = CliStatus.Run($"Bootstrapping IDbMigrator via {hostName} (Program.cs)...", () =>
+        IHost host;
+        await BootstrapGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            using var _ = alc.EnterContextualReflection();
-            return ResolveHostFromEntryPoint(primaryAssembly, projectDir, assemblyDir);
-        });
+            host = CliStatus.Run($"Bootstrapping IDbMigrator via {hostName} (Program.cs)...", () =>
+            {
+                using var _ = alc.EnterContextualReflection();
+                return ResolveHostFromEntryPoint(primaryAssembly, projectDir, assemblyDir);
+            });
+        }
+        finally
+        {
+            BootstrapGate.Release();
+        }
         hostSw.Stop();
 
         DbMigrator hostManager;

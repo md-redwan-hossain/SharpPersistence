@@ -22,12 +22,12 @@ import {
   type UiRepairFileItem,
   type UiRepairScan,
 } from "../schemas/apiSchemas";
+import { ChunkedSqlViewer } from "./ChunkedSqlViewer";
 import { RunlistDdlPanel } from "./RunlistDdlPanel";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { PaginationBar } from "./ui/pagination-bar";
-import { SqlCodeBlock } from "./ui/sql-code-block";
 
 type Selection =
   | { kind: "all" }
@@ -44,9 +44,6 @@ export function RepairView({ scan, onScanLoaded }: Props) {
   const [scanError, setScanError] = useState<string | null>(null);
   const [files, setFiles] = useState<UiRepairFileItem[]>([]);
   const [selection, setSelection] = useState<Selection>({ kind: "all" });
-  const [fileSql, setFileSql] = useState<string>("");
-  const [fileLoading, setFileLoading] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
   const { copied: copiedCmd, copy: copyCli } = useCopyToClipboard(1800);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -80,32 +77,6 @@ export function RepairView({ scan, onScanLoaded }: Props) {
     };
   }, []);
 
-  useEffect(() => {
-    if (selection.kind !== "file") {
-      return;
-    }
-
-    const controller = new AbortController();
-    setFileLoading(true);
-    setFileError(null);
-    fetch(API_ROUTES.repairFileSql(selection.fileName), { signal: controller.signal })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.text();
-      })
-      .then((text) => {
-        setFileSql(text);
-        setFileLoading(false);
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        setFileError(err instanceof Error ? err.message : String(err));
-        setFileLoading(false);
-      });
-
-    return () => controller.abort();
-  }, [selection]);
-
   const activeRegistryFilter = selection.kind === "registry" ? selection.registryName : undefined;
 
   const runLiveScan = async (opts?: {
@@ -134,6 +105,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
           offset: nextOffset,
           limit: nextLimit,
           refresh: opts?.refresh,
+          includeSql: false,
         }),
         UiRepairScanSchema,
         controller.signal
@@ -331,11 +303,6 @@ export function RepairView({ scan, onScanLoaded }: Props) {
 
   const displayedItems = scan?.registriesWithMissing.flatMap((r) => r.missingObjects) ?? [];
 
-  const displayedSql =
-    selection.kind === "registry"
-      ? scan?.registriesWithMissing.find((r) => r.registryName === selection.registryName)?.repairSql ?? ""
-      : scan?.combinedRepairSql ?? "";
-
   const headerTitle =
     selection.kind === "registry" ? selection.registryName : "All Missing Objects";
 
@@ -388,18 +355,17 @@ export function RepairView({ scan, onScanLoaded }: Props) {
               checkLiveUrl={API_ROUTES.repairFileCheckLive(selection.fileName)}
               showHistoryBadge={false}
             />
-            <CardContent className="pt-4">
-              {fileLoading ? (
-                <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Loading repair script...
-                </div>
-              ) : fileError ? (
-                <div className="text-xs text-rose-500">{fileError}</div>
-              ) : (
-                <SqlCodeBlock code={fileSql} />
-              )}
-            </CardContent>
+            <ChunkedSqlViewer
+              cacheKey={`repair-file:${selection.fileName}`}
+              chunkUrl={(chunkOffset, chunkLines) =>
+                API_ROUTES.repairFileSqlChunk(selection.fileName, chunkOffset, chunkLines)
+              }
+              rawUrl={API_ROUTES.repairFileSqlRaw(selection.fileName)}
+              searchUrl={(q, fromLine, maxMatches) =>
+                API_ROUTES.repairFileSqlSearch(selection.fileName, q, fromLine, maxMatches)
+              }
+              emptyLabel="Repair script is empty."
+            />
           </Card>
         ) : scanError || (scan && (!scan.connected || scan.error)) ? (
           <Card className="max-w-3xl mx-auto">
@@ -537,15 +503,29 @@ export function RepairView({ scan, onScanLoaded }: Props) {
               />
             </Card>
 
-            <Card>
+            <Card className="overflow-hidden">
               <CardHeader className="py-3">
                 <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Repair SQL Preview (Idempotent · Read-only)
                 </CardTitle>
               </CardHeader>
-              <CardContent className="pt-0">
-                <SqlCodeBlock code={displayedSql} />
-              </CardContent>
+              <ChunkedSqlViewer
+                cacheKey={`repair-scan:${activeRegistryFilter ?? "ALL"}:${debouncedSearch}:${scan.elapsedMs}:${filteredMissing}`}
+                chunkUrl={(chunkOffset, chunkLines) =>
+                  API_ROUTES.repairScanSqlChunk(activeRegistryFilter, debouncedSearch || undefined, chunkOffset, chunkLines)
+                }
+                rawUrl={API_ROUTES.repairScanSqlRaw(activeRegistryFilter, debouncedSearch || undefined)}
+                searchUrl={(q, fromLine, maxMatches) =>
+                  API_ROUTES.repairScanSqlSearch(
+                    activeRegistryFilter,
+                    debouncedSearch || undefined,
+                    q,
+                    fromLine,
+                    maxMatches
+                  )
+                }
+                emptyLabel="No repair SQL generated for the current filter."
+              />
             </Card>
           </div>
         )}

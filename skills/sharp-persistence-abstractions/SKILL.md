@@ -121,8 +121,8 @@ var saved = await orderRepo.Query().Where(x => x.Id == order.Id).GetFirstOrDefau
 - `[Entity]` - built-in attribute for ungrouped / single-registry projects. Set `[Entity(ReadOnly = true)]` to automatically exclude read-only reference/view entities from migrations.
 - `[Entity<TGroup>]` where `TGroup : struct, IEntityGroup` - typed per-module/group discovery (e.g., `public readonly record struct BillingGroup : IEntityGroup;`), paired 1-to-1 with `[EntityRegistry<TGroup>]` and also supporting `ReadOnly = true`.
 - `[assembly: DisableEntityDiscovery]` (or MSBuild `<DisableEntityDiscovery>true</DisableEntityDiscovery>`) - opts an assembly out of source generation.
-- `IUnitOfWork`: `Save()`, `SaveAsync(ct)`, `BeginTransaction(...)`, `BeginTransactionAsync(...)`, `UseTransactionAsync(dbTransaction, ct)`, and `CurrentTransaction`.
-- Value objects: `EntityKey<TKey>` (`Id`), `KeyData<TKey, TData>` (`Key`, `Data`), and `PagedData<T>` (`Items`, `TotalCount`, `Page`, `Limit`).
+- `[HideFromDbContextAssemblyScan]` - excludes an EF Core entity configuration from `ModelBuilder.ApplyScannedConfigurationsFromAssembly(...)`.
+- Value objects: `EntityKey<TKey>` (`Key`), `KeyData<TKey, TData>` (`Key`, `Data`), and `PagedData<T>` (`Payload`, `TotalCount`).
 
 ```csharp
 using SharpPersistence.Attributes;

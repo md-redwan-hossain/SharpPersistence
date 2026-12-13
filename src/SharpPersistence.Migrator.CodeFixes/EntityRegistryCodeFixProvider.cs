@@ -89,6 +89,7 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
 
         var updated = CodeFixSyntaxHelpers.EnsureModifiers(classDecl, makeSealed: true, makePartial: true);
         updated = CodeFixSyntaxHelpers.EnsureBaseType(updated, KnownNames.Types.EntityRegistryInterface);
+        updated = EnsurePublicParameterlessConstructor(updated);
 
         var newRoot = CodeFixSyntaxHelpers.ReplaceWithPartialAncestors(root, classDecl, updated);
         newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorAbstractions);
@@ -109,11 +110,38 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
         var updated = CodeFixSyntaxHelpers.EnsureModifiers(classDecl, makeSealed: true);
 
         var entityType = CodeFixSyntaxHelpers.GetGenericAttributeTypeArgument(classDecl, KnownNames.Attributes.EntityConfiguration);
+        if (string.IsNullOrWhiteSpace(entityType))
+        {
+            var semanticModel = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
+            if (semanticModel?.GetDeclaredSymbol(classDecl, cancellationToken) is INamedTypeSymbol classSymbol)
+            {
+                foreach (var attr in classSymbol.GetAttributes())
+                {
+                    if (attr.AttributeClass is { IsGenericType: true, TypeArguments.Length: 1 } ac &&
+                        string.Equals(ac.Name, "EntityConfigurationAttribute", StringComparison.Ordinal) &&
+                        ac.TypeArguments[0].TypeKind != TypeKind.Error)
+                    {
+                        entityType = ac.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+                        break;
+                    }
+                }
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(entityType))
         {
             updated = CodeFixSyntaxHelpers.EnsureBaseType(updated, $"{KnownNames.Types.EntityConfigurationInterface}<{entityType}>");
         }
 
+        updated = EnsurePublicParameterlessConstructor(updated);
+
+        var newRoot = root.ReplaceNode(classDecl, updated);
+        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorAbstractions);
+        return document.WithSyntaxRoot(newRoot);
+    }
+
+    private static ClassDeclarationSyntax EnsurePublicParameterlessConstructor(ClassDeclarationSyntax updated)
+    {
         var ctors = updated.Members.OfType<ConstructorDeclarationSyntax>()
             .Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword))
             .ToList();
@@ -174,9 +202,7 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
             updated = updated.WithMembers(updated.Members.Insert(0, ctor));
         }
 
-        var newRoot = root.ReplaceNode(classDecl, updated);
-        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorAbstractions);
-        return document.WithSyntaxRoot(newRoot);
+        return updated;
     }
 
     private static async Task<Document> MakeTypePublicAsync(

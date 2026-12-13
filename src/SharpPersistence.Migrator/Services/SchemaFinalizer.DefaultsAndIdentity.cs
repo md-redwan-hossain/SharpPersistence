@@ -73,7 +73,7 @@ internal static partial class SchemaFinalizer
                 ? $"DATE '{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'"
                 : $"'{d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}'",
             TimeOnly t => dialect == SqlDialect.Oracle
-                ? $"INTERVAL '0 {t.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture)}' DAY(0) TO SECOND(7)"
+                ? $"INTERVAL '0 {t.ToString("HH:mm:ss.fffffff", CultureInfo.InvariantCulture)}' DAY(1) TO SECOND(7)"
                 : $"'{t.ToString("HH:mm:ss.ffffff", CultureInfo.InvariantCulture)}'",
             TimeSpan ts => dialect == SqlDialect.Oracle
                 ? FormatOracleIntervalLiteral(ts)

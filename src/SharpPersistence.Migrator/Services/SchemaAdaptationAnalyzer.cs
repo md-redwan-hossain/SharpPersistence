@@ -2,6 +2,7 @@ using System.Data.Common;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
+using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Services;
@@ -10,6 +11,15 @@ internal sealed class SchemaAdaptationAnalyzer
 {
     private readonly DbMigratorOptions _options;
     private readonly IMigrationDialect _dialect;
+
+    private bool UseCaseSensitiveIdentifiers =>
+        _options.Dialect == SqlDialect.PostgreSql &&
+        _options.IdentifierCase is SqlIdentifierCase.PascalCase or SqlIdentifierCase.CamelCase;
+
+    private StringComparer IdentifierComparer =>
+        UseCaseSensitiveIdentifiers
+            ? StringComparer.Ordinal
+            : StringComparer.OrdinalIgnoreCase;
 
     public SchemaAdaptationAnalyzer(DbMigratorOptions options)
     {
@@ -24,14 +34,31 @@ internal sealed class SchemaAdaptationAnalyzer
     {
         var scannedRegistries = RegistryDependencyResolver.SortAndScanTopologically(_options);
 
+        HashSet<int>? matchedRegistryIndices = null;
+        if (!string.IsNullOrWhiteSpace(registryFilter))
+        {
+            var registryTypes = scannedRegistries.Select(static s => s.Registry.GetType()).ToList();
+            var (isSuccess, matchedIndices, errorMessage) = MigrationScriptGenerator.TryResolveRegistryFilters(
+                registryTypes,
+                [registryFilter.Trim()]);
+            if (!isSuccess)
+            {
+                throw new InvalidOperationException(errorMessage);
+            }
+
+            matchedRegistryIndices = [.. matchedIndices];
+        }
+
         var allMappedTables = new List<(string RegistryName, TableSchema Table)>();
         var targetTables = new List<(string RegistryName, TableSchema Table)>();
+        var duplicateSimpleNames = MigrationScriptGenerator.FindDuplicateSimpleRegistryNames(
+            scannedRegistries.Select(static s => s.Registry).ToList());
 
-        foreach (var (registry, model) in scannedRegistries)
+        for (var i = 0; i < scannedRegistries.Count; i++)
         {
-            var registryName = registry.GetType().Name;
-            var matchesFilter = string.IsNullOrWhiteSpace(registryFilter) ||
-                                string.Equals(registryName, registryFilter.Trim(), StringComparison.OrdinalIgnoreCase);
+            var (registry, model) = scannedRegistries[i];
+            var registryName = MigrationScriptGenerator.GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
+            var matchesFilter = matchedRegistryIndices is null || matchedRegistryIndices.Contains(i);
 
             foreach (var table in model.Tables)
             {
@@ -275,9 +302,14 @@ internal sealed class SchemaAdaptationAnalyzer
         List<AdaptedColumnMismatch> mismatches,
         List<AdaptedUnmappedColumn> unmapped)
     {
-        var csharpCols = table.Columns
-            .Where(c => !c.IsSystemColumn)
-            .ToDictionary(c => c.ColumnName, StringComparer.OrdinalIgnoreCase);
+        var csharpCols = new Dictionary<string, ColumnSchema>(IdentifierComparer);
+        foreach (var c in table.Columns)
+        {
+            if (!c.IsSystemColumn)
+            {
+                csharpCols.TryAdd(c.ColumnName, c);
+            }
+        }
 
         foreach (var (liveColName, liveCol) in liveCols.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
         {
@@ -405,7 +437,7 @@ internal sealed class SchemaAdaptationAnalyzer
             fkByName.TryAdd(fk.Name, fk);
             var sig = BuildFkSignature(
                 fk.DependentColumns,
-                _dialect.NormalizeSchemaName(fk.PrincipalSchema),
+                ResolveEffectiveSchema(fk.PrincipalSchema, defaultSchema),
                 fk.PrincipalTable,
                 fk.PrincipalColumns);
             fkBySignature.TryAdd(sig, fk);
@@ -476,14 +508,15 @@ internal sealed class SchemaAdaptationAnalyzer
         }
     }
 
-    private static void AnalyzeIndexes(
+    private void AnalyzeIndexes(
         TableSchema table,
         LiveTableObjects liveObj,
         List<AdaptedConstraintSuggestion> suggestions)
     {
+        var comparer = IdentifierComparer;
         var colToProp = BuildColumnToPropertyMap(table);
-        var idxByName = new Dictionary<string, IndexSchema>(table.Indexes.Count, StringComparer.OrdinalIgnoreCase);
-        var idxByCols = new Dictionary<string, IndexSchema>(table.Indexes.Count, StringComparer.OrdinalIgnoreCase);
+        var idxByName = new Dictionary<string, IndexSchema>(table.Indexes.Count, comparer);
+        var idxByCols = new Dictionary<string, IndexSchema>(table.Indexes.Count, comparer);
         foreach (var idx in table.Indexes)
         {
             idxByName.TryAdd(idx.Name, idx);
@@ -507,7 +540,19 @@ internal sealed class SchemaAdaptationAnalyzer
 
             if (matchedByName is not null && matchedByName.IsUnique == liveIdx.IsUnique)
             {
-                continue;
+                var expectedKeyDisplay = matchedByName.Keys.Select(static k => k.DisplayText).ToList();
+                var columnsMatch = matchedByName.HasExpressionKeys || liveIdx.HasExpressionKey
+                    ? SchemaDriftVerifier.AreIndexExpressionsEqual(
+                        expectedKeyDisplay,
+                        liveIdx.KeyColumns,
+                        matchedByName.HasExpressionKeys,
+                        liveIdx.HasExpressionKey)
+                    : expectedKeyDisplay.SequenceEqual(liveIdx.KeyColumns, comparer);
+
+                if (columnsMatch)
+                {
+                    continue;
+                }
             }
 
             IndexSchema? matchedByColumns = null;
@@ -541,7 +586,9 @@ internal sealed class SchemaAdaptationAnalyzer
                 : string.Join(", ", liveIdx.KeyColumns);
             var uniqueLabel = liveIdx.IsUnique ? "UNIQUE INDEX" : "INDEX";
             var summary = matchedByName is not null
-                ? $"{uniqueLabel} ({colsLabel}) uniqueness differs from C#."
+                ? matchedByName.IsUnique != liveIdx.IsUnique
+                    ? $"{uniqueLabel} ({colsLabel}) uniqueness differs from C#."
+                    : $"{uniqueLabel} ({colsLabel}) key columns or expression differ from C#."
                 : matchedByColumns is not null
                     ? matchedByColumns.IsUnique == liveIdx.IsUnique
                         ? $"{uniqueLabel} ({colsLabel}) exists in DB as '{liveIdx.Name}', but C# expects '{matchedByColumns.Name}' (add .HasDatabaseName(\"{liveIdx.Name}\"))."

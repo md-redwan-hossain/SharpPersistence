@@ -50,13 +50,7 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
         {
             foreach (var (paramName, rawVal) in table.StorageParameters)
             {
-                ApplyStorageParameter(
-                    rawVal,
-                    val => entityBuilder.HasStorageParameter(paramName, val),
-                    val => entityBuilder.HasStorageParameter(paramName, val),
-                    val => entityBuilder.HasStorageParameter(paramName, val),
-                    val => entityBuilder.HasStorageParameter(paramName, val),
-                    val => entityBuilder.HasStorageParameter(paramName, val));
+                entityBuilder.HasStorageParameter(paramName, ParseStorageParameterValue(rawVal));
             }
         }
     }
@@ -111,44 +105,34 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
         {
             foreach (var (paramName, rawVal) in index.StorageParameters)
             {
-                ApplyStorageParameter(
-                    rawVal,
-                    val => indexBuilder.HasStorageParameter(paramName, val),
-                    val => indexBuilder.HasStorageParameter(paramName, val),
-                    val => indexBuilder.HasStorageParameter(paramName, val),
-                    val => indexBuilder.HasStorageParameter(paramName, val),
-                    val => indexBuilder.HasStorageParameter(paramName, val));
+                indexBuilder.HasStorageParameter(paramName, ParseStorageParameterValue(rawVal));
             }
         }
     }
 
-    private static void ApplyStorageParameter(
-        string rawVal,
-        Action<bool> setBool,
-        Action<int> setInt,
-        Action<long> setLong,
-        Action<double> setDouble,
-        Action<string> setString)
+    private static object ParseStorageParameterValue(string rawVal)
     {
         if (bool.TryParse(rawVal, out var boolVal))
         {
-            setBool(boolVal);
+            return boolVal;
         }
-        else if (int.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intVal))
+
+        if (int.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var intVal))
         {
-            setInt(intVal);
+            return intVal;
         }
-        else if (long.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var longVal))
+
+        if (long.TryParse(rawVal, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var longVal))
         {
-            setLong(longVal);
+            return longVal;
         }
-        else if (double.TryParse(rawVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleVal))
+
+        if (double.TryParse(rawVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var doubleVal) &&
+            double.IsFinite(doubleVal))
         {
-            setDouble(doubleVal);
+            return doubleVal;
         }
-        else
-        {
-            setString(rawVal);
-        }
+
+        return rawVal;
     }
 }

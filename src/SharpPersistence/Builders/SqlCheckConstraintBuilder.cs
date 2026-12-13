@@ -52,6 +52,14 @@ public sealed class SqlEntityScope<TEntity>
             ? unary.Operand
             : selector.Body;
 
+        if (body is MemberExpression nullableValue &&
+            nullableValue.Member.Name == nameof(Nullable<int>.Value) &&
+            nullableValue.Expression is { } nullableTarget &&
+            Nullable.GetUnderlyingType(nullableTarget.Type) is not null)
+        {
+            body = nullableTarget;
+        }
+
         if (body is not MemberExpression member)
         {
             throw new ArgumentException("Expression must be a property or field access.", nameof(selector));
@@ -77,6 +85,14 @@ public sealed class SqlEntityScope<TEntity>
         var segments = new Stack<string>();
         while (current is MemberExpression member)
         {
+            if (member.Member.Name == nameof(Nullable<int>.Value) &&
+                member.Expression is { } nullableTarget &&
+                Nullable.GetUnderlyingType(nullableTarget.Type) is not null)
+            {
+                current = nullableTarget;
+                continue;
+            }
+
             segments.Push(member.Member.Name);
             current = member.Expression;
         }

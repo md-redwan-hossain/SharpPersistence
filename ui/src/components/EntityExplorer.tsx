@@ -64,12 +64,26 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
   const [loadingProvenance, setLoadingProvenance] = useState(false);
   const [provenanceError, setProvenanceError] = useState<string | null>(null);
   const [loadedTablesByRegistry, setLoadedTablesByRegistry] = useState<Record<string, UiTableSummary[]>>({});
+  const [registryPageLoaded, setRegistryPageLoaded] = useState<Record<string, boolean>>({});
   const [registryOffsets, setRegistryOffsets] = useState<Record<string, number>>({});
   const [registryHasMore, setRegistryHasMore] = useState<Record<string, boolean>>({});
   const [loadingRegistries, setLoadingRegistries] = useState<Record<string, boolean>>({});
   const [registryLoadErrors, setRegistryLoadErrors] = useState<Record<string, string | null>>({});
   const [searchedTablesByRegistry, setSearchedTablesByRegistry] = useState<Record<string, UiTableSummary[]>>({});
   const loadingRegistriesRef = useRef<Set<string>>(new Set());
+  const registryAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const jumpToTargetAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      for (const controller of registryAbortControllersRef.current.values()) {
+        controller.abort();
+      }
+      registryAbortControllersRef.current.clear();
+      jumpToTargetAbortRef.current?.abort();
+      jumpToTargetAbortRef.current = null;
+    };
+  }, []);
 
   const loadRegistryPage = (regName: string, offset: number) => {
     const reg = overview.registries.find((r) => r.name === regName);
@@ -77,14 +91,20 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
       return;
     }
 
+    registryAbortControllersRef.current.get(regName)?.abort();
+    const controller = new AbortController();
+    registryAbortControllersRef.current.set(regName, controller);
+
     loadingRegistriesRef.current.add(regName);
     setLoadingRegistries((prev) => ({ ...prev, [regName]: true }));
     setRegistryLoadErrors((prev) => ({ ...prev, [regName]: null }));
     fetchValidatedJson(
       API_ROUTES.registryTables(regName, { offset, limit: REGISTRY_FETCH_PAGE_SIZE }),
-      UiTableSummaryArraySchema
+      UiTableSummaryArraySchema,
+      controller.signal
     )
       .then((page) => {
+        if (controller.signal.aborted) return;
         const totalExpected = reg.totalTableCount ?? page.length;
         const nextOffset = offset + page.length;
         setLoadedTablesByRegistry((prev) => {
@@ -104,6 +124,9 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
           }
           return { ...prev, [regName]: merged };
         });
+        if (offset === 0) {
+          setRegistryPageLoaded((prev) => ({ ...prev, [regName]: true }));
+        }
         setRegistryOffsets((prev) => ({ ...prev, [regName]: nextOffset }));
         setRegistryHasMore((prev) => ({
           ...prev,
@@ -111,20 +134,26 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
         }));
       })
       .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
         setRegistryLoadErrors((prev) => ({
           ...prev,
           [regName]: err instanceof Error ? err.message : String(err),
         }));
       })
       .finally(() => {
+        if (registryAbortControllersRef.current.get(regName) === controller) {
+          registryAbortControllersRef.current.delete(regName);
+        }
         loadingRegistriesRef.current.delete(regName);
-        setLoadingRegistries((prev) => ({ ...prev, [regName]: false }));
+        if (!controller.signal.aborted) {
+          setLoadingRegistries((prev) => ({ ...prev, [regName]: false }));
+        }
       });
   };
 
   const ensureRegistryLoaded = (regName: string) => {
     const reg = overview.registries.find((r) => r.name === regName);
-    if (!reg || (reg.tablesLoaded ?? true) || loadedTablesByRegistry[regName] || loadingRegistriesRef.current.has(regName)) {
+    if (!reg || (reg.tablesLoaded ?? true) || registryPageLoaded[regName] || loadingRegistriesRef.current.has(regName)) {
       return;
     }
     loadRegistryPage(regName, 0);
@@ -169,7 +198,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
     () =>
       overview.registries.map((r) => {
         const cached = loadedTablesByRegistry[r.name];
-        const tablesLoaded = (r.tablesLoaded ?? true) || Boolean(cached);
+        const tablesLoaded = (r.tablesLoaded ?? true) || Boolean(registryPageLoaded[r.name]);
         const tables = cached ?? r.tables;
         const readOnlyCount = r.readOnlyTableCount ?? tables.filter((t) => t.excludeFromMigrations).length;
         const totalCount = r.totalTableCount ?? tables.length;
@@ -183,7 +212,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
           readOnlyCount,
         };
       }),
-    [overview.registries, loadedTablesByRegistry]
+    [overview.registries, loadedTablesByRegistry, registryPageLoaded]
   );
 
   const allSummaries = useMemo(
@@ -336,14 +365,22 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
               inFlight.delete(cacheKey);
             }
             if (controller.signal.aborted) return;
-            setSearchedTablesByRegistry((prev) => ({ ...prev, [cacheKey]: matches }));
+            setSearchedTablesByRegistry((prev) => {
+              const next = { ...prev, [cacheKey]: matches };
+              const keys = Object.keys(next);
+              if (keys.length > 50) {
+                const overflow = keys.length - 50;
+                for (let i = 0; i < overflow; i++) {
+                  if (keys[i] !== cacheKey) delete next[keys[i]];
+                }
+              }
+              return next;
+            });
           })
           .catch(() => {
             if (inFlight.get(cacheKey) === controller) {
               inFlight.delete(cacheKey);
             }
-            if (controller.signal.aborted) return;
-            setSearchedTablesByRegistry((prev) => ({ ...prev, [cacheKey]: [] }));
           });
       }
     }
@@ -526,8 +563,12 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
 
     const q = principalEntity || principalTable;
     if (!q) return;
-    fetchValidatedJson(API_ROUTES.search(q), UiSearchResponseSchema)
+    jumpToTargetAbortRef.current?.abort();
+    const controller = new AbortController();
+    jumpToTargetAbortRef.current = controller;
+    fetchValidatedJson(API_ROUTES.search(q), UiSearchResponseSchema, controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         const hit =
           res.hits.find(
             (h) =>
@@ -544,7 +585,12 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
         }
       })
       .catch(() => {
-        // Ignore transient lookup failure on FK jump
+        // Ignore transient or aborted lookup failure on FK jump
+      })
+      .finally(() => {
+        if (jumpToTargetAbortRef.current === controller) {
+          jumpToTargetAbortRef.current = null;
+        }
       });
   };
 
@@ -798,7 +844,7 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
           </span>
         </Button>
         <span className="text-[11px] font-mono tabular-nums text-muted-foreground">
-          {allSummaries.length} entities
+          {overview.totalEntities} entities
         </span>
       </div>
 

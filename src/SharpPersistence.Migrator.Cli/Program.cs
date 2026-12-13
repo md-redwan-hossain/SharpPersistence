@@ -34,7 +34,7 @@ Console.CancelKeyPress += (_, e) =>
 try
 {
     var app = CliAppFactory.Create();
-    return await app.RunAsync(args);
+    return await app.RunAsync(args, cts.Token);
 }
 catch (OperationCanceledException)
 {

@@ -744,4 +744,117 @@ public sealed class AuditBugFixRegressionTests
         Assert.False(SharpPersistence.Migrator.Cli.Ui.UiCommand.IsAllowedUiRequest("127.0.0.1:5289", true, "POST", "http://localhost:5173", "same-site", port, false));
         Assert.True(SharpPersistence.Migrator.Cli.Ui.UiCommand.IsAllowedUiRequest("127.0.0.1:5289", true, "POST", "http://localhost:5173", "same-site", port, true));
     }
+
+    [Fact]
+    public void SqlScriptDependencyAnalyzer_StitchesOracleClobChunks_AndTracksAlterTableRename()
+    {
+        const string clobScript = """
+            DECLARE
+                v_cnt NUMBER := 0;
+                v_sql CLOB;
+            BEGIN
+                SELECT COUNT(*) INTO v_cnt FROM USER_TABLES WHERE TABLE_NAME = 'HUGE_INVOICES';
+                IF v_cnt = 0 THEN
+                    v_sql := EMPTY_CLOB();
+                    v_sql := v_sql || TO_CLOB('CREATE TABLE "APP"."HUGE_');
+                    v_sql := v_sql || TO_CLOB('INVOICES" ("ID" NUMBER(19) NOT NULL, "CUSTOMER_ID" NUMBER(19) REFERENCES "APP"."CUSTOMERS"("ID"))');
+                    EXECUTE IMMEDIATE v_sql;
+                END IF;
+            END;
+            /
+            ALTER TABLE "APP"."LEGACY_ORDERS" RENAME TO "ARCHIVED_ORDERS";
+            """;
+
+        var profile = SqlScriptDependencyAnalyzer.AnalyzeScript(clobScript);
+
+        Assert.Contains("APP.HUGE_INVOICES", profile.ProvidesTables);
+        Assert.Contains("APP.CUSTOMERS", profile.RequiresTables);
+        Assert.Contains("APP.ARCHIVED_ORDERS", profile.ProvidesTables);
+        Assert.Contains("APP.LEGACY_ORDERS", profile.DropsTables);
+    }
+
+    [Fact]
+    public void MigrationUndoService_LaterStatementsReferenceTableColumn_DistinguishesOwnColumnFromReferencedTable()
+    {
+        // Later script creates invoices with its own "status" column and an FK to orders("id") -> must NOT match orders.status.
+        var unrelatedSharedColumn = new[]
+        {
+            """CREATE TABLE "public"."invoices" ("id" integer PRIMARY KEY, "order_id" integer REFERENCES "public"."orders"("id"), "status" text NOT NULL)"""
+        };
+        Assert.False(MigrationUndoService.LaterStatementsReferenceTableColumn(unrelatedSharedColumn, "public.orders", "status", "public"));
+
+        // Later script adds FK referencing orders("status") -> MUST match orders.status.
+        var fkToAddedColumn = new[]
+        {
+            """CREATE TABLE "public"."invoices" ("id" integer PRIMARY KEY, "order_status" text REFERENCES "public"."orders"("status"))"""
+        };
+        Assert.True(MigrationUndoService.LaterStatementsReferenceTableColumn(fkToAddedColumn, "public.orders", "status", "public"));
+
+        // Later script creates an index on orders("status") -> MUST match orders.status.
+        var indexOnAddedColumn = new[]
+        {
+            """CREATE INDEX "ix_orders_status" ON "public"."orders" ("status")"""
+        };
+        Assert.True(MigrationUndoService.LaterStatementsReferenceTableColumn(indexOnAddedColumn, "public.orders", "status", "public"));
+
+        // Later script references orders.status in a qualified expression -> MUST match orders.status.
+        var qualifiedRef = new[]
+        {
+            """CREATE VIEW "public"."v_orders" AS SELECT "orders"."status" FROM "public"."orders" """
+        };
+        Assert.True(MigrationUndoService.LaterStatementsReferenceTableColumn(qualifiedRef, "public.orders", "status", "public"));
+    }
+
+    [Fact]
+    public void PostgresDialectGenerator_AlterExtensionSchemaOp_IsIdempotent()
+    {
+        var generator = new SharpPersistence.Migrator.Dialects.PostgresDialectGenerator();
+        var sql = generator.GenerateSql(
+            [new SharpPersistence.Migrator.Diffing.AlterExtensionSchemaOp("pg_trgm", "extensions")]);
+
+        Assert.Contains("DO $$", sql, StringComparison.Ordinal);
+        Assert.Contains("FROM pg_extension e", sql, StringComparison.Ordinal);
+        Assert.Contains("WHERE e.extname = 'pg_trgm' AND n.nspname <> 'extensions'", sql, StringComparison.Ordinal);
+        Assert.Contains("""ALTER EXTENSION "pg_trgm" SET SCHEMA "extensions";""", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ScriptRepairService_CreateTableColumnRename_DoesNotCorruptSqlDataTypes()
+    {
+        var t0 = DateTime.UtcNow;
+        var scripts = new List<SharpPersistence.Migrator.Cli.AppliedScriptInput>
+        {
+            new(
+                Guid.NewGuid(),
+                "EventsRegistry",
+                "001_init.sql",
+                t0,
+                """
+                CREATE TABLE IF NOT EXISTS "public"."events" (
+                    "id" integer NOT NULL,
+                    "date" date NOT NULL,
+                    "created_date" date NOT NULL,
+                    CONSTRAINT "pk_events" PRIMARY KEY ("id"),
+                    CONSTRAINT "ck_events_date" CHECK ("date" IS NOT NULL)
+                );
+                """),
+            new(
+                Guid.NewGuid(),
+                "EventsRegistry",
+                "002_rename.sql",
+                t0.AddMinutes(5),
+                """
+                ALTER TABLE "public"."events" RENAME COLUMN "date" TO "event_date";
+                """)
+        };
+
+        var surviving = SharpPersistence.Migrator.Cli.ScriptRepairService.ComputeSurvivingStatements(
+            scripts,
+            SharpPersistence.Enums.SqlDialect.PostgreSql);
+        var tableEntry = Assert.Single(surviving, e => e.Statement.ObjectType == "Table");
+        Assert.Contains("\"event_date\" date NOT NULL", tableEntry.Statement.Sql, StringComparison.Ordinal);
+        Assert.Contains("\"created_date\" date NOT NULL", tableEntry.Statement.Sql, StringComparison.Ordinal);
+        Assert.Contains("CHECK (\"event_date\" IS NOT NULL)", tableEntry.Statement.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("event_date NOT NULL", tableEntry.Statement.Sql, StringComparison.Ordinal);
+    }
 }

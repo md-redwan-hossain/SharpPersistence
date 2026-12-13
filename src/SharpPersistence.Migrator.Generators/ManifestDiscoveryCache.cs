@@ -260,7 +260,40 @@ internal static class ManifestDiscoveryCache
             slot = (baseSlot + (Interlocked.Increment(ref _evictCounter) & (ProbeWindow - 1))) & SetCacheMask;
         }
 
-        Volatile.Write(ref SetCache[slot], newEntry);
+        // Atomically merge with any concurrent update to the same reference set in this slot.
+        while (true)
+        {
+            var current = Volatile.Read(ref SetCache[slot]);
+            var candidate = newEntry;
+            if (current is not null &&
+                current.RefHashCode == refHashCode &&
+                current.Refs.Length == refAsms.Length &&
+                string.Equals(current.AssemblyName, assemblyName, StringComparison.Ordinal) &&
+                RefsMatch(current.Refs, refAsms))
+            {
+                var nextManifests = current.IncludeManifests || newEntry.IncludeManifests;
+                var nextAggregators = current.IncludeAggregators || newEntry.IncludeAggregators;
+                if (nextManifests != newEntry.IncludeManifests || nextAggregators != newEntry.IncludeAggregators)
+                {
+                    candidate = new ReferencedSetCacheEntry
+                    {
+                        AssemblyName = assemblyName,
+                        RefHashCode = refHashCode,
+                        Refs = current.Refs,
+                        IncludeManifests = nextManifests,
+                        IncludeAggregators = nextAggregators,
+                        ManifestEntries = newEntry.IncludeManifests ? newEntry.ManifestEntries : current.ManifestEntries,
+                        AggregatorRegistries = newEntry.IncludeAggregators ? newEntry.AggregatorRegistries : current.AggregatorRegistries,
+                        AggregatorReplacements = newEntry.IncludeAggregators ? newEntry.AggregatorReplacements : current.AggregatorReplacements
+                    };
+                }
+            }
+
+            if (ReferenceEquals(Interlocked.CompareExchange(ref SetCache[slot], candidate, current), current))
+            {
+                break;
+            }
+        }
 
         return (
             includeManifests ? manifestEntries : EquatableArray<EquatableArray<LocalDiscoveredEntity>>.Empty,
@@ -383,7 +416,8 @@ internal static class ManifestDiscoveryCache
             cancellationToken.ThrowIfCancellationRequested();
             if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityIndexAttribute", "SharpPersistence.Attributes") ||
                 entryAttr.ConstructorArguments.Length < 2 ||
-                entryAttr.ConstructorArguments[0].Value is not INamedTypeSymbol groupSym)
+                entryAttr.ConstructorArguments[0].Value is not INamedTypeSymbol groupSym ||
+                groupSym.TypeKind == TypeKind.Error)
             {
                 continue;
             }
@@ -397,7 +431,7 @@ internal static class ManifestDiscoveryCache
             var groupFullName = groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             foreach (var tc in entityArgs.Values)
             {
-                if (tc.Value is INamedTypeSymbol entitySym)
+                if (tc.Value is INamedTypeSymbol entitySym && entitySym.TypeKind != TypeKind.Error)
                 {
                     builder.Add(new LocalDiscoveredEntity
                     {
@@ -405,7 +439,7 @@ internal static class ManifestDiscoveryCache
                         FullTypeName = entitySym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                         SimpleName = entitySym.Name,
                         MarkedReadOnly = RoslynSymbolHelper.IsMarkedReadOnly(entitySym, groupSym),
-                        AllEntityAttrsReadOnly = AreAllEntityAttributesReadOnly(entitySym)
+                        IsPubliclyAccessible = SharedRoslynHelpers.IsPubliclyAccessible(entitySym)
                     });
                 }
             }
@@ -448,7 +482,7 @@ internal static class ManifestDiscoveryCache
 
             foreach (var tc in regArgs.Values)
             {
-                if (tc.Value is INamedTypeSymbol regSym)
+                if (tc.Value is INamedTypeSymbol regSym && regSym.TypeKind != TypeKind.Error)
                 {
                     var regFullName = regSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
                     builder.Add(regFullName);
@@ -482,7 +516,7 @@ internal static class ManifestDiscoveryCache
                 ? SharedRoslynHelpers.IsPubliclyAccessible(stubSym) && SharedRoslynHelpers.IsPubliclyAccessible(ownerSym)
                 : SharedRoslynHelpers.IsAccessibleFromGeneratedSource(stubSym) && SharedRoslynHelpers.IsAccessibleFromGeneratedSource(ownerSym);
 
-            var ownerReadOnly = AreAllEntityAttributesReadOnly(ownerSym);
+            var ownerReadOnly = RoslynSymbolHelper.AreAllEntityAttributesReadOnly(ownerSym);
             repBuilder.Add(new RegistryReplacementEntry
             {
                 RegistryFullTypeName = regFullName,
@@ -494,24 +528,6 @@ internal static class ManifestDiscoveryCache
                 BothAccessibleFromRoot = bothAccessible
             });
         }
-    }
-
-    internal static bool AreAllEntityAttributesReadOnly(INamedTypeSymbol entitySym)
-    {
-        var hasEntityAttr = false;
-        foreach (var attr in entitySym.GetAttributes())
-        {
-            if (IsAttributeMetadataName(attr.AttributeClass, "EntityAttribute", "SharpPersistence.Attributes"))
-            {
-                hasEntityAttr = true;
-                if (!RoslynSymbolHelper.GetNamedBool(attr, "ReadOnly", out _))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return hasEntityAttr;
     }
 
     private static readonly ConditionalWeakTable<Compilation, CompilationWellKnownSymbols> WellKnownCache = new();

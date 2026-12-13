@@ -11,6 +11,9 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex("""EXECUTE\s+IMMEDIATE\s+'((?:''|[^'])*)'""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex ExecuteImmediate();
 
+    [GeneratedRegex("""\bEXECUTE\s+IMMEDIATE\s+""", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex ExecuteImmediatePrefix();
+
     [GeneratedRegex("""\bTO_CLOB\s*\(\s*'((?:''|[^'])*)'\s*\)""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex ToClobLiteral();
 
@@ -71,8 +74,17 @@ internal static partial class SqlDdlPatterns
     [GeneratedRegex($"""\bMERGE\s+INTO\s+{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex MergeDml();
 
+    [GeneratedRegex("""\b(?:THEN\s+DELETE|DELETE\s+WHERE)\b""", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 2000)]
+    internal static partial Regex MergeDeleteClause();
+
+    [GeneratedRegex($"""\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 2000)]
+    internal static partial Regex TruncateTable();
+
     [GeneratedRegex($"""\bCREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?{Ident}(?:\s+(?:WITH\s+)?SCHEMA\s+{Ident})?""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex CreateExtension();
+
+    [GeneratedRegex($"""\bDROP\s+EXTENSION\s+(?:IF\s+EXISTS\s+)?{Ident}""", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 2000)]
+    internal static partial Regex DropExtension();
 
     [GeneratedRegex($"""(?:\bCONSTRAINT\s+{Ident}\s+)?FOREIGN\s+KEY\s*\([^)]+\)\s*REFERENCES\s+{Qualified}""", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     internal static partial Regex ForeignKeyReference();
@@ -422,6 +434,58 @@ internal static partial class SqlDdlPatterns
         return true;
     }
 
+    internal static List<string> ExtractExecuteImmediateBodies(string noComments)
+    {
+        var results = new List<string>();
+        foreach (Match m in ExecuteImmediatePrefix().Matches(noComments))
+        {
+            var pos = m.Index + m.Length;
+            if (pos >= noComments.Length)
+            {
+                continue;
+            }
+
+            if (TryReadOracleAltQuote(noComments, pos, out var endDelim, out var prefixLen))
+            {
+                var bodyStart = pos + prefixLen;
+                for (var i = bodyStart; i + 1 < noComments.Length; i++)
+                {
+                    if (noComments[i] == endDelim && noComments[i + 1] == '\'')
+                    {
+                        results.Add(noComments[bodyStart..i]);
+                        break;
+                    }
+                }
+            }
+            else if (noComments[pos] == '\'')
+            {
+                var sb = new StringBuilder();
+                for (var i = pos + 1; i < noComments.Length; i++)
+                {
+                    if (noComments[i] == '\'')
+                    {
+                        if (i + 1 < noComments.Length && noComments[i + 1] == '\'')
+                        {
+                            sb.Append('\'');
+                            i++;
+                        }
+                        else
+                        {
+                            results.Add(sb.ToString());
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        sb.Append(noComments[i]);
+                    }
+                }
+            }
+        }
+
+        return results;
+    }
+
     internal static IEnumerable<string> EnumerateSanitizedStatements(IEnumerable<string> statements)
     {
         foreach (var raw in statements)
@@ -432,12 +496,11 @@ internal static partial class SqlDdlPatterns
             }
 
             var noComments = StripComments(raw);
-            var execMatches = ExecuteImmediate().Matches(noComments);
-            if (execMatches.Count > 0)
+            var execBodies = ExtractExecuteImmediateBodies(noComments);
+            if (execBodies.Count > 0)
             {
-                foreach (Match m in execMatches)
+                foreach (var inner in execBodies)
                 {
-                    var inner = m.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal);
                     var sanitizedInner = StripCommentsAndLiterals(inner, stripDollarQuoted: false);
                     if (!string.IsNullOrWhiteSpace(sanitizedInner))
                     {

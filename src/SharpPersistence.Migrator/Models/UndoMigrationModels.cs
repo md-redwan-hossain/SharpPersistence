@@ -61,6 +61,8 @@ internal sealed class UndoLockState
     public string PatchPath { get; set; } = string.Empty;
     public int ProcessId { get; set; }
     public DateTimeOffset StartedAtUtc { get; set; }
+    public string? ExpectedRestoredSnapshotChecksum { get; set; }
+    public bool ExpectedRestoredSnapshotDeleted { get; set; }
     public List<UndoQueuedStep>? RemainingSteps { get; set; }
 }
 

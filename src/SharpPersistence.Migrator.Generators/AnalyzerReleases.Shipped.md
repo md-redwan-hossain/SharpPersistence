@@ -21,3 +21,11 @@ SPM013 | SharpPersistence.Migrator | Error | Custom DbContext constructor or OnM
 SPM014 | SharpPersistence.Migrator | Error | Calling IsRequired() on a property inside an optional OwnsOne navigation is not allowed
 SPM015 | SharpPersistence.Migrator | Error | ReplaceEntityTypes cannot replace a type with itself or with a ReadOnly entity type
 SPM016 | SharpPersistence.Migrator | Error | Concrete entity type referenced in registry Configure does not belong to that registry
+
+## Release 2.0.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SPM017 | SharpPersistence.Migrator | Error | DbContext decorated with BindEntityRegistry requires SharpPersistence.Migrator.EfCore.PostgreSql or SharpPersistence.Migrator.EfCore.Oracle to auto-generate OnModelCreating

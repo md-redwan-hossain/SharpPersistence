@@ -173,7 +173,7 @@ internal static class SqlLexicalScanner
                     i += advanceBy;
                 }
                 else if (c == '\'' && (i == start ||
-                         source[i - 1] is '[' or ',' or '(' or '|' or '+' or '-' or '*' or '/' or '%' or '=' or ':' or '<' or '>' or '!' ||
+                         source[i - 1] is '[' or ',' or '(' or '|' or '+' or '-' or '*' or '/' or '%' or '=' or ':' or '<' or '>' or '!' or '&' ||
                          char.IsWhiteSpace(source[i - 1]) ||
                          (source[i - 1] is 'N' or 'n' or 'B' or 'b' or 'X' or 'x' &&
                           (i - 1 == start || !IsIdentifierChar(source[i - 2])))))
@@ -366,7 +366,7 @@ internal static class SqlLexicalScanner
             return false;
         }
 
-        if (source[j] is ')' or ']')
+        if (source[j] == ']')
         {
             return true;
         }

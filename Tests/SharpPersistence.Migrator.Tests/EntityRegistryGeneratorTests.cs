@@ -727,7 +727,7 @@ public sealed class EntityRegistryGeneratorTests
 
         Assert.Contains("registry.Map<global::ReadOnlyEmitDemo.ReadOnlyWithConfig>(configClass: new global::ReadOnlyEmitDemo.ReadOnlyWithConfigConfiguration(), isReadOnly: true);", registryGen);
         Assert.Contains("registry.Map<global::ReadOnlyEmitDemo.ReadOnlyPlain>(isReadOnly: true);", registryGen);
-        Assert.Contains("registry.Map<global::ReadOnlyEmitDemo.MixedReadOnly>(isReadOnly: false);", registryGen);
+        Assert.Contains("registry.Map<global::ReadOnlyEmitDemo.MixedReadOnly>(isReadOnly: true);", registryGen);
     }
 
     [Fact]

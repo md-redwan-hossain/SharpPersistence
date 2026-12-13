@@ -54,12 +54,13 @@ public sealed class JsonPayloadBinderAnalyzer : DiagnosticAnalyzer
             return;
         }
 
-        if (context.SemanticModel.GetDeclaredSymbol(classDecl, context.CancellationToken) is not INamedTypeSymbol symbol)
+        if (context.SemanticModel.GetDeclaredSymbol(classDecl, context.CancellationToken) is not INamedTypeSymbol symbol ||
+            symbol.TypeKind == TypeKind.Error)
         {
             return;
         }
 
-        var contextTypes = new List<ITypeSymbol?>();
+        List<ITypeSymbol?>? contextTypes = null;
 
         foreach (var attrData in symbol.GetAttributes())
         {
@@ -72,18 +73,19 @@ public sealed class JsonPayloadBinderAnalyzer : DiagnosticAnalyzer
 
             if (attr is not null && SymbolEqualityComparer.Default.Equals(attrClass, attr))
             {
-                contextTypes.Add(null);
+                (contextTypes ??= []).Add(null);
             }
             else if (genericAttr is not null &&
                      attrClass.IsGenericType &&
                      SymbolEqualityComparer.Default.Equals(attrClass.OriginalDefinition, genericAttr) &&
-                     attrClass.TypeArguments.Length == 1)
+                     attrClass.TypeArguments.Length == 1 &&
+                     attrClass.TypeArguments[0].TypeKind != TypeKind.Error)
             {
-                contextTypes.Add(attrClass.TypeArguments[0]);
+                (contextTypes ??= []).Add(attrClass.TypeArguments[0]);
             }
         }
 
-        if (contextTypes.Count == 0)
+        if (contextTypes is null)
         {
             return;
         }
@@ -112,7 +114,9 @@ public sealed class JsonPayloadBinderAnalyzer : DiagnosticAnalyzer
                 ? ImmutableDictionary<string, string?>.Empty
                 : ImmutableDictionary<string, string?>.Empty.Add(
                     JsonPayloadKnownNames.ContextTypePropertyKey,
-                    contextType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    contextType.ToDisplayString(
+                        SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
+                            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier)));
 
             context.ReportDiagnostic(Diagnostic.Create(
                 JsonPayloadDiagnostics.MissingOrInvalidBindMethod,

@@ -166,6 +166,21 @@ internal sealed partial class PostgresDialectGenerator : ISqlDialectGenerator
                     sb.AppendLine();
                     break;
 
+                case AlterExtensionSchemaOp aext:
+                    var targetExtSchema = string.IsNullOrWhiteSpace(aext.NewSchema) ? "public" : aext.NewSchema;
+                    sb.AppendLine("DO $$");
+                    sb.AppendLine("BEGIN");
+                    sb.AppendLine("    IF EXISTS (");
+                    sb.AppendLine("        SELECT 1 FROM pg_extension e");
+                    sb.AppendLine("        JOIN pg_namespace n ON n.oid = e.extnamespace");
+                    sb.AppendLine($"        WHERE e.extname = '{EscapeLiteral(aext.Name)}' AND n.nspname <> '{EscapeLiteral(targetExtSchema)}'");
+                    sb.AppendLine("    ) THEN");
+                    sb.AppendLine($"        ALTER EXTENSION {Quote(aext.Name)} SET SCHEMA {Quote(targetExtSchema)};");
+                    sb.AppendLine("    END IF;");
+                    sb.AppendLine("END $$;");
+                    sb.AppendLine();
+                    break;
+
                 case DropExtensionOp dext:
                     sb.AppendLine($"DROP EXTENSION IF EXISTS {Quote(dext.Name)};");
                     sb.AppendLine();
@@ -221,7 +236,7 @@ internal sealed partial class PostgresDialectGenerator : ISqlDialectGenerator
                     break;
 
                 case DropTableOp d:
-                    sb.AppendLine($"DROP TABLE IF EXISTS {Qualify(d.Schema, d.TableName)} CASCADE;");
+                    sb.AppendLine($"DROP TABLE IF EXISTS {Qualify(d.Schema, d.TableName)};");
                     sb.AppendLine();
                     break;
 
@@ -678,19 +693,94 @@ internal sealed partial class PostgresDialectGenerator : ISqlDialectGenerator
         AppendDoBlock(sb, inner.ToString());
     }
 
+    private static void AppendSetSchemaStatement(
+        StringBuilder sb,
+        string indent,
+        string? fromSchema,
+        string tableName,
+        string? toSchema)
+    {
+        if (string.IsNullOrWhiteSpace(toSchema))
+        {
+            if (string.IsNullOrWhiteSpace(fromSchema))
+            {
+                sb.AppendLine(
+                    $"{indent}EXECUTE format('ALTER TABLE %I SET SCHEMA %I', '{EscapeLiteral(tableName)}', current_schema());");
+            }
+            else
+            {
+                sb.AppendLine(
+                    $"{indent}EXECUTE format('ALTER TABLE %I.%I SET SCHEMA %I', '{EscapeLiteral(fromSchema)}', '{EscapeLiteral(tableName)}', current_schema());");
+            }
+        }
+        else
+        {
+            sb.AppendLine($"{indent}ALTER TABLE {Qualify(fromSchema, tableName)} SET SCHEMA {Quote(toSchema)};");
+        }
+    }
+
     private static void AppendRenameTable(StringBuilder sb, RenameTableOp rt)
     {
         var oldNs = string.IsNullOrWhiteSpace(rt.OldSchema) ? null : rt.OldSchema;
         var newNs = string.IsNullOrWhiteSpace(rt.NewSchema) ? null : rt.NewSchema;
-        var currentSchema = rt.OldSchema;
+        var schemaChanged = !string.Equals(oldNs, newNs, StringComparison.Ordinal);
+        var nameChanged = !string.Equals(rt.OldTableName, rt.NewTableName, StringComparison.Ordinal);
 
-        if (!string.Equals(oldNs, newNs, StringComparison.Ordinal))
+        if (schemaChanged && !string.IsNullOrWhiteSpace(rt.NewSchema))
         {
-            if (!string.IsNullOrWhiteSpace(rt.NewSchema))
-            {
-                sb.AppendLine($"CREATE SCHEMA IF NOT EXISTS {Quote(rt.NewSchema)};");
-            }
+            sb.AppendLine($"CREATE SCHEMA IF NOT EXISTS {Quote(rt.NewSchema)};");
+        }
 
+        if (schemaChanged && nameChanged)
+        {
+            var hashHex = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(
+                    Encoding.UTF8.GetBytes($"{oldNs ?? string.Empty}.{rt.OldTableName}->{newNs ?? string.Empty}.{rt.NewTableName}")))[..12].ToLowerInvariant();
+            var tempName = $"__sp_mv_{hashHex}";
+
+            var inner = new StringBuilder();
+            inner.AppendLine("    IF EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine(
+                $"        WHERE {SchemaPredicate(rt.OldSchema)} AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
+            inner.AppendLine("    ) AND NOT EXISTS (");
+            inner.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
+            inner.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine(
+                $"        WHERE {SchemaPredicate(rt.NewSchema)} AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind IN ('r', 'p')");
+            inner.AppendLine("    ) THEN");
+            inner.AppendLine("        IF NOT EXISTS (");
+            inner.AppendLine("            SELECT 1 FROM pg_catalog.pg_class t");
+            inner.AppendLine("            JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
+            inner.AppendLine(
+                $"            WHERE {SchemaPredicate(rt.OldSchema)} AND t.relname = '{EscapeLiteral(rt.NewTableName)}'");
+            inner.AppendLine("        ) THEN");
+            inner.AppendLine(
+                $"            ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} RENAME TO {Quote(rt.NewTableName)};");
+            AppendSetSchemaStatement(inner, "            ", rt.OldSchema, rt.NewTableName, rt.NewSchema);
+            inner.AppendLine("        ELSE");
+            inner.AppendLine(
+                $"            ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} RENAME TO {Quote(tempName)};");
+            AppendSetSchemaStatement(inner, "            ", rt.OldSchema, tempName, rt.NewSchema);
+            if (string.IsNullOrWhiteSpace(rt.NewSchema))
+            {
+                inner.AppendLine(
+                    $"            EXECUTE format('ALTER TABLE %I.%I RENAME TO %I', current_schema(), '{EscapeLiteral(tempName)}', '{EscapeLiteral(rt.NewTableName)}');");
+            }
+            else
+            {
+                inner.AppendLine(
+                    $"            ALTER TABLE {Qualify(rt.NewSchema, tempName)} RENAME TO {Quote(rt.NewTableName)};");
+            }
+            inner.AppendLine("        END IF;");
+            inner.AppendLine("    END IF;");
+            AppendDoBlock(sb, inner.ToString());
+            return;
+        }
+
+        if (schemaChanged)
+        {
             var innerMove = new StringBuilder();
             innerMove.AppendLine("    IF EXISTS (");
             innerMove.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
@@ -703,45 +793,27 @@ internal sealed partial class PostgresDialectGenerator : ISqlDialectGenerator
             innerMove.AppendLine(
                 $"        WHERE {SchemaPredicate(rt.NewSchema)} AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
             innerMove.AppendLine("    ) THEN");
-            if (string.IsNullOrWhiteSpace(rt.NewSchema))
-            {
-                if (string.IsNullOrWhiteSpace(rt.OldSchema))
-                {
-                    innerMove.AppendLine(
-                        $"        EXECUTE format('ALTER TABLE %I SET SCHEMA %I', '{EscapeLiteral(rt.OldTableName)}', current_schema());");
-                }
-                else
-                {
-                    innerMove.AppendLine(
-                        $"        EXECUTE format('ALTER TABLE %I.%I SET SCHEMA %I', '{EscapeLiteral(rt.OldSchema)}', '{EscapeLiteral(rt.OldTableName)}', current_schema());");
-                }
-            }
-            else
-            {
-                innerMove.AppendLine($"        ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} SET SCHEMA {Quote(rt.NewSchema)};");
-            }
+            AppendSetSchemaStatement(innerMove, "        ", rt.OldSchema, rt.OldTableName, rt.NewSchema);
             innerMove.AppendLine("    END IF;");
             AppendDoBlock(sb, innerMove.ToString());
-
-            currentSchema = rt.NewSchema;
         }
 
-        if (!string.Equals(rt.OldTableName, rt.NewTableName, StringComparison.Ordinal))
+        if (nameChanged)
         {
             var innerRename = new StringBuilder();
             innerRename.AppendLine("    IF EXISTS (");
             innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerRename.AppendLine(
-                $"        WHERE {SchemaPredicate(currentSchema)} AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
+                $"        WHERE {SchemaPredicate(rt.OldSchema)} AND t.relname = '{EscapeLiteral(rt.OldTableName)}' AND t.relkind IN ('r', 'p')");
             innerRename.AppendLine("    ) AND NOT EXISTS (");
             innerRename.AppendLine("        SELECT 1 FROM pg_catalog.pg_class t");
             innerRename.AppendLine("        JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace");
             innerRename.AppendLine(
-                $"        WHERE {SchemaPredicate(currentSchema)} AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind IN ('r', 'p')");
+                $"        WHERE {SchemaPredicate(rt.OldSchema)} AND t.relname = '{EscapeLiteral(rt.NewTableName)}' AND t.relkind IN ('r', 'p')");
             innerRename.AppendLine("    ) THEN");
             innerRename.AppendLine(
-                $"        ALTER TABLE {Qualify(currentSchema, rt.OldTableName)} RENAME TO {Quote(rt.NewTableName)};");
+                $"        ALTER TABLE {Qualify(rt.OldSchema, rt.OldTableName)} RENAME TO {Quote(rt.NewTableName)};");
             innerRename.AppendLine("    END IF;");
             AppendDoBlock(sb, innerRename.ToString());
         }

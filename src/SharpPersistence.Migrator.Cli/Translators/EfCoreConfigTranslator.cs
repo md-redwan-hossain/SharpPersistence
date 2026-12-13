@@ -156,7 +156,8 @@ internal static partial class EfCoreConfigTranslator
         bool dryRun = false,
         bool addEntityConfigurationAttribute = true,
         string? targetNamespace = null,
-        bool overwrite = false)
+        bool overwrite = false,
+        CancellationToken cancellationToken = default)
     {
         var fullInput = PathGuard.EnsureReadableDirectory(inputDirectory, "--source-path");
         var rawOutput = string.IsNullOrWhiteSpace(outputDirectory)
@@ -169,9 +170,10 @@ internal static partial class EfCoreConfigTranslator
         var files = SourceFileEnumerator.EnumerateFiles(fullInput, "*.cs", fullOutputPrefix).ToList();
         var configFilePaths = new ConcurrentBag<string>();
         var targetEntities = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        var parallelOptions = new ParallelOptions { CancellationToken = cancellationToken };
 
         // Pass 1: stream files to identify EF configs and target entity names without holding syntax trees in memory.
-        Parallel.ForEach(files, file =>
+        Parallel.ForEach(files, parallelOptions, file =>
         {
             var source = File.ReadAllText(file);
             if (!source.Contains("IEntityTypeConfiguration", StringComparison.Ordinal))
@@ -201,12 +203,12 @@ internal static partial class EfCoreConfigTranslator
             }
         });
 
-        var entityPropertyTypes = WorkspaceEntityPropertyIndex.Build(fullInput, fullOutputPrefix, targetEntities.Keys);
+        var entityPropertyTypes = WorkspaceEntityPropertyIndex.Build(fullInput, fullOutputPrefix, targetEntities.Keys, cancellationToken);
         var bag = new ConcurrentBag<TranslatedEfCoreConfig>();
         var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
         // Pass 2: stream each config file, parse on demand, rewrite, and write to disk.
-        Parallel.ForEach(configFilePaths, file =>
+        Parallel.ForEach(configFilePaths, parallelOptions, file =>
         {
             var source = File.ReadAllText(file);
             var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
@@ -233,7 +235,7 @@ internal static partial class EfCoreConfigTranslator
                     {
                         $"Skipped writing '{relative}' because target file already exists (pass --force / overwrite: true to overwrite)."
                     };
-                    bag.Add(translated with { Warnings = warnings });
+                    bag.Add(translated with { TranslatedSource = string.Empty, Warnings = warnings });
                     return;
                 }
 
@@ -244,6 +246,8 @@ internal static partial class EfCoreConfigTranslator
                 }
 
                 File.WriteAllText(targetPath, translated.TranslatedSource, utf8NoBom);
+                bag.Add(translated with { TranslatedSource = string.Empty });
+                return;
             }
 
             bag.Add(translated);
@@ -496,6 +500,7 @@ internal static partial class EfCoreConfigTranslator
     {
         var existingNames = new HashSet<string>(StringComparer.Ordinal);
         var keptUsings = new List<UsingDirectiveSyntax>();
+        var preservedLeadingTrivia = SyntaxTriviaList.Empty;
 
         foreach (var u in root.Usings)
         {
@@ -503,6 +508,11 @@ internal static partial class EfCoreConfigTranslator
             if (string.Equals(name, "Microsoft.EntityFrameworkCore", StringComparison.Ordinal) ||
                 string.Equals(name, "Microsoft.EntityFrameworkCore.Metadata.Builders", StringComparison.Ordinal))
             {
+                if (preservedLeadingTrivia.Count == 0 && keptUsings.Count == 0 && u.HasLeadingTrivia)
+                {
+                    preservedLeadingTrivia = u.GetLeadingTrivia();
+                }
+
                 continue;
             }
 
@@ -543,7 +553,7 @@ internal static partial class EfCoreConfigTranslator
 
         if (state.UsesSqlColumnExtensions)
         {
-            requiredUsings.Add("SharpPersistence.Extensions");
+            requiredUsings.Add("SharpPersistence");
         }
 
         foreach (var req in requiredUsings)
@@ -554,6 +564,12 @@ internal static partial class EfCoreConfigTranslator
                     .WithUsingKeyword(SyntaxFactory.Token(SyntaxKind.UsingKeyword).WithTrailingTrivia(SyntaxFactory.Space))
                     .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken).WithTrailingTrivia(SyntaxFactory.EndOfLine(newline))));
             }
+        }
+
+        if (preservedLeadingTrivia.Count > 0 && keptUsings.Count > 0)
+        {
+            keptUsings[0] = keptUsings[0].WithLeadingTrivia(
+                preservedLeadingTrivia.AddRange(keptUsings[0].GetLeadingTrivia()));
         }
 
         return root.WithUsings(SyntaxFactory.List(keptUsings));

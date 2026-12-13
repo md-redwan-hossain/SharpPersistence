@@ -198,9 +198,10 @@ internal static class SchemaScanner
         }
 
         var allTables = results.SelectMany(static r => r.Item2.Tables).ToList();
-        if (allTables.Count > 1)
+        var allSequences = results.SelectMany(static r => r.Item2.Sequences ?? []).ToList();
+        if (allTables.Count > 1 || (allTables.Count > 0 && allSequences.Count > 0) || allSequences.Count > 1)
         {
-            SchemaFinalizer.ValidateSchemaWideIndexNames(allTables, dialect, validationErrors);
+            SchemaFinalizer.ValidateSchemaWideIndexNames(allTables, dialect, validationErrors, allSequences);
         }
 
         return results;

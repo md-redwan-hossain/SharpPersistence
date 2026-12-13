@@ -131,7 +131,8 @@ internal static class UndoSnapshotPatchBuilder
         string snapshotName,
         string? existingSnapshotJson,
         string generatedUpSql,
-        string? updatedSnapshotJson = null)
+        string? updatedSnapshotJson = null,
+        string? renamedFromSnapshot = null)
     {
         var postJson = updatedSnapshotJson ?? existingSnapshotJson;
         return new UndoSnapshotPatch
@@ -139,6 +140,7 @@ internal static class UndoSnapshotPatchBuilder
             ScriptId = scriptId.ToString("N"),
             SnapshotName = snapshotName,
             SnapshotExistedBefore = existingSnapshotJson is not null,
+            RenamedFromSnapshot = renamedFromSnapshot,
             GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
             PostSnapshotChecksum = postJson is not null
                 ? SnapshotJsonSerializer.ComputeSha256(postJson)
@@ -188,7 +190,7 @@ internal static class UndoSnapshotPatchBuilder
             ?? StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
             ?? new DbMigratorModel { Dialect = dialect };
 
-        ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
+        var savedHints = ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
 
         try
         {
@@ -214,6 +216,16 @@ internal static class UndoSnapshotPatchBuilder
                 oracleCompat,
                 forwardOperations,
                 oracleOptions);
+        }
+        finally
+        {
+            if (savedHints is not null)
+            {
+                for (var i = savedHints.Count - 1; i >= 0; i--)
+                {
+                    savedHints[i]();
+                }
+            }
         }
     }
 
@@ -443,58 +455,115 @@ internal static class UndoSnapshotPatchBuilder
         };
     }
 
-    private static void ApplyReverseRenameHints(
+    private static List<Action>? ApplyReverseRenameHints(
         DbMigratorModel previousModel,
         IReadOnlyList<SchemaOperation>? forwardOperations,
         SqlDialect dialect)
     {
         if (forwardOperations is null || forwardOperations.Count == 0 || previousModel.Tables.Count == 0)
         {
-            return;
+            return null;
         }
 
         var cmp = dialect == SqlDialect.PostgreSql ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        var tablesByKey = new Dictionary<(string Schema, string Table), TableSchema>();
-        foreach (var t in previousModel.Tables)
-        {
-            var ns = dialect == SqlDialect.PostgreSql && string.IsNullOrWhiteSpace(t.Schema)
-                ? "public"
-                : (t.Schema?.Trim() ?? string.Empty);
-            tablesByKey.TryAdd((dialect == SqlDialect.PostgreSql ? ns : ns.ToUpperInvariant(), dialect == SqlDialect.PostgreSql ? t.TableName : t.TableName.ToUpperInvariant()), t);
-        }
+        var colComparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
-        static (string Schema, string Table) NormKey(SqlDialect d, string? schema, string table)
+        static string NormSchema(SqlDialect d, string? schema)
         {
             var ns = d == SqlDialect.PostgreSql && string.IsNullOrWhiteSpace(schema)
                 ? "public"
                 : (schema?.Trim() ?? string.Empty);
-            return d == SqlDialect.PostgreSql ? (ns, table) : (ns.ToUpperInvariant(), table.ToUpperInvariant());
+            return d == SqlDialect.PostgreSql ? ns : ns.ToUpperInvariant();
         }
 
-        var tablesByNewKey = new Dictionary<(string Schema, string Table), TableSchema>();
+        static (string Schema, string Table) NormKey(SqlDialect d, string? schema, string table)
+        {
+            var ns = NormSchema(d, schema);
+            return d == SqlDialect.PostgreSql ? (ns, table) : (ns, table.ToUpperInvariant());
+        }
+
+        var currentTableAtKey = new Dictionary<(string Schema, string Table), TableSchema>();
+        foreach (var t in previousModel.Tables)
+        {
+            currentTableAtKey.TryAdd(NormKey(dialect, t.Schema, t.TableName), t);
+        }
+
+        var finalTableName = new Dictionary<TableSchema, (string? Schema, string Table)>();
+        var currentColsByTable = new Dictionary<TableSchema, Dictionary<string, ColumnSchema>>();
+        var finalColName = new Dictionary<ColumnSchema, string>();
+
         foreach (var op in forwardOperations)
         {
-            if (op is RenameTableOp rt &&
-                tablesByKey.TryGetValue(NormKey(dialect, rt.OldSchema, rt.OldTableName), out var renamedTable))
+            if (op is RenameTableOp rt)
             {
-                renamedTable.PreviousTableName = rt.NewTableName;
-                renamedTable.PreviousSchema = rt.NewSchema;
-                tablesByNewKey[NormKey(dialect, rt.NewSchema, rt.NewTableName)] = renamedTable;
+                var oldKey = NormKey(dialect, rt.OldSchema, rt.OldTableName);
+                if (currentTableAtKey.TryGetValue(oldKey, out var renamedTable))
+                {
+                    currentTableAtKey.Remove(oldKey);
+                    currentTableAtKey[NormKey(dialect, rt.NewSchema, rt.NewTableName)] = renamedTable;
+                    finalTableName[renamedTable] = (rt.NewSchema, rt.NewTableName);
+                }
             }
             else if (op is RenameColumnOp rc)
             {
                 var key = NormKey(dialect, rc.Schema, rc.TableName);
-                var targetTable = tablesByKey.GetValueOrDefault(key) ?? tablesByNewKey.GetValueOrDefault(key);
-                if (targetTable is not null)
+                if (currentTableAtKey.TryGetValue(key, out var targetTable))
                 {
-                    var oldCol = targetTable.Columns.FirstOrDefault(c => string.Equals(c.ColumnName, rc.OldName, cmp));
-                    if (oldCol is not null)
+                    if (!currentColsByTable.TryGetValue(targetTable, out var colMap))
                     {
-                        oldCol.PreviousColumnName = rc.NewName;
+                        colMap = new Dictionary<string, ColumnSchema>(colComparer);
+                        foreach (var c in targetTable.Columns)
+                        {
+                            colMap.TryAdd(c.ColumnName, c);
+                        }
+                        currentColsByTable[targetTable] = colMap;
+                    }
+
+                    if (colMap.TryGetValue(rc.OldName, out var col))
+                    {
+                        colMap.Remove(rc.OldName);
+                        colMap[rc.NewName] = col;
+                        finalColName[col] = rc.NewName;
                     }
                 }
             }
         }
+
+        List<Action>? restoreActions = null;
+        foreach (var (renamedTable, (newSchema, newTableName)) in finalTableName)
+        {
+            var tableChanged = !string.Equals(newTableName, renamedTable.TableName, cmp) ||
+                               !string.Equals(NormSchema(dialect, newSchema), NormSchema(dialect, renamedTable.Schema), cmp);
+            if (!tableChanged)
+            {
+                continue;
+            }
+
+            var origTableName = renamedTable.PreviousTableName;
+            var origSchema = renamedTable.PreviousSchema;
+            (restoreActions ??= []).Add(() =>
+            {
+                renamedTable.PreviousTableName = origTableName;
+                renamedTable.PreviousSchema = origSchema;
+            });
+
+            renamedTable.PreviousTableName = newTableName;
+            renamedTable.PreviousSchema = newSchema;
+        }
+
+        foreach (var (col, newColName) in finalColName)
+        {
+            if (string.Equals(newColName, col.ColumnName, cmp))
+            {
+                continue;
+            }
+
+            var origColName = col.PreviousColumnName;
+            (restoreActions ??= []).Add(() => col.PreviousColumnName = origColName);
+            col.PreviousColumnName = newColName;
+        }
+
+        return restoreActions;
     }
 
     public static string BuildGlobalUndoSql(
@@ -705,7 +774,7 @@ internal static class UndoSnapshotPatchBuilder
             return;
         }
 
-        string updatedJson;
+        string? updatedJson;
         if (modelCache is not null)
         {
             if (!modelCache.TryGetValue(snapshotPath, out var model))
@@ -715,26 +784,53 @@ internal static class UndoSnapshotPatchBuilder
             }
 
             ApplyPatchToModel(patch, model, dialect);
-            updatedJson = SnapshotJsonSerializer.SerializeSnapshot(model);
             modelCache.Remove(snapshotPath);
-            modelCache[targetPath] = model;
+            if (IsEmptyGlobalSnapshot(patch, model))
+            {
+                updatedJson = null;
+            }
+            else
+            {
+                updatedJson = SnapshotJsonSerializer.SerializeSnapshot(model);
+                modelCache[targetPath] = model;
+            }
         }
         else
         {
             var currentJson = File.ReadAllText(snapshotPath);
-            updatedJson = ApplyPatchInMemory(patch, currentJson, dialect)!;
+            updatedJson = ApplyPatchInMemory(patch, currentJson, dialect);
+        }
+
+        if (updatedJson is null)
+        {
+            if (File.Exists(snapshotPath))
+            {
+                File.Delete(snapshotPath);
+            }
+
+            return;
         }
 
         Directory.CreateDirectory(snapshotsDir);
         WriteAtomic(targetPath, updatedJson);
 
+        var pathComparison = OperatingSystem.IsLinux()
+            ? StringComparison.Ordinal
+            : StringComparison.OrdinalIgnoreCase;
         if (!string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot) &&
-            !string.Equals(Path.GetFullPath(targetPath), Path.GetFullPath(snapshotPath), StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(Path.GetFullPath(targetPath), Path.GetFullPath(snapshotPath), pathComparison) &&
             File.Exists(snapshotPath))
         {
             File.Delete(snapshotPath);
         }
     }
+
+    private static bool IsEmptyGlobalSnapshot(UndoSnapshotPatch patch, DbMigratorModel model) =>
+        string.Equals(patch.SnapshotName, "_global", StringComparison.OrdinalIgnoreCase) &&
+        model.Tables.Count == 0 &&
+        model.Sequences is not { Count: > 0 } &&
+        model.Enums is not { Count: > 0 } &&
+        model.Extensions is not { Count: > 0 };
 
     private static StringComparer GetKeyComparer(IMigrationDialect dialect) =>
         dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
@@ -852,42 +948,8 @@ internal static class UndoSnapshotPatchBuilder
         }
     }
 
-    public static void WriteAtomic(string path, string content)
-    {
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(tempPath, content);
-            const int maxAttempts = 4;
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    File.Move(tempPath, path, overwrite: true);
-                    break;
-                }
-                catch (Exception ex) when (attempt < maxAttempts && ex is IOException or UnauthorizedAccessException)
-                {
-                    Thread.Sleep(25 * attempt);
-                }
-            }
-        }
-        catch
-        {
-            if (File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
-            }
-
-            throw;
-        }
-    }
+    public static void WriteAtomic(string path, string content) =>
+        FileOperationJournal.WriteAtomic(path, content);
 
     private static HashSet<string>? CollectModifiedTableKeys(
         IReadOnlyList<SchemaOperation>? forwardOperations,
@@ -980,11 +1042,21 @@ internal static class UndoSnapshotPatchBuilder
                 case AlterTableStorageParametersOp ats:
                     keys.Add(Key(dialect, ats.Schema, ats.TableName));
                     break;
-                case SetIndexTablespaceOp sit when !string.IsNullOrWhiteSpace(sit.TableName):
-                    keys.Add(Key(dialect, sit.Schema, sit.TableName!));
+                case SetIndexTablespaceOp sit:
+                    if (string.IsNullOrWhiteSpace(sit.TableName))
+                    {
+                        return null;
+                    }
+
+                    keys.Add(Key(dialect, sit.Schema, sit.TableName));
                     break;
-                case AlterIndexStorageParametersOp aisp when !string.IsNullOrWhiteSpace(aisp.TableName):
-                    keys.Add(Key(dialect, aisp.Schema, aisp.TableName!));
+                case AlterIndexStorageParametersOp aisp:
+                    if (string.IsNullOrWhiteSpace(aisp.TableName))
+                    {
+                        return null;
+                    }
+
+                    keys.Add(Key(dialect, aisp.Schema, aisp.TableName));
                     break;
             }
         }

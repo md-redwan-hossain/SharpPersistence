@@ -71,6 +71,16 @@ export const API_ROUTES = {
     const qs = q.toString();
     return qs ? `/api/migrations/dry-run?${qs}` : "/api/migrations/dry-run";
   },
+  dryRunSqlChunk: (registry: string, deferred: boolean, offset: number, lines: number) =>
+    `/api/migrations/dry-run/${encodeURIComponent(registry)}/sql/chunk?deferred=${deferred}&offset=${offset}&lines=${lines}`,
+  dryRunSqlRaw: (registry: string, deferred: boolean) =>
+    `/api/migrations/dry-run/${encodeURIComponent(registry)}/sql/raw?deferred=${deferred}`,
+  dryRunSqlSearch: (registry: string, deferred: boolean, query: string, fromLine?: number, maxMatches?: number) => {
+    const q = new URLSearchParams({ q: query, deferred: String(deferred) });
+    if (fromLine !== undefined) q.set("fromLine", String(fromLine));
+    if (maxMatches !== undefined) q.set("maxMatches", String(maxMatches));
+    return `/api/migrations/dry-run/${encodeURIComponent(registry)}/sql/search?${q.toString()}`;
+  },
   migrationStatus: (params?: {
     search?: string;
     status?: string;
@@ -96,10 +106,11 @@ export const API_ROUTES = {
     `/api/tables/${encodeURIComponent(registryName)}/${encodeURIComponent(entityName)}/provenance`,
   tableLiveDiff: (registryName: string, entityName: string) =>
     `/api/tables/${encodeURIComponent(registryName)}/${encodeURIComponent(entityName)}/live-diff`,
-  erd: (registry: string, search?: string) => {
+  erd: (registry: string, search?: string, mode?: string) => {
     const params = new URLSearchParams();
     if (registry !== "ALL") params.set("registry", registry);
     if (search && search.trim().length > 0) params.set("q", search.trim());
+    if (mode) params.set("mode", mode);
     const qs = params.toString();
     return qs ? `/api/erd?${qs}` : "/api/erd";
   },
@@ -119,7 +130,25 @@ export const API_ROUTES = {
     return qs ? `/api/runlist?${qs}` : "/api/runlist";
   },
   runlistSql: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/sql`,
+  runlistSqlChunk: (scriptId: string, offset: number, lines: number) =>
+    `/api/runlist/${encodeURIComponent(scriptId)}/sql/chunk?offset=${offset}&lines=${lines}`,
+  runlistSqlRaw: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/sql/raw`,
+  runlistSqlSearch: (scriptId: string, query: string, fromLine?: number, maxMatches?: number) => {
+    const q = new URLSearchParams({ q: query });
+    if (fromLine !== undefined) q.set("fromLine", String(fromLine));
+    if (maxMatches !== undefined) q.set("maxMatches", String(maxMatches));
+    return `/api/runlist/${encodeURIComponent(scriptId)}/sql/search?${q.toString()}`;
+  },
   runlistUndoSql: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/undo-sql`,
+  runlistUndoSqlChunk: (scriptId: string, offset: number, lines: number) =>
+    `/api/runlist/${encodeURIComponent(scriptId)}/undo-sql/chunk?offset=${offset}&lines=${lines}`,
+  runlistUndoSqlRaw: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/undo-sql/raw`,
+  runlistUndoSqlSearch: (scriptId: string, query: string, fromLine?: number, maxMatches?: number) => {
+    const q = new URLSearchParams({ q: query });
+    if (fromLine !== undefined) q.set("fromLine", String(fromLine));
+    if (maxMatches !== undefined) q.set("maxMatches", String(maxMatches));
+    return `/api/runlist/${encodeURIComponent(scriptId)}/undo-sql/search?${q.toString()}`;
+  },
   runlistDdls: (
     scriptId: string,
     params?: { search?: string; offset?: number; limit?: number }
@@ -137,6 +166,15 @@ export const API_ROUTES = {
   ddlCheckLive: "/api/ddl/check-live",
   repairFiles: "/api/repair/files",
   repairFileSql: (fileName: string) => `/api/repair/files/${encodeURIComponent(fileName)}`,
+  repairFileSqlChunk: (fileName: string, offset: number, lines: number) =>
+    `/api/repair/files/${encodeURIComponent(fileName)}/chunk?offset=${offset}&lines=${lines}`,
+  repairFileSqlRaw: (fileName: string) => `/api/repair/files/${encodeURIComponent(fileName)}/raw`,
+  repairFileSqlSearch: (fileName: string, query: string, fromLine?: number, maxMatches?: number) => {
+    const q = new URLSearchParams({ q: query });
+    if (fromLine !== undefined) q.set("fromLine", String(fromLine));
+    if (maxMatches !== undefined) q.set("maxMatches", String(maxMatches));
+    return `/api/repair/files/${encodeURIComponent(fileName)}/search?${q.toString()}`;
+  },
   repairFileDdls: (fileName: string) => `/api/repair/files/${encodeURIComponent(fileName)}/ddls`,
   repairFileCheckLive: (fileName: string) => `/api/repair/files/${encodeURIComponent(fileName)}/check-live`,
   repairScan: (params?: string | {
@@ -145,6 +183,7 @@ export const API_ROUTES = {
     offset?: number;
     limit?: number;
     refresh?: boolean;
+    includeSql?: boolean;
   }) => {
     const p = typeof params === "string" ? { registry: params } : (params ?? {});
     const q = new URLSearchParams();
@@ -153,8 +192,36 @@ export const API_ROUTES = {
     if (p.offset !== undefined) q.set("offset", String(p.offset));
     if (p.limit !== undefined) q.set("limit", String(p.limit));
     if (p.refresh) q.set("refresh", "true");
+    if (p.includeSql === false) q.set("includeSql", "false");
     const qs = q.toString();
     return qs ? `/api/repair/scan?${qs}` : "/api/repair/scan";
+  },
+  repairScanSqlChunk: (registry: string | undefined, search: string | undefined, offset: number, lines: number) => {
+    const q = new URLSearchParams({ offset: String(offset), lines: String(lines) });
+    if (registry && registry !== "ALL") q.set("registry", registry);
+    if (search && search.trim()) q.set("search", search.trim());
+    return `/api/repair/scan/sql/chunk?${q.toString()}`;
+  },
+  repairScanSqlRaw: (registry?: string, search?: string) => {
+    const q = new URLSearchParams();
+    if (registry && registry !== "ALL") q.set("registry", registry);
+    if (search && search.trim()) q.set("search", search.trim());
+    const qs = q.toString();
+    return qs ? `/api/repair/scan/sql/raw?${qs}` : "/api/repair/scan/sql/raw";
+  },
+  repairScanSqlSearch: (
+    registry: string | undefined,
+    search: string | undefined,
+    query: string,
+    fromLine?: number,
+    maxMatches?: number
+  ) => {
+    const q = new URLSearchParams({ q: query });
+    if (registry && registry !== "ALL") q.set("registry", registry);
+    if (search && search.trim()) q.set("search", search.trim());
+    if (fromLine !== undefined) q.set("fromLine", String(fromLine));
+    if (maxMatches !== undefined) q.set("maxMatches", String(maxMatches));
+    return `/api/repair/scan/sql/search?${q.toString()}`;
   },
   adaptReport: (params?: string | {
     registry?: string;

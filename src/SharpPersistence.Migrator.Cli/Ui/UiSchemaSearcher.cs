@@ -153,8 +153,7 @@ internal static class UiSchemaSearcher
                 }
 
                 var totalHits = entities.Count + cols.Count + indexes.Count + fks.Count + checks.Count + exclusions.Count;
-                if ((entities.Count >= clampedLimit && totalHits >= clampedLimit * 2) ||
-                    totalHits >= clampedLimit * 3)
+                if (entities.Count >= clampedLimit && totalHits >= clampedLimit * 2)
                 {
                     allCoreBucketsFull = true;
                     break;

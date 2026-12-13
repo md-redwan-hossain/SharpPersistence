@@ -17,12 +17,6 @@ internal sealed class OrderedEntityProjectedQuery<T>(IOrderedQueryable<T> query)
 {
     private readonly IOrderedQueryable<T> _orderedQuery = query;
 
-    public override IOrderedProjectedEntityQuery<T> OrderBy<TKey>(Expression<Func<T, TKey>> keySelector) =>
-        ThenBy(keySelector);
-
-    public override IOrderedProjectedEntityQuery<T> OrderByDesc<TKey>(Expression<Func<T, TKey>> keySelector) =>
-        ThenByDesc(keySelector);
-
     public IOrderedProjectedEntityQuery<T> ThenBy<TKey>(Expression<Func<T, TKey>> keySelector)
     {
         ArgumentNullException.ThrowIfNull(keySelector);

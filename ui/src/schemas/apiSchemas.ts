@@ -174,6 +174,7 @@ export const UiErdSchema = z.object({
   registryFilter: z.string().nullable(),
   nodes: z.array(UiErdNodeSchema),
   edges: z.array(UiErdEdgeSchema),
+  totalMatchingNodes: z.number().nullable().optional(),
 });
 
 export const UiRunlistScriptSchema = z.object({
@@ -192,7 +193,7 @@ export const UiRunlistSchema = z.object({
   filteredCount: z.number().default(0),
   offset: z.number().default(0),
   limit: z.number().default(0),
-  registryCounts: z.record(z.string(), z.number()).optional(),
+  registryCounts: z.record(z.string(), z.number()).nullable().optional(),
 });
 
 export const UiMigrationScriptStatusSchema = z.object({
@@ -216,7 +217,7 @@ export const UiMigrationStatusSchema = z.object({
   filteredCount: z.number().default(0),
   offset: z.number().default(0),
   limit: z.number().default(0),
-  registryCounts: z.record(z.string(), z.number()).optional(),
+  registryCounts: z.record(z.string(), z.number()).nullable().optional(),
 });
 
 export const UiDoctorItemSchema = z.object({
@@ -785,6 +786,18 @@ export type UiAdaptTable = z.infer<typeof UiAdaptTableSchema>;
 export type UiAdaptOtherSchemaTables = z.infer<typeof UiAdaptOtherSchemaTablesSchema>;
 export type UiAdaptReport = z.infer<typeof UiAdaptReportSchema>;
 export type UiAdaptOtherTableInspection = z.infer<typeof UiAdaptOtherTableInspectionSchema>;
+
+export const UiSqlChunkSchema = z.object({
+  lineOffset: z.number(),
+  lineCount: z.number(),
+  totalLines: z.number(),
+  totalBytes: z.number(),
+  fileName: z.string(),
+  lines: z.array(z.string()),
+  fileVersion: z.string().nullable().optional(),
+});
+
+export type UiSqlChunk = z.infer<typeof UiSqlChunkSchema>;
 
 export async function postValidatedJson<T>(
   url: string,

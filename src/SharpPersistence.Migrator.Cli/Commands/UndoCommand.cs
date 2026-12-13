@@ -7,7 +7,7 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, UndoSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var isInteractive = CliEnvironment.IsInteractive(settings.NonInteractive);
 
         Guid? toScriptId = null;

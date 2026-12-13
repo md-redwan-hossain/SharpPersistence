@@ -473,6 +473,7 @@ internal sealed partial class MigrationUndoService
                 warnings.AddRange(item.Warnings);
 
                 UndoLockState lockState;
+                var shouldCreateLock = false;
                 if (i == 0 && lockHeld)
                 {
                     lockState = ReadLockState(lockPath);
@@ -494,9 +495,7 @@ internal sealed partial class MigrationUndoService
                     };
                     if (!lockHeld)
                     {
-                        FileOperationJournal.EnsureRuntimeStateDir(FileOperationJournal.ResolveBaseDir(_scriptStore));
-                        CreateLockExclusive(lockPath, lockState);
-                        lockHeld = true;
+                        shouldCreateLock = true;
                     }
                     else
                     {
@@ -513,24 +512,44 @@ internal sealed partial class MigrationUndoService
                     {
                         var patchJson = await File.ReadAllTextAsync(item.PatchPath, ct).ConfigureAwait(false);
                         verifiedPatch = UndoSnapshotPatchBuilder.DeserializePatch(patchJson);
-                        await VerifyLiveSnapshotChecksumAsync(
+                        var liveSnapshotJson = await VerifyLiveSnapshotChecksumAsync(
                             verifiedPatch,
                             snapshotsDir,
                             $"{item.RegistryName}/{item.ScriptName}",
                             ct).ConfigureAwait(false);
+                        var expectedRestoredJson = UndoSnapshotPatchBuilder.ApplyPatchInMemory(verifiedPatch, liveSnapshotJson, _dialect);
+                        if (expectedRestoredJson is null)
+                        {
+                            lockState.ExpectedRestoredSnapshotDeleted = true;
+                            lockState.ExpectedRestoredSnapshotChecksum = null;
+                        }
+                        else
+                        {
+                            lockState.ExpectedRestoredSnapshotDeleted = false;
+                            lockState.ExpectedRestoredSnapshotChecksum = SnapshotJsonSerializer.ComputeSha256(expectedRestoredJson);
+                        }
                     }
 
-                    if (conn is not null && appliedIds.Contains(item.ScriptId))
+                    var isAppliedNow = conn is not null && appliedIds.Contains(item.ScriptId);
+                    if (isAppliedNow && !item.IsAppliedInDatabase)
                     {
-                        if (!item.IsAppliedInDatabase)
-                        {
-                            throw new InvalidOperationException(
-                                $"Migration '{item.RegistryName}/{item.ScriptName}' was applied to the database after the undo plan was created. Re-run 'undo' to plan a live database rollback.");
-                        }
+                        throw new InvalidOperationException(
+                            $"Migration '{item.RegistryName}/{item.ScriptName}' was applied to the database after the undo plan was created. Re-run 'undo' to plan a live database rollback.");
+                    }
 
+                    if (shouldCreateLock)
+                    {
+                        FileOperationJournal.EnsureRuntimeStateDir(FileOperationJournal.ResolveBaseDir(_scriptStore));
+                        CreateLockExclusive(lockPath, lockState);
+                        lockHeld = true;
+                        shouldCreateLock = false;
+                    }
+
+                    if (isAppliedNow)
+                    {
                         try
                         {
-                            await ExecuteUndoSqlOnDbAsync(conn, item.ScriptId, item.UndoSql, ct).ConfigureAwait(false);
+                            await ExecuteUndoSqlOnDbAsync(conn!, item.ScriptId, item.UndoSql, ct).ConfigureAwait(false);
                         }
                         catch (DbMigrator.StatementExecutionException ex)
                         {
@@ -546,7 +565,7 @@ internal sealed partial class MigrationUndoService
                     UpdateLockState(lockPath, lockState);
                 }
 
-                // Stage 2: Restore snapshot atomically (re-verify if resuming directly at DbCommitted)
+                // Stage 2: Restore snapshot atomically (fast-forward if --resume sees snapshot already restored)
                 if (lockState.Stage == UndoLockStage.DbCommitted)
                 {
                     if (verifiedPatch is not null)
@@ -557,12 +576,15 @@ internal sealed partial class MigrationUndoService
                     {
                         var patchJson = await File.ReadAllTextAsync(item.PatchPath, ct).ConfigureAwait(false);
                         var patch = UndoSnapshotPatchBuilder.DeserializePatch(patchJson);
-                        await VerifyLiveSnapshotChecksumAsync(
-                            patch,
-                            snapshotsDir,
-                            $"{item.RegistryName}/{item.ScriptName}",
-                            ct).ConfigureAwait(false);
-                        UndoSnapshotPatchBuilder.ApplyPatch(patch, snapshotsDir, _dialect, snapshotModelCache);
+                        if (!await IsSnapshotAlreadyRestoredAsync(patch, lockState, snapshotsDir, ct).ConfigureAwait(false))
+                        {
+                            await VerifyLiveSnapshotChecksumAsync(
+                                patch,
+                                snapshotsDir,
+                                $"{item.RegistryName}/{item.ScriptName}",
+                                ct).ConfigureAwait(false);
+                            UndoSnapshotPatchBuilder.ApplyPatch(patch, snapshotsDir, _dialect, snapshotModelCache);
+                        }
                     }
 
                     lockState.Stage = UndoLockStage.SnapshotRestored;
@@ -663,9 +685,10 @@ internal sealed partial class MigrationUndoService
     {
         var defaultSchema = _dialect.NormalizeSchemaName(null);
 
-        // Build table/object sets created by undone scripts and required by their undo SQL
+        // Build table/object/column sets created by undone scripts and required by their undo SQL
         var undoneProvidedTables = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var undoneProvidedObjects = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var undoneProvidedColumns = new List<(string Table, string Column, string UndoneBy)>();
         var undoRequiredObjects = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var (entry, patch, undoSql, _, _, _) in loadedTargets)
@@ -703,25 +726,62 @@ internal sealed partial class MigrationUndoService
                 }
             }
 
-            // Detect tables/objects created in first-ever migration (snapshotExistedBefore == false)
-            if (!patch.SnapshotExistedBefore && File.Exists(entry.FullPath))
+            if (File.Exists(entry.FullPath))
             {
                 var upSql = await File.ReadAllTextAsync(entry.FullPath, ct).ConfigureAwait(false);
-                var upProfile = SqlScriptDependencyAnalyzer.AnalyzeScript(upSql);
-                foreach (var t in upProfile.ProvidesTables)
+                var upProfile = SqlScriptDependencyAnalyzer.AnalyzeScript(upSql, out var sanitizedUpSql);
+
+                // Detect tables/objects created in first-ever migration (snapshotExistedBefore == false)
+                if (!patch.SnapshotExistedBefore)
                 {
-                    undoneProvidedTables.TryAdd(t, label);
+                    foreach (var t in upProfile.ProvidesTables)
+                    {
+                        undoneProvidedTables.TryAdd(t, label);
+                    }
+
+                    foreach (var obj in upProfile.ProvidesObjects)
+                    {
+                        undoneProvidedObjects.TryAdd(StripObjectPrefix(obj), label);
+                    }
                 }
 
-                foreach (var obj in upProfile.ProvidesObjects)
+                // Detect renamed tables provided under their new name
+                foreach (Match m in AlterTableRenameRegex().Matches(sanitizedUpSql))
                 {
-                    undoneProvidedObjects.TryAdd(StripObjectPrefix(obj), label);
+                    var (schema, _) = SqlDdlPatterns.ParseQualified(m, 1, null);
+                    var newTable = SqlDdlPatterns.FirstNonEmpty(m, 5, 6);
+                    if (!string.IsNullOrWhiteSpace(newTable))
+                    {
+                        undoneProvidedTables.TryAdd(NormalizeMatchName(schema ?? string.Empty, newTable), label);
+                    }
+                }
+
+                // Detect added columns on existing tables
+                foreach (Match m in AlterTableAddColumnRegex().Matches(sanitizedUpSql))
+                {
+                    var (schema, tbl) = SqlDdlPatterns.ParseQualified(m, 1, null);
+                    var col = SqlDdlPatterns.FirstNonEmpty(m, 5, 6);
+                    if (!string.IsNullOrWhiteSpace(tbl) && !string.IsNullOrWhiteSpace(col))
+                    {
+                        undoneProvidedColumns.Add((NormalizeMatchName(schema ?? string.Empty, tbl), col, label));
+                    }
                 }
             }
 
-            // Detect custom types/enums referenced in sanitized undo SQL (e.g., ADD COLUMN ... "sales"."legacy_status")
-            var sanitizedUndoSql = SqlDdlPatterns.StripCommentsAndLiterals(undoSql);
+            // Detect custom types/enums referenced in sanitized undo SQL (CREATE TABLE, ADD COLUMN, ALTER COLUMN TYPE, ::type)
+            var undoProfile = SqlScriptDependencyAnalyzer.AnalyzeScript(undoSql, out var sanitizedUndoSql);
+            foreach (var reqObj in undoProfile.RequiresObjects)
+            {
+                undoRequiredObjects.TryAdd(StripObjectPrefix(reqObj), label);
+            }
+
             foreach (Match m in AddColumnTypeRegex().Matches(sanitizedUndoSql))
+            {
+                var typeName = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
+                undoRequiredObjects.TryAdd(typeName, label);
+            }
+
+            foreach (Match m in AlterColumnTypeRegex().Matches(sanitizedUndoSql))
             {
                 var typeName = NormalizeMatchName(m.Groups[1].Value, m.Groups[2].Value);
                 undoRequiredObjects.TryAdd(typeName, label);
@@ -747,13 +807,13 @@ internal sealed partial class MigrationUndoService
             var scriptLabel = $"{script.RegistryName}/{script.ScriptName}";
             var laterProfile = SqlScriptDependencyAnalyzer.AnalyzeScript(rawLaterSql, out var sanitizedSql);
 
-            var needTables = undoneProvidedTables.Count > 0;
+            var needTables = undoneProvidedTables.Count > 0 || undoneProvidedColumns.Count > 0;
             var needObjects = undoneProvidedObjects.Count > 0;
             var (tableRefs, objectRefs) = (needTables || needObjects)
                 ? ScanLaterScriptReferences(sanitizedSql, defaultSchema, needTables, needObjects)
                 : (null, null);
 
-            if (needTables)
+            if (undoneProvidedTables.Count > 0)
             {
                 foreach (var (table, undoneBy) in undoneProvidedTables)
                 {
@@ -762,6 +822,29 @@ internal sealed partial class MigrationUndoService
                     {
                         throw new InvalidOperationException(
                             $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on table '{table}'. " +
+                            $"Undo '{script.RegistryName}' first.");
+                    }
+                }
+            }
+
+            if (undoneProvidedColumns.Count > 0)
+            {
+                string[]? laterStatements = null;
+                foreach (var (table, col, undoneBy) in undoneProvidedColumns)
+                {
+                    var referencesTable =
+                        ContainsIdentifierReference(laterProfile.RequiresTables, table, defaultSchema) ||
+                        ContainsIdentifierReference(tableRefs!, table, defaultSchema);
+                    if (!referencesTable)
+                    {
+                        continue;
+                    }
+
+                    laterStatements ??= sanitizedSql.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (LaterStatementsReferenceTableColumn(laterStatements, table, col, defaultSchema))
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot undo '{undoneBy}': later script '{scriptLabel}' depends on column '{table}.{col}'. " +
                             $"Undo '{script.RegistryName}' first.");
                     }
                 }
@@ -798,7 +881,7 @@ internal sealed partial class MigrationUndoService
 
                         var (schema, name) = SqlDdlPatterns.ParseQualified(m, 2, null);
                         var droppedType = NormalizeMatchName(schema ?? string.Empty, name);
-                        if (undoRequiredObjects.TryGetValue(droppedType, out var undoneBy))
+                        if (TryFindMatchingObject(undoRequiredObjects, droppedType, defaultSchema, out var undoneBy))
                         {
                             throw new InvalidOperationException(
                                 $"Cannot undo '{undoneBy}': its undo script requires type '{droppedType}', which was dropped by '{scriptLabel}'. " +
@@ -1036,18 +1119,54 @@ internal sealed partial class MigrationUndoService
         }
     }
 
-    private static async Task VerifyLiveSnapshotChecksumAsync(
+    private static async Task<bool> IsSnapshotAlreadyRestoredAsync(
+        UndoSnapshotPatch patch,
+        UndoLockState lockState,
+        string snapshotsDir,
+        CancellationToken ct)
+    {
+        var targetName = !string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot)
+            ? patch.RenamedFromSnapshot
+            : patch.SnapshotName;
+        var targetPath = Path.Combine(snapshotsDir, $"{targetName}.json");
+        var renamedOldStillExists = !string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot) &&
+                                    !string.Equals(patch.RenamedFromSnapshot, patch.SnapshotName, StringComparison.OrdinalIgnoreCase) &&
+                                    File.Exists(Path.Combine(snapshotsDir, $"{patch.SnapshotName}.json"));
+
+        if (renamedOldStillExists)
+        {
+            return false;
+        }
+
+        if (lockState.ExpectedRestoredSnapshotDeleted)
+        {
+            return !File.Exists(targetPath);
+        }
+
+        if (string.IsNullOrWhiteSpace(lockState.ExpectedRestoredSnapshotChecksum) || !File.Exists(targetPath))
+        {
+            return false;
+        }
+
+        var liveJson = await File.ReadAllTextAsync(targetPath, ct).ConfigureAwait(false);
+        var liveChecksum = SnapshotJsonSerializer.ComputeSha256(liveJson);
+        return string.Equals(liveChecksum, lockState.ExpectedRestoredSnapshotChecksum, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<string?> VerifyLiveSnapshotChecksumAsync(
         UndoSnapshotPatch patch,
         string snapshotsDir,
         string scriptLabel,
         CancellationToken ct)
     {
+        var snapshotPath = Path.Combine(snapshotsDir, $"{patch.SnapshotName}.json");
         if (string.IsNullOrWhiteSpace(patch.PostSnapshotChecksum))
         {
-            return;
+            return File.Exists(snapshotPath)
+                ? await File.ReadAllTextAsync(snapshotPath, ct).ConfigureAwait(false)
+                : null;
         }
 
-        var snapshotPath = Path.Combine(snapshotsDir, $"{patch.SnapshotName}.json");
         if (!File.Exists(snapshotPath))
         {
             throw new InvalidOperationException(
@@ -1062,6 +1181,8 @@ internal sealed partial class MigrationUndoService
                 $"Snapshot '{patch.SnapshotName}.json' has drifted from the state recorded by '{scriptLabel}' " +
                 "(expected checksum mismatch). Restore the snapshot or resolve drift before undoing.");
         }
+
+        return liveJson;
     }
 
     private static List<UndoQueuedStep>? BuildRemainingSteps(
@@ -1160,6 +1281,150 @@ internal sealed partial class MigrationUndoService
          qualifiedOrBareName.StartsWith($"{defaultSchema}.", StringComparison.OrdinalIgnoreCase) &&
          referencedIds.Contains(qualifiedOrBareName[(defaultSchema.Length + 1)..]));
 
-    [GeneratedRegex(@"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?""?[^""\s]+""?\s+""?([^""\s.(]+)""?\s*\.\s*""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase)]
+    private static bool TryFindMatchingObject(
+        Dictionary<string, string> objectsByName,
+        string qualifiedOrBareName,
+        string defaultSchema,
+        out string undoneBy)
+    {
+        if (objectsByName.TryGetValue(qualifiedOrBareName, out undoneBy!))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(defaultSchema))
+        {
+            var prefix = $"{defaultSchema}.";
+            if (qualifiedOrBareName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (objectsByName.TryGetValue(qualifiedOrBareName[prefix.Length..], out undoneBy!))
+                {
+                    return true;
+                }
+            }
+            else if (!qualifiedOrBareName.Contains('.', StringComparison.Ordinal))
+            {
+                if (objectsByName.TryGetValue($"{defaultSchema}.{qualifiedOrBareName}", out undoneBy!))
+                {
+                    return true;
+                }
+            }
+        }
+
+        undoneBy = string.Empty;
+        return false;
+    }
+
+    private static HashSet<string> CollectIdentifierTokens(string sanitizedSql)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var i = 0;
+        var len = sanitizedSql.Length;
+        while (i < len)
+        {
+            if (TryReadIdentifierToken(sanitizedSql, ref i, out var ident))
+            {
+                ids.Add(ident);
+            }
+            else
+            {
+                i++;
+            }
+        }
+
+        return ids;
+    }
+
+    internal static bool LaterStatementsReferenceTableColumn(
+        IReadOnlyList<string> statements,
+        string table,
+        string column,
+        string defaultSchema)
+    {
+        var tableCandidates = BuildTableMatchCandidates(table, defaultSchema);
+        var bareTable = table.IndexOf('.') is var dotIdx and >= 0 ? table[(dotIdx + 1)..] : table;
+
+        foreach (var stmt in statements)
+        {
+            // 1. Direct table-targeting statements (ALTER TABLE, CREATE INDEX ON, INSERT INTO, UPDATE, DELETE FROM)
+            var directTarget = DirectTableTargetRegex().Match(stmt);
+            if (directTarget.Success)
+            {
+                var (s, t) = SqlDdlPatterns.ParseQualified(directTarget, 1, null);
+                var normalized = NormalizeMatchName(s ?? string.Empty, t);
+                if (tableCandidates.Contains(normalized) && CollectIdentifierTokens(stmt).Contains(column))
+                {
+                    return true;
+                }
+            }
+
+            // 2. Foreign key REFERENCES <table> (<col_list>) clauses
+            foreach (Match refMatch in ReferencesColumnsRegex().Matches(stmt))
+            {
+                var (s, t) = SqlDdlPatterns.ParseQualified(refMatch, 1, null);
+                var normalized = NormalizeMatchName(s ?? string.Empty, t);
+                if (tableCandidates.Contains(normalized) &&
+                    CollectIdentifierTokens(refMatch.Groups[5].Value).Contains(column))
+                {
+                    return true;
+                }
+            }
+
+            // 3. Qualified <table>.<col> reference (e.g. COMMENT ON COLUMN, SELECT/VIEW/TRIGGER)
+            foreach (Match qualMatch in QualifiedColumnRefRegex().Matches(stmt))
+            {
+                var left = SqlDdlPatterns.FirstNonEmpty(qualMatch, 1, 2);
+                var right = SqlDdlPatterns.FirstNonEmpty(qualMatch, 3, 4);
+                if (string.Equals(left, bareTable, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(right, column, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static HashSet<string> BuildTableMatchCandidates(string table, string defaultSchema)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { table };
+        var dotIdx = table.IndexOf('.');
+        if (dotIdx >= 0)
+        {
+            var schema = table[..dotIdx];
+            var bare = table[(dotIdx + 1)..];
+            if (string.Equals(schema, defaultSchema, StringComparison.OrdinalIgnoreCase))
+            {
+                set.Add(bare);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(defaultSchema))
+        {
+            set.Add($"{defaultSchema}.{table}");
+        }
+
+        return set;
+    }
+
+    [GeneratedRegex($"""\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{SqlDdlPatterns.Qualified}\s+RENAME\s+TO\s+{SqlDdlPatterns.Ident}""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex AlterTableRenameRegex();
+
+    [GeneratedRegex($"""\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?{SqlDdlPatterns.Qualified}\s+ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?\(?\s*{SqlDdlPatterns.Ident}\s+(?!CONSTRAINT\b|PRIMARY\b|FOREIGN\b|UNIQUE\b|CHECK\b|EXCLUDE\b)""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex AlterTableAddColumnRegex();
+
+    [GeneratedRegex($"""\b(?:ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?|CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s+)?ON\s+(?:ONLY\s+)?|INSERT\s+INTO\s+|UPDATE\s+(?:ONLY\s+)?|DELETE\s+FROM\s+(?:ONLY\s+)?){SqlDdlPatterns.Qualified}(?![A-Za-z0-9_$"])""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex DirectTableTargetRegex();
+
+    [GeneratedRegex($"""\bREFERENCES\s+{SqlDdlPatterns.Qualified}\s*\(([^)]*)\)""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex ReferencesColumnsRegex();
+
+    [GeneratedRegex($"""{SqlDdlPatterns.Ident}\s*\.\s*{SqlDdlPatterns.Ident}""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex QualifiedColumnRefRegex();
+
+    [GeneratedRegex(@"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?""?[^""\s]+""?\s+(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex AddColumnTypeRegex();
+
+    [GeneratedRegex(@"ALTER\s+COLUMN\s+""?[^""\s]+""?\s+(?:SET\s+DATA\s+)?TYPE\s+(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex AlterColumnTypeRegex();
 }

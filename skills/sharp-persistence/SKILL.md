@@ -2,7 +2,8 @@
 name: sharp-persistence
 description: >-
   Generate type-safe, dialect-aware SQL CHECK constraint expressions in C# using
-  SharpPersistence's SqlCheckConstraintBuilder across PostgreSQL, SQL Server, MySQL, Oracle, and SQLite.
+  SharpPersistence's SqlCheckConstraintBuilder across PostgreSQL, SQL Server, MySQL, Oracle, and SQLite,
+  and load tagged SQL queries with SqlParser and generated IParsedSqlStorage extensions.
 ---
 
 # SharpPersistence Check Constraints (`SqlCheckConstraintBuilder`)
@@ -112,7 +113,7 @@ builder.ToTable(t =>
 
 ## Using with `SharpPersistence.Migrator`
 
-`EntityBuilder<TEntity>.HasCheckConstraint`, `PostgreSqlIndexBuilderExtensions.HasFilter` (`SharpPersistence.Migrator.PostgreSql`), and `PostgresExclusionConstraintBuilder<TEntity>.HasFilter` accept `Func<ISqlPredicateBuilder<TEntity>, SqlPredicate>`, and `ColumnBuilder<TEntity>.HasComputedColumnSql` accepts `Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression>` (all backed by `SqlExpressionBuilder<TEntity>`, inheriting `Dialect` and `IdentifierCase` automatically). For full migrator setup, registries, and CLI usage, see the `sharp-persistence-migrator` skill.
+`EntityBuilder<TEntity>.HasCheckConstraint`, `PostgreSqlIndexBuilderExtensions.HasFilter` (`SharpPersistence.Migrator.PostgreSql`), and `PostgresExclusionConstraintBuilder<TEntity>.HasFilter` accept `Func<ISqlPredicateBuilder<TEntity>, SqlPredicate>`, and `ColumnBuilder<TEntity>.HasComputedColumnSql`, `EntityBuilder<TEntity>.HasFunctionalIndex`, and `PostgresExclusionConstraintBuilder<TEntity>.WithExpression` accept `Func<ISqlExpressionBuilder<TEntity>, SqlBuiltExpression>` (all backed by `SqlExpressionBuilder<TEntity>`, inheriting `Dialect` and `IdentifierCase` automatically). For full migrator setup, registries, and CLI usage, see the `sharp-persistence-migrator` skill.
 
 ```csharp
 // Global defaults in AddDbMigrator (defaults: DelimitIdentifiers = true, NestedColumnSeparator = "_")
@@ -155,7 +156,7 @@ builder.HasCheckConstraint(
 
 ## SQL File Auto-Copy & Generated `IParsedSqlStorage` Extensions
 
-`SharpPersistence` (`2.1.0+`) automatically copies non-migration `.sql` files to `sharp_persistence_sql_files/<AssemblyName>/` in the build/publish output and runs `SqlStorageExtensionGenerator` to emit strongly typed `Get<PascalTag>Sql()` extension methods on `IParsedSqlStorage`:
+`SharpPersistence` (`3.0.0`) automatically copies non-migration `.sql` files to `sharp_persistence_sql_files/<AssemblyName>/` in the build/publish output and runs `SqlStorageExtensionGenerator` to emit strongly typed `Get<PascalTag>Sql()` extension methods on `IParsedSqlStorage`:
 
 ```sql
 -- Queries/Orders.sql

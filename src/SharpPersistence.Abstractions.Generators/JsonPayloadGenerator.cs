@@ -76,6 +76,7 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
             .Where(static p => p.IsValid)
             .Select(static (p, _) => p.TypeFullName)
             .Collect()
+            .Select(static (arr, _) => new EquatableArray<string>(arr))
             .Combine(assemblyPayloads.Select(static (arr, _) =>
             {
                 var builder = ImmutableArray.CreateBuilder<string>();
@@ -98,7 +99,7 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
                     return default;
                 }
 
-                return MergeSortedUnique(new EquatableArray<string>(typeArr), asmArr);
+                return MergeSortedUnique(typeArr, asmArr);
             });
 
         // Emit per-assembly JsonPayloadIndex
@@ -122,7 +123,8 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
                 TypeFullName = p.TypeFullName,
                 Location = p.Location
             })
-            .Collect();
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<PayloadDiagnosticEntry>(arr));
 
         var invalidAsmDiags = assemblyPayloads
             .Select(static (arr, _) =>
@@ -174,17 +176,17 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
             .ForAttributeWithMetadataName(
                 JsonPayloadKnownNames.GenerateJsonPayloadBindingsAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax,
-                static (ctx, _) => ExtractBinder(ctx, isGeneric: false))
-            .Where(static x => x.HasValue)
-            .Select(static (x, _) => x!.Value);
+                static (ctx, _) => ExtractBinders(ctx, isGeneric: false))
+            .Where(static arr => arr.Length > 0)
+            .SelectMany(static (arr, _) => arr);
 
         var contextBinders = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 JsonPayloadKnownNames.GenericGenerateJsonPayloadBindingsAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax,
-                static (ctx, _) => ExtractBinder(ctx, isGeneric: true))
-            .Where(static x => x.HasValue)
-            .Select(static (x, _) => x!.Value);
+                static (ctx, _) => ExtractBinders(ctx, isGeneric: true))
+            .Where(static arr => arr.Length > 0)
+            .SelectMany(static (arr, _) => arr);
 
         var hasSimpleBinders = simpleBinders
             .Collect()
@@ -223,15 +225,19 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
             return null;
         }
 
-        var location = ctx.TargetNode is TypeDeclarationSyntax typeDecl
-            ? typeDecl.Identifier.GetLocation()
-            : ctx.TargetNode.GetLocation();
+        var isValid = JsonPayloadValidation.IsValidPayloadType(symbol);
+        var location = isValid
+            ? null
+            : SourceLocationInfo.From(
+                ctx.TargetNode is TypeDeclarationSyntax typeDecl
+                    ? typeDecl.Identifier.GetLocation()
+                    : ctx.TargetNode.GetLocation());
 
         return new PayloadTypeEntry
         {
             TypeFullName = JsonPayloadValidation.FormatTypeForTypeof(symbol),
-            IsValid = JsonPayloadValidation.IsValidPayloadType(symbol),
-            Location = SourceLocationInfo.From(location)
+            IsValid = isValid,
+            Location = location
         };
     }
 
@@ -263,14 +269,15 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
             }
 
             var typeArg = attrClass.TypeArguments[0];
-            var location = attr.ApplicationSyntaxReference is { } syntaxRef
+            var isValid = JsonPayloadValidation.IsValidPayloadType(typeArg);
+            var location = !isValid && attr.ApplicationSyntaxReference is { } syntaxRef
                 ? SourceLocationInfo.From(syntaxRef.GetSyntax(cancellationToken).GetLocation())
                 : null;
 
             builder.Add(new PayloadTypeEntry
             {
                 TypeFullName = JsonPayloadValidation.FormatTypeForTypeof(typeArg),
-                IsValid = JsonPayloadValidation.IsValidPayloadType(typeArg),
+                IsValid = isValid,
                 Location = location
             });
         }
@@ -278,30 +285,14 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
         return new EquatableArray<PayloadTypeEntry>(builder.ToImmutable());
     }
 
-    private static BinderEntry? ExtractBinder(GeneratorAttributeSyntaxContext ctx, bool isGeneric)
+    private static EquatableArray<BinderEntry> ExtractBinders(GeneratorAttributeSyntaxContext ctx, bool isGeneric)
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
-            ctx.TargetNode is not ClassDeclarationSyntax classDecl)
+            ctx.TargetNode is not ClassDeclarationSyntax classDecl ||
+            symbol.TypeKind == TypeKind.Error ||
+            !JsonPayloadValidation.IsValidBinderClass(symbol, classDecl))
         {
-            return null;
-        }
-
-        ITypeSymbol? contextType = null;
-        if (isGeneric)
-        {
-            var attrData = ctx.Attributes.FirstOrDefault();
-            if (attrData?.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } attrClass)
-            {
-                return null;
-            }
-
-            contextType = attrClass.TypeArguments[0];
-        }
-
-        if (!JsonPayloadValidation.IsValidBinderClass(symbol, classDecl) ||
-            !JsonPayloadValidation.HasValidBindMethod(symbol, contextType))
-        {
-            return null;
+            return EquatableArray<BinderEntry>.Empty;
         }
 
         var containing = ImmutableArray.CreateBuilder<string>();
@@ -319,35 +310,116 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
                 : p.IsRecord
                     ? (p.IsValueType ? "record struct" : "record")
                     : (p.IsValueType ? "struct" : "class");
-            var mod = p.IsStatic ? "static partial" : "partial";
+            var mod = p.IsStatic ? "static partial" : p.IsRefLikeType ? "ref partial" : "partial";
             containing.Add($"{mod} {kind} {JsonPayloadValidation.EscapeIdentifier(p.Name)}");
         }
 
+        var containingDecls = new EquatableArray<string>(containing.ToImmutable());
         var ns = JsonPayloadValidation.FormatNamespace(symbol.ContainingNamespace);
-        var contextFullName = contextType is null
-            ? null
-            : JsonPayloadValidation.FormatTypeForTypeof(contextType);
+        var className = JsonPayloadValidation.EscapeIdentifier(symbol.Name);
         var fullSymbolName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         var hintBase = SharedRoslynHelpers.SanitizeAssemblyNameWithHash(fullSymbolName);
-        var hintName = contextFullName is null
-            ? $"{hintBase}.JsonPayloadBindings.g.cs"
-            : $"{hintBase}.{SharedRoslynHelpers.SanitizeAssemblyNameWithHash(contextFullName)}.JsonPayloadBindings.g.cs";
+        var builder = ImmutableArray.CreateBuilder<BinderEntry>(ctx.Attributes.Length);
+        var seenContexts = new HashSet<string>(StringComparer.Ordinal);
 
-        var bindAllAccessibility =
-            symbol.DeclaredAccessibility == Accessibility.Public &&
-            (contextType is null || SharedRoslynHelpers.IsTypeSymbolPubliclyAccessible(contextType))
-                ? "public"
-                : "internal";
-
-        return new BinderEntry
+        foreach (var attrData in ctx.Attributes)
         {
-            Namespace = ns,
-            ClassName = JsonPayloadValidation.EscapeIdentifier(symbol.Name),
-            ContainingTypeDeclarations = new EquatableArray<string>(containing.ToImmutable()),
-            ContextTypeFullName = contextFullName,
-            BindAllAccessibility = bindAllAccessibility,
-            HintName = hintName
-        };
+            ITypeSymbol? contextType = null;
+            if (isGeneric)
+            {
+                if (attrData.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } attrClass)
+                {
+                    continue;
+                }
+
+                contextType = attrClass.TypeArguments[0];
+                if (contextType.TypeKind == TypeKind.Error)
+                {
+                    continue;
+                }
+            }
+
+            if (!IsCanonicalAttributeApplication(symbol, attrData, isGeneric, contextType) ||
+                !JsonPayloadValidation.HasValidBindMethod(symbol, contextType))
+            {
+                continue;
+            }
+
+            var contextFullName = contextType is null
+                ? null
+                : contextType.ToDisplayString(
+                    SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
+                        SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
+            if (!seenContexts.Add(contextFullName ?? string.Empty))
+            {
+                continue;
+            }
+
+            var hintName = contextFullName is null
+                ? $"{hintBase}.JsonPayloadBindings.g.cs"
+                : $"{hintBase}.{SharedRoslynHelpers.SanitizeAssemblyNameWithHash(contextFullName)}.JsonPayloadBindings.g.cs";
+
+            var bindAllAccessibility =
+                SharedRoslynHelpers.IsTypeSymbolPubliclyAccessible(symbol) &&
+                (contextType is null || SharedRoslynHelpers.IsTypeSymbolPubliclyAccessible(contextType))
+                    ? "public"
+                    : "internal";
+
+            builder.Add(new BinderEntry
+            {
+                Namespace = ns,
+                ClassName = className,
+                ContainingTypeDeclarations = containingDecls,
+                ContextTypeFullName = contextFullName,
+                BindAllAccessibility = bindAllAccessibility,
+                HintName = hintName
+            });
+        }
+
+        return new EquatableArray<BinderEntry>(builder.ToImmutable());
+    }
+
+    private static bool IsCanonicalAttributeApplication(
+        INamedTypeSymbol symbol,
+        AttributeData currentAttr,
+        bool isGeneric,
+        ITypeSymbol? contextType)
+    {
+        var currentRef = currentAttr.ApplicationSyntaxReference;
+        if (currentRef is null)
+        {
+            return true;
+        }
+
+        var targetOriginalDef = currentAttr.AttributeClass?.OriginalDefinition;
+        foreach (var candidate in symbol.GetAttributes())
+        {
+            var candidateClass = candidate.AttributeClass;
+            if (candidateClass is null ||
+                !SymbolEqualityComparer.Default.Equals(candidateClass.OriginalDefinition, targetOriginalDef))
+            {
+                continue;
+            }
+
+            if (isGeneric &&
+                (!candidateClass.IsGenericType ||
+                 candidateClass.TypeArguments.Length != 1 ||
+                 !SymbolEqualityComparer.Default.Equals(candidateClass.TypeArguments[0], contextType)))
+            {
+                continue;
+            }
+
+            var candidateRef = candidate.ApplicationSyntaxReference;
+            if (candidateRef is null)
+            {
+                continue;
+            }
+
+            return candidateRef.SyntaxTree == currentRef.SyntaxTree &&
+                   candidateRef.Span == currentRef.Span;
+        }
+
+        return true;
     }
 
     private static EquatableArray<string> MergeSortedUnique(
@@ -390,18 +462,23 @@ public sealed class JsonPayloadGenerator : IIncrementalGenerator
         sb.AppendLine($"namespace {JsonPayloadKnownNames.GeneratedNamespace};");
         sb.AppendLine();
         sb.AppendLine("[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
-        sb.Append($"[global::{JsonPayloadKnownNames.JsonPayloadIndexAttributeMetadataName}(");
 
-        for (var i = 0; i < types.Length; i++)
+        const int ChunkSize = 512;
+        for (var start = 0; start < types.Length; start += ChunkSize)
         {
-            if (i > 0)
+            var end = Math.Min(start + ChunkSize, types.Length);
+            sb.Append($"[global::{JsonPayloadKnownNames.JsonPayloadIndexAttributeMetadataName}(");
+            for (var i = start; i < end; i++)
             {
-                sb.Append(", ");
+                if (i > start)
+                {
+                    sb.Append(", ");
+                }
+                sb.Append($"typeof({types[i]})");
             }
-            sb.Append($"typeof({types[i]})");
+            sb.AppendLine(")]");
         }
 
-        sb.AppendLine(")]");
         sb.AppendLine($"public static class {className};");
 
         spc.AddSource($"{className}.g.cs", sb.ToString());

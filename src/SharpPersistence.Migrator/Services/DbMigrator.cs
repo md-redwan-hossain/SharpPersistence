@@ -604,9 +604,14 @@ internal sealed partial class DbMigrator : IDbMigrator
                 {
                     await ExecuteWithLockRetryAsync(async ct =>
                     {
-                        if (isConcurrent && _options.Dialect == SharpPersistence.Enums.SqlDialect.PostgreSql)
+                        if (isConcurrent)
                         {
-                            await TryDropInvalidPostgresConcurrentIndexAsync(conn, stmt, ct).ConfigureAwait(false);
+                            await _dialect.CleanupInvalidConcurrentIndexAsync(
+                                conn,
+                                stmt,
+                                _options.CommandTimeoutSeconds,
+                                ResolveCommandTimeoutSeconds(isConcurrentStatement: true),
+                                ct).ConfigureAwait(false);
                         }
 
                         await using var execCmd = conn.CreateCommand();
@@ -651,69 +656,6 @@ internal sealed partial class DbMigrator : IDbMigrator
             ? match.Groups[3].Value.Replace("\"\"", "\"", StringComparison.Ordinal)
             : match.Groups[4].Success ? match.Groups[4].Value.ToLowerInvariant() : null;
         return true;
-    }
-
-    private async Task TryDropInvalidPostgresConcurrentIndexAsync(
-        DbConnection conn,
-        string stmt,
-        CancellationToken ct)
-    {
-        if (!TryParseConcurrentIndexTarget(stmt, out var schema, out var indexName))
-        {
-            return;
-        }
-
-        await using var checkCmd = conn.CreateCommand();
-        checkCmd.CommandTimeout = _options.CommandTimeoutSeconds;
-        checkCmd.CommandText = schema is null
-            ? """
-              SELECT n.nspname, c.relname
-              FROM pg_catalog.pg_index i
-              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-              WHERE n.nspname = current_schema() AND c.relname = @idx AND NOT i.indisvalid
-              LIMIT 1;
-              """
-            : """
-              SELECT n.nspname, c.relname
-              FROM pg_catalog.pg_index i
-              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-              WHERE n.nspname = @sch AND c.relname = @idx AND NOT i.indisvalid
-              LIMIT 1;
-              """;
-        var pIdx = checkCmd.CreateParameter();
-        pIdx.ParameterName = "@idx";
-        pIdx.Value = indexName;
-        checkCmd.Parameters.Add(pIdx);
-        if (schema is not null)
-        {
-            var pSch = checkCmd.CreateParameter();
-            pSch.ParameterName = "@sch";
-            pSch.Value = schema;
-            checkCmd.Parameters.Add(pSch);
-        }
-
-        string? invalidSchema = null;
-        string? invalidIndex = null;
-        await using (var reader = await checkCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
-        {
-            if (await reader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                invalidSchema = reader.GetString(0);
-                invalidIndex = reader.GetString(1);
-            }
-        }
-
-        if (invalidSchema is not null && invalidIndex is not null)
-        {
-            var qSchema = invalidSchema.Replace("\"", "\"\"", StringComparison.Ordinal);
-            var qIndex = invalidIndex.Replace("\"", "\"\"", StringComparison.Ordinal);
-            await using var dropCmd = conn.CreateCommand();
-            dropCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: true);
-            dropCmd.CommandText = $"DROP INDEX CONCURRENTLY IF EXISTS \"{qSchema}\".\"{qIndex}\";";
-            await dropCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
     }
 
     private async Task ExecuteStatementBatchInTransactionAsync(

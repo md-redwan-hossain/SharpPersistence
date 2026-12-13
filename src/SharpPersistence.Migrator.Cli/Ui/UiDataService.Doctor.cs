@@ -6,25 +6,93 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 
 internal sealed partial class UiDataService
 {
+    private sealed class InFlightDoctorRun(Task<UiDoctorDto> task, CancellationTokenSource cts)
+    {
+        public Task<UiDoctorDto> Task { get; } = task;
+        public CancellationTokenSource Cts { get; } = cts;
+        public int ActiveWaiters;
+    }
+
     private readonly Lock _doctorCacheLock = new();
     private long _offlineDoctorGeneration;
     private long _completedOfflineDoctorGeneration;
     private UiDoctorDto? _cachedOfflineDoctorDto;
+    private InFlightDoctorRun? _inFlightOfflineDoctorRun;
     private long _liveDoctorGeneration;
     private long _completedLiveDoctorGeneration;
     private UiDoctorDto? _cachedLiveDoctorDto;
+    private InFlightDoctorRun? _inFlightLiveDoctorRun;
     private bool _lastDoctorCheckedDatabase;
 
     public async Task<UiDoctorDto> BuildDoctorAsync(bool checkDatabase, CancellationToken ct)
     {
-        var requestGeneration = checkDatabase
-            ? Interlocked.Increment(ref _liveDoctorGeneration)
-            : Interlocked.Increment(ref _offlineDoctorGeneration);
-        var report = await _loaded.Manager.DiagnoseAsync(
-            registryFilter: null,
-            checkDatabase: checkDatabase,
-            ct: ct,
-            includeInvalidRoutineDetails: false);
+        ct.ThrowIfCancellationRequested();
+
+        InFlightDoctorRun run;
+        lock (_doctorCacheLock)
+        {
+            var existing = checkDatabase ? _inFlightLiveDoctorRun : _inFlightOfflineDoctorRun;
+            if (existing is not null && !existing.Task.IsCompleted && !existing.Cts.IsCancellationRequested)
+            {
+                run = existing;
+            }
+            else
+            {
+                var cts = new CancellationTokenSource();
+                var task = ExecuteBuildDoctorCoreAsync(checkDatabase, cts);
+                run = new InFlightDoctorRun(task, cts);
+                if (!task.IsCompleted)
+                {
+                    if (checkDatabase)
+                    {
+                        _inFlightLiveDoctorRun = run;
+                    }
+                    else
+                    {
+                        _inFlightOfflineDoctorRun = run;
+                    }
+                }
+            }
+
+            run.ActiveWaiters++;
+        }
+
+        try
+        {
+            return await run.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            var shouldCancel = false;
+            lock (_doctorCacheLock)
+            {
+                run.ActiveWaiters--;
+                if (run.ActiveWaiters <= 0 && !run.Task.IsCompleted)
+                {
+                    shouldCancel = true;
+                }
+            }
+
+            if (shouldCancel)
+            {
+                try { run.Cts.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    private async Task<UiDoctorDto> ExecuteBuildDoctorCoreAsync(bool checkDatabase, CancellationTokenSource cts)
+    {
+        var ct = cts.Token;
+        try
+        {
+            var requestGeneration = checkDatabase
+                ? Interlocked.Increment(ref _liveDoctorGeneration)
+                : Interlocked.Increment(ref _offlineDoctorGeneration);
+            var report = await _loaded.Manager.DiagnoseAsync(
+                registryFilter: null,
+                checkDatabase: checkDatabase,
+                ct: ct,
+                includeInvalidRoutineDetails: false);
 
         var mappedDbChecks = MapDoctorItems(report.DatabaseChecks);
         var fullRegistries = report.RegistryReports
@@ -135,6 +203,29 @@ internal sealed partial class UiDataService
             RegistryReports = slimRegistries,
             DatabaseChecks = generalDbChecks
         };
+        }
+        finally
+        {
+            lock (_doctorCacheLock)
+            {
+                if (checkDatabase)
+                {
+                    if (ReferenceEquals(_inFlightLiveDoctorRun?.Cts, cts))
+                    {
+                        _inFlightLiveDoctorRun = null;
+                    }
+                }
+                else
+                {
+                    if (ReferenceEquals(_inFlightOfflineDoctorRun?.Cts, cts))
+                    {
+                        _inFlightOfflineDoctorRun = null;
+                    }
+                }
+            }
+
+            cts.Dispose();
+        }
     }
 
     public UiDoctorIssuesPageDto GetDoctorIssuesPage(
@@ -150,10 +241,18 @@ internal sealed partial class UiDataService
         UiDoctorDto? doctor;
         lock (_doctorCacheLock)
         {
-            var useLive = checkDatabase ?? _lastDoctorCheckedDatabase;
-            doctor = useLive
-                ? (_cachedLiveDoctorDto ?? _cachedOfflineDoctorDto)
-                : (_cachedOfflineDoctorDto ?? _cachedLiveDoctorDto);
+            if (checkDatabase.HasValue)
+            {
+                doctor = checkDatabase.Value
+                    ? _cachedLiveDoctorDto
+                    : _cachedOfflineDoctorDto;
+            }
+            else
+            {
+                doctor = _lastDoctorCheckedDatabase
+                    ? (_cachedLiveDoctorDto ?? _cachedOfflineDoctorDto)
+                    : (_cachedOfflineDoctorDto ?? _cachedLiveDoctorDto);
+            }
         }
         if (doctor is null || string.IsNullOrWhiteSpace(registry))
         {

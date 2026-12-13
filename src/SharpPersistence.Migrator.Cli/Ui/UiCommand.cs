@@ -92,7 +92,7 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, UiSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -217,16 +217,49 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                     : Results.Json(diff, UiDataService.JsonOptions);
             });
 
-            app.MapGet("/api/erd", (string? registry, string? q) =>
-                Results.Json(dataService.BuildErd(registry, q), UiDataService.JsonOptions));
+            app.MapGet("/api/erd", (string? registry, string? q, string? mode) =>
+                Results.Json(dataService.BuildErd(registry, q, mode), UiDataService.JsonOptions));
 
             app.MapGet("/api/dependencies", () =>
                 Results.Json(dataService.BuildDependencies(), UiDataService.JsonOptions));
 
-            app.MapGet("/api/migrations/dry-run", (string? registry, string? search, int? offset, int? limit, bool? refresh, bool? includeSql) =>
+            app.MapGet("/api/migrations/dry-run", async (string? registry, string? search, int? offset, int? limit, bool? refresh, bool? includeSql, CancellationToken ct) =>
                 Results.Json(
-                    dataService.BuildDryRun(registry, search, offset, limit, refresh ?? false, includeSql ?? true),
+                    await dataService.BuildDryRunAsync(ct, registry, search, offset, limit, refresh ?? false, includeSql ?? true).ConfigureAwait(false),
                     UiDataService.JsonOptions));
+
+            app.MapGet("/api/migrations/dry-run/{registry}/sql/chunk", async (string registry, bool? deferred, int? offset, int? lines, CancellationToken ct) =>
+            {
+                var chunk = await dataService.GetDryRunSqlChunkAsync(registry, deferred ?? false, offset ?? 0, lines ?? 500, ct).ConfigureAwait(false);
+                return chunk is null
+                    ? Results.NotFound(new { error = $"Dry-run SQL for registry '{registry}' not found." })
+                    : Results.Json(chunk, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/migrations/dry-run/{registry}/sql/raw", async (string registry, bool? deferred, CancellationToken ct) =>
+            {
+                var raw = await dataService.GetDryRunSqlRawAsync(registry, deferred ?? false, ct).ConfigureAwait(false);
+                if (raw is null)
+                    return Results.NotFound(new { error = $"Dry-run SQL for registry '{registry}' not found." });
+
+                var bytes = System.Text.Encoding.UTF8.GetBytes(raw.Value.Sql);
+                return Results.File(bytes, "text/plain; charset=utf-8", raw.Value.FileName);
+            });
+
+            app.MapGet("/api/migrations/dry-run/{registry}/sql/search", (string registry, string? q, bool? deferred, int? fromLine, int? maxMatches, CancellationToken ct) =>
+            {
+                if (string.IsNullOrWhiteSpace(q))
+                    return Results.BadRequest(new { error = "Search query 'q' is required." });
+
+                return TypedResults.ServerSentEvents(
+                    dataService.StreamDryRunSqlSearchAsync(
+                        registry,
+                        deferred ?? false,
+                        q.Trim(),
+                        fromLine ?? 1,
+                        maxMatches ?? UiSqlChunkReader.DefaultMaxSearchMatches,
+                        ct));
+            });
 
             app.MapGet("/api/migrations/status", async (string? search, string? status, string? registry, int? offset, int? limit, bool? refresh, CancellationToken ct) =>
                 Results.Json(
@@ -236,52 +269,111 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             app.MapGet("/api/search", (string? q, int? limit) =>
                 Results.Json(dataService.SearchSchema(q, limit ?? 40), UiDataService.JsonOptions));
 
-            app.MapGet("/api/runlist", (string? search, string? registry, int? offset, int? limit) =>
-                Results.Json(dataService.BuildRunlist(search, registry, offset, limit), UiDataService.JsonOptions));
+            app.MapGet("/api/runlist", (string? search, string? registry, int? offset, int? limit, bool? refresh) =>
+                Results.Json(dataService.BuildRunlist(search, registry, offset, limit, refresh ?? false), UiDataService.JsonOptions));
 
             app.MapGet("/api/runlist/{id}/sql", (string id) =>
             {
-                var sql = dataService.ReadRunlistScriptSql(id);
-                return sql is null
+                var path = dataService.ResolveRunlistSqlPath(id, undo: false);
+                return path is null
                     ? Results.NotFound(new { error = $"Migration script '{id}' not found." })
-                    : Results.Content(sql, "text/plain; charset=utf-8");
+                    : Results.File(path, "text/plain; charset=utf-8", enableRangeProcessing: true);
+            });
+
+            app.MapGet("/api/runlist/{id}/sql/meta", async (string id, CancellationToken ct) =>
+            {
+                var meta = await dataService.GetRunlistSqlMetaAsync(id, undo: false, ct).ConfigureAwait(false);
+                return meta is null
+                    ? Results.NotFound(new { error = $"Migration script '{id}' not found." })
+                    : Results.Json(meta, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/runlist/{id}/sql/chunk", async (string id, int? offset, int? lines, CancellationToken ct) =>
+            {
+                var chunk = await dataService.GetRunlistSqlChunkAsync(id, undo: false, offset ?? 0, lines ?? 500, ct).ConfigureAwait(false);
+                return chunk is null
+                    ? Results.NotFound(new { error = $"Migration script '{id}' not found." })
+                    : Results.Json(chunk, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/runlist/{id}/sql/raw", (string id) =>
+            {
+                var path = dataService.ResolveRunlistSqlPath(id, undo: false);
+                return path is null
+                    ? Results.NotFound(new { error = $"Migration script '{id}' not found." })
+                    : Results.File(path, "text/plain; charset=utf-8", Path.GetFileName(path), enableRangeProcessing: true);
+            });
+
+            app.MapGet("/api/runlist/{id}/sql/search", (string id, string? q, int? fromLine, int? maxMatches, CancellationToken ct) =>
+            {
+                var path = dataService.ResolveRunlistSqlPath(id, undo: false);
+                if (path is null)
+                    return Results.NotFound(new { error = $"Migration script '{id}' not found." });
+                if (string.IsNullOrWhiteSpace(q))
+                    return Results.BadRequest(new { error = "Search query 'q' is required." });
+
+                return TypedResults.ServerSentEvents(UiSqlChunkReader.StreamSearchMatchesAsync(
+                    path,
+                    q.Trim(),
+                    ct,
+                    fromLine ?? 1,
+                    maxMatches ?? UiSqlChunkReader.DefaultMaxSearchMatches));
             });
 
             app.MapGet("/api/runlist/{id}/undo-sql", (string id) =>
             {
-                var sql = dataService.ReadRunlistScriptSql(id, undo: true);
-                return sql is null
+                var path = dataService.ResolveRunlistSqlPath(id, undo: true);
+                return path is null
                     ? Results.NotFound(new { error = $"Undo script for '{id}' not found." })
-                    : Results.Content(sql, "text/plain; charset=utf-8");
+                    : Results.File(path, "text/plain; charset=utf-8", enableRangeProcessing: true);
+            });
+
+            app.MapGet("/api/runlist/{id}/undo-sql/meta", async (string id, CancellationToken ct) =>
+            {
+                var meta = await dataService.GetRunlistSqlMetaAsync(id, undo: true, ct).ConfigureAwait(false);
+                return meta is null
+                    ? Results.NotFound(new { error = $"Undo script for '{id}' not found." })
+                    : Results.Json(meta, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/runlist/{id}/undo-sql/chunk", async (string id, int? offset, int? lines, CancellationToken ct) =>
+            {
+                var chunk = await dataService.GetRunlistSqlChunkAsync(id, undo: true, offset ?? 0, lines ?? 500, ct).ConfigureAwait(false);
+                return chunk is null
+                    ? Results.NotFound(new { error = $"Undo script for '{id}' not found." })
+                    : Results.Json(chunk, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/runlist/{id}/undo-sql/raw", (string id) =>
+            {
+                var path = dataService.ResolveRunlistSqlPath(id, undo: true);
+                return path is null
+                    ? Results.NotFound(new { error = $"Undo script for '{id}' not found." })
+                    : Results.File(path, "text/plain; charset=utf-8", Path.GetFileName(path), enableRangeProcessing: true);
+            });
+
+            app.MapGet("/api/runlist/{id}/undo-sql/search", (string id, string? q, int? fromLine, int? maxMatches, CancellationToken ct) =>
+            {
+                var path = dataService.ResolveRunlistSqlPath(id, undo: true);
+                if (path is null)
+                    return Results.NotFound(new { error = $"Undo script for '{id}' not found." });
+                if (string.IsNullOrWhiteSpace(q))
+                    return Results.BadRequest(new { error = "Search query 'q' is required." });
+
+                return TypedResults.ServerSentEvents(UiSqlChunkReader.StreamSearchMatchesAsync(
+                    path,
+                    q.Trim(),
+                    ct,
+                    fromLine ?? 1,
+                    maxMatches ?? UiSqlChunkReader.DefaultMaxSearchMatches));
             });
 
             app.MapGet("/api/runlist/{id}/ddls", (string id, string? search, int? offset, int? limit) =>
             {
-                var sql = dataService.ReadRunlistScriptSql(id);
-                if (sql is null)
-                    return Results.NotFound(new { error = $"Migration script '{id}' not found." });
-
-                var allStmts = UiDdlCatalogChecker.ParseScriptDdls(sql, loaded.Manager.Options.Dialect);
-                IEnumerable<UiDdlStatementDto> filtered = allStmts;
-                if (!string.IsNullOrWhiteSpace(search))
-                {
-                    var term = search.Trim();
-                    filtered = filtered.Where(s =>
-                        s.Target.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                        s.Action.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                        s.ObjectType.Contains(term, StringComparison.OrdinalIgnoreCase));
-                }
-
-                var filteredList = filtered.ToList();
-                var effOffset = Math.Max(0, offset ?? 0);
-                var effLimit = limit is > 0 ? Math.Min(limit.Value, 1000) : filteredList.Count;
-                var paged = (offset is > 0 || limit is > 0)
-                    ? filteredList.Skip(effOffset).Take(effLimit).ToList()
-                    : filteredList;
-
-                return Results.Json(
-                    new UiScriptDdlsDto(id, paged, allStmts.Count, filteredList.Count, effOffset, effLimit),
-                    UiDataService.JsonOptions);
+                var result = dataService.GetRunlistScriptDdls(id, search, offset, limit);
+                return result is null
+                    ? Results.NotFound(new { error = $"Migration script '{id}' not found." })
+                    : Results.Json(result, UiDataService.JsonOptions);
             });
 
             app.MapGet("/api/runlist/{id}/check-live", async (string id, CancellationToken ct) =>
@@ -365,39 +457,58 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
 
             app.MapGet("/api/repair/files/{fileName}", (string fileName) =>
             {
-                var sql = dataService.ReadRepairFileSql(fileName);
-                return sql is null
+                var path = dataService.ResolveRepairSqlPath(fileName);
+                return path is null
                     ? Results.NotFound(new { error = "Repair file not found." })
-                    : Results.Text(sql, "text/plain; charset=utf-8");
+                    : Results.File(path, "text/plain; charset=utf-8", enableRangeProcessing: true);
+            });
+
+            app.MapGet("/api/repair/files/{fileName}/meta", async (string fileName, CancellationToken ct) =>
+            {
+                var meta = await dataService.GetRepairSqlMetaAsync(fileName, ct).ConfigureAwait(false);
+                return meta is null
+                    ? Results.NotFound(new { error = "Repair file not found." })
+                    : Results.Json(meta, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/repair/files/{fileName}/chunk", async (string fileName, int? offset, int? lines, CancellationToken ct) =>
+            {
+                var chunk = await dataService.GetRepairSqlChunkAsync(fileName, offset ?? 0, lines ?? 500, ct).ConfigureAwait(false);
+                return chunk is null
+                    ? Results.NotFound(new { error = "Repair file not found." })
+                    : Results.Json(chunk, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/repair/files/{fileName}/raw", (string fileName) =>
+            {
+                var path = dataService.ResolveRepairSqlPath(fileName);
+                return path is null
+                    ? Results.NotFound(new { error = "Repair file not found." })
+                    : Results.File(path, "text/plain; charset=utf-8", Path.GetFileName(path), enableRangeProcessing: true);
+            });
+
+            app.MapGet("/api/repair/files/{fileName}/search", (string fileName, string? q, int? fromLine, int? maxMatches, CancellationToken ct) =>
+            {
+                var path = dataService.ResolveRepairSqlPath(fileName);
+                if (path is null)
+                    return Results.NotFound(new { error = "Repair file not found." });
+                if (string.IsNullOrWhiteSpace(q))
+                    return Results.BadRequest(new { error = "Search query 'q' is required." });
+
+                return TypedResults.ServerSentEvents(UiSqlChunkReader.StreamSearchMatchesAsync(
+                    path,
+                    q.Trim(),
+                    ct,
+                    fromLine ?? 1,
+                    maxMatches ?? UiSqlChunkReader.DefaultMaxSearchMatches));
             });
 
             app.MapGet("/api/repair/files/{fileName}/ddls", (string fileName, string? search, int? offset, int? limit) =>
             {
-                var sql = dataService.ReadRepairFileSql(fileName);
-                if (sql is null)
-                    return Results.NotFound(new { error = "Repair file not found." });
-
-                var allStmts = UiDdlCatalogChecker.ParseScriptDdls(sql, loaded.Manager.Options.Dialect);
-                IEnumerable<UiDdlStatementDto> filtered = allStmts;
-                if (!string.IsNullOrWhiteSpace(search))
-                {
-                    var term = search.Trim();
-                    filtered = filtered.Where(s =>
-                        s.Target.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                        s.Action.Contains(term, StringComparison.OrdinalIgnoreCase) ||
-                        s.ObjectType.Contains(term, StringComparison.OrdinalIgnoreCase));
-                }
-
-                var filteredList = filtered.ToList();
-                var effOffset = Math.Max(0, offset ?? 0);
-                var effLimit = limit is > 0 ? Math.Min(limit.Value, 1000) : filteredList.Count;
-                var paged = (offset is > 0 || limit is > 0)
-                    ? filteredList.Skip(effOffset).Take(effLimit).ToList()
-                    : filteredList;
-
-                return Results.Json(
-                    new UiScriptDdlsDto(fileName, paged, allStmts.Count, filteredList.Count, effOffset, effLimit),
-                    UiDataService.JsonOptions);
+                var result = dataService.GetRepairFileDdls(fileName, search, offset, limit);
+                return result is null
+                    ? Results.NotFound(new { error = "Repair file not found." })
+                    : Results.Json(result, UiDataService.JsonOptions);
             });
 
             app.MapGet("/api/repair/files/{fileName}/check-live", async (string fileName, CancellationToken ct) =>
@@ -421,10 +532,52 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 int? limit,
                 int? offset,
                 bool? refresh,
+                bool? includeSql,
                 CancellationToken ct) =>
             {
-                var result = await dataService.ScanRepairAsync(registry, ct, search, limit, offset ?? 0, refresh ?? false);
+                var result = await dataService.ScanRepairAsync(
+                    registry, ct, search, limit, offset ?? 0, refresh ?? false, includeSql ?? true);
                 return Results.Json(result, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/repair/scan/sql/chunk", async (
+                string? registry,
+                string? search,
+                int? offset,
+                int? lines,
+                CancellationToken ct) =>
+            {
+                var chunk = await dataService.GetRepairScanSqlChunkAsync(
+                    registry, search, offset ?? 0, lines ?? 500, ct).ConfigureAwait(false);
+                return Results.Json(chunk, UiDataService.JsonOptions);
+            });
+
+            app.MapGet("/api/repair/scan/sql/raw", async (string? registry, string? search, CancellationToken ct) =>
+            {
+                var raw = await dataService.GetRepairScanSqlRawAsync(registry, search, ct).ConfigureAwait(false);
+                var bytes = System.Text.Encoding.UTF8.GetBytes(raw.Sql);
+                return Results.File(bytes, "text/plain; charset=utf-8", raw.FileName);
+            });
+
+            app.MapGet("/api/repair/scan/sql/search", (
+                string? registry,
+                string? search,
+                string? q,
+                int? fromLine,
+                int? maxMatches,
+                CancellationToken ct) =>
+            {
+                if (string.IsNullOrWhiteSpace(q))
+                    return Results.BadRequest(new { error = "Search query 'q' is required." });
+
+                return TypedResults.ServerSentEvents(
+                    dataService.StreamRepairScanSqlSearchAsync(
+                        registry,
+                        search,
+                        q.Trim(),
+                        fromLine ?? 1,
+                        maxMatches ?? UiSqlChunkReader.DefaultMaxSearchMatches,
+                        ct));
             });
 
             app.MapGet("/api/adapt/report", async (
@@ -513,9 +666,15 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
         var allowedHost1 = $"127.0.0.1:{port}";
         var allowedHost2 = $"localhost:{port}";
         var allowedHost3 = $"[::1]:{port}";
-        if (!string.Equals(host, allowedHost1, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(host, allowedHost2, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(host, allowedHost3, StringComparison.OrdinalIgnoreCase))
+        var isAllowedHost =
+            string.Equals(host, allowedHost1, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(host, allowedHost2, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(host, allowedHost3, StringComparison.OrdinalIgnoreCase) ||
+            (port == 80 &&
+             (string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(host, "[::1]", StringComparison.OrdinalIgnoreCase)));
+        if (!isAllowedHost)
         {
             return false;
         }
@@ -538,6 +697,10 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 string.Equals(origin, allowedOrigin1, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(origin, allowedOrigin2, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(origin, allowedOrigin3, StringComparison.OrdinalIgnoreCase) ||
+                (port == 80 &&
+                 (string.Equals(origin, "http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(origin, "http://localhost", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(origin, "http://[::1]", StringComparison.OrdinalIgnoreCase))) ||
                 (allowViteDev &&
                  (string.Equals(origin, viteDev1, StringComparison.OrdinalIgnoreCase) ||
                   string.Equals(origin, viteDev2, StringComparison.OrdinalIgnoreCase)));

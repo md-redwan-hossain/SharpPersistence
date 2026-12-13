@@ -287,4 +287,29 @@ public class SqlParserTest
         parsed.Count().ShouldBe(1);
         parsed["GetUsers"].ShouldContain("SELECT id, name FROM users;");
     }
+
+    [Fact]
+    public void ParseFromString_HandlesPostgresUnicodeStringInsideArrayBrackets_AndOptionalNestedBlockComments()
+    {
+        const string sql = """
+            -- #start# UnicodeArray
+            SELECT ARRAY[U&'hello]world\0021', U&'second'] AS items;
+            -- #end# UnicodeArray
+
+            -- #start# NestedCommentQuery
+            /* outer
+               /* inner
+            -- #end# NestedCommentQuery
+               */
+            still commented out
+            */
+            SELECT 123;
+            -- #end# NestedCommentQuery
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql, allowNestedBlockComments: true);
+        parsed.Count().ShouldBe(2);
+        parsed["UnicodeArray"].ShouldContain("ARRAY[U&'hello]world\\0021', U&'second']");
+        parsed["NestedCommentQuery"].ShouldContain("SELECT 123;");
+    }
 }

@@ -30,7 +30,14 @@ internal static class SourceFileEnumerator
             : Path.GetFullPath(excludedDirPrefix).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
               + Path.DirectorySeparatorChar;
 
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pathComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var pathComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+
+        var visited = new HashSet<string>(pathComparer);
         var stack = new Stack<string>();
         stack.Push(Path.GetFullPath(rootDir));
 
@@ -40,7 +47,7 @@ internal static class SourceFileEnumerator
             if (normalizedExcluded is not null)
             {
                 var normCurrent = current.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                if (normCurrent.StartsWith(normalizedExcluded, StringComparison.OrdinalIgnoreCase))
+                if (normCurrent.StartsWith(normalizedExcluded, pathComparison))
                 {
                     continue;
                 }

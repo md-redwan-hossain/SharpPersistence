@@ -788,5 +788,8 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
             .Replace("\\", "\\\\")
             .Replace("\"", "\\\"")
             .Replace("\r", "\\r")
-            .Replace("\n", "\\n");
+            .Replace("\n", "\\n")
+            .Replace("\0", "\\0")
+            .Replace("\u2028", "\\u2028")
+            .Replace("\u2029", "\\u2029");
 }

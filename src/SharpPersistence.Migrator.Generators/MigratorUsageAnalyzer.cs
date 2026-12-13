@@ -60,7 +60,7 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
                             method.TypeArguments.Length == 2 &&
                             SymbolEqualityComparer.Default.Equals(method.ContainingType, replacementBuilderType))
                         {
-                            AnalyzeEntityReplacement(syntaxCtx, invSyntax, method, defaultEntityAttr, genericEntityAttr);
+                            AnalyzeEntityReplacement(syntaxCtx, invSyntax, method);
                         }
 
                         return;
@@ -134,12 +134,15 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
     private static void AnalyzeEntityReplacement(
         SyntaxNodeAnalysisContext syntaxCtx,
         InvocationExpressionSyntax invSyntax,
-        IMethodSymbol method,
-        INamedTypeSymbol? defaultEntityAttr,
-        INamedTypeSymbol? genericEntityAttr)
+        IMethodSymbol method)
     {
         var sourceType = method.TypeArguments[0];
         var targetType = method.TypeArguments[1];
+
+        if (sourceType.TypeKind == TypeKind.Error || targetType.TypeKind == TypeKind.Error)
+        {
+            return;
+        }
 
         if (SymbolEqualityComparer.Default.Equals(sourceType, targetType))
         {
@@ -151,7 +154,7 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         }
 
         if (targetType is INamedTypeSymbol targetNamed &&
-            RoslynSymbolHelper.IsMarkedReadOnly(targetNamed, defaultEntityAttr, genericEntityAttr))
+            RoslynSymbolHelper.AreAllEntityAttributesReadOnly(targetNamed))
         {
             syntaxCtx.ReportDiagnostic(Diagnostic.Create(
                 GeneratorConstants.InvalidEntityReplacement,
@@ -295,7 +298,8 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
                 if (target.Name == KnownNames.Methods.Map &&
                     target.TypeArguments.Length is 1 or 2 &&
                     SymbolEqualityComparer.Default.Equals(target.ContainingType, registryBuilderInterface) &&
-                    target.TypeArguments[0] is INamedTypeSymbol mappedType)
+                    target.TypeArguments[0] is INamedTypeSymbol mappedType &&
+                    mappedType.TypeKind != TypeKind.Error)
                 {
                     mapInvocations.Add((inv, mappedType));
                 }
@@ -304,6 +308,7 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
                          target.TypeArguments.Length == 1 &&
                          SymbolEqualityComparer.Default.Equals(target.ContainingType, nonGenericEntityBuilderType) &&
                          target.TypeArguments[0] is INamedTypeSymbol entityType &&
+                         entityType.TypeKind != TypeKind.Error &&
                          IsInsideRegistryConfigureEntities(inv, registryBuilderInterface))
                 {
                     entityInvocations.Add((inv, entityType));
@@ -375,6 +380,11 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
                 attrClass.IsGenericType &&
                 SymbolEqualityComparer.Default.Equals(attrClass.OriginalDefinition, genericRegistryAttr))
             {
+                if (attrClass.TypeArguments[0].TypeKind == TypeKind.Error)
+                {
+                    return false;
+                }
+
                 groupType = attrClass.TypeArguments[0];
                 return true;
             }

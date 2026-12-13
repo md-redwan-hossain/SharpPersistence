@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
-using Humanizer;
 using SharpPersistence.Builders;
 using SharpPersistence.Enums;
 using SharpPersistence.Models.Internals;
@@ -47,12 +46,21 @@ public class SqlCheckConstraintGenerator
     /// </summary>
     public IInitializedSqlCase Case() => new SqlCaseBuilder();
 
+    private string FormatLogicalOperand(string operand)
+    {
+        var trimmed = (operand ?? string.Empty).Trim();
+        var dialect = _rdbms == Rdbms.MySql ? SqlDialect.MySql : SqlDialect.PostgreSql;
+        return SqlCheckRenderer.ContainsTopLevelLogicalKeyword(trimmed, dialect)
+            ? WrapWithParentheses(trimmed)
+            : trimmed;
+    }
+
     public string And(string firstOperand, string secondOperand, params string[] otherOperands)
     {
-        var sb = new StringBuilder($"{firstOperand} {SqlOperators.And} {secondOperand}");
+        var sb = new StringBuilder($"{FormatLogicalOperand(firstOperand)} {SqlOperators.And} {FormatLogicalOperand(secondOperand)}");
         foreach (var value in otherOperands)
         {
-            sb.Append($" {SqlOperators.And} ").Append(value);
+            sb.Append($" {SqlOperators.And} ").Append(FormatLogicalOperand(value));
         }
 
         return WrapWithParentheses(NormalizeAndTrim(sb));
@@ -60,10 +68,10 @@ public class SqlCheckConstraintGenerator
 
     public string Or(string firstOperand, string secondOperand, params string[] otherOperands)
     {
-        var sb = new StringBuilder($"{firstOperand} {SqlOperators.Or} {secondOperand}");
+        var sb = new StringBuilder($"{FormatLogicalOperand(firstOperand)} {SqlOperators.Or} {FormatLogicalOperand(secondOperand)}");
         foreach (var value in otherOperands)
         {
-            sb.Append($" {SqlOperators.Or} ").Append(value);
+            sb.Append($" {SqlOperators.Or} ").Append(FormatLogicalOperand(value));
         }
 
         return WrapWithParentheses(NormalizeAndTrim(sb));
@@ -74,9 +82,9 @@ public class SqlCheckConstraintGenerator
         switch (_sqlNamingConvention)
         {
             case SqlNamingConvention.LowerSnakeCase:
-                return (left.Underscore().ToLowerInvariant(), right.Underscore().ToLowerInvariant());
+                return (SqlCheckRenderer.ToSnakeCaseInvariant(left, upper: false), SqlCheckRenderer.ToSnakeCaseInvariant(right, upper: false));
             case SqlNamingConvention.UpperSnakeCase:
-                return (left.Underscore().ToUpperInvariant(), right.Underscore().ToUpperInvariant());
+                return (SqlCheckRenderer.ToSnakeCaseInvariant(left, upper: true), SqlCheckRenderer.ToSnakeCaseInvariant(right, upper: true));
             case SqlNamingConvention.PascalCase:
                 return (SqlCheckRenderer.ToPascalCaseInvariant(left), SqlCheckRenderer.ToPascalCaseInvariant(right));
             default:
@@ -103,9 +111,9 @@ public class SqlCheckConstraintGenerator
         switch (_sqlNamingConvention)
         {
             case SqlNamingConvention.LowerSnakeCase:
-                return columnOrOperand.Underscore().ToLowerInvariant();
+                return SqlCheckRenderer.ToSnakeCaseInvariant(columnOrOperand, upper: false);
             case SqlNamingConvention.UpperSnakeCase:
-                return columnOrOperand.Underscore().ToUpperInvariant();
+                return SqlCheckRenderer.ToSnakeCaseInvariant(columnOrOperand, upper: true);
             case SqlNamingConvention.PascalCase:
                 return SqlCheckRenderer.ToPascalCaseInvariant(columnOrOperand);
             default:
@@ -370,6 +378,16 @@ public class SqlCheckConstraintGenerator
     public string Between(string columnName, double leftOperand,
         double rightOperand, bool? delimitColumnName = null)
     {
+        if (!double.IsFinite(leftOperand))
+        {
+            throw new ArgumentOutOfRangeException(nameof(leftOperand), leftOperand, "Non-finite double values cannot be rendered as SQL literals.");
+        }
+
+        if (!double.IsFinite(rightOperand))
+        {
+            throw new ArgumentOutOfRangeException(nameof(rightOperand), rightOperand, "Non-finite double values cannot be rendered as SQL literals.");
+        }
+
         var transformed = TransformCase(columnName);
         return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.Between} {leftOperand.ToString(CultureInfo.InvariantCulture)} {SqlOperators.And} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
@@ -391,6 +409,16 @@ public class SqlCheckConstraintGenerator
     public string NotBetween(string columnName, double leftOperand,
         double rightOperand, bool? delimitColumnName = null)
     {
+        if (!double.IsFinite(leftOperand))
+        {
+            throw new ArgumentOutOfRangeException(nameof(leftOperand), leftOperand, "Non-finite double values cannot be rendered as SQL literals.");
+        }
+
+        if (!double.IsFinite(rightOperand))
+        {
+            throw new ArgumentOutOfRangeException(nameof(rightOperand), rightOperand, "Non-finite double values cannot be rendered as SQL literals.");
+        }
+
         var transformed = TransformCase(columnName);
         return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.NotBetween} {leftOperand.ToString(CultureInfo.InvariantCulture)} {SqlOperators.And} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
@@ -556,10 +584,16 @@ public class SqlCheckConstraintGenerator
         return value;
     }
 
-    private static string EnumValueToString(Enum value) =>
-        Enum.GetUnderlyingType(value.GetType()) == typeof(ulong)
-            ? Convert.ToUInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
-            : Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+    private SqlDialect ToSqlDialect() => _rdbms switch
+    {
+        Rdbms.PostgreSql => SqlDialect.PostgreSql,
+        Rdbms.MySql => SqlDialect.MySql,
+        Rdbms.SqlServer => SqlDialect.SqlServer,
+        Rdbms.Oracle => SqlDialect.Oracle,
+        _ => throw new ArgumentOutOfRangeException(nameof(_rdbms), _rdbms, $"Unsupported RDBMS '{_rdbms}'.")
+    };
+
+    private static string EnumValueToString(Enum value) => SqlCheckRenderer.FormatEnumNumeric(value);
 
     private static string CommaSeparatedCollectionData(ICollection<Enum> collection) =>
         CommaSeparatedCollectionDataMaker(collection, EnumValueToString);
@@ -609,25 +643,9 @@ public class SqlCheckConstraintGenerator
 
     private static string WrapWithParentheses(string text) => $"({text})";
 
-    private string SqlString(string text)
-    {
-        var escaped = _rdbms == Rdbms.MySql
-            ? text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal)
-            : text.Replace("'", "''", StringComparison.Ordinal);
-        return $"'{escaped}'";
-    }
+    private string SqlString(string text) => SqlCheckRenderer.FormatStringLiteral(text, ToSqlDialect());
 
-    private string DelimitString(string text)
-    {
-        return _rdbms switch
-        {
-            Rdbms.PostgreSql => $"\"{text.Replace("\"", "\"\"")}\"",
-            Rdbms.MySql => $"`{text.Replace("`", "``")}`",
-            Rdbms.SqlServer => $"[{text.Replace("]", "]]")}]",
-            Rdbms.Oracle => $"\"{text.Replace("\"", "\"\"")}\"",
-            _ => throw new ArgumentOutOfRangeException(nameof(_rdbms), _rdbms, $"Unsupported RDBMS '{_rdbms}'.")
-        };
-    }
+    private string DelimitString(string text) => SqlCheckRenderer.DelimitIdentifier(text, ToSqlDialect());
 
     private static string NormalizeAndTrim(StringBuilder input)
     {
@@ -638,11 +656,37 @@ public class SqlCheckConstraintGenerator
 
         var writeIndex = 0;
         var skipped = false;
+        var inSingleQuote = false;
 
         for (var readIndex = 0; readIndex < input.Length; readIndex++)
         {
             var c = input[readIndex];
-            if (char.IsWhiteSpace(c))
+            if (inSingleQuote)
+            {
+                input[writeIndex++] = c;
+                if (c == '\'')
+                {
+                    if (readIndex + 1 < input.Length && input[readIndex + 1] == '\'')
+                    {
+                        input[writeIndex++] = input[++readIndex];
+                    }
+                    else
+                    {
+                        inSingleQuote = false;
+                    }
+                }
+
+                skipped = false;
+                continue;
+            }
+
+            if (c == '\'')
+            {
+                inSingleQuote = true;
+                skipped = false;
+                input[writeIndex++] = c;
+            }
+            else if (char.IsWhiteSpace(c))
             {
                 if (skipped) continue;
                 input[writeIndex++] = ' ';

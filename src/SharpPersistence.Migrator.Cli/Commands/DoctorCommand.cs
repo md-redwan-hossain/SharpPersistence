@@ -13,7 +13,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, DoctorSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         LoadedMigrationContext loaded;
         try
         {
@@ -96,7 +96,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
                     resolvedRegistry,
                     checkDatabase: settings.CheckDb,
                     progress: progress,
-                    ct: CliEnvironment.CancellationToken)).ConfigureAwait(false);
+                    ct: ct)).ConfigureAwait(false);
 
             var modeLabel = settings.CheckDb ? "Live DB" : "Offline";
             AnsiConsole.MarkupLine("[bold]db-migrator doctor[/]");

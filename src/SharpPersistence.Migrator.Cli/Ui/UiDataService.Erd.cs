@@ -6,11 +6,11 @@ internal sealed partial class UiDataService
 {
     internal const int MaxErdNodes = 300;
 
-    public UiErdDto BuildErd(string? registryFilter, string? search = null)
+    public UiErdDto BuildErd(string? registryFilter, string? search = null, string? mode = null)
     {
         if (_scannedRegistries.Count == 0)
         {
-            return new UiErdDto(null, [], []);
+            return new UiErdDto(null, [], [], 0);
         }
 
         var selectedRegistry = string.IsNullOrWhiteSpace(registryFilter) ||
@@ -21,23 +21,45 @@ internal sealed partial class UiDataService
 
         if (selectedRegistry.Model is null)
         {
-            return new UiErdDto(registryFilter, [], []);
+            return new UiErdDto(registryFilter, [], [], 0);
         }
+
+        var normalizedMode = string.IsNullOrWhiteSpace(mode)
+            ? "all"
+            : mode.Trim().ToLowerInvariant() switch
+            {
+                "regular" => "regular",
+                "readonly" => "readonly",
+                _ => "all"
+            };
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            return ComputeErd(selectedRegistry, search.Trim());
+            return ComputeErd(selectedRegistry, search.Trim(), normalizedMode);
         }
 
-        return _erdCache.GetOrAdd(selectedRegistry.RegistryName, _ => ComputeErd(selectedRegistry, null));
+        var cacheKey = $"{selectedRegistry.RegistryName}::{normalizedMode}";
+        return _erdCache.GetOrAdd(cacheKey, _ => ComputeErd(selectedRegistry, null, normalizedMode));
     }
 
-    private static UiErdDto ComputeErd((string RegistryName, DbMigratorModel Model) selectedRegistry, string? search)
+    private static UiErdDto ComputeErd(
+        (string RegistryName, DbMigratorModel Model) selectedRegistry,
+        string? search,
+        string normalizedMode)
     {
         var registryName = selectedRegistry.RegistryName;
         var model = selectedRegistry.Model;
 
         IEnumerable<TableSchema> candidateTables = model.Tables;
+        if (normalizedMode == "regular")
+        {
+            candidateTables = candidateTables.Where(static t => !t.ExcludeFromMigrations);
+        }
+        else if (normalizedMode == "readonly")
+        {
+            candidateTables = candidateTables.Where(static t => t.ExcludeFromMigrations);
+        }
+
         if (!string.IsNullOrWhiteSpace(search))
         {
             candidateTables = candidateTables.Where(t =>
@@ -46,10 +68,13 @@ internal sealed partial class UiDataService
                 GetShortName(t.EntityName).Contains(search, StringComparison.OrdinalIgnoreCase));
         }
 
-        var selectedTables = candidateTables
+        var matchingTables = candidateTables
             .OrderBy(static x => GetShortName(x.EntityName), StringComparer.Ordinal)
-            .Take(MaxErdNodes)
             .ToList();
+        var totalMatchingNodes = matchingTables.Count;
+        var selectedTables = matchingTables.Count > MaxErdNodes
+            ? matchingTables.GetRange(0, MaxErdNodes)
+            : matchingTables;
 
         var nodes = new List<UiErdNodeDto>(selectedTables.Count);
         var nodeKeyByTable = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -124,6 +149,6 @@ internal sealed partial class UiDataService
             }
         }
 
-        return new UiErdDto(registryName, nodes, edges);
+        return new UiErdDto(registryName, nodes, edges, totalMatchingNodes);
     }
 }

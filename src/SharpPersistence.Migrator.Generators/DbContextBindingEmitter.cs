@@ -93,15 +93,16 @@ internal static class DbContextBindingEmitter
             foreach (var prop in model.Properties)
             {
                 var safePropName = GeneratorConstants.EscapeIdentifier(prop.PropertyName);
+                var accessibility = prop.IsInternal ? "internal" : "public";
                 if (prop.IsReadOnly)
                 {
                     sb.AppendLine(
-                        $"{memberIndent}public global::System.Linq.IQueryable<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>().AsNoTracking();");
+                        $"{memberIndent}{accessibility} global::System.Linq.IQueryable<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>().AsNoTracking();");
                 }
                 else
                 {
                     sb.AppendLine(
-                        $"{memberIndent}public global::Microsoft.EntityFrameworkCore.DbSet<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>();");
+                        $"{memberIndent}{accessibility} global::Microsoft.EntityFrameworkCore.DbSet<{prop.EntityFullTypeName}> {safePropName} => Set<{prop.EntityFullTypeName}>();");
                 }
             }
 
@@ -117,7 +118,9 @@ internal static class DbContextBindingEmitter
 
             var schemaRef = model.GenerateConstructor
                 ? KnownNames.Fields.DbModel
-                : GeneratorConstants.EscapeIdentifier(model.ExistingSchemaMemberName!);
+                : model.ExistingSchemaMemberName!.StartsWith("base.", StringComparison.Ordinal)
+                    ? "base." + GeneratorConstants.EscapeIdentifier(model.ExistingSchemaMemberName.Substring(5))
+                    : GeneratorConstants.EscapeIdentifier(model.ExistingSchemaMemberName);
 
             var modelBuilderParam = !model.GenerateConstructor &&
                 string.Equals(model.ExistingSchemaMemberName, "modelBuilder", StringComparison.Ordinal)

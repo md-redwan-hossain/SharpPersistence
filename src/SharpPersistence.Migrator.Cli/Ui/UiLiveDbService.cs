@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
 
@@ -11,17 +12,38 @@ internal sealed class UiLiveDbService : IDisposable
 {
     private const int DefaultPageSize = 50;
     private const int MaxPageSize = 200;
-    private static readonly TimeSpan LiveCacheTtl = TimeSpan.FromSeconds(120);
+    private const int MaxAdaptCacheEntries = 16;
+    private const int AdaptLockStripeCount = 32;
+    internal static readonly TimeSpan LiveCacheTtl = TimeSpan.FromSeconds(120);
 
     private readonly LoadedMigrationContext _loaded;
-    private readonly SemaphoreSlim _adaptCacheLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, CachedAdaptReport> _adaptCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim[] _adaptKeyLockStripes = CreateLockStripes(AdaptLockStripeCount);
     private readonly SemaphoreSlim _repairCacheLock = new(1, 1);
-    private CachedAdaptReport? _cachedAdaptReport;
     private CachedRepairScan? _cachedRepairScan;
+
+    private static SemaphoreSlim[] CreateLockStripes(int count)
+    {
+        var stripes = new SemaphoreSlim[count];
+        for (var i = 0; i < count; i++)
+        {
+            stripes[i] = new SemaphoreSlim(1, 1);
+        }
+
+        return stripes;
+    }
+
+    private SemaphoreSlim GetAdaptKeyLock(string normalizedKey) =>
+        _adaptKeyLockStripes[(StringComparer.OrdinalIgnoreCase.GetHashCode(normalizedKey) & int.MaxValue) % _adaptKeyLockStripes.Length];
 
     public void Dispose()
     {
-        _adaptCacheLock.Dispose();
+        foreach (var stripe in _adaptKeyLockStripes)
+        {
+            stripe.Dispose();
+        }
+
+        _adaptCache.Clear();
         _repairCacheLock.Dispose();
     }
 
@@ -47,7 +69,8 @@ internal sealed class UiLiveDbService : IDisposable
         string? search = null,
         int? limit = null,
         int offset = 0,
-        bool refresh = false)
+        bool refresh = false,
+        bool includeSql = true)
     {
         var effectiveLimit = Math.Clamp(limit is > 0 ? limit.Value : DefaultPageSize, 1, MaxPageSize);
         var effectiveOffset = Math.Max(0, offset);
@@ -57,25 +80,7 @@ internal sealed class UiLiveDbService : IDisposable
             .GroupBy(static e => e.RegistryName, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.OrdinalIgnoreCase);
 
-        var trimmedSearch = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
-        var filtered = scan.MissingEntries.AsEnumerable();
-        if (!string.IsNullOrWhiteSpace(registryFilter))
-        {
-            filtered = filtered.Where(e => string.Equals(e.RegistryName, registryFilter, StringComparison.OrdinalIgnoreCase));
-        }
-        if (trimmedSearch is not null)
-        {
-            filtered = filtered.Where(e =>
-                e.RegistryName.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
-                e.ScriptName.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
-                e.Statement.ObjectType.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
-                e.Statement.Target.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase));
-        }
-
-        var filteredList = filtered
-            .OrderBy(static e => e.RegistryName, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(static e => e.TimestampUtc)
-            .ToList();
+        var filteredList = FilterRepairEntries(scan.MissingEntries, registryFilter, search);
 
         var pageEntries = filteredList.Skip(effectiveOffset).Take(effectiveLimit).ToList();
         var missingByRegistry = pageEntries
@@ -97,7 +102,7 @@ internal sealed class UiLiveDbService : IDisposable
                 return new UiRepairRegistryDto(
                     g.Key,
                     items,
-                    ScriptRepairService.FormatRepairSql(list));
+                    includeSql ? ScriptRepairService.FormatRepairSql(list) : string.Empty);
             })
             .ToList();
 
@@ -114,12 +119,140 @@ internal sealed class UiLiveDbService : IDisposable
             scan.Error,
             inSync,
             missingByRegistry,
-            ScriptRepairService.FormatRepairSql(pageEntries),
+            includeSql ? ScriptRepairService.FormatRepairSql(pageEntries) : string.Empty,
             Offset: effectiveOffset,
             Limit: effectiveLimit,
             TotalMissingCount: scan.MissingEntries.Count,
             FilteredMissingCount: filteredList.Count,
             MissingCountsByRegistry: countsByRegistry);
+    }
+
+    private sealed record CachedFilteredRepairSql(
+        long ScanTicks,
+        string RegistryKey,
+        string SearchKey,
+        string FileName,
+        string Sql,
+        string Version,
+        long TotalBytes,
+        List<string> Lines);
+
+    private CachedFilteredRepairSql? _cachedFilteredRepairSql;
+
+    public async Task<UiSqlChunkDto> GetRepairScanSqlChunkAsync(
+        string? registryFilter,
+        string? search,
+        int lineOffset,
+        int lineCount,
+        CancellationToken ct)
+    {
+        var cached = await BuildFilteredRepairSqlAsync(registryFilter, search, ct).ConfigureAwait(false);
+        if (cached.Lines.Count == 0)
+        {
+            return new UiSqlChunkDto(0, 0, 0, cached.TotalBytes, cached.FileName, [], cached.Version);
+        }
+
+        var clampedOffset = Math.Clamp(lineOffset, 0, Math.Max(0, cached.Lines.Count - 1));
+        var clampedCount = lineCount <= 0 ? 500 : Math.Clamp(lineCount, 1, 10_000);
+        var sliceCount = Math.Min(clampedCount, cached.Lines.Count - clampedOffset);
+        var slice = cached.Lines.GetRange(clampedOffset, sliceCount);
+        return new UiSqlChunkDto(
+            LineOffset: clampedOffset,
+            LineCount: slice.Count,
+            TotalLines: cached.Lines.Count,
+            TotalBytes: cached.TotalBytes,
+            FileName: cached.FileName,
+            Lines: slice,
+            FileVersion: cached.Version);
+    }
+
+    public async Task<(string FileName, string Sql)> GetRepairScanSqlRawAsync(
+        string? registryFilter,
+        string? search,
+        CancellationToken ct)
+    {
+        var cached = await BuildFilteredRepairSqlAsync(registryFilter, search, ct).ConfigureAwait(false);
+        return (cached.FileName, cached.Sql);
+    }
+
+    public async IAsyncEnumerable<System.Net.ServerSentEvents.SseItem<object>> StreamRepairScanSqlSearchAsync(
+        string? registryFilter,
+        string? search,
+        string query,
+        int fromLine,
+        int maxMatches,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        var cached = await BuildFilteredRepairSqlAsync(registryFilter, search, ct).ConfigureAwait(false);
+        await foreach (var item in UiSqlChunkReader.StreamStringSearchMatchesAsync(cached.Sql, query, ct, fromLine, maxMatches).ConfigureAwait(false))
+        {
+            yield return item;
+        }
+    }
+
+    private async Task<CachedFilteredRepairSql> BuildFilteredRepairSqlAsync(
+        string? registryFilter,
+        string? search,
+        CancellationToken ct)
+    {
+        var scan = await GetOrRefreshRepairScanAsync(refresh: false, ct).ConfigureAwait(false);
+        var cachedAt = Volatile.Read(ref _cachedRepairScan)?.CachedAtUtc.UtcTicks ?? 0L;
+        var regKey = string.IsNullOrWhiteSpace(registryFilter) ? string.Empty : registryFilter.Trim();
+        var searchKey = string.IsNullOrWhiteSpace(search) ? string.Empty : search.Trim();
+
+        var existing = Volatile.Read(ref _cachedFilteredRepairSql);
+        if (existing is not null &&
+            existing.ScanTicks == cachedAt &&
+            string.Equals(existing.RegistryKey, regKey, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(existing.SearchKey, searchKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return existing;
+        }
+
+        var filtered = FilterRepairEntries(scan.MissingEntries, registryFilter, search);
+        var sql = ScriptRepairService.FormatRepairSql(filtered);
+        var fileName = regKey.Length == 0 ? "repair-all.sql" : $"repair-{regKey}.sql";
+        var version = $"{cachedAt}:{sql.Length}";
+        var totalBytes = System.Text.Encoding.UTF8.GetByteCount(sql);
+        var lines = new List<string>();
+        using (var sr = new StringReader(sql))
+        {
+            while (sr.ReadLine() is { } line)
+            {
+                lines.Add(line);
+            }
+        }
+
+        var built = new CachedFilteredRepairSql(cachedAt, regKey, searchKey, fileName, sql, version, totalBytes, lines);
+        Volatile.Write(ref _cachedFilteredRepairSql, built);
+        return built;
+    }
+
+    private static List<MissingDdlEntry> FilterRepairEntries(
+        IReadOnlyList<MissingDdlEntry> entries,
+        string? registryFilter,
+        string? search)
+    {
+        var trimmedSearch = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        var filtered = entries.AsEnumerable();
+        if (!string.IsNullOrWhiteSpace(registryFilter))
+        {
+            filtered = filtered.Where(e => string.Equals(e.RegistryName, registryFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (trimmedSearch is not null)
+        {
+            filtered = filtered.Where(e =>
+                e.RegistryName.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
+                e.ScriptName.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
+                e.Statement.ObjectType.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase) ||
+                e.Statement.Target.Contains(trimmedSearch, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return filtered
+            .OrderBy(static e => e.RegistryName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static e => e.TimestampUtc)
+            .ToList();
     }
 
     public async Task<UiTableLiveDiffDto> CheckTableLiveDiffAsync(
@@ -286,13 +419,15 @@ internal sealed class UiLiveDbService : IDisposable
         bool refresh,
         CancellationToken ct)
     {
-        if (!refresh && TryGetCachedAdapt(registryKey, out var hit))
+        var normalizedKey = string.IsNullOrWhiteSpace(registryKey) ? string.Empty : registryKey.Trim();
+        if (!refresh && TryGetCachedAdapt(normalizedKey, out var hit))
             return hit;
 
-        await _adaptCacheLock.WaitAsync(ct).ConfigureAwait(false);
+        var keyLock = GetAdaptKeyLock(normalizedKey);
+        await keyLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!refresh && TryGetCachedAdapt(registryKey, out hit))
+            if (!refresh && TryGetCachedAdapt(normalizedKey, out hit))
                 return hit;
 
             await using var conn = await _loaded.Manager.ConnectionOpener.OpenAsync(ct).ConfigureAwait(false);
@@ -303,29 +438,61 @@ internal sealed class UiLiveDbService : IDisposable
                 .Select(t => UiAdaptQueryHelper.MapTable(t, BuildUiConstraintSuggestions(t)))
                 .ToList();
             var issueTypeCounts = UiAdaptQueryHelper.CountIssueTypes(mappedTables);
-            var entry = new CachedAdaptReport(registryKey, DateTimeOffset.UtcNow, report, mappedTables, issueTypeCounts);
-            Volatile.Write(ref _cachedAdaptReport, entry);
+            var entry = new CachedAdaptReport(normalizedKey, DateTimeOffset.UtcNow, report, mappedTables, issueTypeCounts);
+            _adaptCache[normalizedKey] = entry;
+            EvictStaleOrExcessAdaptEntries(normalizedKey);
             return entry;
         }
         finally
         {
-            _adaptCacheLock.Release();
+            keyLock.Release();
         }
     }
 
     private bool TryGetCachedAdapt(string registryKey, out CachedAdaptReport entry)
     {
-        var cached = Volatile.Read(ref _cachedAdaptReport);
-        if (cached is not null &&
-            string.Equals(cached.RegistryKey, registryKey, StringComparison.OrdinalIgnoreCase) &&
-            DateTimeOffset.UtcNow - cached.CachedAtUtc <= LiveCacheTtl)
+        if (_adaptCache.TryGetValue(registryKey, out var cached))
         {
-            entry = cached;
-            return true;
+            if (DateTimeOffset.UtcNow - cached.CachedAtUtc <= LiveCacheTtl)
+            {
+                entry = cached;
+                return true;
+            }
+
+            _adaptCache.TryRemove(registryKey, out _);
         }
 
         entry = null!;
         return false;
+    }
+
+    private void EvictStaleOrExcessAdaptEntries(string keepKey)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var (key, value) in _adaptCache)
+        {
+            if (!string.Equals(key, keepKey, StringComparison.OrdinalIgnoreCase) &&
+                now - value.CachedAtUtc > LiveCacheTtl)
+            {
+                _adaptCache.TryRemove(key, out _);
+            }
+        }
+
+        if (_adaptCache.Count <= MaxAdaptCacheEntries)
+        {
+            return;
+        }
+
+        var oldest = _adaptCache
+            .Where(kv => !string.Equals(kv.Key, keepKey, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(static kv => kv.Value.CachedAtUtc)
+            .ToList();
+
+        var toRemove = _adaptCache.Count - MaxAdaptCacheEntries;
+        for (var i = 0; i < oldest.Count && toRemove > 0; i++, toRemove--)
+        {
+            _adaptCache.TryRemove(oldest[i].Key, out _);
+        }
     }
 
     public async Task<UiAdaptOtherTableInspectionDto> InspectOtherTableAsync(

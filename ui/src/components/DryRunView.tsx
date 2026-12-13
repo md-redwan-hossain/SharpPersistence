@@ -18,7 +18,7 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
 import { Sheet, SheetContent } from "./ui/sheet";
-import { SqlCodeBlock } from "./ui/sql-code-block";
+import { ChunkedSqlViewer } from "./ChunkedSqlViewer";
 
 interface Props {
   dryRun: UiDryRun | null;
@@ -43,6 +43,7 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
     totalCount: number;
   } | null>(null);
   const [opsLoading, setOpsLoading] = useState(false);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const mainRef = useRef<HTMLElement | null>(null);
   const manualAbortRef = useRef<AbortController | null>(null);
   const opsAbortRef = useRef<AbortController | null>(null);
@@ -63,13 +64,14 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
     setLoading(true);
     setError(null);
     fetchValidatedJson(
-      API_ROUTES.dryRun({ offset: 0, limit: OPS_PAGE_SIZE, refresh }),
+      API_ROUTES.dryRun({ offset: 0, limit: OPS_PAGE_SIZE, refresh, includeSql: false }),
       UiDryRunSchema,
       signal
     )
       .then((data) => {
         if (signal.aborted) return;
         onLoaded(data);
+        setRefreshVersion((v) => v + 1);
         setOpOffset(0);
         setOpsPage(null);
         setSelectedRegistry((prev) => {
@@ -279,11 +281,6 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
     </div>
   );
 
-  const displayedSql =
-    activeItem && sqlTab === "deferred" && activeItem.deferredSqlScript
-      ? activeItem.deferredSqlScript
-      : activeItem?.sqlScript ?? "";
-
   return (
     <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-6.75rem)] lg:overflow-hidden">
       {/* Mobile trigger bar */}
@@ -419,40 +416,47 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
               })()}
 
               {/* Incremental SQL */}
-              {(activeItem.sqlScript || activeItem.deferredSqlScript) && (
+              {activeItem.hasChanges && (
                 <Card className="overflow-hidden">
                   <CardHeader>
                     <CardTitle>
                       <FileCode2 className="w-4 h-4 text-muted-foreground" />
                       Incremental SQL Preview
-                      {activeItem.sqlTruncated && (
-                        <Badge variant="warning" className="ml-2 text-[10px]">
-                          Truncated (256 KB limit)
-                        </Badge>
-                      )}
                     </CardTitle>
-                    {activeItem.deferredSqlScript && (
-                      <div className="inline-flex rounded-md border border-border bg-muted p-0.5 text-xs">
-                        <button
-                          onClick={() => setSqlTab("main")}
-                          className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
-                            sqlTab === "main" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
-                          }`}
-                        >
-                          Main SQL
-                        </button>
-                        <button
-                          onClick={() => setSqlTab("deferred")}
-                          className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
-                            sqlTab === "deferred" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
-                          }`}
-                        >
-                          Deferred FKs
-                        </button>
-                      </div>
-                    )}
+                    <div className="inline-flex rounded-md border border-border bg-muted p-0.5 text-xs">
+                      <button
+                        onClick={() => setSqlTab("main")}
+                        className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                          sqlTab === "main" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
+                        }`}
+                      >
+                        Main SQL
+                      </button>
+                      <button
+                        onClick={() => setSqlTab("deferred")}
+                        className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                          sqlTab === "deferred" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
+                        }`}
+                      >
+                        Deferred FKs
+                      </button>
+                    </div>
                   </CardHeader>
-                  <SqlCodeBlock code={displayedSql} maxHeightClass="max-h-[560px]" />
+                  <ChunkedSqlViewer
+                    cacheKey={`dry-run:${activeItem.registryName}:${sqlTab}:${refreshVersion}`}
+                    chunkUrl={(offset, lines) =>
+                      API_ROUTES.dryRunSqlChunk(activeItem.registryName, sqlTab === "deferred", offset, lines)
+                    }
+                    rawUrl={API_ROUTES.dryRunSqlRaw(activeItem.registryName, sqlTab === "deferred")}
+                    searchUrl={(q, fromLine, maxMatches) =>
+                      API_ROUTES.dryRunSqlSearch(activeItem.registryName, sqlTab === "deferred", q, fromLine, maxMatches)
+                    }
+                    emptyLabel={
+                      sqlTab === "deferred"
+                        ? "No deferred FK SQL for this registry."
+                        : "No incremental SQL for this registry."
+                    }
+                  />
                 </Card>
               )}
             </>

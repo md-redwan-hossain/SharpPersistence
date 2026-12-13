@@ -50,7 +50,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
             switch (op)
             {
-                case EnsureExtensionOp or DropExtensionOp or CreateEnumOp or AddEnumValueOp or DropEnumOp
+                case EnsureExtensionOp or AlterExtensionSchemaOp or DropExtensionOp or CreateEnumOp or AddEnumValueOp or DropEnumOp
                     or AddExclusionConstraintOp or DropExclusionConstraintOp
                     or SetTableLoggedOp or SetTableTablespaceOp or AlterTableStorageParametersOp
                     or SetIndexTablespaceOp or AlterIndexStorageParametersOp:
@@ -95,7 +95,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                 case DropTableOp d:
                     if (SupportsIfExists)
                     {
-                        sb.AppendLine($"DROP TABLE IF EXISTS {Qualify(d.Schema, d.TableName)} CASCADE CONSTRAINTS PURGE;");
+                        sb.AppendLine($"DROP TABLE IF EXISTS {Qualify(d.Schema, d.TableName)};");
                     }
                     else
                     {
@@ -103,7 +103,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                             sb,
                             BuildTableExistsQuery(d.Schema, d.TableName),
                             executeWhenExists: true,
-                            $"DROP TABLE {Qualify(d.Schema, d.TableName)} CASCADE CONSTRAINTS PURGE");
+                            $"DROP TABLE {Qualify(d.Schema, d.TableName)}");
                     }
                     sb.AppendLine();
                     break;
@@ -112,7 +112,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                     if (!string.Equals(
                             string.IsNullOrWhiteSpace(rt.OldSchema) ? string.Empty : rt.OldSchema.Trim(),
                             string.IsNullOrWhiteSpace(rt.NewSchema) ? string.Empty : rt.NewSchema.Trim(),
-                            StringComparison.Ordinal))
+                            StringComparison.OrdinalIgnoreCase))
                     {
                         throw new NotSupportedException(
                             $"Oracle does not support moving table '{rt.OldTableName}' across schemas ('{rt.OldSchema}' -> '{rt.NewSchema}') via ALTER TABLE RENAME.");

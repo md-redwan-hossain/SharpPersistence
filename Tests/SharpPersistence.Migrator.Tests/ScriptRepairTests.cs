@@ -193,16 +193,16 @@ public sealed class ScriptRepairTests
             "CREATE TABLE \"Sales\".\"Orders\" (\"Id\" bigint PRIMARY KEY);");
 
         var pgTableWrapped = ScriptRepairService.EnsureIdempotentSql(pgPascalTable, SqlDialect.PostgreSql);
-        pgTableWrapped.ShouldContain("table_schema = 'Sales'");
-        pgTableWrapped.ShouldContain("table_name = 'Orders'");
+        pgTableWrapped.ShouldContain("table_schema IN ('Sales', 'sales')");
+        pgTableWrapped.ShouldContain("table_name IN ('Orders', 'orders')");
 
         var pgFk = new UiDdlStatementDto(
             0, "ADD", "Constraint", "Sales", "Orders", "FK_Orders_Customer", "FK_Orders_Customer",
             "ALTER TABLE \"Sales\".\"Orders\" ADD CONSTRAINT \"FK_Orders_Customer\" FOREIGN KEY (\"CustomerId\") REFERENCES \"Sales\".\"Customers\" (\"Id\");");
 
         var pgFkWrapped = ScriptRepairService.EnsureIdempotentSql(pgFk, SqlDialect.PostgreSql);
-        pgFkWrapped.ShouldContain("cl.relname = 'Orders'");
-        pgFkWrapped.ShouldContain("c.conname = 'FK_Orders_Customer'");
+        pgFkWrapped.ShouldContain("cl.relname IN ('Orders', 'orders')");
+        pgFkWrapped.ShouldContain("c.conname IN ('FK_Orders_Customer', 'fk_orders_customer')");
 
         var pgCommentConcurrently = new UiDdlStatementDto(
             0, "CREATE", "Index", "sales", "orders", "ix_orders_note", "ix_orders_note",

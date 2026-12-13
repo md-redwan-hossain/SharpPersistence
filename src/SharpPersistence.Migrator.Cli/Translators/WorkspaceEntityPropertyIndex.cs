@@ -14,13 +14,16 @@ namespace SharpPersistence.Migrator.Cli.Translators;
 /// </summary>
 internal static partial class WorkspaceEntityPropertyIndex
 {
+    internal const string AmbiguousSentinel = "\0__AMBIGUOUS__";
+
     [GeneratedRegex(@"\b(?:record\s+(?:class|struct)|class|record|struct)\s+([A-Za-z_]\w*)\b", RegexOptions.CultureInvariant)]
     private static partial Regex TypeDeclNameRegex();
 
     public static IReadOnlyDictionary<(string EntityName, string PropertyName), string>? Build(
         string inputDirectory,
         string excludedOutputPrefix,
-        ICollection<string> targetEntityNames)
+        ICollection<string> targetEntityNames,
+        CancellationToken cancellationToken = default)
     {
         if (targetEntityNames.Count == 0)
         {
@@ -33,10 +36,11 @@ internal static partial class WorkspaceEntityPropertyIndex
         var baseTypeMap = new ConcurrentDictionary<string, ConcurrentBag<string>>(StringComparer.Ordinal);
         var typeToFiles = new ConcurrentDictionary<string, ConcurrentBag<string>>(StringComparer.Ordinal);
         var parsedFiles = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        var parallelOptions = new ParallelOptions { CancellationToken = cancellationToken };
 
         var candidateFiles = searchRoots
             .SelectMany(root => SourceFileEnumerator.EnumerateFiles(root, "*.cs", excludedOutputPrefix));
-        Parallel.ForEach(candidateFiles, file =>
+        Parallel.ForEach(candidateFiles, parallelOptions, file =>
         {
             var source = File.ReadAllText(file);
             var matchedTarget = false;
@@ -82,7 +86,7 @@ internal static partial class WorkspaceEntityPropertyIndex
 
             if (filesToParse.Count > 0)
             {
-                Parallel.ForEach(filesToParse, file =>
+                Parallel.ForEach(filesToParse, parallelOptions, file =>
                 {
                     var source = File.ReadAllText(file);
                     ParseFileIntoMaps(source, targetTypeNames: null, map, baseTypeMap);
@@ -114,6 +118,8 @@ internal static partial class WorkspaceEntityPropertyIndex
             map,
             baseTypeMap.ToDictionary(kv => kv.Key, kv => (IEnumerable<string>)kv.Value, StringComparer.Ordinal));
 
+        RemoveAmbiguousEntries(map);
+
         return map.Count > 0 ? map : null;
     }
 
@@ -125,16 +131,16 @@ internal static partial class WorkspaceEntityPropertyIndex
         var baseTypeMap = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         ExtractFromRootCore(root, targetEntityNames, output, baseTypeMap);
 
-        if (baseTypeMap.Count == 0)
+        if (baseTypeMap.Count > 0)
         {
-            return;
+            var allTypes = baseTypeMap.Keys.ToHashSet(StringComparer.Ordinal);
+            PropagateInheritedProperties(
+                allTypes,
+                output,
+                baseTypeMap.ToDictionary(kv => kv.Key, kv => (IEnumerable<string>)kv.Value, StringComparer.Ordinal));
         }
 
-        var allTypes = baseTypeMap.Keys.ToHashSet(StringComparer.Ordinal);
-        PropagateInheritedProperties(
-            allTypes,
-            output,
-            baseTypeMap.ToDictionary(kv => kv.Key, kv => (IEnumerable<string>)kv.Value, StringComparer.Ordinal));
+        RemoveAmbiguousEntries(output);
     }
 
     private static void ParseFileIntoMaps(
@@ -150,7 +156,11 @@ internal static partial class WorkspaceEntityPropertyIndex
 
         foreach (var kv in localProps)
         {
-            map.TryAdd(kv.Key, kv.Value);
+            var incoming = kv.Value;
+            map.AddOrUpdate(
+                kv.Key,
+                incoming,
+                (_, existing) => string.Equals(existing, incoming, StringComparison.Ordinal) ? existing : AmbiguousSentinel);
         }
 
         foreach (var kv in localBases)
@@ -231,10 +241,47 @@ internal static partial class WorkspaceEntityPropertyIndex
     {
         if (qualifiedName is not null)
         {
-            output.TryAdd((qualifiedName, propertyName), declaredType);
+            AddOrMarkAmbiguous(output, (qualifiedName, propertyName), declaredType);
         }
 
-        output.TryAdd((shortName, propertyName), declaredType);
+        AddOrMarkAmbiguous(output, (shortName, propertyName), declaredType);
+    }
+
+    private static void AddOrMarkAmbiguous(
+        IDictionary<(string EntityName, string PropertyName), string> output,
+        (string EntityName, string PropertyName) key,
+        string declaredType)
+    {
+        if (!output.TryGetValue(key, out var existing))
+        {
+            output[key] = declaredType;
+        }
+        else if (!string.Equals(existing, declaredType, StringComparison.Ordinal))
+        {
+            output[key] = AmbiguousSentinel;
+        }
+    }
+
+    private static void RemoveAmbiguousEntries(IDictionary<(string EntityName, string PropertyName), string> map)
+    {
+        List<(string EntityName, string PropertyName)>? ambiguousKeys = null;
+        foreach (var kv in map)
+        {
+            if (string.Equals(kv.Value, AmbiguousSentinel, StringComparison.Ordinal))
+            {
+                (ambiguousKeys ??= []).Add(kv.Key);
+            }
+        }
+
+        if (ambiguousKeys is null)
+        {
+            return;
+        }
+
+        foreach (var key in ambiguousKeys)
+        {
+            map.Remove(key);
+        }
     }
 
     private static void AddBaseType(
@@ -310,6 +357,11 @@ internal static partial class WorkspaceEntityPropertyIndex
         var propsByType = new Dictionary<string, List<(string PropertyName, string DeclaredType)>>(StringComparer.Ordinal);
         foreach (var kv in map)
         {
+            if (string.Equals(kv.Value, AmbiguousSentinel, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             if (!propsByType.TryGetValue(kv.Key.EntityName, out var list))
             {
                 list = [];

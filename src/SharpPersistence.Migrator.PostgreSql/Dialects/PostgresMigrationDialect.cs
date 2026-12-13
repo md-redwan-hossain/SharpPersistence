@@ -45,21 +45,8 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         return t == typeof(short) ? "smallint" : t == typeof(int) ? "integer" : "bigint";
     }
 
-    public IEnumerable<string> SplitScriptStatements(string sql)
-    {
-        if (!DbMigrator.ContainsNonOuterTransactionalControl(sql))
-        {
-            yield return sql;
-            yield break;
-        }
-
-        // PostgreSQL rejects CONCURRENTLY/VACUUM inside multi-statement implicit transaction batches and requires
-        // splitting multi-transaction blocks (e.g., AddEnumValueOp); respect comments, quotes, and BEGIN ATOMIC blocks.
-        foreach (var stmt in SplitTopLevelStatements(sql))
-        {
-            yield return stmt;
-        }
-    }
+    public IEnumerable<string> SplitScriptStatements(string sql) =>
+        SplitTopLevelStatements(sql);
 
     public IEnumerable<string> SplitTopLevelStatements(string sql) => SplitStatements(sql);
 
@@ -836,14 +823,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             return normalized;
         }
 
-        if (trimmed.Contains('"', StringComparison.Ordinal))
+        if (trimmed.Contains('"', StringComparison.Ordinal) || trimmed.Contains('.', StringComparison.Ordinal))
         {
             var parts = trimmed.Split('.', 2);
             if (parts.Length == 2)
             {
                 var schemaPart = UnquoteIfSimpleLowercase(parts[0]);
                 var typePart = UnquoteIfSimpleLowercase(parts[1]);
-                return string.Equals(schemaPart, "public", StringComparison.Ordinal)
+                return string.Equals(schemaPart, "public", StringComparison.OrdinalIgnoreCase)
                     ? typePart
                     : $"{schemaPart}.{typePart}";
             }
@@ -860,6 +847,88 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         CancellationToken ct) =>
         PostgresPermissionChecker.CheckAsync(conn, requirements, ct);
 
+    public async Task CleanupInvalidConcurrentIndexAsync(
+        DbConnection conn,
+        string statement,
+        int checkTimeoutSeconds,
+        int dropTimeoutSeconds,
+        CancellationToken ct)
+    {
+        if (!DbMigrator.TryParseConcurrentIndexTarget(statement, out var schema, out var indexName))
+        {
+            return;
+        }
+
+        await using var checkCmd = conn.CreateCommand();
+        checkCmd.CommandTimeout = checkTimeoutSeconds;
+        checkCmd.CommandText = schema is null
+            ? """
+              SELECT n.nspname, c.relname
+              FROM pg_catalog.pg_index i
+              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = current_schema() AND c.relname = @idx AND NOT i.indisvalid
+              LIMIT 1;
+              """
+            : """
+              SELECT n.nspname, c.relname
+              FROM pg_catalog.pg_index i
+              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = @sch AND c.relname = @idx AND NOT i.indisvalid
+              LIMIT 1;
+              """;
+        var pIdx = checkCmd.CreateParameter();
+        pIdx.ParameterName = "@idx";
+        pIdx.Value = indexName;
+        checkCmd.Parameters.Add(pIdx);
+        if (schema is not null)
+        {
+            var pSch = checkCmd.CreateParameter();
+            pSch.ParameterName = "@sch";
+            pSch.Value = schema;
+            checkCmd.Parameters.Add(pSch);
+        }
+
+        string? invalidSchema = null;
+        string? invalidIndex = null;
+        await using (var reader = await checkCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            if (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                invalidSchema = reader.GetString(0);
+                invalidIndex = reader.GetString(1);
+            }
+        }
+
+        if (invalidSchema is not null && invalidIndex is not null)
+        {
+            var qSchema = invalidSchema.Replace("\"", "\"\"", StringComparison.Ordinal);
+            var qIndex = invalidIndex.Replace("\"", "\"\"", StringComparison.Ordinal);
+            await using var dropCmd = conn.CreateCommand();
+            dropCmd.CommandTimeout = dropTimeoutSeconds;
+            dropCmd.CommandText = $"DROP INDEX CONCURRENTLY IF EXISTS \"{qSchema}\".\"{qIndex}\";";
+            await dropCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private static readonly HashSet<string> PostgresReservedKeywords = new(StringComparer.Ordinal)
+    {
+        "all", "analyse", "analyze", "and", "any", "array", "as", "asc", "asymmetric",
+        "authorization", "binary", "both", "case", "cast", "check", "collate", "collation",
+        "column", "concurrently", "constraint", "create", "cross", "current_catalog",
+        "current_date", "current_role", "current_schema", "current_time", "current_timestamp",
+        "current_user", "default", "deferrable", "desc", "distinct", "do", "else", "end",
+        "except", "false", "fetch", "for", "foreign", "freeze", "from", "full", "grant",
+        "group", "having", "ilike", "in", "initially", "inner", "intersect", "into", "is",
+        "isnull", "join", "lateral", "leading", "left", "like", "limit", "localtime",
+        "localtimestamp", "natural", "not", "notnull", "null", "offset", "on", "only", "or",
+        "order", "outer", "overlaps", "placing", "primary", "references", "returning", "right",
+        "select", "session_user", "similar", "some", "symmetric", "system_user", "table",
+        "tablesample", "then", "to", "trailing", "true", "type", "union", "unique", "user",
+        "using", "variadic", "verbose", "when", "where", "window", "with"
+    };
+
     private static string UnquoteIfSimpleLowercase(string identifier)
     {
         var t = identifier.Trim();
@@ -868,11 +937,12 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             var inner = t[1..^1].Replace("\"\"", "\"");
             var isSimpleLower = inner.Length > 0 &&
                                 (char.IsLower(inner[0]) || inner[0] == '_') &&
-                                inner.All(c => char.IsLower(c) || char.IsDigit(c) || c == '_');
+                                inner.All(c => char.IsLower(c) || char.IsDigit(c) || c == '_') &&
+                                !PostgresReservedKeywords.Contains(inner);
             return isSimpleLower ? inner : t;
         }
 
-        return t;
+        return t.ToLowerInvariant();
     }
 
     public async Task ApplyTransactionTimeoutsAsync(

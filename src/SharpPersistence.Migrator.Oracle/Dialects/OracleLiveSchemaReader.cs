@@ -11,6 +11,15 @@ internal static class OracleLiveSchemaReader
 {
     internal const int OracleInChunkSize = 900;
     internal const int OracleInChunksPerQuery = 10;
+    internal const int CatalogCommandTimeoutSeconds = 120;
+
+    internal static void ApplyCatalogCommandTimeout(DbCommand cmd)
+    {
+        if (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
+        {
+            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
+        }
+    }
 
     internal static IReadOnlyList<string> BuildIndexedInClauses(
         IReadOnlyList<string> values,
@@ -231,6 +240,7 @@ internal static class OracleLiveSchemaReader
         foreach (var constraintTableFilter in constraintTableFilters)
         {
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             cmd.CommandText = isCurrentUserOnly
                 ? $"""
                     SELECT USER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME
@@ -281,6 +291,7 @@ internal static class OracleLiveSchemaReader
         foreach (var constraintTableFilter in constraintTableFilters)
         {
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             cmd.CommandText = isCurrentUserOnly
                 ? $"""
                     SELECT USER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME,
@@ -355,6 +366,7 @@ internal static class OracleLiveSchemaReader
         foreach (var indexTableFilter in indexTableFilters)
         {
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             OracleCommandHelper.EnableLongFetch(cmd, 1024);
             cmd.CommandText = isCurrentUserOnly
                 ? $"""
@@ -452,6 +464,7 @@ internal static class OracleLiveSchemaReader
         foreach (var constraintTableFilter in constraintTableFilters)
         {
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             OracleCommandHelper.EnableLongFetch(cmd, 512);
             cmd.CommandText = isCurrentUserOnly
                 ? $"""
@@ -563,6 +576,7 @@ internal static class OracleLiveSchemaReader
             foreach (var tableFilter in tableFilters)
             {
                 await using var cmd = conn.CreateCommand();
+                ApplyCatalogCommandTimeout(cmd);
                 cmd.CommandText = string.IsNullOrEmpty(tableFilter)
                     ? "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.NULLABLE, c.DATA_TYPE, c.CHAR_LENGTH, c.DATA_PRECISION, c.DATA_SCALE, c.DATA_LENGTH FROM USER_TAB_COLUMNS c INNER JOIN USER_TABLES t ON t.TABLE_NAME = c.TABLE_NAME"
                     : $"SELECT c.TABLE_NAME, c.COLUMN_NAME, c.NULLABLE, c.DATA_TYPE, c.CHAR_LENGTH, c.DATA_PRECISION, c.DATA_SCALE, c.DATA_LENGTH FROM USER_TAB_COLUMNS c INNER JOIN USER_TABLES t ON t.TABLE_NAME = c.TABLE_NAME WHERE 1 = 1{tableFilter}";
@@ -607,6 +621,7 @@ internal static class OracleLiveSchemaReader
                 foreach (var tableFilter in tableFilters)
                 {
                     await using var cmd = conn.CreateCommand();
+                    ApplyCatalogCommandTimeout(cmd);
                     cmd.CommandText =
                         $"SELECT c.OWNER, c.TABLE_NAME, c.COLUMN_NAME, c.NULLABLE, c.DATA_TYPE, c.CHAR_LENGTH, c.DATA_PRECISION, c.DATA_SCALE, c.DATA_LENGTH FROM ALL_TAB_COLUMNS c INNER JOIN ALL_TABLES t ON t.OWNER = c.OWNER AND t.TABLE_NAME = c.TABLE_NAME WHERE {ownerPredicate}{tableFilter}";
 
@@ -684,6 +699,7 @@ internal static class OracleLiveSchemaReader
     public static async Task<string> ReadCurrentUserAsync(DbConnection conn, CancellationToken ct)
     {
         await using var userCmd = conn.CreateCommand();
+        ApplyCatalogCommandTimeout(userCmd);
         userCmd.CommandText = "SELECT USER FROM DUAL";
         return Convert.ToString(await userCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) ?? string.Empty;
     }
@@ -713,6 +729,7 @@ internal static class OracleLiveSchemaReader
         if (hasUnqualified)
         {
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             cmd.CommandText = "SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -725,6 +742,7 @@ internal static class OracleLiveSchemaReader
         {
             var ownerPredicate = BuildSingleBatchInPredicate(explicitSchemas, "OWNER");
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE {ownerPredicate} ORDER BY OWNER, TABLE_NAME";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
