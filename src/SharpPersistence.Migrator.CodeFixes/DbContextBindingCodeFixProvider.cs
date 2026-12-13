@@ -436,31 +436,40 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
     {
         if (semanticModel?.GetDeclaredSymbol(typeDecl) is not INamedTypeSymbol symbol)
         {
-            return true;
+            return false;
+        }
+
+        var compilation = semanticModel.Compilation;
+
+        // Auto-generating OnModelCreating requires exactly one EF Core provider bridge package.
+        var hasPostgresBridge = compilation.GetTypeByMetadataName("SharpPersistence.Migrator.EfCore.PostgreSql.PostgresEfCoreModelBridgeExtensions") is not null;
+        var hasOracleBridge = compilation.GetTypeByMetadataName("SharpPersistence.Migrator.EfCore.Oracle.OracleEfCoreModelBridgeExtensions") is not null;
+        if (hasPostgresBridge == hasOracleBridge)
+        {
+            return false;
         }
 
         // Only safe to convert to partial void OnModelCreatingPartial if the generator will emit
-        // the defining partial declaration (requires either no explicit constructor or an accessible DbMigratorModel member).
+        // the defining partial declaration (requires either no explicit constructor with a compatible
+        // base constructor, or an accessible DbMigratorModel member / primary constructor parameter).
         var hasExplicitCtor = symbol.InstanceConstructors.Any(static c => !c.IsImplicitlyDeclared);
         if (!hasExplicitCtor)
         {
-            return true;
+            return BaseHasCompatibleOptionsConstructor(compilation, symbol);
         }
 
-        var dbModelSymbol = semanticModel.Compilation.GetTypeByMetadataName(
+        var dbModelSymbol = compilation.GetTypeByMetadataName(
             $"{KnownNames.Namespaces.MigratorModels}.{KnownNames.Types.DbMigratorModel}");
         if (dbModelSymbol is null)
         {
             return false;
         }
 
-        var compilation = semanticModel.Compilation;
         for (var current = symbol; current is not null; current = current.BaseType)
         {
             foreach (var member in current.GetMembers())
             {
                 if (member.IsImplicitlyDeclared ||
-                    member.IsStatic ||
                     !compilation.IsSymbolAccessibleWithin(member, symbol))
                 {
                     continue;
@@ -499,6 +508,52 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                         }
                     }
                 }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool BaseHasCompatibleOptionsConstructor(Compilation compilation, INamedTypeSymbol dbContextSymbol)
+    {
+        var baseType = dbContextSymbol.BaseType;
+        if (baseType is null)
+        {
+            return false;
+        }
+
+        var efDbContextSymbol = compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.DbContext");
+        if (efDbContextSymbol is not null && SymbolEqualityComparer.Default.Equals(baseType, efDbContextSymbol))
+        {
+            return true;
+        }
+
+        var dbContextOptionsSymbol = compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.DbContextOptions");
+        var genericDbContextOptionsSymbol = compilation.GetTypeByMetadataName("Microsoft.EntityFrameworkCore.DbContextOptions`1");
+        if (dbContextOptionsSymbol is null)
+        {
+            return false;
+        }
+
+        foreach (var ctor in baseType.InstanceConstructors)
+        {
+            if (!compilation.IsSymbolAccessibleWithin(ctor, dbContextSymbol) || ctor.Parameters.Length != 1)
+            {
+                continue;
+            }
+
+            var paramType = ctor.Parameters[0].Type;
+            if (SymbolEqualityComparer.Default.Equals(paramType, dbContextOptionsSymbol))
+            {
+                return true;
+            }
+
+            if (genericDbContextOptionsSymbol is not null &&
+                paramType is INamedTypeSymbol { IsGenericType: true, TypeArguments.Length: 1 } named &&
+                SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, genericDbContextOptionsSymbol) &&
+                SymbolEqualityComparer.Default.Equals(named.TypeArguments[0], dbContextSymbol))
+            {
+                return true;
             }
         }
 

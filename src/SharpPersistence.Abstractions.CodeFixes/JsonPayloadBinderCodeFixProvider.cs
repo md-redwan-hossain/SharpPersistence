@@ -20,7 +20,7 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds =>
         [JsonPayloadDiagnosticIds.MissingOrInvalidBindMethod];
 
-    public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
+    public override FixAllProvider GetFixAllProvider() => JsonPayloadBinderFixAllProvider.Instance;
 
     public override async Task RegisterCodeFixesAsync(CodeFixContext context)
     {
@@ -94,7 +94,19 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
 
         if (method.Body is null)
         {
-            return !removesAsync || !ContainsTopLevelAwait(method.ExpressionBody);
+            if (removesAsync && ContainsTopLevelAwait(method.ExpressionBody))
+            {
+                return false;
+            }
+
+            if (changesReturnToVoid &&
+                method.ExpressionBody is { Expression: var expr } &&
+                !IsValidVoidStatementExpression(expr))
+            {
+                return false;
+            }
+
+            return true;
         }
 
         foreach (var node in method.Body.DescendantNodes(static n =>
@@ -114,6 +126,13 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
         return true;
     }
 
+    private static bool IsValidVoidStatementExpression(ExpressionSyntax expr) =>
+        expr is InvocationExpressionSyntax
+            or AssignmentExpressionSyntax
+            or ObjectCreationExpressionSyntax
+            or PostfixUnaryExpressionSyntax
+            or PrefixUnaryExpressionSyntax;
+
     private static bool ContainsTopLevelAwait(SyntaxNode? node) =>
         node is not null &&
         node.DescendantNodes(static n =>
@@ -132,8 +151,7 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        var format = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
-            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+        var canonicalContext = NormalizeNullableSuffix(contextType);
         foreach (var member in classSymbol.GetMembers(JsonPayloadKnownNames.BindMethodName))
         {
             if (member is not IMethodSymbol method || method.TypeParameters.Length != 1)
@@ -141,7 +159,7 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
                 continue;
             }
 
-            if (string.IsNullOrEmpty(contextType))
+            if (string.IsNullOrEmpty(canonicalContext))
             {
                 if (method.Parameters.Length == 0)
                 {
@@ -149,7 +167,10 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
                 }
             }
             else if (method.Parameters.Length == 1 &&
-                     string.Equals(method.Parameters[0].Type.ToDisplayString(format), contextType, StringComparison.Ordinal))
+                     string.Equals(
+                         method.Parameters[0].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                         canonicalContext,
+                         StringComparison.Ordinal))
             {
                 return true;
             }
@@ -186,23 +207,19 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
             return false;
         }
 
-        var format = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
-            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
-        return string.Equals(paramType.ToDisplayString(format), contextType, StringComparison.Ordinal);
+        return string.Equals(
+            paramType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            NormalizeNullableSuffix(contextType),
+            StringComparison.Ordinal);
     }
 
-    private static async Task<Document> FixBindMethodAsync(
-        Document document,
-        MethodDeclarationSyntax methodDecl,
-        string? contextType,
-        CancellationToken cancellationToken)
-    {
-        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
-        if (root is null)
-        {
-            return document;
-        }
+    private static string? NormalizeNullableSuffix(string? typeName) =>
+        typeName is not null && typeName.EndsWith("?", StringComparison.Ordinal)
+            ? typeName.Substring(0, typeName.Length - 1)
+            : typeName;
 
+    private static MethodDeclarationSyntax BuildFixedBindMethod(MethodDeclarationSyntax methodDecl, string? contextType)
+    {
         var updated = methodDecl;
 
         var cleanedModifiers = SyntaxFactory.TokenList(
@@ -236,7 +253,10 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
 
         if (updated.Body is null && updated.ExpressionBody is null)
         {
+            var nonPartialModifiers = SyntaxFactory.TokenList(
+                updated.Modifiers.Where(static t => !t.IsKind(SyntaxKind.PartialKeyword)));
             updated = updated
+                .WithModifiers(nonPartialModifiers)
                 .WithSemicolonToken(default)
                 .WithBody(SyntaxFactory.Block());
         }
@@ -244,8 +264,7 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
         if (updated.ReturnType is not PredefinedTypeSyntax { Keyword.RawKind: (int)SyntaxKind.VoidKeyword })
         {
             updated = updated.WithReturnType(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword)));
-            if (updated.ExpressionBody is { Expression: var expr } &&
-                expr is not (InvocationExpressionSyntax or AssignmentExpressionSyntax or ObjectCreationExpressionSyntax or PostfixUnaryExpressionSyntax or PrefixUnaryExpressionSyntax))
+            if (updated.ExpressionBody is { Expression: var expr } && !IsValidVoidStatementExpression(expr))
             {
                 updated = updated
                     .WithExpressionBody(null)
@@ -277,7 +296,52 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
                 updated.ParameterList.WithParameters(SyntaxFactory.SingletonSeparatedList(fixedParam)));
         }
 
-        updated = updated.WithAdditionalAnnotations(Formatter.Annotation);
+        return updated.WithAdditionalAnnotations(Formatter.Annotation);
+    }
+
+    private static MemberDeclarationSyntax? BuildBindStubMember(string? contextType)
+    {
+        var paramList = string.IsNullOrEmpty(contextType)
+            ? string.Empty
+            : $"{contextType} context";
+
+        var methodSource = $$"""
+            private static void {{JsonPayloadKnownNames.BindMethodName}}<T>({{paramList}})
+            {
+                throw new global::System.NotImplementedException();
+            }
+            """;
+
+        return SyntaxFactory.ParseMemberDeclaration(methodSource)?.WithAdditionalAnnotations(
+            Formatter.Annotation,
+            Simplifier.Annotation);
+    }
+
+    private static ClassDeclarationSyntax AddMembersToClass(
+        ClassDeclarationSyntax classDecl,
+        MemberDeclarationSyntax[] members) =>
+        classDecl.SemicolonToken.IsKind(SyntaxKind.SemicolonToken)
+            ? classDecl
+                .WithSemicolonToken(default)
+                .WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
+                .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken))
+                .AddMembers(members)
+                .WithAdditionalAnnotations(Formatter.Annotation)
+            : classDecl.AddMembers(members);
+
+    private static async Task<Document> FixBindMethodAsync(
+        Document document,
+        MethodDeclarationSyntax methodDecl,
+        string? contextType,
+        CancellationToken cancellationToken)
+    {
+        var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
+        if (root is null)
+        {
+            return document;
+        }
+
+        var updated = BuildFixedBindMethod(methodDecl, contextType);
         return document.WithSyntaxRoot(root.ReplaceNode(methodDecl, updated));
     }
 
@@ -293,36 +357,191 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var paramList = string.IsNullOrEmpty(contextType)
-            ? string.Empty
-            : $"{contextType} context";
-
-        var methodSource = $$"""
-            private static void {{JsonPayloadKnownNames.BindMethodName}}<T>({{paramList}})
-            {
-                throw new global::System.NotImplementedException();
-            }
-            """;
-
-        var parsedMember = SyntaxFactory.ParseMemberDeclaration(methodSource);
-        if (parsedMember is null)
+        var annotatedMember = BuildBindStubMember(contextType);
+        if (annotatedMember is null)
         {
             return document;
         }
 
-        var annotatedMember = parsedMember.WithAdditionalAnnotations(
-            Formatter.Annotation,
-            Simplifier.Annotation);
-
-        var updatedClass = classDecl.SemicolonToken.IsKind(SyntaxKind.SemicolonToken)
-            ? classDecl
-                .WithSemicolonToken(default)
-                .WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
-                .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken))
-                .AddMembers(annotatedMember)
-                .WithAdditionalAnnotations(Formatter.Annotation)
-            : classDecl.AddMembers(annotatedMember);
-
+        var updatedClass = AddMembersToClass(classDecl, [annotatedMember]);
         return document.WithSyntaxRoot(root.ReplaceNode(classDecl, updatedClass));
+    }
+
+    private sealed class JsonPayloadBinderFixAllProvider : FixAllProvider
+    {
+        public static readonly JsonPayloadBinderFixAllProvider Instance = new();
+
+        public override async Task<CodeAction?> GetFixAsync(FixAllContext fixAllContext)
+        {
+            var equivalenceKey = fixAllContext.CodeActionEquivalenceKey;
+            if (equivalenceKey is not (AddBindMethodTitle or FixBindMethodTitle))
+            {
+                return null;
+            }
+
+            switch (fixAllContext.Scope)
+            {
+                case FixAllScope.Document:
+                    if (fixAllContext.Document is null)
+                    {
+                        return null;
+                    }
+
+                    var docDiagnostics = await fixAllContext.GetDocumentDiagnosticsAsync(fixAllContext.Document).ConfigureAwait(false);
+                    return CodeAction.Create(
+                        equivalenceKey,
+                        ct => FixDocumentAsync(fixAllContext.Document, docDiagnostics, equivalenceKey, ct),
+                        equivalenceKey);
+
+                case FixAllScope.Project:
+                    return CodeAction.Create(
+                        equivalenceKey,
+                        ct => FixProjectAsync(fixAllContext, fixAllContext.Project, equivalenceKey, ct),
+                        equivalenceKey);
+
+                case FixAllScope.Solution:
+                    return CodeAction.Create(
+                        equivalenceKey,
+                        ct => FixSolutionAsync(fixAllContext, equivalenceKey, ct),
+                        equivalenceKey);
+
+                default:
+                    return null;
+            }
+        }
+
+        private static async Task<Solution> FixSolutionAsync(FixAllContext context, string equivalenceKey, CancellationToken ct)
+        {
+            var solution = context.Solution;
+            foreach (var projectId in context.Solution.ProjectIds)
+            {
+                var project = solution.GetProject(projectId);
+                if (project is null)
+                {
+                    continue;
+                }
+
+                solution = await FixProjectAsync(context, project, equivalenceKey, ct).ConfigureAwait(false);
+            }
+
+            return solution;
+        }
+
+        private static async Task<Solution> FixProjectAsync(FixAllContext context, Project project, string equivalenceKey, CancellationToken ct)
+        {
+            var diagnostics = await context.GetAllDiagnosticsAsync(project).ConfigureAwait(false);
+            var solution = project.Solution;
+            foreach (var group in diagnostics.Where(static d => d.Location.IsInSource).GroupBy(static d => d.Location.SourceTree))
+            {
+                if (group.Key is null)
+                {
+                    continue;
+                }
+
+                var doc = project.GetDocument(group.Key);
+                if (doc is null)
+                {
+                    continue;
+                }
+
+                var updatedDoc = await FixDocumentAsync(doc, [.. group], equivalenceKey, ct).ConfigureAwait(false);
+                if (updatedDoc != doc)
+                {
+                    var newRoot = await updatedDoc.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+                    if (newRoot is not null)
+                    {
+                        solution = solution.WithDocumentSyntaxRoot(doc.Id, newRoot);
+                    }
+                }
+            }
+
+            return solution;
+        }
+
+        private static async Task<Document> FixDocumentAsync(
+            Document document,
+            ImmutableArray<Diagnostic> diagnostics,
+            string equivalenceKey,
+            CancellationToken ct)
+        {
+            var root = await document.GetSyntaxRootAsync(ct).ConfigureAwait(false);
+            if (root is null || diagnostics.IsEmpty)
+            {
+                return document;
+            }
+
+            var semanticModel = await document.GetSemanticModelAsync(ct).ConfigureAwait(false);
+            var methodsToFix = new Dictionary<MethodDeclarationSyntax, string?>();
+            var stubsToAddByClass = new Dictionary<ClassDeclarationSyntax, List<string?>>();
+
+            foreach (var diagnostic in diagnostics)
+            {
+                var token = root.FindToken(diagnostic.Location.SourceSpan.Start);
+                var classDecl = token.Parent?.AncestorsAndSelf().OfType<ClassDeclarationSyntax>().FirstOrDefault();
+                if (classDecl is null)
+                {
+                    continue;
+                }
+
+                diagnostic.Properties.TryGetValue(JsonPayloadKnownNames.ContextTypePropertyKey, out var contextType);
+                var matchingGenericBind = classDecl.Members
+                    .OfType<MethodDeclarationSyntax>()
+                    .FirstOrDefault(m =>
+                        m.Identifier.Text == JsonPayloadKnownNames.BindMethodName &&
+                        m.TypeParameterList?.Parameters.Count == 1 &&
+                        MatchesContextParameter(m, contextType, semanticModel, ct));
+
+                if (equivalenceKey == FixBindMethodTitle)
+                {
+                    if (matchingGenericBind is not null && CanSafelyFixBindMethod(matchingGenericBind))
+                    {
+                        methodsToFix[matchingGenericBind] = contextType;
+                    }
+                }
+                else if (equivalenceKey == AddBindMethodTitle)
+                {
+                    if (matchingGenericBind is null && !HasMatchingBindInOtherPartial(classDecl, contextType, semanticModel, ct))
+                    {
+                        if (!stubsToAddByClass.TryGetValue(classDecl, out var list))
+                        {
+                            list = [];
+                            stubsToAddByClass[classDecl] = list;
+                        }
+
+                        var canonical = NormalizeNullableSuffix(contextType);
+                        if (!list.Any(existing => string.Equals(NormalizeNullableSuffix(existing), canonical, StringComparison.Ordinal)))
+                        {
+                            list.Add(contextType);
+                        }
+                    }
+                }
+            }
+
+            if (equivalenceKey == FixBindMethodTitle && methodsToFix.Count > 0)
+            {
+                var updatedRoot = root.ReplaceNodes(
+                    methodsToFix.Keys,
+                    (orig, _) => BuildFixedBindMethod(orig, methodsToFix[orig]));
+                return document.WithSyntaxRoot(updatedRoot);
+            }
+
+            if (equivalenceKey == AddBindMethodTitle && stubsToAddByClass.Count > 0)
+            {
+                var updatedRoot = root.ReplaceNodes(
+                    stubsToAddByClass.Keys,
+                    (orig, _) =>
+                    {
+                        var members = stubsToAddByClass[orig]
+                            .Select(BuildBindStubMember)
+                            .Where(static m => m is not null)
+                            .Select(static m => m!)
+                            .ToArray();
+                        return members.Length == 0 ? orig : AddMembersToClass(orig, members);
+                    });
+                return document.WithSyntaxRoot(updatedRoot);
+            }
+
+            return document;
+        }
     }
 }

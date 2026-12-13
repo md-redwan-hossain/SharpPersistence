@@ -18,7 +18,38 @@ internal static class SqlLexicalScanner
         bool allowNestedBlockComments = false,
         bool allowBackslashEscapes = false)
     {
+        var prevLineEndedWithArrayOrExpr = false;
+        Advance(
+            source,
+            start,
+            length,
+            ref inSingleQuote,
+            ref inDoubleQuote,
+            ref inBacktickQuote,
+            ref bracketDepth,
+            ref blockCommentDepth,
+            ref dollarTag,
+            ref prevLineEndedWithArrayOrExpr,
+            allowNestedBlockComments,
+            allowBackslashEscapes);
+    }
+
+    internal static void Advance(
+        string source,
+        int start,
+        int length,
+        ref bool inSingleQuote,
+        ref bool inDoubleQuote,
+        ref bool inBacktickQuote,
+        ref int bracketDepth,
+        ref int blockCommentDepth,
+        ref string? dollarTag,
+        ref bool prevLineEndedWithArrayOrExpr,
+        bool allowNestedBlockComments = false,
+        bool allowBackslashEscapes = false)
+    {
         var end = start + length;
+        var lastTokenEnd = -1;
         for (var i = start; i < end; i++)
         {
             var c = source[i];
@@ -124,7 +155,11 @@ internal static class SqlLexicalScanner
 
             if (inDoubleQuote)
             {
-                if (c == '"')
+                if (allowBackslashEscapes && c == '\\' && i + 1 < end)
+                {
+                    i++;
+                }
+                else if (c == '"')
                 {
                     if (i + 1 < end && source[i + 1] == '"')
                     {
@@ -226,7 +261,7 @@ internal static class SqlLexicalScanner
             }
             else if (c == '[')
             {
-                if (IsSubscriptOrArrayStart(source, start, i))
+                if (IsSubscriptOrArrayStart(source, start, i, prevLineEndedWithArrayOrExpr))
                 {
                     bracketDepth = 1;
                 }
@@ -234,6 +269,8 @@ internal static class SqlLexicalScanner
                 {
                     dollarTag = BracketIdentifierTag;
                 }
+
+                lastTokenEnd = i;
             }
             else if (c == '$' &&
                      (i == start || !IsIdentifierChar(source[i - 1])) &&
@@ -241,6 +278,7 @@ internal static class SqlLexicalScanner
             {
                 dollarTag = tag;
                 i += tag.Length - 1;
+                lastTokenEnd = i;
             }
             else if (c == '-' && i + 1 < end && source[i + 1] == '-')
             {
@@ -251,6 +289,20 @@ internal static class SqlLexicalScanner
                 blockCommentDepth = 1;
                 i++;
             }
+            else if (!char.IsWhiteSpace(c))
+            {
+                lastTokenEnd = i;
+            }
+        }
+
+        if (lastTokenEnd >= start &&
+            !inSingleQuote &&
+            !inDoubleQuote &&
+            !inBacktickQuote &&
+            blockCommentDepth == 0 &&
+            dollarTag is null)
+        {
+            prevLineEndedWithArrayOrExpr = EndsWithArrayOrSubscriptTarget(source, start, lastTokenEnd);
         }
     }
 
@@ -319,11 +371,15 @@ internal static class SqlLexicalScanner
                (qIndex - 1 == start || !IsIdentifierChar(source[qIndex - 2]));
     }
 
-    private static bool IsSubscriptOrArrayStart(string source, int start, int bracketIndex)
+    private static bool IsSubscriptOrArrayStart(
+        string source,
+        int start,
+        int bracketIndex,
+        bool prevLineEndedWithArrayOrExpr)
     {
         if (bracketIndex <= start)
         {
-            return false;
+            return prevLineEndedWithArrayOrExpr;
         }
 
         var prev = source[bracketIndex - 1];
@@ -363,23 +419,28 @@ internal static class SqlLexicalScanner
 
         if (j < start)
         {
-            return false;
+            return prevLineEndedWithArrayOrExpr;
         }
 
-        if (source[j] == ']')
+        return EndsWithArrayOrSubscriptTarget(source, start, j);
+    }
+
+    private static bool EndsWithArrayOrSubscriptTarget(string source, int start, int lastNonWhitespaceIndex)
+    {
+        if (source[lastNonWhitespaceIndex] is ']' or ')')
         {
             return true;
         }
 
-        // PostgreSQL: ARRAY [ ... ] with whitespace between ARRAY and '['
-        var wordEnd = j;
+        // PostgreSQL: ARRAY [ ... ] (including across line breaks)
+        var j = lastNonWhitespaceIndex;
         while (j >= start && IsIdentifierChar(source[j]))
         {
             j--;
         }
 
         var wordStart = j + 1;
-        return wordEnd - wordStart + 1 == 5 &&
+        return lastNonWhitespaceIndex - wordStart + 1 == 5 &&
                string.Compare(source, wordStart, "ARRAY", 0, 5, StringComparison.OrdinalIgnoreCase) == 0;
     }
 

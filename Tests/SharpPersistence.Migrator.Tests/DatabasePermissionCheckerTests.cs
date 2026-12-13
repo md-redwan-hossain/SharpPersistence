@@ -300,7 +300,7 @@ public sealed class DatabasePermissionCheckerTests
             TestContext.Current.CancellationToken);
 
         Assert.Contains(deniedChecks, c =>
-            c.Severity == DoctorSeverity.Error &&
+            c.Severity == DoctorSeverity.Warning &&
             c.Message.Contains("V$PARAMETER", StringComparison.Ordinal) &&
             c.Hint is not null &&
             c.Hint.Contains("GRANT SELECT ON SYS.V_$PARAMETER", StringComparison.Ordinal));

@@ -515,7 +515,32 @@ internal static class EfCoreModelBridge
                         continue;
                     }
 
-                    ApplyIndexFacets(entity.HasIndex([.. ix.PropertyNames]), ix, providerBridge);
+                    var effectiveIndex = ix;
+                    if (ix.IncludedPropertyNames is { Count: > 0 } incProps &&
+                        incProps.Any(static p => p.Contains('.', StringComparison.Ordinal)))
+                    {
+                        var rootIncluded = incProps
+                            .Where(static p => !p.Contains('.', StringComparison.Ordinal))
+                            .ToList();
+                        effectiveIndex = new IndexSchema
+                        {
+                            Name = ix.Name,
+                            PropertyNames = ix.PropertyNames,
+                            Keys = ix.Keys,
+                            IsUnique = ix.IsUnique,
+                            AreNullsDistinct = ix.AreNullsDistinct,
+                            FilterSql = ix.FilterSql,
+                            IncludedColumnNames = ix.IncludedColumnNames,
+                            IncludedPropertyNames = rootIncluded.Count > 0 ? rootIncluded : null,
+                            Method = ix.Method,
+                            Tablespace = ix.Tablespace,
+                            StorageParameters = ix.StorageParameters,
+                            IsCreatedConcurrently = ix.IsCreatedConcurrently,
+                            IsDroppedConcurrently = ix.IsDroppedConcurrently
+                        };
+                    }
+
+                    ApplyIndexFacets(entity.HasIndex([.. ix.PropertyNames]), effectiveIndex, providerBridge);
                 }
                 else if (hasOwned)
                 {
@@ -735,7 +760,7 @@ internal static class EfCoreModelBridge
                 // EF Core forbids marking all scalar properties optional on a table-shared optional dependent
                 // that itself contains nested owned navigations (ValidateSharedTableCompatibility).
                 ApplyColumnFacets(
-                    ownedBuilder.Property(localPropName),
+                    ResolveOwnedPropertyBuilder(ownedBuilder, localPropName, col),
                     col,
                     providerBridge,
                     skipNullableOverride: insideOptionalOwned && owned.NestedNavigations.Count > 0);
@@ -971,6 +996,23 @@ internal static class EfCoreModelBridge
         return shadowType is not null
             ? entity.Property(shadowType, col.PropertyName)
             : entity.Property(col.PropertyName);
+    }
+
+    private static PropertyBuilder ResolveOwnedPropertyBuilder(
+        OwnedNavigationBuilder ownedBuilder,
+        string localPropName,
+        ColumnSchema col)
+    {
+        var clrType = ownedBuilder.OwnedEntityType.ClrType;
+        if (EfCoreReflectionCache.GetInstanceProperties(clrType).ContainsKey(localPropName))
+        {
+            return ownedBuilder.Property(localPropName);
+        }
+
+        var shadowType = ResolveClrType(col);
+        return shadowType is not null
+            ? ownedBuilder.Property(shadowType, localPropName)
+            : ownedBuilder.Property(localPropName);
     }
 
     private static Type? ResolveClrType(ColumnSchema col)
