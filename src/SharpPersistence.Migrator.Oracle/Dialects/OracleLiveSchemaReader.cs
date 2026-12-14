@@ -13,13 +13,7 @@ internal static class OracleLiveSchemaReader
     internal const int OracleInChunksPerQuery = 10;
     internal const int CatalogCommandTimeoutSeconds = 120;
 
-    internal static void ApplyCatalogCommandTimeout(DbCommand cmd)
-    {
-        if (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
-        {
-            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
-        }
-    }
+    internal static void ApplyCatalogCommandTimeout(DbCommand cmd) => MigrationConnectionOpener.ApplyCatalogCommandTimeout(cmd);
 
     internal static IReadOnlyList<string> BuildIndexedInClauses(
         IReadOnlyList<string> values,
@@ -189,13 +183,8 @@ internal static class OracleLiveSchemaReader
             .Select(t => t.Table.TableName)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var useTableFilter = tableNames.Count <= OracleInChunkSize * OracleInChunksPerQuery;
-        var constraintTableFilters = useTableFilter
-            ? BuildIndexedInClauses(tableNames, "c.TABLE_NAME")
-            : [string.Empty];
-        var indexTableFilters = useTableFilter
-            ? BuildIndexedInClauses(tableNames, "i.TABLE_NAME")
-            : [string.Empty];
+        var constraintTableFilters = BuildIndexedInClauses(tableNames, "c.TABLE_NAME");
+        var indexTableFilters = BuildIndexedInClauses(tableNames, "i.TABLE_NAME");
 
         var isCurrentUserOnly = owners.Count == 1 &&
                                 !string.IsNullOrWhiteSpace(currentUser) &&
@@ -245,14 +234,14 @@ internal static class OracleLiveSchemaReader
                 ? $"""
                     SELECT USER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME
                     FROM USER_CONSTRAINTS c
-                    JOIN USER_CONS_COLUMNS cc ON cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
+                    JOIN USER_CONS_COLUMNS cc ON cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
                     WHERE c.CONSTRAINT_TYPE = 'P'{constraintTableFilter}
                     ORDER BY c.TABLE_NAME, cc.POSITION
                     """
                 : $"""
                     SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME
                     FROM ALL_CONSTRAINTS c
-                    JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
+                    JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
                     WHERE c.CONSTRAINT_TYPE = 'P'
                       AND {ownerFilter}{constraintTableFilter}
                     ORDER BY c.OWNER, c.TABLE_NAME, cc.POSITION
@@ -262,7 +251,7 @@ internal static class OracleLiveSchemaReader
             {
                 var owner = reader.GetString(0);
                 var tableName = reader.GetString(1);
-                if (!useTableFilter && !IsExpectedTable(owner, tableName))
+                if (!IsExpectedTable(owner, tableName))
                 {
                     continue;
                 }
@@ -298,9 +287,9 @@ internal static class OracleLiveSchemaReader
                            r.OWNER, r.TABLE_NAME, rcc.COLUMN_NAME,
                            c.DELETE_RULE, c.VALIDATED
                     FROM USER_CONSTRAINTS c
-                    JOIN USER_CONS_COLUMNS cc ON cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
+                    JOIN USER_CONS_COLUMNS cc ON cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
                     JOIN ALL_CONSTRAINTS r ON r.OWNER = c.R_OWNER AND r.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME
-                    JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.POSITION = cc.POSITION
+                    JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.TABLE_NAME = r.TABLE_NAME AND rcc.POSITION = cc.POSITION
                     WHERE c.CONSTRAINT_TYPE = 'R'{constraintTableFilter}
                     ORDER BY c.TABLE_NAME, c.CONSTRAINT_NAME, cc.POSITION
                     """
@@ -309,9 +298,9 @@ internal static class OracleLiveSchemaReader
                            r.OWNER, r.TABLE_NAME, rcc.COLUMN_NAME,
                            c.DELETE_RULE, c.VALIDATED
                     FROM ALL_CONSTRAINTS c
-                    JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
+                    JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
                     JOIN ALL_CONSTRAINTS r ON r.OWNER = c.R_OWNER AND r.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME
-                    JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.POSITION = cc.POSITION
+                    JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.TABLE_NAME = r.TABLE_NAME AND rcc.POSITION = cc.POSITION
                     WHERE c.CONSTRAINT_TYPE = 'R'
                       AND {ownerFilter}{constraintTableFilter}
                     ORDER BY c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.POSITION
@@ -321,7 +310,7 @@ internal static class OracleLiveSchemaReader
             {
                 var owner = reader.GetString(0);
                 var tableName = reader.GetString(1);
-                if (!useTableFilter && !IsExpectedTable(owner, tableName))
+                if (!IsExpectedTable(owner, tableName))
                 {
                     continue;
                 }
@@ -372,9 +361,10 @@ internal static class OracleLiveSchemaReader
                 ? $"""
                     SELECT USER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION
                     FROM USER_INDEXES i
-                    JOIN USER_IND_COLUMNS ic ON ic.INDEX_NAME = i.INDEX_NAME
+                    JOIN USER_IND_COLUMNS ic ON ic.INDEX_NAME = i.INDEX_NAME AND ic.TABLE_NAME = i.TABLE_NAME
                     LEFT JOIN USER_IND_EXPRESSIONS ie
                       ON ie.INDEX_NAME = ic.INDEX_NAME
+                     AND ie.TABLE_NAME = ic.TABLE_NAME
                      AND ie.COLUMN_POSITION = ic.COLUMN_POSITION
                     WHERE i.INDEX_TYPE <> 'LOB'
                       AND i.TABLE_OWNER = USER{indexTableFilter}
@@ -389,10 +379,11 @@ internal static class OracleLiveSchemaReader
                 : $"""
                     SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION
                     FROM ALL_INDEXES i
-                    JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
+                    JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME AND ic.TABLE_NAME = i.TABLE_NAME
                     LEFT JOIN ALL_IND_EXPRESSIONS ie
                       ON ie.INDEX_OWNER = ic.INDEX_OWNER
                      AND ie.INDEX_NAME = ic.INDEX_NAME
+                     AND ie.TABLE_NAME = ic.TABLE_NAME
                      AND ie.COLUMN_POSITION = ic.COLUMN_POSITION
                     WHERE i.INDEX_TYPE <> 'LOB'
                       AND {idxOwnerFilter}{indexTableFilter}
@@ -401,6 +392,7 @@ internal static class OracleLiveSchemaReader
                           WHERE pk.OWNER = i.TABLE_OWNER
                             AND pk.TABLE_NAME = i.TABLE_NAME
                             AND pk.CONSTRAINT_TYPE = 'P'
+                            AND pk.INDEX_OWNER = i.OWNER
                             AND pk.INDEX_NAME = i.INDEX_NAME
                       )
                     ORDER BY i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, ic.COLUMN_POSITION
@@ -410,7 +402,7 @@ internal static class OracleLiveSchemaReader
             {
                 var owner = reader.GetString(0);
                 var tableName = reader.GetString(1);
-                if (!useTableFilter && !IsExpectedTable(owner, tableName))
+                if (!IsExpectedTable(owner, tableName))
                 {
                     continue;
                 }
@@ -485,7 +477,7 @@ internal static class OracleLiveSchemaReader
             {
                 var owner = reader.GetString(0);
                 var tableName = reader.GetString(1);
-                if (!useTableFilter && !IsExpectedTable(owner, tableName))
+                if (!IsExpectedTable(owner, tableName))
                 {
                     continue;
                 }
@@ -565,13 +557,9 @@ internal static class OracleLiveSchemaReader
             var unqualifiedTables = expectedTables
                 .Where(t => string.IsNullOrWhiteSpace(t.Table.Schema))
                 .Select(t => t.Table.TableName)
-                .Distinct(StringComparer.Ordinal)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var useFilter = unqualifiedTables.Count <= OracleInChunkSize;
-            var unqualifiedSet = useFilter ? null : unqualifiedTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var tableFilters = useFilter
-                ? BuildIndexedInClauses(unqualifiedTables, "c.TABLE_NAME")
-                : [string.Empty];
+            var tableFilters = BuildIndexedInClauses(unqualifiedTables, "c.TABLE_NAME");
 
             foreach (var tableFilter in tableFilters)
             {
@@ -583,16 +571,10 @@ internal static class OracleLiveSchemaReader
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
-                    var tableName = reader.GetString(0);
-                    if (unqualifiedSet is not null && !unqualifiedSet.Contains(tableName))
-                    {
-                        continue;
-                    }
-
                     MigrationDialectRegistry.AddLiveColumn(
                         result,
                         string.Empty,
-                        tableName,
+                        reader.GetString(0),
                         reader.GetString(1),
                         string.Equals(reader.GetString(2), "Y", StringComparison.OrdinalIgnoreCase),
                         FormatOracleLiveType(reader, 3));
@@ -604,19 +586,15 @@ internal static class OracleLiveSchemaReader
         {
             foreach (var ownerGroup in expectedTables
                          .Where(t => !string.IsNullOrWhiteSpace(t.Table.Schema))
-                         .GroupBy(t => t.Table.Schema!, StringComparer.Ordinal))
+                         .GroupBy(t => t.Table.Schema!, StringComparer.OrdinalIgnoreCase))
             {
                 var owner = ownerGroup.Key;
                 var ownerTables = ownerGroup
                     .Select(t => t.Table.TableName)
-                    .Distinct(StringComparer.Ordinal)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
-                var useFilter = ownerTables.Count <= OracleInChunkSize;
-                var ownerTableSet = useFilter ? null : ownerTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var ownerPredicate = BuildSingleBatchInPredicate([owner], "c.OWNER");
-                var tableFilters = useFilter
-                    ? BuildIndexedInClauses(ownerTables, "c.TABLE_NAME")
-                    : [string.Empty];
+                var tableFilters = BuildIndexedInClauses(ownerTables, "c.TABLE_NAME");
 
                 foreach (var tableFilter in tableFilters)
                 {
@@ -628,16 +606,10 @@ internal static class OracleLiveSchemaReader
                     await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        var tableName = reader.GetString(1);
-                        if (ownerTableSet is not null && !ownerTableSet.Contains(tableName))
-                        {
-                            continue;
-                        }
-
                         MigrationDialectRegistry.AddLiveColumn(
                             result,
                             reader.GetString(0),
-                            tableName,
+                            reader.GetString(1),
                             reader.GetString(2),
                             string.Equals(reader.GetString(3), "Y", StringComparison.OrdinalIgnoreCase),
                             FormatOracleLiveType(reader, 4));

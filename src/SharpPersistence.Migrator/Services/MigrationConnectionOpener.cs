@@ -34,4 +34,16 @@ internal sealed class MigrationConnectionOpener(
 
         return conn;
     }
+
+    internal const int CatalogCommandTimeoutSeconds = 120;
+
+    internal static void ApplyCatalogCommandTimeout(DbCommand cmd, bool overrideZero = false)
+    {
+        if (overrideZero
+                ? (cmd.CommandTimeout <= 0 || cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
+                : (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds))
+        {
+            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
+        }
+    }
 }

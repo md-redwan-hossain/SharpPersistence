@@ -17,7 +17,8 @@ internal static partial class StandaloneSchemaDiffer
         Action<T, T> onRenamed,
         Action<T> onDropped,
         Func<T, bool>? isNewBlocked = null,
-        IEqualityComparer<TShape>? shapeComparer = null)
+        IEqualityComparer<TShape>? shapeComparer = null,
+        StringComparer? nameComparer = null)
         where TShape : notnull
     {
         var oldMatched = new bool[oldItems.Count];
@@ -34,7 +35,7 @@ internal static partial class StandaloneSchemaDiffer
         }
 
         // Pass 1: exact name + definition match.
-        var newByName = BuildIndexBuckets(newItems, getName);
+        var newByName = BuildIndexBuckets(newItems, getName, nameComparer);
         for (var i = 0; i < oldItems.Count; i++)
         {
             var o = oldItems[i];
@@ -161,7 +162,8 @@ internal static partial class StandaloneSchemaDiffer
                     pendingValidates.Add(new ValidateConstraintOp(oldTable.Schema, oldTable.TableName, n.Name));
                 }
             },
-            onDropped: o => ops.Add(new DropForeignKeyOp(oldTable.Schema, oldTable.TableName, o.Name)));
+            onDropped: o => ops.Add(new DropForeignKeyOp(oldTable.Schema, oldTable.TableName, o.Name)),
+            nameComparer: GetRenameKeyComparer(dialect.Dialect));
 
         if (pendingRenames.Count > 0)
         {
@@ -197,6 +199,9 @@ internal static partial class StandaloneSchemaDiffer
         List<AddForeignKeyOp> pendingForeignKeys,
         SqlDialect sqlDialect)
     {
+        var idComparer = sqlDialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var supportsComputedStorageMode = MigrationDialectRegistry.Get(sqlDialect).SupportsComputedStorageMode;
+        var recreatedComputedCols = ComputeRecreatedComputedColumns(columnPlan, supportsComputedStorageMode, idComparer);
         var pendingConstraintRenames = new List<RenameConstraintOp>();
         var pendingConstraintValidates = new List<ValidateConstraintOp>();
         var dropPk = false;
@@ -204,9 +209,12 @@ internal static partial class StandaloneSchemaDiffer
         if (oldTable.PrimaryKey is not null && newTable.PrimaryKey is not null)
         {
             var oldPkCols = MapColumns(oldTable.PrimaryKey.ColumnNames, columnPlan.RenameMap);
-            if (oldPkCols.SequenceEqual(newTable.PrimaryKey.ColumnNames, StringComparer.Ordinal))
+            var pkHasRecreatedComputedCol =
+                oldTable.PrimaryKey.ColumnNames.Any(recreatedComputedCols.Contains) ||
+                oldPkCols.Any(recreatedComputedCols.Contains);
+            if (!pkHasRecreatedComputedCol && oldPkCols.SequenceEqual(newTable.PrimaryKey.ColumnNames, idComparer))
             {
-                if (!string.Equals(oldTable.PrimaryKey.Name, newTable.PrimaryKey.Name, StringComparison.Ordinal))
+                if (!idComparer.Equals(oldTable.PrimaryKey.Name, newTable.PrimaryKey.Name))
                 {
                     pendingConstraintRenames.Add(new RenameConstraintOp(
                         newTable.Schema,
@@ -235,14 +243,12 @@ internal static partial class StandaloneSchemaDiffer
             ops.Add(new DropPrimaryKeyOp(newTable.Schema, newTable.TableName, oldTable.PrimaryKey.Name));
         }
 
-        var supportsComputedStorageMode = MigrationDialectRegistry.Get(sqlDialect).SupportsComputedStorageMode;
-        var recreatedComputedCols = ComputeRecreatedComputedColumns(columnPlan, supportsComputedStorageMode);
         var dependentDroppedCols = columnPlan.TypeChangedColumns.Count == 0
             ? recreatedComputedCols
             : new HashSet<string>(recreatedComputedCols.Concat(columnPlan.TypeChangedColumns), StringComparer.OrdinalIgnoreCase);
 
-        var addedCks = DiffCheckConstraintsDropAndRename(oldTable, newTable, dependentDroppedCols, ops, pendingConstraintRenames, pendingConstraintValidates);
-        var addedExs = DiffExclusionConstraintsDropAndRename(oldTable, newTable, columnPlan.RenameMap, dependentDroppedCols, ops, pendingConstraintRenames);
+        var addedCks = DiffCheckConstraintsDropAndRename(oldTable, newTable, dependentDroppedCols, ops, pendingConstraintRenames, pendingConstraintValidates, idComparer);
+        var addedExs = DiffExclusionConstraintsDropAndRename(oldTable, newTable, columnPlan.RenameMap, dependentDroppedCols, ops, pendingConstraintRenames, idComparer);
         if (pendingConstraintRenames.Count > 0)
         {
             ops.AddRange(OrderConstraintRenames(pendingConstraintRenames, sqlDialect));
@@ -312,7 +318,8 @@ internal static partial class StandaloneSchemaDiffer
         IReadOnlySet<string> recreatedComputedCols,
         List<SchemaOperation> ops,
         List<RenameConstraintOp> pendingConstraintRenames,
-        List<ValidateConstraintOp> pendingConstraintValidates)
+        List<ValidateConstraintOp> pendingConstraintValidates,
+        StringComparer idComparer)
     {
         return DiffNamedItemsTwoPass(
             oldTable.CheckConstraints,
@@ -340,7 +347,8 @@ internal static partial class StandaloneSchemaDiffer
             isNewBlocked: recreatedComputedCols.Count > 0
                 ? n => ExpressionReferencesAnyColumn(n.Sql, recreatedComputedCols)
                 : null,
-            shapeComparer: StringComparer.Ordinal);
+            shapeComparer: StringComparer.Ordinal,
+            nameComparer: idComparer);
     }
 
     private static List<ExclusionConstraintSchema> DiffExclusionConstraintsDropAndRename(
@@ -349,7 +357,8 @@ internal static partial class StandaloneSchemaDiffer
         IReadOnlyDictionary<string, string> colRenameMap,
         IReadOnlySet<string> recreatedComputedCols,
         List<SchemaOperation> ops,
-        List<RenameConstraintOp> pendingConstraintRenames)
+        List<RenameConstraintOp> pendingConstraintRenames,
+        StringComparer idComparer)
     {
         return DiffNamedItemsTwoPass(
             oldTable.ExclusionConstraints ?? [],
@@ -357,13 +366,14 @@ internal static partial class StandaloneSchemaDiffer
             static e => e.Name,
             static o => (o.Method.ToUpperInvariant(), o.Elements.Count, o.FilterSql ?? string.Empty),
             static n => (n.Method.ToUpperInvariant(), n.Elements.Count, n.FilterSql ?? string.Empty),
-            (o, n) => ExclusionConstraintEquals(o, n, colRenameMap),
+            (o, n) => ExclusionConstraintEquals(o, n, colRenameMap, idComparer),
             onMatched: null,
             onRenamed: (o, n) => pendingConstraintRenames.Add(new RenameConstraintOp(newTable.Schema, newTable.TableName, o.Name, n.Name)),
             onDropped: o => ops.Add(new DropExclusionConstraintOp(newTable.Schema, newTable.TableName, o.Name)),
             isNewBlocked: recreatedComputedCols.Count > 0
                 ? n => ExclusionConstraintReferencesAnyColumn(n, recreatedComputedCols)
-                : null);
+                : null,
+            nameComparer: idComparer);
     }
 
     private static void DiffStorageParameters(TableSchema oldTable, TableSchema newTable, List<SchemaOperation> ops)
@@ -384,6 +394,7 @@ internal static partial class StandaloneSchemaDiffer
         List<SchemaOperation> ops,
         SqlDialect sqlDialect)
     {
+        var idComparer = GetRenameKeyComparer(sqlDialect);
         HashSet<string>? newConcurrentDropNames = null;
         if (!newTable.UseConcurrentIndexDropStrategy)
         {
@@ -391,7 +402,7 @@ internal static partial class StandaloneSchemaDiffer
             {
                 if (n.IsDroppedConcurrently)
                 {
-                    newConcurrentDropNames ??= new HashSet<string>(StringComparer.Ordinal);
+                    newConcurrentDropNames ??= new HashSet<string>(idComparer);
                     newConcurrentDropNames.Add(n.Name);
                 }
             }
@@ -406,7 +417,7 @@ internal static partial class StandaloneSchemaDiffer
             static ix => ix.Name,
             static o => (o.IsUnique, o.Keys.Count, (o.Method ?? string.Empty).ToUpperInvariant()),
             static n => (n.IsUnique, n.Keys.Count, (n.Method ?? string.Empty).ToUpperInvariant()),
-            (o, n) => IndexDefinitionEquals(o, n, colRenameMap),
+            (o, n) => IndexDefinitionEquals(o, n, colRenameMap, idComparer),
             onMatched: (o, n) => EmitSurvivingIndexUpdates(newTable.Schema, newTable.TableName, o, n, sqlDialect, ops),
             onRenamed: (o, n) =>
             {
@@ -425,7 +436,8 @@ internal static partial class StandaloneSchemaDiffer
             },
             isNewBlocked: recreatedComputedCols.Count > 0
                 ? n => IndexReferencesAnyColumn(n, recreatedComputedCols)
-                : null);
+                : null,
+            nameComparer: idComparer);
 
         if (pendingIndexRenames.Count > 0)
         {
@@ -516,15 +528,17 @@ internal static partial class StandaloneSchemaDiffer
     private static bool ExclusionConstraintEquals(
         ExclusionConstraintSchema a,
         ExclusionConstraintSchema b,
-        IReadOnlyDictionary<string, string>? colRenameMap = null)
+        IReadOnlyDictionary<string, string>? colRenameMap = null,
+        StringComparer? idComparer = null)
     {
+        var comparer = idComparer ?? StringComparer.Ordinal;
         var mappedIncluded = a.IncludedColumnNames is not null
             ? MapColumns(a.IncludedColumnNames, colRenameMap)
             : null;
         if (!string.Equals(a.Method, b.Method, StringComparison.OrdinalIgnoreCase)
             || !string.Equals(a.FilterSql, b.FilterSql, StringComparison.Ordinal)
             || !string.Equals(a.Tablespace, b.Tablespace, StringComparison.Ordinal)
-            || !NullableSequenceEqual(mappedIncluded, b.IncludedColumnNames)
+            || !NullableSequenceEqual(mappedIncluded, b.IncludedColumnNames, comparer)
             || !NullableDictionaryEqual(a.StorageParameters, b.StorageParameters, StringComparer.OrdinalIgnoreCase)
             || a.Elements.Count != b.Elements.Count)
         {
@@ -540,7 +554,7 @@ internal static partial class StandaloneSchemaDiffer
                 && colRenameMap.TryGetValue(ea.ColumnName, out var renamedCol)
                 ? renamedCol
                 : ea.ColumnName;
-            if (!string.Equals(mappedCol, eb.ColumnName, StringComparison.Ordinal)
+            if (!comparer.Equals(mappedCol, eb.ColumnName)
                 || !string.Equals(ea.ExpressionSql, eb.ExpressionSql, StringComparison.Ordinal)
                 || !string.Equals(ea.OperatorClass, eb.OperatorClass, StringComparison.Ordinal)
                 || !string.Equals(ea.Operator, eb.Operator, StringComparison.Ordinal))
@@ -567,8 +581,10 @@ internal static partial class StandaloneSchemaDiffer
     private static bool IndexDefinitionEquals(
         IndexSchema a,
         IndexSchema b,
-        IReadOnlyDictionary<string, string> colRenameMap)
+        IReadOnlyDictionary<string, string> colRenameMap,
+        StringComparer? idComparer = null)
     {
+        var comparer = idComparer ?? StringComparer.Ordinal;
         if (a.Keys.Count != b.Keys.Count ||
             a.IsUnique != b.IsUnique ||
             (a.AreNullsDistinct ?? true) != (b.AreNullsDistinct ?? true) ||
@@ -601,7 +617,7 @@ internal static partial class StandaloneSchemaDiffer
                 var mappedCol = ka.ColumnName is not null && colRenameMap.TryGetValue(ka.ColumnName, out var renamed)
                     ? renamed
                     : ka.ColumnName;
-                if (!string.Equals(mappedCol, kb.ColumnName, StringComparison.Ordinal))
+                if (!comparer.Equals(mappedCol, kb.ColumnName))
                 {
                     return false;
                 }
@@ -612,7 +628,7 @@ internal static partial class StandaloneSchemaDiffer
             ? MapColumns(a.IncludedColumnNames, colRenameMap)
             : a.IncludedColumnNames;
 
-        return NullableSequenceEqual(aIncluded, b.IncludedColumnNames);
+        return NullableSequenceEqual(aIncluded, b.IncludedColumnNames, comparer);
     }
 
     private static bool NullableDictionaryEqual(
@@ -646,9 +662,12 @@ internal static partial class StandaloneSchemaDiffer
         return true;
     }
 
-    private static bool NullableSequenceEqual(IReadOnlyList<string>? a, IReadOnlyList<string>? b) =>
+    private static bool NullableSequenceEqual(
+        IReadOnlyList<string>? a,
+        IReadOnlyList<string>? b,
+        StringComparer? comparer = null) =>
         (a is null or { Count: 0 } && b is null or { Count: 0 }) ||
-        (a is not null && b is not null && a.SequenceEqual(b, StringComparer.Ordinal));
+        (a is not null && b is not null && a.SequenceEqual(b, comparer ?? StringComparer.Ordinal));
 
     private static bool ForeignKeyEquals(
         ForeignKeySchema a,
@@ -661,6 +680,7 @@ internal static partial class StandaloneSchemaDiffer
         IReadOnlyDictionary<string, HashSet<string>> pkRecreatedColsByOldTable,
         IMigrationDialect dialect)
     {
+        var idComparer = GetRenameKeyComparer(dialect.Dialect);
         var aKey = NormalizeQualifiedKey(dialect, a.PrincipalSchema, a.PrincipalTable);
         var bKey = NormalizeQualifiedKey(dialect, b.PrincipalSchema, b.PrincipalTable);
 
@@ -684,8 +704,8 @@ internal static partial class StandaloneSchemaDiffer
         principalColRenamesByOldTable.TryGetValue(aKey, out var prinColRenameMap);
         var aPrinCols = MapColumns(a.PrincipalColumns, prinColRenameMap);
 
-        if (!aDepCols.SequenceEqual(b.DependentColumns, StringComparer.Ordinal) ||
-            !aPrinCols.SequenceEqual(b.PrincipalColumns, StringComparer.Ordinal))
+        if (!aDepCols.SequenceEqual(b.DependentColumns, idComparer) ||
+            !aPrinCols.SequenceEqual(b.PrincipalColumns, idComparer))
         {
             return false;
         }
@@ -717,9 +737,10 @@ internal static partial class StandaloneSchemaDiffer
 
     private static Dictionary<string, List<int>> BuildIndexBuckets<T>(
         IReadOnlyList<T> items,
-        Func<T, string> keySelector)
+        Func<T, string> keySelector,
+        StringComparer? comparer = null)
     {
-        var map = new Dictionary<string, List<int>>(items.Count, StringComparer.Ordinal);
+        var map = new Dictionary<string, List<int>>(items.Count, comparer ?? StringComparer.Ordinal);
         for (var i = 0; i < items.Count; i++)
         {
             var key = keySelector(items[i]);

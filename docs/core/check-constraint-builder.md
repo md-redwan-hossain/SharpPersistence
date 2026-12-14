@@ -56,7 +56,7 @@ Supports values, same-entity column lambdas, `SqlColumnBuilder`, and `SqlBuiltEx
 
 * `EqualTo`, `NotEqualTo` (`EqualTo(null)` / `NotEqualTo(null)` emit `IS NULL` / `IS NOT NULL`)
 * `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`
-* `Between`, `NotBetween` (values, column lambdas `Between(x => x.Min, x => x.Max)`, or built expressions)
+* `Between`, `NotBetween` (values, column lambdas `Between(x => x.Min, x => x.Max)`, or `SqlColumnBuilder` pairs; use `BetweenRawColumns`/`NotBetweenRawColumns` for raw column names)
 * `In`, `NotIn` (`params TProp[]` or `IEnumerable<TProp>`)
 * `IsNull`, `IsNotNull`
 * Raw-column comparisons: `EqualToRawColumn`, `NotEqualToRawColumn`, `GreaterThanRawColumn`, `GreaterThanOrEqualRawColumn`, `LessThanRawColumn`, `LessThanOrEqualRawColumn`, `BetweenRawColumns`, `NotBetweenRawColumns`

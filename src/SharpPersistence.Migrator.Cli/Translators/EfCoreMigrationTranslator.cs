@@ -436,6 +436,7 @@ internal static partial class EfCoreMigrationTranslator
                             }).ToList(),
                             PropertyNames = [.. ciCols],
                             IsUnique = GetValueProp(op, "IsUnique", false),
+                            IsCreatedConcurrently = GetAnnotation(op, "Npgsql:CreatedConcurrently") is true,
                             FilterSql = GetProp<string>(op, "Filter"),
                             IncludedColumnNames = GetAnnotation(op, "Npgsql:IndexInclude") is IEnumerable<string> inc ? [.. inc] : null,
                             Method = GetAnnotation(op, "Npgsql:IndexMethod")?.ToString()
@@ -521,8 +522,7 @@ internal static partial class EfCoreMigrationTranslator
                         }
                         else
                         {
-                            if (rawSql.Contains("CONCURRENTLY", StringComparison.OrdinalIgnoreCase) ||
-                                rawSql.Contains("ADD VALUE", StringComparison.OrdinalIgnoreCase))
+                            if (SqlTransactionScanner.ContainsNonOuterTransactionalControl(rawSql))
                             {
                                 wrapTx = false;
                             }
@@ -563,9 +563,7 @@ internal static partial class EfCoreMigrationTranslator
         FlushSchemaOps();
 
         var bodyText = body.ToString().TrimEnd();
-        if (wrapTx &&
-            (bodyText.Contains("CONCURRENTLY", StringComparison.OrdinalIgnoreCase) ||
-             bodyText.Contains("COMMIT;", StringComparison.OrdinalIgnoreCase)))
+        if (wrapTx && SqlTransactionScanner.ContainsNonOuterTransactionalControl(bodyText))
         {
             wrapTx = false;
         }
@@ -898,7 +896,7 @@ internal static partial class EfCoreMigrationTranslator
             for (var k = 0; k < keyColumns.Length; k++)
             {
                 var kv = keyValues[r, k];
-                wheres[k] = kv is null
+                wheres[k] = kv is null or DBNull
                     ? $"{Quote(keyColumns[k])} IS NULL"
                     : $"{Quote(keyColumns[k])} = {FormatLiteral(kv, sqlDialect)}";
             }
@@ -945,7 +943,7 @@ internal static partial class EfCoreMigrationTranslator
             for (var k = 0; k < keyColumns.Length; k++)
             {
                 var kv = keyValues[r, k];
-                wheres[k] = kv is null
+                wheres[k] = kv is null or DBNull
                     ? $"{Quote(keyColumns[k])} IS NULL"
                     : $"{Quote(keyColumns[k])} = {FormatLiteral(kv, sqlDialect)}";
             }

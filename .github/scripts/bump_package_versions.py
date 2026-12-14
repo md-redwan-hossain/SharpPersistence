@@ -57,6 +57,7 @@ def main() -> None:
 
     projects = [
         "SharpPersistence.Abstractions.Generators",
+        "SharpPersistence.Abstractions.CodeFixes",
         "SharpPersistence.Abstractions",
         "SharpPersistence.Generators",
         "SharpPersistence",
@@ -116,7 +117,7 @@ def main() -> None:
     gh_run(
         "git config user.email '41898282+github-actions[bot]@users.noreply.github.com'"
     )
-    gh_run("git add src/")
+    gh_run("git add src/ 'Tests/**/packages.lock.json'")
     gh_run('git commit -m "chore: auto-bump nuget package versions"')
     gh_run("git push")
 

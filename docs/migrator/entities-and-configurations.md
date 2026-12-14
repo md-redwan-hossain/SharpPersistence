@@ -13,7 +13,7 @@
 1. **Domain:** Mark entities with `[Entity]` (ungrouped) or `[Entity<TGroup>]` (with a `readonly record struct ... : IEntityGroup` tag).
 2. **Infrastructure:** Add `[EntityConfiguration<T>]` classes and a `sealed partial` `[EntityRegistry]` class.
 3. **Migrator console project (`AssemblyInfo.cs`):** Add `[assembly: EntityRegistryRoot]` in `AssemblyInfo.cs`, then call `.AddGeneratedEntityRegistries()` in `Program.cs`.
-4. **Build & Run:** The source generator pairs every entity with its config, wires your registries, and catches mistakes (`SPM001`–`SPM007`) at compile time.
+4. **Build & Run:** The source generator pairs every entity with its config, wires your registries, and catches mistakes (`SPM001`–`SPM017`) at compile time.
 
 ::: info Optional `Configure(IEntityRegistryBuilder)`
 For `[EntityRegistry]` and `[EntityRegistry<TGroup>]` classes, implementing `Configure(IEntityRegistryBuilder registry)` is **optional**. If your registry doesn't need a custom default schema, sequences, or registry-level conventions, declare it on a single line (`public sealed partial class BillingRegistry : IEntityRegistry;`).

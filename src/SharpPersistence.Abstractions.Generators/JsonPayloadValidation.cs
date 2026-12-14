@@ -259,7 +259,9 @@ internal static class JsonPayloadValidation
             }
             else if (method.Parameters.Length == 1 &&
                      method.Parameters[0].RefKind == RefKind.None &&
-                     SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, contextType))
+                     SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, contextType) &&
+                     !(contextType.NullableAnnotation == NullableAnnotation.Annotated &&
+                       method.Parameters[0].NullableAnnotation == NullableAnnotation.NotAnnotated))
             {
                 return true;
             }

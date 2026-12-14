@@ -133,8 +133,7 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
             var app = builder.Build();
             app.UseResponseCompression();
 
-            var allowViteDev = string.Equals(Environment.GetEnvironmentVariable("SHARPPERSISTENCE_UI_DEV"), "1", StringComparison.Ordinal) ||
-                               string.Equals(Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT"), "Development", StringComparison.OrdinalIgnoreCase);
+            var allowViteDev = string.Equals(Environment.GetEnvironmentVariable("SHARPPERSISTENCE_UI_DEV"), "1", StringComparison.Ordinal);
             var cspHeader = allowViteDev
                 ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:5173 http://localhost:5173 ws://127.0.0.1:5173 ws://localhost:5173; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
                 : "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";

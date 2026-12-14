@@ -14,10 +14,24 @@ internal static partial class StandaloneSchemaDiffer
         Dictionary<string, string> RenameMap,
         HashSet<string> TypeChangedColumns);
 
+    private sealed class ColumnPropertyKeyComparer(StringComparer columnComparer)
+        : IEqualityComparer<(string ColumnName, string PropertyName)>
+    {
+        public bool Equals((string ColumnName, string PropertyName) x, (string ColumnName, string PropertyName) y)
+            => columnComparer.Equals(x.ColumnName, y.ColumnName) &&
+               string.Equals(x.PropertyName, y.PropertyName, StringComparison.Ordinal);
+
+        public int GetHashCode((string ColumnName, string PropertyName) obj)
+            => HashCode.Combine(
+                columnComparer.GetHashCode(obj.ColumnName),
+                StringComparer.Ordinal.GetHashCode(obj.PropertyName));
+    }
+
     private static ColumnPlan PlanColumns(
         TableSchema oldTable,
         TableSchema newTable,
-        Func<string, bool>? confirmRename)
+        Func<string, bool>? confirmRename,
+        StringComparer idComparer)
     {
         var oldCols = oldTable.Columns.Where(c => !c.IsSystemColumn).ToList();
         var newCols = newTable.Columns.Where(c => !c.IsSystemColumn).ToList();
@@ -25,15 +39,15 @@ internal static partial class StandaloneSchemaDiffer
         var newMatched = new bool[newCols.Count];
         List<(ColumnSchema Old, ColumnSchema New)> matchedPairs = [];
         List<RenameColumnOp> pendingColumnRenames = [];
-        var renameMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        var renameMap = new Dictionary<string, string>(idComparer);
 
         // Pass 1: exact match on ColumnName and PropertyName (when not explicitly renamed from another column).
-        var newByExactName = new Dictionary<(string ColumnName, string PropertyName), int>();
+        var newByExactName = new Dictionary<(string ColumnName, string PropertyName), int>(new ColumnPropertyKeyComparer(idComparer));
         for (var j = 0; j < newCols.Count; j++)
         {
             var n = newCols[j];
             if (string.IsNullOrWhiteSpace(n.PreviousColumnName) ||
-                string.Equals(n.PreviousColumnName, n.ColumnName, StringComparison.Ordinal))
+                idComparer.Equals(n.PreviousColumnName, n.ColumnName))
             {
                 newByExactName.TryAdd((n.ColumnName, n.PropertyName), j);
             }
@@ -51,9 +65,9 @@ internal static partial class StandaloneSchemaDiffer
         }
 
         // Pass 2a: explicit PreviousColumnName match (before PropertyName/same-name fallbacks).
-        var newByPrevCol = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
+        var newByPrevCol = new Dictionary<string, Queue<int>>(idComparer);
         var newByPropName = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
-        var newByColName = new Dictionary<string, Queue<int>>(StringComparer.Ordinal);
+        var newByColName = new Dictionary<string, Queue<int>>(idComparer);
         for (var j = 0; j < newCols.Count; j++)
         {
             if (newMatched[j])
@@ -83,7 +97,7 @@ internal static partial class StandaloneSchemaDiffer
 
             var o = oldCols[i];
             var n = newCols[j];
-            if (!string.Equals(o.ColumnName, n.ColumnName, StringComparison.Ordinal))
+            if (!idComparer.Equals(o.ColumnName, n.ColumnName))
             {
                 pendingColumnRenames.Add(new RenameColumnOp(newTable.Schema, newTable.TableName, o.ColumnName, n.ColumnName));
                 renameMap[o.ColumnName] = n.ColumnName;
@@ -109,7 +123,7 @@ internal static partial class StandaloneSchemaDiffer
 
             var o = oldCols[i];
             var n = newCols[j];
-            if (!string.Equals(o.ColumnName, n.ColumnName, StringComparison.Ordinal))
+            if (!idComparer.Equals(o.ColumnName, n.ColumnName))
             {
                 pendingColumnRenames.Add(new RenameColumnOp(newTable.Schema, newTable.TableName, o.ColumnName, n.ColumnName));
                 renameMap[o.ColumnName] = n.ColumnName;
@@ -186,7 +200,8 @@ internal static partial class StandaloneSchemaDiffer
 
     private static HashSet<string> ComputeRecreatedComputedColumns(
         ColumnPlan plan,
-        bool supportsComputedStorageMode)
+        bool supportsComputedStorageMode,
+        StringComparer idComparer)
     {
         var affectedCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (o, n) in plan.MatchedPairs)
@@ -198,7 +213,7 @@ internal static partial class StandaloneSchemaDiffer
                     affectedCols.Add(n.ColumnName);
                 }
 
-                if (!string.Equals(o.ColumnName, n.ColumnName, StringComparison.Ordinal))
+                if (!idComparer.Equals(o.ColumnName, n.ColumnName))
                 {
                     affectedCols.Add(o.ColumnName);
                     affectedCols.Add(n.ColumnName);
@@ -218,6 +233,7 @@ internal static partial class StandaloneSchemaDiffer
             if (HasComputedDefinitionChanged(pair.Old, pair.New, supportsComputedStorageMode))
             {
                 recreated.Add(pair.New.ColumnName);
+                affectedCols.Add(pair.Old.ColumnName);
                 affectedCols.Add(pair.New.ColumnName);
             }
             else

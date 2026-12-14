@@ -209,7 +209,10 @@ internal static class EfCoreModelBridge
     {
         modelBuilder.Entity(clrType, entity =>
         {
-            entity.ToTable(owningTable.TableName, owningTable.Schema, static tb => tb.ExcludeFromMigrations());
+            entity.ToTable(
+                owningTable.TableName,
+                string.IsNullOrWhiteSpace(owningTable.Schema) ? null : owningTable.Schema,
+                static tb => tb.ExcludeFromMigrations());
 
             var propsByName = EfCoreReflectionCache.GetInstanceProperties(clrType);
 
@@ -269,7 +272,7 @@ internal static class EfCoreModelBridge
             {
                 foreach (var owned in owningTable.OwnedNavigations)
                 {
-                    if (propsByName.TryGetValue(owned.NavigationName, out var navProp) && navProp.PropertyType == owned.OwnedClrType)
+                    if (propsByName.ContainsKey(owned.NavigationName))
                     {
                         entity.Ignore(owned.NavigationName);
                     }
@@ -845,8 +848,11 @@ internal static class EfCoreModelBridge
         IEfCoreProviderBridge providerBridge,
         bool skipNullableOverride = false)
     {
-        prop.HasColumnName(col.ColumnName)
-            .HasColumnType(col.SqlType);
+        prop.HasColumnName(col.ColumnName);
+        if (!string.IsNullOrWhiteSpace(col.SqlType))
+        {
+            prop.HasColumnType(col.SqlType);
+        }
 
         if (!skipNullableOverride)
         {

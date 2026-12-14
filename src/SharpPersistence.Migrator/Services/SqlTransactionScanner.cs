@@ -18,6 +18,12 @@ internal static class SqlTransactionScanner
         return IsTransactionCommitStatement(sanitized.AsSpan());
     }
 
+    public static bool IsTransactionRollbackStatement(string stmt)
+    {
+        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt).Trim().TrimEnd(';').Trim();
+        return IsTransactionRollbackStatement(sanitized.AsSpan());
+    }
+
     public static bool ContainsNonOuterTransactionalControl(string sql)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql);
@@ -373,6 +379,21 @@ internal static class SqlTransactionScanner
         var second = ReadSqlKeywordToken(stmt, ref pos);
         return (first.Equals("COMMIT", StringComparison.OrdinalIgnoreCase) ||
                 first.Equals("END", StringComparison.OrdinalIgnoreCase)) &&
+               IsTransactionEndModifier(second);
+    }
+
+    private static bool IsTransactionRollbackStatement(ReadOnlySpan<char> stmt)
+    {
+        var pos = 0;
+        var first = ReadSqlKeywordToken(stmt, ref pos);
+        if (first.IsEmpty)
+        {
+            return false;
+        }
+
+        var second = ReadSqlKeywordToken(stmt, ref pos);
+        return (first.Equals("ROLLBACK", StringComparison.OrdinalIgnoreCase) ||
+                first.Equals("ABORT", StringComparison.OrdinalIgnoreCase)) &&
                IsTransactionEndModifier(second);
     }
 

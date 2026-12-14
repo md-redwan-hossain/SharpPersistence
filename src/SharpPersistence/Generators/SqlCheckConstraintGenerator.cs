@@ -193,7 +193,7 @@ public class SqlCheckConstraintGenerator
             leftOperandWithLogic = LengthOperatorHandler(leftOperandWithLogic);
         }
 
-        return $"{leftOperandWithLogic} {SqlOperators.NotEqual} {rightOperand}";
+        return $"{leftOperandWithLogic} {SqlOperators.NotEqual} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string NotEqualTo(string leftOperand, bool rightOperand, bool useIsNotOperator = false,
@@ -234,7 +234,7 @@ public class SqlCheckConstraintGenerator
             leftOperandWithLogic = LengthOperatorHandler(leftOperandWithLogic);
         }
 
-        return $"{leftOperandWithLogic} {SqlOperators.Equal} {rightOperand}";
+        return $"{leftOperandWithLogic} {SqlOperators.Equal} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string EqualTo(string leftOperand, Enum rightOperand, bool? delimitLeftOperand = null)
@@ -271,7 +271,7 @@ public class SqlCheckConstraintGenerator
             leftOperandWithLogic = LengthOperatorHandler(leftOperandWithLogic);
         }
 
-        return $"{leftOperandWithLogic} {SqlOperators.GreaterThan} {rightOperand}";
+        return $"{leftOperandWithLogic} {SqlOperators.GreaterThan} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string GreaterThanOrEqual(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
@@ -300,7 +300,7 @@ public class SqlCheckConstraintGenerator
             leftOperandWithLogic = LengthOperatorHandler(leftOperandWithLogic);
         }
 
-        return $"{leftOperandWithLogic} {SqlOperators.GreaterThanOrEqual} {rightOperand}";
+        return $"{leftOperandWithLogic} {SqlOperators.GreaterThanOrEqual} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string LessThan(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
@@ -329,7 +329,7 @@ public class SqlCheckConstraintGenerator
             leftOperandWithLogic = LengthOperatorHandler(leftOperandWithLogic);
         }
 
-        return $"{leftOperandWithLogic} {SqlOperators.LessThan} {rightOperand}";
+        return $"{leftOperandWithLogic} {SqlOperators.LessThan} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string LessThanOrEqual(string leftOperand, string rightOperand, SqlOperandType rightOperandType,
@@ -358,7 +358,7 @@ public class SqlCheckConstraintGenerator
             leftOperandWithLogic = LengthOperatorHandler(leftOperandWithLogic);
         }
 
-        return $"{leftOperandWithLogic} {SqlOperators.LessThanOrEqual} {rightOperand}";
+        return $"{leftOperandWithLogic} {SqlOperators.LessThanOrEqual} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string Between(string columnName, string leftOperand,
@@ -372,7 +372,7 @@ public class SqlCheckConstraintGenerator
         int rightOperand, bool? delimitColumnName = null)
     {
         var transformed = TransformCase(columnName);
-        return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.Between} {leftOperand} {SqlOperators.And} {rightOperand}";
+        return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.Between} {leftOperand.ToString(CultureInfo.InvariantCulture)} {SqlOperators.And} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string Between(string columnName, double leftOperand,
@@ -403,7 +403,7 @@ public class SqlCheckConstraintGenerator
         int rightOperand, bool? delimitColumnName = null)
     {
         var transformed = TransformCase(columnName);
-        return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.NotBetween} {leftOperand} {SqlOperators.And} {rightOperand}";
+        return $"{OperandHandler(transformed, delimitColumnName ?? _delimitString)} {SqlOperators.NotBetween} {leftOperand.ToString(CultureInfo.InvariantCulture)} {SqlOperators.And} {rightOperand.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public string NotBetween(string columnName, double leftOperand,
@@ -599,7 +599,7 @@ public class SqlCheckConstraintGenerator
         CommaSeparatedCollectionDataMaker(collection, EnumValueToString);
 
     private static string CommaSeparatedCollectionData(ICollection<int> collection) =>
-        CommaSeparatedCollectionDataMaker<int, int>(collection);
+        CommaSeparatedCollectionDataMaker(collection, static v => v.ToString(CultureInfo.InvariantCulture));
 
     private string CommaSeparatedCollectionData(ICollection<string> collection) =>
         CommaSeparatedCollectionDataMaker(collection, SqlString);

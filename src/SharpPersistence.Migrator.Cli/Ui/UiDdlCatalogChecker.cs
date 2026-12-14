@@ -218,8 +218,11 @@ internal static partial class UiDdlCatalogChecker
             return false;
         }
 
+        var header = clean[..alterMatch.Length].TrimEnd();
+        var rawClauses = SplitTopLevelCommas(remainder);
+        var hasMultipleClauses = rawClauses.Count > 1;
         var initialCount = output.Count;
-        foreach (var rawClause in SplitTopLevelCommas(remainder))
+        foreach (var rawClause in rawClauses)
         {
             var clause = rawClause.Trim();
             if (clause.Length == 0)
@@ -227,23 +230,25 @@ internal static partial class UiDdlCatalogChecker
                 continue;
             }
 
+            var clauseSql = hasMultipleClauses ? $"{header} {clause.TrimEnd(';')};" : originalSql;
+
             if (AlterAddConstraintClauseRx().Match(clause) is { Success: true } addConMatch)
             {
                 var con = Unquote(addConMatch.Groups[1].Value, dialect);
-                output.Add(new UiDdlStatementDto(output.Count, "ADD", "Constraint", schema, table, con, con, originalSql));
+                output.Add(new UiDdlStatementDto(output.Count, "ADD", "Constraint", schema, table, con, con, clauseSql));
                 continue;
             }
 
             if (AlterDropConstraintClauseRx().Match(clause) is { Success: true } dropConMatch)
             {
                 var con = Unquote(dropConMatch.Groups[1].Value, dialect);
-                output.Add(new UiDdlStatementDto(output.Count, "DROP", "Constraint", schema, table, con, con, originalSql));
+                output.Add(new UiDdlStatementDto(output.Count, "DROP", "Constraint", schema, table, con, con, clauseSql));
                 continue;
             }
 
             if (AlterAddParenClauseRx().IsMatch(clause))
             {
-                AppendParenthesizedColumns(clause, "ADD", schema, table, originalSql, output, dialect);
+                AppendParenthesizedColumns(header, clause, "ADD", schema, table, clauseSql, output, dialect);
                 continue;
             }
 
@@ -260,7 +265,7 @@ internal static partial class UiDdlCatalogChecker
                         table,
                         col,
                         $"{FormatTarget(schema, table)}.{col}",
-                        originalSql));
+                        clauseSql));
                 }
 
                 continue;
@@ -268,7 +273,7 @@ internal static partial class UiDdlCatalogChecker
 
             if (AlterDropParenClauseRx().IsMatch(clause))
             {
-                AppendParenthesizedColumns(clause, "DROP", schema, table, originalSql, output, dialect);
+                AppendParenthesizedColumns(header, clause, "DROP", schema, table, clauseSql, output, dialect);
                 continue;
             }
 
@@ -285,7 +290,7 @@ internal static partial class UiDdlCatalogChecker
                         table,
                         col,
                         $"{FormatTarget(schema, table)}.{col}",
-                        originalSql));
+                        clauseSql));
                 }
             }
         }
@@ -294,6 +299,7 @@ internal static partial class UiDdlCatalogChecker
     }
 
     private static void AppendParenthesizedColumns(
+        string alterHeader,
         string clause,
         string action,
         string? schema,
@@ -314,8 +320,10 @@ internal static partial class UiDdlCatalogChecker
             return;
         }
 
+        var items = SplitTopLevelCommas(clause[(openParen + 1)..closeParen]);
+        var hasMultipleItems = items.Count > 1;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in SplitTopLevelCommas(clause[(openParen + 1)..closeParen]))
+        foreach (var item in items)
         {
             var nameMatch = LeadingIdentRx().Match(item);
             if (!nameMatch.Success)
@@ -326,6 +334,7 @@ internal static partial class UiDdlCatalogChecker
             var col = Unquote(nameMatch.Groups[1].Value, dialect);
             if (!IsConstraintKeyword(col) && seen.Add(col))
             {
+                var itemSql = hasMultipleItems ? $"{alterHeader} {action} ({item.Trim()});" : originalSql;
                 output.Add(new UiDdlStatementDto(
                     output.Count,
                     action,
@@ -334,7 +343,7 @@ internal static partial class UiDdlCatalogChecker
                     table,
                     col,
                     $"{FormatTarget(schema, table)}.{col}",
-                    originalSql));
+                    itemSql));
             }
         }
     }
@@ -783,13 +792,7 @@ internal static partial class UiDdlCatalogChecker
 
     internal const int CatalogCommandTimeoutSeconds = 120;
 
-    internal static void ApplyCatalogCommandTimeout(DbCommand cmd)
-    {
-        if (cmd.CommandTimeout <= 0 || cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
-        {
-            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
-        }
-    }
+    internal static void ApplyCatalogCommandTimeout(DbCommand cmd) => MigrationConnectionOpener.ApplyCatalogCommandTimeout(cmd, overrideZero: true);
 
     internal static void AddParam(DbCommand cmd, string name, object value)
     {

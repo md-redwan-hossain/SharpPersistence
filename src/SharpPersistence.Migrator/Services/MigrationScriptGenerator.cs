@@ -72,11 +72,12 @@ internal sealed class MigrationScriptGenerator(
             var registryName = GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
             var snapshotPath = Path.Combine(stateDir, $"{registryName}.json");
             string? previousJson = null;
+            DbMigratorModel? previousModel = null;
             string? renamedFromPath = null;
 
             if (File.Exists(snapshotPath))
             {
-                previousJson = await File.ReadAllTextAsync(snapshotPath, ct).ConfigureAwait(false);
+                previousModel = await SnapshotJsonSerializer.DeserializeSnapshotFromFileAsync(snapshotPath, options.Dialect, ct).ConfigureAwait(false);
             }
             else if (orphanedSnapshots.Count > 0)
             {
@@ -88,7 +89,7 @@ internal sealed class MigrationScriptGenerator(
                     {
                         if (confirmRename($"Was registry '{orphan.RegistryName}' renamed to '{registryName}'? (Matched table(s): {matchedList})"))
                         {
-                            previousJson = orphan.Json;
+                            previousModel = orphan.Model;
                             renamedFromPath = orphan.FilePath;
                             orphanedSnapshots.Remove(orphan.RegistryName);
                         }
@@ -102,6 +103,15 @@ internal sealed class MigrationScriptGenerator(
                 }
             }
 
+            if (previousModel is not null)
+            {
+                var sourcePath = renamedFromPath ?? snapshotPath;
+                if (File.Exists(sourcePath))
+                {
+                    previousJson = await File.ReadAllTextAsync(sourcePath, ct).ConfigureAwait(false);
+                }
+            }
+
             var result = StandaloneSchemaDiffer.GenerateDiff(
                 currentSchema,
                 previousJson,
@@ -109,7 +119,8 @@ internal sealed class MigrationScriptGenerator(
                 interactiveRenamePrompt,
                 options.Oracle.Compatibility,
                 confirmRename,
-                oracleOptions: options.Oracle);
+                oracleOptions: options.Oracle,
+                preloadedPreviousSchema: previousModel);
 
             planned.Add((registryName, snapshotPath, renamedFromPath, previousJson, result));
         }
@@ -668,13 +679,13 @@ internal sealed class MigrationScriptGenerator(
             ? (registryType.FullName ?? registryType.Name)
             : registryType.Name;
 
-    private static async Task<Dictionary<string, (string FilePath, string Json, DbMigratorModel Model)>> LoadOrphanedSnapshotsAsync(
+    private static async Task<Dictionary<string, (string FilePath, DbMigratorModel Model)>> LoadOrphanedSnapshotsAsync(
         string stateDir,
         IReadOnlyList<IEntityRegistry> activeRegistries,
         HashSet<string> duplicateSimpleNames,
         CancellationToken ct)
     {
-        var result = new Dictionary<string, (string, string, DbMigratorModel)>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, (string, DbMigratorModel)>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(stateDir))
         {
             return result;
@@ -695,25 +706,24 @@ internal sealed class MigrationScriptGenerator(
                 continue;
             }
 
-            var json = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
-            var model = StandaloneSchemaDiffer.DeserializeSnapshot(json);
+            var model = await SnapshotJsonSerializer.DeserializeSnapshotFromFileAsync(file, ct: ct).ConfigureAwait(false);
             if (model is not null && model.Tables.Count > 0)
             {
-                result[name] = (file, json, model);
+                result[name] = (file, model);
             }
         }
 
         return result;
     }
 
-    private static (string RegistryName, string FilePath, string Json, List<string> MatchedTables)? FindMatchingOrphanSnapshot(
-        Dictionary<string, (string FilePath, string Json, DbMigratorModel Model)> orphans,
+    private static (string RegistryName, string FilePath, DbMigratorModel Model, List<string> MatchedTables)? FindMatchingOrphanSnapshot(
+        Dictionary<string, (string FilePath, DbMigratorModel Model)> orphans,
         DbMigratorModel currentSchema)
     {
         var currentQualified = currentSchema.Tables.Select(t => t.QualifiedName).ToHashSet(StringComparer.Ordinal);
         var currentEntities = currentSchema.Tables.Select(t => t.EntityName).ToHashSet(StringComparer.Ordinal);
 
-        foreach (var (orphanName, (filePath, json, model)) in orphans)
+        foreach (var (orphanName, (filePath, model)) in orphans)
         {
             var matched = model.Tables
                 .Where(t => currentQualified.Contains(t.QualifiedName) || currentEntities.Contains(t.EntityName))
@@ -724,7 +734,7 @@ internal sealed class MigrationScriptGenerator(
 
             if (matched.Count > 0)
             {
-                return (orphanName, filePath, json, matched);
+                return (orphanName, filePath, model, matched);
             }
         }
 

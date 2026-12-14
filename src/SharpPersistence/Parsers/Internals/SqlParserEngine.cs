@@ -259,7 +259,59 @@ internal sealed class SqlParserEngine
 
         }
 
+        if (blockCommentDepth > 0)
+        {
+            ValidationErrors.Add(FormatParserExceptionMessage(
+                "Unclosed block comment '/*' at end of SQL source.",
+                actualValue: "/*",
+                lineNumber: lineRanges.Count,
+                sqlSource: _sqlSource));
+        }
 
+        if (dollarTag is not null)
+        {
+            ValidationErrors.Add(FormatParserExceptionMessage(
+                "Unclosed dollar-quoted string '{0}' at end of SQL source.",
+                actualValue: dollarTag,
+                lineNumber: lineRanges.Count,
+                sqlSource: _sqlSource));
+        }
+
+        if (inSingleQuote)
+        {
+            ValidationErrors.Add(FormatParserExceptionMessage(
+                "Unclosed single-quoted string at end of SQL source.",
+                actualValue: "'",
+                lineNumber: lineRanges.Count,
+                sqlSource: _sqlSource));
+        }
+
+        if (inDoubleQuote)
+        {
+            ValidationErrors.Add(FormatParserExceptionMessage(
+                "Unclosed double-quoted identifier at end of SQL source.",
+                actualValue: "\"",
+                lineNumber: lineRanges.Count,
+                sqlSource: _sqlSource));
+        }
+
+        if (inBacktickQuote)
+        {
+            ValidationErrors.Add(FormatParserExceptionMessage(
+                "Unclosed backtick-quoted identifier at end of SQL source.",
+                actualValue: "`",
+                lineNumber: lineRanges.Count,
+                sqlSource: _sqlSource));
+        }
+
+        if (bracketDepth > 0)
+        {
+            ValidationErrors.Add(FormatParserExceptionMessage(
+                "Unclosed bracket expression '[' at end of SQL source.",
+                actualValue: "[",
+                lineNumber: lineRanges.Count,
+                sqlSource: _sqlSource));
+        }
 
         foreach (var (key, blockInfo) in sqlBlocks)
 

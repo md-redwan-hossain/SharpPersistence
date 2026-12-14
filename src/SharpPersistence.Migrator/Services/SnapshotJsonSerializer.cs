@@ -4,6 +4,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.Models;
 
@@ -54,6 +55,65 @@ internal static class SnapshotJsonSerializer
     {
         SortModelCollections(model);
         return JsonSerializer.Serialize(model, Options);
+    }
+
+    public static Task SerializeSnapshotAsync(Stream stream, DbMigratorModel model, CancellationToken ct = default)
+    {
+        SortModelCollections(model);
+        return JsonSerializer.SerializeAsync(stream, model, Options, ct);
+    }
+
+    public static async Task<DbMigratorModel?> DeserializeSnapshotAsync(
+        Stream stream,
+        SqlDialect? expectedDialect = null,
+        CancellationToken ct = default)
+    {
+        if (stream.CanSeek && stream.Length == 0)
+        {
+            return null;
+        }
+
+        var model = await JsonSerializer.DeserializeAsync<DbMigratorModel>(stream, Options, ct).ConfigureAwait(false);
+        ValidateSnapshotDialect(model, expectedDialect);
+        return model;
+    }
+
+    public static async Task<DbMigratorModel?> DeserializeSnapshotFromFileAsync(
+        string filePath,
+        SqlDialect? expectedDialect = null,
+        CancellationToken ct = default)
+    {
+        if (!File.Exists(filePath))
+        {
+            return null;
+        }
+
+        await using var stream = new FileStream(
+            filePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite,
+            bufferSize: 65536,
+            useAsync: true);
+        if (stream.Length == 0)
+        {
+            return null;
+        }
+
+        return await DeserializeSnapshotAsync(stream, expectedDialect, ct).ConfigureAwait(false);
+    }
+
+    internal static void ValidateSnapshotDialect(DbMigratorModel? model, SqlDialect? expectedDialect)
+    {
+        if (model is not null &&
+            expectedDialect.HasValue &&
+            model.Dialect.HasValue &&
+            model.Dialect.Value != expectedDialect.Value)
+        {
+            throw new InvalidOperationException(
+                $"Snapshot dialect mismatch: snapshot was generated for '{model.Dialect.Value}', " +
+                $"but the migrator is configured for '{expectedDialect.Value}'.");
+        }
     }
 
     public static void SortModelCollections(DbMigratorModel model)

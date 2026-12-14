@@ -24,19 +24,7 @@ internal static class PostgresLiveSchemaReader
 
 
 
-    private static void ApplyCatalogCommandTimeout(DbCommand cmd)
-
-    {
-
-        if (cmd.CommandTimeout > 0 && cmd.CommandTimeout < CatalogCommandTimeoutSeconds)
-
-        {
-
-            cmd.CommandTimeout = CatalogCommandTimeoutSeconds;
-
-        }
-
-    }
+    private static void ApplyCatalogCommandTimeout(DbCommand cmd) => MigrationConnectionOpener.ApplyCatalogCommandTimeout(cmd);
 
 
 
@@ -112,9 +100,7 @@ internal static class PostgresLiveSchemaReader
 
 
 
-        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>(
-
-            SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance);
+        var result = new Dictionary<(string Schema, string Table), LiveTableObjects>();
 
         static LiveTableObjects GetOrAdd(Dictionary<(string, string), LiveTableObjects> map, string schema, string table)
 
@@ -144,7 +130,7 @@ internal static class PostgresLiveSchemaReader
 
                 .Select(t => (NormalizeSchemaName(t.Table.Schema), t.Table.TableName))
 
-                .ToHashSet(SchemaAdaptationAnalyzer.SchemaTableKeyComparer.Instance)
+                .ToHashSet()
 
             : null;
 

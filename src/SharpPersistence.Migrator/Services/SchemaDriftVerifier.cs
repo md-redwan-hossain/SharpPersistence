@@ -132,7 +132,7 @@ internal sealed class SchemaDriftVerifier
 
         var missingSchemas = missing
             .Select(m => ResolveEffectiveSchema(m.Table.Schema))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(IdentifierComparer)
             .ToList();
         var liveTableNames = await _dialect.ReadLiveTableNamesAsync(conn, missingSchemas, ct).ConfigureAwait(false);
         if (liveTableNames.Count == 0)

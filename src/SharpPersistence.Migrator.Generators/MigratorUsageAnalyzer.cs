@@ -82,26 +82,40 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
 
             if (registryBuilderInterface is not null && (defaultRegistryAttr is not null || genericRegistryAttr is not null))
             {
-                compilationContext.RegisterSymbolStartAction(symbolStartCtx =>
+                compilationContext.RegisterSyntaxNodeAction(syntaxCtx =>
                 {
-                    if (symbolStartCtx.Symbol is not INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false } registryClass ||
+                    if (syntaxCtx.Node is not MethodDeclarationSyntax methodDecl ||
+                        !string.Equals(methodDecl.Identifier.ValueText, KnownNames.Methods.Configure, StringComparison.Ordinal) ||
+                        methodDecl.ParameterList.Parameters.Count != 1)
+                    {
+                        return;
+                    }
+
+                    if (syntaxCtx.SemanticModel.GetDeclaredSymbol(methodDecl, syntaxCtx.CancellationToken) is not IMethodSymbol method ||
+                        method.ContainingType is not { TypeKind: TypeKind.Class, IsStatic: false } registryClass ||
+                        !SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, registryBuilderInterface) ||
                         !TryGetRegistryGroup(registryClass, defaultRegistryAttr, genericRegistryAttr, out var registryGroup))
                     {
                         return;
                     }
 
-                    symbolStartCtx.RegisterOperationBlockAction(blockCtx =>
+                    var bodySyntax = (SyntaxNode?)methodDecl.Body ?? methodDecl.ExpressionBody;
+                    if (bodySyntax is null ||
+                        syntaxCtx.SemanticModel.GetOperation(bodySyntax, syntaxCtx.CancellationToken) is not { } rootOp)
                     {
-                        AnalyzeRegistryConfigureBlock(
-                            blockCtx,
-                            registryClass,
-                            registryGroup,
-                            registryBuilderInterface,
-                            nonGenericEntityBuilderType,
-                            defaultEntityAttr,
-                            genericEntityAttr);
-                    });
-                }, SymbolKind.NamedType);
+                        return;
+                    }
+
+                    AnalyzeRegistryConfigureBlock(
+                        syntaxCtx,
+                        rootOp,
+                        registryClass,
+                        registryGroup,
+                        registryBuilderInterface,
+                        nonGenericEntityBuilderType,
+                        defaultEntityAttr,
+                        genericEntityAttr);
+                }, SyntaxKind.MethodDeclaration);
             }
         });
     }
@@ -264,7 +278,8 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
     }
 
     private static void AnalyzeRegistryConfigureBlock(
-        OperationBlockAnalysisContext blockCtx,
+        SyntaxNodeAnalysisContext syntaxCtx,
+        IOperation rootOp,
         INamedTypeSymbol registryClass,
         ITypeSymbol? registryGroup,
         INamedTypeSymbol registryBuilderInterface,
@@ -272,47 +287,35 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         INamedTypeSymbol? defaultEntityAttr,
         INamedTypeSymbol? genericEntityAttr)
     {
-        if (blockCtx.OwningSymbol is not IMethodSymbol method ||
-            method.Parameters.Length != 1 ||
-            !SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, registryBuilderInterface) ||
-            (method.Name != KnownNames.Methods.Configure &&
-             !method.ExplicitInterfaceImplementations.Any(ei => ei.Name == KnownNames.Methods.Configure)))
-        {
-            return;
-        }
-
         var mapInvocations = new List<(IInvocationOperation Invocation, INamedTypeSymbol EntityType)>();
         var entityInvocations = new List<(IInvocationOperation Invocation, INamedTypeSymbol EntityType)>();
         var explicitlyMapped = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
 
-        foreach (var root in blockCtx.OperationBlocks)
+        foreach (var op in rootOp.DescendantsAndSelf())
         {
-            foreach (var op in root.DescendantsAndSelf())
+            if (op is not IInvocationOperation inv)
             {
-                if (op is not IInvocationOperation inv)
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                var target = inv.TargetMethod;
-                if (target.Name == KnownNames.Methods.Map &&
-                    target.TypeArguments.Length is 1 or 2 &&
-                    SymbolEqualityComparer.Default.Equals(target.ContainingType, registryBuilderInterface) &&
-                    target.TypeArguments[0] is INamedTypeSymbol mappedType &&
-                    mappedType.TypeKind != TypeKind.Error)
-                {
-                    mapInvocations.Add((inv, mappedType));
-                }
-                else if (nonGenericEntityBuilderType is not null &&
-                         target.Name == KnownNames.Methods.Entity &&
-                         target.TypeArguments.Length == 1 &&
-                         SymbolEqualityComparer.Default.Equals(target.ContainingType, nonGenericEntityBuilderType) &&
-                         target.TypeArguments[0] is INamedTypeSymbol entityType &&
-                         entityType.TypeKind != TypeKind.Error &&
-                         IsInsideRegistryConfigureEntities(inv, registryBuilderInterface))
-                {
-                    entityInvocations.Add((inv, entityType));
-                }
+            var target = inv.TargetMethod;
+            if (target.Name == KnownNames.Methods.Map &&
+                target.TypeArguments.Length is 1 or 2 &&
+                SymbolEqualityComparer.Default.Equals(target.ContainingType, registryBuilderInterface) &&
+                target.TypeArguments[0] is INamedTypeSymbol mappedType &&
+                mappedType.TypeKind != TypeKind.Error)
+            {
+                mapInvocations.Add((inv, mappedType));
+            }
+            else if (nonGenericEntityBuilderType is not null &&
+                     target.Name == KnownNames.Methods.Entity &&
+                     target.TypeArguments.Length == 1 &&
+                     SymbolEqualityComparer.Default.Equals(target.ContainingType, nonGenericEntityBuilderType) &&
+                     target.TypeArguments[0] is INamedTypeSymbol entityType &&
+                     entityType.TypeKind != TypeKind.Error &&
+                     IsInsideRegistryConfigureEntities(inv, registryBuilderInterface))
+            {
+                entityInvocations.Add((inv, entityType));
             }
         }
 
@@ -320,7 +323,7 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
         {
             if (HasMismatchedEntityAttribute(mappedType, registryGroup, defaultEntityAttr, genericEntityAttr))
             {
-                blockCtx.ReportDiagnostic(Diagnostic.Create(
+                syntaxCtx.ReportDiagnostic(Diagnostic.Create(
                     GeneratorConstants.InvalidRegistryEntityReference,
                     inv.Syntax.GetLocation(),
                     $"Entity type '{mappedType.Name}' is marked for a different entity group and does not belong to registry '{registryClass.Name}'."));
@@ -348,7 +351,7 @@ public sealed class MigratorUsageAnalyzer : DiagnosticAnalyzer
                 continue;
             }
 
-            blockCtx.ReportDiagnostic(Diagnostic.Create(
+            syntaxCtx.ReportDiagnostic(Diagnostic.Create(
                 GeneratorConstants.InvalidRegistryEntityReference,
                 inv.Syntax.GetLocation(),
                 $"Concrete entity type '{entityType.Name}' does not belong to registry '{registryClass.Name}'."));

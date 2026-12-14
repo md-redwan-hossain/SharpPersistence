@@ -537,7 +537,9 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
 
         foreach (var ctor in baseType.InstanceConstructors)
         {
-            if (!compilation.IsSymbolAccessibleWithin(ctor, dbContextSymbol) || ctor.Parameters.Length != 1)
+            if (!compilation.IsSymbolAccessibleWithin(ctor, dbContextSymbol) ||
+                ctor.Parameters.Length == 0 ||
+                !ctor.Parameters.Skip(1).All(static p => p.IsOptional))
             {
                 continue;
             }

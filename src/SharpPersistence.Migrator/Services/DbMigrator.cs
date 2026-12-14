@@ -169,6 +169,7 @@ internal sealed partial class DbMigrator : IDbMigrator
         if (dryRun)
         {
             await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
+            MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
             progress?.Report("Checking pending migrations...");
             return await GetPendingMigrationsAsync(steps, toScriptId, cancellationToken).ConfigureAwait(false);
         }
@@ -551,6 +552,18 @@ internal sealed partial class DbMigrator : IDbMigrator
                     var commitIdx = -1;
                     for (var j = i + 1; j < statements.Count; j++)
                     {
+                        if (IsTransactionBeginStatement(statements[j]))
+                        {
+                            throw new InvalidOperationException(
+                                "Migration script contains a nested BEGIN transaction statement before the previous BEGIN was closed.");
+                        }
+
+                        if (SqlTransactionScanner.IsTransactionRollbackStatement(statements[j]))
+                        {
+                            throw new InvalidOperationException(
+                                "Migration script contains an explicit ROLLBACK/ABORT inside a BEGIN block, which is not supported in migration scripts.");
+                        }
+
                         if (IsTransactionCommitStatement(statements[j]))
                         {
                             commitIdx = j;

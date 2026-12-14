@@ -212,6 +212,27 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
     return { positions, width, height };
   }, [dependencies]);
 
+  const connectedByNode = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    if (!dependencies) return map;
+    for (const edge of dependencies.edges) {
+      let fromSet = map.get(edge.fromRegistry);
+      if (!fromSet) {
+        fromSet = new Set<string>();
+        map.set(edge.fromRegistry, fromSet);
+      }
+      fromSet.add(edge.toRegistry);
+
+      let toSet = map.get(edge.toRegistry);
+      if (!toSet) {
+        toSet = new Set<string>();
+        map.set(edge.toRegistry, toSet);
+      }
+      toSet.add(edge.fromRegistry);
+    }
+    return map;
+  }, [dependencies]);
+
   const edgeRoutes = useMemo(() => {
     const routes = new Map<string, { pathD: string; labelX: number; labelY: number }>();
     if (!dependencies) return routes;
@@ -627,11 +648,7 @@ export function DependenciesView({ dependencies, onLoaded, onOpenInErd, onOpenIn
                         const isSelected = selectedNode === node.registryName;
                         const isConnectedToSelection =
                           selectedNode !== null &&
-                          dependencies.edges.some(
-                            (e) =>
-                              (e.fromRegistry === selectedNode && e.toRegistry === node.registryName) ||
-                              (e.toRegistry === selectedNode && e.fromRegistry === node.registryName)
-                          );
+                          (connectedByNode.get(selectedNode)?.has(node.registryName) ?? false);
                         const isConnectedToEdge =
                           activeEdge !== null &&
                           (activeEdge.fromRegistry === node.registryName || activeEdge.toRegistry === node.registryName);

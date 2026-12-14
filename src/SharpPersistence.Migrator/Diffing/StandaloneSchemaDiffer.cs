@@ -20,16 +20,7 @@ internal static partial class StandaloneSchemaDiffer
         }
 
         var model = JsonSerializer.Deserialize<DbMigratorModel>(snapshotJson, JsonOptions);
-        if (model is not null &&
-            expectedDialect.HasValue &&
-            model.Dialect.HasValue &&
-            model.Dialect.Value != expectedDialect.Value)
-        {
-            throw new InvalidOperationException(
-                $"Snapshot dialect mismatch: snapshot was generated for '{model.Dialect.Value}', " +
-                $"but the migrator is configured for '{expectedDialect.Value}'.");
-        }
-
+        SnapshotJsonSerializer.ValidateSnapshotDialect(model, expectedDialect);
         return model;
     }
 
@@ -587,13 +578,15 @@ internal static partial class StandaloneSchemaDiffer
         }
 
         // Plan column pairings & renames once so FK/PK/index diffing can follow column renames and type changes.
+        var idComparer = GetRenameKeyComparer(sqlDialect);
+        var supportsComputedStorageMode = dialect.SupportsComputedStorageMode;
         var columnPlans = new List<ColumnPlan>(matchedPairs.Count);
-        var principalColRenamesByOldTable = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
-        var principalTypeChangedColsByOldTable = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var pkRecreatedColsByOldTable = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var principalColRenamesByOldTable = new Dictionary<string, IReadOnlyDictionary<string, string>>(idComparer);
+        var principalTypeChangedColsByOldTable = new Dictionary<string, HashSet<string>>(idComparer);
+        var pkRecreatedColsByOldTable = new Dictionary<string, HashSet<string>>(idComparer);
         foreach (var (oldTable, newTable) in matchedPairs)
         {
-            var plan = PlanColumns(oldTable, newTable, confirmRename);
+            var plan = PlanColumns(oldTable, newTable, confirmRename, idComparer);
             columnPlans.Add(plan);
             var oldTableKey = NormalizeQualifiedKey(dialect, oldTable.Schema, oldTable.TableName);
             if (plan.RenameMap.Count > 0)
@@ -606,12 +599,19 @@ internal static partial class StandaloneSchemaDiffer
                 principalTypeChangedColsByOldTable[oldTableKey] = plan.TypeChangedColumns;
             }
 
-            if (oldTable.PrimaryKey is not null &&
-                (newTable.PrimaryKey is null ||
-                 !MapColumns(oldTable.PrimaryKey.ColumnNames, plan.RenameMap)
-                     .SequenceEqual(newTable.PrimaryKey.ColumnNames, StringComparer.Ordinal)))
+            var recreatedComputedCols = ComputeRecreatedComputedColumns(plan, supportsComputedStorageMode, idComparer);
+            if (oldTable.PrimaryKey is not null)
             {
-                pkRecreatedColsByOldTable[oldTableKey] = new HashSet<string>(oldTable.PrimaryKey.ColumnNames, StringComparer.Ordinal);
+                var mappedOldPkCols = MapColumns(oldTable.PrimaryKey.ColumnNames, plan.RenameMap);
+                var pkHasRecreatedComputedCol =
+                    oldTable.PrimaryKey.ColumnNames.Any(recreatedComputedCols.Contains) ||
+                    mappedOldPkCols.Any(recreatedComputedCols.Contains);
+                if (newTable.PrimaryKey is null ||
+                    pkHasRecreatedComputedCol ||
+                    !mappedOldPkCols.SequenceEqual(newTable.PrimaryKey.ColumnNames, idComparer))
+                {
+                    pkRecreatedColsByOldTable[oldTableKey] = new HashSet<string>(oldTable.PrimaryKey.ColumnNames, idComparer);
+                }
             }
         }
 
@@ -737,7 +737,8 @@ internal static partial class StandaloneSchemaDiffer
     private static string NormalizeQualifiedKey(IMigrationDialect dialect, string? schema, string name)
     {
         var ns = dialect.NormalizeSchemaName(schema);
-        return string.IsNullOrWhiteSpace(ns) ? name : $"{ns}.{name}";
+        var key = string.IsNullOrWhiteSpace(ns) ? name : $"{ns}.{name}";
+        return dialect.Dialect == SqlDialect.PostgreSql ? key : key.ToUpperInvariant();
     }
 
     private static void AddMatchedTableRename(
@@ -753,8 +754,9 @@ internal static partial class StandaloneSchemaDiffer
         var oldEffectiveSchema = string.IsNullOrWhiteSpace(oldNorm) ? null : oldNorm;
         var newEffectiveSchema = string.IsNullOrWhiteSpace(newNorm) ? null : newNorm;
 
-        if (!string.Equals(oldEffectiveSchema, newEffectiveSchema, StringComparison.Ordinal) ||
-            !string.Equals(o.TableName, n.TableName, StringComparison.Ordinal))
+        var idComparer = GetRenameKeyComparer(dialect.Dialect);
+        if (!idComparer.Equals(oldEffectiveSchema, newEffectiveSchema) ||
+            !idComparer.Equals(o.TableName, n.TableName))
         {
             pendingRenames.Add(new RenameTableOp(o.Schema, o.TableName, n.Schema, n.TableName));
         }

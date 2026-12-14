@@ -151,6 +151,7 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
             return false;
         }
 
+        var contextIsNullable = contextType is not null && contextType.EndsWith("?", StringComparison.Ordinal);
         var canonicalContext = NormalizeNullableSuffix(contextType);
         foreach (var member in classSymbol.GetMembers(JsonPayloadKnownNames.BindMethodName))
         {
@@ -166,13 +167,15 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
                     return true;
                 }
             }
-            else if (method.Parameters.Length == 1 &&
-                     string.Equals(
-                         method.Parameters[0].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                         canonicalContext,
-                         StringComparison.Ordinal))
+            else if (method.Parameters.Length == 1)
             {
-                return true;
+                var paramDisplay = method.Parameters[0].Type.ToDisplayString(FullyQualifiedWithNullableFormat);
+                var paramIsNullable = paramDisplay.EndsWith("?", StringComparison.Ordinal);
+                if ((!contextIsNullable || paramIsNullable) &&
+                    string.Equals(NormalizeNullableSuffix(paramDisplay), canonicalContext, StringComparison.Ordinal))
+                {
+                    return true;
+                }
             }
         }
 
@@ -208,10 +211,14 @@ public sealed class JsonPayloadBinderCodeFixProvider : CodeFixProvider
         }
 
         return string.Equals(
-            paramType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            NormalizeNullableSuffix(paramType.ToDisplayString(FullyQualifiedWithNullableFormat)),
             NormalizeNullableSuffix(contextType),
             StringComparison.Ordinal);
     }
+
+    private static readonly SymbolDisplayFormat FullyQualifiedWithNullableFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
+            SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
     private static string? NormalizeNullableSuffix(string? typeName) =>
         typeName is not null && typeName.EndsWith("?", StringComparison.Ordinal)

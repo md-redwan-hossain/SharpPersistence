@@ -21,6 +21,11 @@ internal sealed class SchemaAdaptationAnalyzer
             ? StringComparer.Ordinal
             : StringComparer.OrdinalIgnoreCase;
 
+    private SchemaTableKeyComparer TableKeyComparer =>
+        UseCaseSensitiveIdentifiers
+            ? SchemaTableKeyComparer.Ordinal
+            : SchemaTableKeyComparer.OrdinalIgnoreCase;
+
     public SchemaAdaptationAnalyzer(DbMigratorOptions options)
     {
         _options = options;
@@ -83,11 +88,11 @@ internal sealed class SchemaAdaptationAnalyzer
 
         var activeSchemas = targetTables
             .Select(t => ResolveEffectiveSchema(t.Table.Schema, defaultSchema))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(IdentifierComparer)
             .ToList();
 
         var liveTableNames = await _dialect.ReadLiveTableNamesAsync(conn, activeSchemas, ct).ConfigureAwait(false);
-        var queryTables = ResolveLiveQueryTables(targetTables, liveTableNames, s => ResolveEffectiveSchema(s, defaultSchema));
+        var queryTables = ResolveLiveQueryTables(targetTables, liveTableNames, s => ResolveEffectiveSchema(s, defaultSchema), TableKeyComparer);
         var liveColumns = await _dialect.ReadLiveColumnsAsync(conn, queryTables, ct).ConfigureAwait(false);
         var liveObjects = await _dialect.ReadLiveTableObjectsAsync(conn, queryTables, ct).ConfigureAwait(false);
 
@@ -97,7 +102,8 @@ internal sealed class SchemaAdaptationAnalyzer
     internal static IReadOnlyList<(string RegistryName, TableSchema Table)> ResolveLiveQueryTables(
         IReadOnlyList<(string RegistryName, TableSchema Table)> targetTables,
         IReadOnlyList<(string Schema, string Table)> liveTableNames,
-        Func<string?, string>? normalizeSchema = null)
+        Func<string?, string>? normalizeSchema = null,
+        SchemaTableKeyComparer? tableKeyComparer = null)
     {
         if (liveTableNames.Count == 0)
         {
@@ -107,7 +113,7 @@ internal sealed class SchemaAdaptationAnalyzer
         var resolveSchema = normalizeSchema ?? (static s => s?.Trim() ?? string.Empty);
         var liveActualByKey = new Dictionary<(string Schema, string Table), string>(
             liveTableNames.Count,
-            SchemaTableKeyComparer.Instance);
+            tableKeyComparer ?? SchemaTableKeyComparer.Instance);
         foreach (var (schema, table) in liveTableNames)
         {
             liveActualByKey.TryAdd((resolveSchema(schema), table), table);
@@ -225,18 +231,18 @@ internal sealed class SchemaAdaptationAnalyzer
         IReadOnlyList<(string Schema, string Table)> liveTableNames,
         string? defaultSchema = null)
     {
-        var tableLookupByKey = new Dictionary<(string Schema, string Table), TableSchema>(SchemaTableKeyComparer.Instance);
+        var tableLookupByKey = new Dictionary<(string Schema, string Table), TableSchema>(TableKeyComparer);
         foreach (var (_, table) in allMappedTables)
         {
             var key = (ResolveEffectiveSchema(table.Schema, defaultSchema), table.TableName);
             tableLookupByKey.TryAdd(key, table);
         }
 
-        var liveColsByKey = ToCaseInsensitiveLookup(liveColumns);
-        var liveObjByKey = ToCaseInsensitiveLookup(liveObjects);
+        var liveColsByKey = ToCaseInsensitiveLookup(liveColumns, TableKeyComparer);
+        var liveObjByKey = ToCaseInsensitiveLookup(liveObjects, TableKeyComparer);
         var liveTableNameByKey = new Dictionary<(string Schema, string Table), string>(
             liveColumns.Count,
-            SchemaTableKeyComparer.Instance);
+            TableKeyComparer);
         foreach (var (schema, tableName) in liveColumns.Keys)
         {
             liveTableNameByKey.TryAdd((schema, tableName), tableName);
@@ -282,12 +288,12 @@ internal sealed class SchemaAdaptationAnalyzer
         var otherTablesBySchema = liveTableNames
             .Where(t => !IsHistoryTable(t.Table))
             .Where(t => !tableLookupByKey.ContainsKey((ResolveEffectiveSchema(t.Schema, defaultSchema), t.Table)))
-            .GroupBy(t => ResolveEffectiveSchema(t.Schema, defaultSchema), StringComparer.OrdinalIgnoreCase)
+            .GroupBy(t => ResolveEffectiveSchema(t.Schema, defaultSchema), IdentifierComparer)
             .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
             .Select(g => new OtherSchemaTables(
                 g.Key,
                 g.Select(x => x.Table)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Distinct(IdentifierComparer)
                     .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
                     .ToList()))
             .Where(g => g.TableNames.Count > 0)
@@ -387,7 +393,7 @@ internal sealed class SchemaAdaptationAnalyzer
         }
     }
 
-    private static void AnalyzePrimaryKey(
+    private void AnalyzePrimaryKey(
         TableSchema table,
         LiveTableObjects liveObj,
         List<AdaptedConstraintSuggestion> suggestions)
@@ -400,7 +406,7 @@ internal sealed class SchemaAdaptationAnalyzer
 
         var csharpPk = table.PrimaryKey;
         var sameCols = csharpPk is not null &&
-                       csharpPk.ColumnNames.SequenceEqual(livePk.Columns, StringComparer.OrdinalIgnoreCase);
+                       csharpPk.ColumnNames.SequenceEqual(livePk.Columns, IdentifierComparer);
         if (sameCols)
         {
             return;
@@ -430,8 +436,8 @@ internal sealed class SchemaAdaptationAnalyzer
         List<AdaptedConstraintSuggestion> suggestions)
     {
         var colToProp = BuildColumnToPropertyMap(table);
-        var fkByName = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, StringComparer.OrdinalIgnoreCase);
-        var fkBySignature = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, StringComparer.OrdinalIgnoreCase);
+        var fkByName = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, IdentifierComparer);
+        var fkBySignature = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, IdentifierComparer);
         foreach (var fk in table.ForeignKeys)
         {
             fkByName.TryAdd(fk.Name, fk);
@@ -599,12 +605,12 @@ internal sealed class SchemaAdaptationAnalyzer
         }
     }
 
-    private static void AnalyzeCheckConstraints(
+    private void AnalyzeCheckConstraints(
         TableSchema table,
         LiveTableObjects liveObj,
         List<AdaptedConstraintSuggestion> suggestions)
     {
-        var ckNames = new HashSet<string>(table.CheckConstraints.Count, StringComparer.OrdinalIgnoreCase);
+        var ckNames = new HashSet<string>(table.CheckConstraints.Count, IdentifierComparer);
         foreach (var ck in table.CheckConstraints)
         {
             ckNames.Add(ck.Name);
@@ -633,9 +639,9 @@ internal sealed class SchemaAdaptationAnalyzer
         IReadOnlyList<string> principalColumns) =>
         $"{string.Join('\u001F', dependentColumns)}\u001E{principalSchema ?? string.Empty}\u001E{principalTable}\u001E{string.Join('\u001F', principalColumns)}";
 
-    private static Dictionary<string, string> BuildColumnToPropertyMap(TableSchema table)
+    private Dictionary<string, string> BuildColumnToPropertyMap(TableSchema table)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, string>(IdentifierComparer);
         foreach (var col in table.Columns)
         {
             if (!col.IsSystemColumn && !string.IsNullOrWhiteSpace(col.PropertyName))
@@ -686,16 +692,18 @@ internal sealed class SchemaAdaptationAnalyzer
         SchemaDriftVerifier.GetShortEntityName(entityName);
 
     internal static IReadOnlyDictionary<(string Schema, string Table), T> ToCaseInsensitiveLookup<T>(
-        IReadOnlyDictionary<(string Schema, string Table), T> dict)
+        IReadOnlyDictionary<(string Schema, string Table), T> dict,
+        SchemaTableKeyComparer? comparer = null)
     {
+        var effectiveComparer = comparer ?? SchemaTableKeyComparer.Instance;
         if (dict.Count == 0 ||
             (dict is Dictionary<(string Schema, string Table), T> concrete &&
-             ReferenceEquals(concrete.Comparer, SchemaTableKeyComparer.Instance)))
+             ReferenceEquals(concrete.Comparer, effectiveComparer)))
         {
             return dict;
         }
 
-        var copy = new Dictionary<(string Schema, string Table), T>(dict.Count, SchemaTableKeyComparer.Instance);
+        var copy = new Dictionary<(string Schema, string Table), T>(dict.Count, effectiveComparer);
         foreach (var (key, value) in dict)
         {
             copy.TryAdd(key, value);
@@ -704,17 +712,19 @@ internal sealed class SchemaAdaptationAnalyzer
         return copy;
     }
 
-    internal sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
+    internal sealed class SchemaTableKeyComparer(StringComparer comparer) : IEqualityComparer<(string Schema, string Table)>
     {
-        public static readonly SchemaTableKeyComparer Instance = new();
+        public static readonly SchemaTableKeyComparer Ordinal = new(StringComparer.Ordinal);
+        public static readonly SchemaTableKeyComparer OrdinalIgnoreCase = new(StringComparer.OrdinalIgnoreCase);
+        public static readonly SchemaTableKeyComparer Instance = OrdinalIgnoreCase;
 
         public bool Equals((string Schema, string Table) x, (string Schema, string Table) y) =>
-            string.Equals(x.Schema, y.Schema, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(x.Table, y.Table, StringComparison.OrdinalIgnoreCase);
+            comparer.Equals(x.Schema, y.Schema) &&
+            comparer.Equals(x.Table, y.Table);
 
         public int GetHashCode((string Schema, string Table) obj) =>
             HashCode.Combine(
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Schema ?? string.Empty),
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Table ?? string.Empty));
+                comparer.GetHashCode(obj.Schema ?? string.Empty),
+                comparer.GetHashCode(obj.Table ?? string.Empty));
     }
 }

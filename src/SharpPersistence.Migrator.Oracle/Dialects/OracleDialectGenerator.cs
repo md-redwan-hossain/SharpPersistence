@@ -1060,7 +1060,8 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
     {
         if (!string.IsNullOrWhiteSpace(col.ComputedColumnSql))
         {
-            return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL";
+            var virtualDef = $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL";
+            return col.IsNullable ? virtualDef : $"{virtualDef} NOT NULL";
         }
 
         var parts = new List<string> { Quote(col.ColumnName), col.SqlType };

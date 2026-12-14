@@ -26,7 +26,7 @@ internal static class PostgresPermissionChecker
             return checks;
         }
 
-        var schemasNeeded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var schemasNeeded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var s in req.SchemasToCreate) schemasNeeded.Add(NormalizePgSchema(s));
         foreach (var s in req.SchemasTouched) schemasNeeded.Add(NormalizePgSchema(s));
 
@@ -38,7 +38,7 @@ internal static class PostgresPermissionChecker
         }
 
         var schemaPrivs = await ReadSchemaPrivilegesAsync(conn, schemasNeeded, ct).ConfigureAwait(false);
-        var createSchemasNeeded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var createSchemasNeeded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var s in req.TableCreateSchemas) createSchemasNeeded.Add(NormalizePgSchema(s));
         foreach (var s in req.SequenceCreateSchemas) createSchemasNeeded.Add(NormalizePgSchema(s));
         foreach (var s in req.TypeSchemas) createSchemasNeeded.Add(NormalizePgSchema(s));
@@ -257,7 +257,7 @@ internal static class PostgresPermissionChecker
         HashSet<string> schemas,
         CancellationToken ct)
     {
-        var result = new Dictionary<string, (bool, bool)>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, (bool, bool)>(StringComparer.Ordinal);
         if (schemas.Count == 0) return result;
 
         await using var cmd = conn.CreateCommand();
@@ -296,7 +296,7 @@ internal static class PostgresPermissionChecker
         CancellationToken ct)
     {
         const int tableBatchSize = 2000;
-        var result = new Dictionary<(string, string), TablePrivilegeInfo>(SchemaTableKeyComparer.Instance);
+        var result = new Dictionary<(string, string), TablePrivilegeInfo>();
         var schemaArray = schemas.ToArray();
         var tableBatches = targetTableNames.Count == 0
             ? [Array.Empty<string>()]
@@ -444,18 +444,4 @@ internal static class PostgresPermissionChecker
 
     private static string NormalizePgSchema(string? schema) =>
         PostgresMigrationDialect.NormalizeSchema(schema);
-
-    private sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
-    {
-        public static readonly SchemaTableKeyComparer Instance = new();
-
-        public bool Equals((string Schema, string Table) x, (string Schema, string Table) y) =>
-            string.Equals(x.Schema, y.Schema, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(x.Table, y.Table, StringComparison.OrdinalIgnoreCase);
-
-        public int GetHashCode((string Schema, string Table) obj) =>
-            HashCode.Combine(
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Schema),
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Table));
-    }
 }

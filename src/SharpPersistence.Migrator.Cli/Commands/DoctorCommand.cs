@@ -19,7 +19,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
         {
             loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AnsiConsole.MarkupLine("[bold]db-migrator doctor[/]");
             AnsiConsole.WriteLine();

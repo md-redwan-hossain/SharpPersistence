@@ -367,11 +367,15 @@ export function EntityExplorer({ overview, selectedKey, onSelectTable }: Props) 
             if (controller.signal.aborted) return;
             setSearchedTablesByRegistry((prev) => {
               const next = { ...prev, [cacheKey]: matches };
+              const activeSuffix = `::${qLower}`;
               const keys = Object.keys(next);
-              if (keys.length > 50) {
-                const overflow = keys.length - 50;
-                for (let i = 0; i < overflow; i++) {
-                  if (keys[i] !== cacheKey) delete next[keys[i]];
+              let remaining = keys.length;
+              if (remaining > 50) {
+                for (let i = 0; i < keys.length && remaining > 50; i++) {
+                  if (!keys[i].endsWith(activeSuffix) && keys[i] !== cacheKey) {
+                    delete next[keys[i]];
+                    remaining--;
+                  }
                 }
               }
               return next;

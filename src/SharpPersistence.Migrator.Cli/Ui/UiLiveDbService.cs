@@ -224,7 +224,11 @@ internal sealed class UiLiveDbService : IDisposable
         }
 
         var built = new CachedFilteredRepairSql(cachedAt, regKey, searchKey, fileName, sql, version, totalBytes, lines);
-        Volatile.Write(ref _cachedFilteredRepairSql, built);
+        if (scan.Connected && cachedAt > 0L)
+        {
+            Volatile.Write(ref _cachedFilteredRepairSql, built);
+        }
+
         return built;
     }
 

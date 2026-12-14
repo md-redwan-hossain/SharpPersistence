@@ -18,10 +18,18 @@ jobs:
       projects: ${{ steps.bump.outputs.projects }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
+
+      - name: Setup DotNet
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+          global-json-file: global.json
 
       - name: Detect changed dependencies and bump consuming projects
         id: bump
@@ -30,7 +38,7 @@ jobs:
         run: python .github/scripts/bump_package_versions.py
 
       - name: Wait for CI and merge
-        if: steps.bump.outputs.projects != '[]'
+        if: steps.bump.outputs.projects != '' && steps.bump.outputs.projects != '[]'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -40,7 +48,7 @@ jobs:
 
   publish:
     needs: bump-and-publish
-    if: needs.bump-and-publish.outputs.projects != '[]'
+    if: needs.bump-and-publish.outputs.projects != '' && needs.bump-and-publish.outputs.projects != '[]'
     permissions:
       contents: read
       id-token: write

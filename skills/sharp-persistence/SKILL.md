@@ -44,7 +44,7 @@ Every predicate/built expression implicitly converts to `string` (`HasCheckConst
 
 ## Fluent Operations
 
-- **Comparisons (value, lambda/column, or `SqlBuiltExpression`):** `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `Between` / `NotBetween` (values, column lambdas `Between(x => x.Min, x => x.Max)`, or expressions), `In` / `NotIn` (`params TProp[]` or `IEnumerable<TProp>`), `IsNull`, `IsNotNull`.
+- **Comparisons (value, lambda/column, or `SqlBuiltExpression`):** `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `Between` / `NotBetween` (values, column lambdas `Between(x => x.Min, x => x.Max)`, or `SqlColumnBuilder` pairs; use `BetweenRawColumns` / `NotBetweenRawColumns` for raw column names), `In` / `NotIn` (`params TProp[]` or `IEnumerable<TProp>`), `IsNull`, `IsNotNull`.
   - `EqualTo(null)` / `NotEqualTo(null)` render `IS NULL` / `IS NOT NULL`.
   - Use `*RawColumn` / `*RawColumns` when comparing against a raw string column name (`EqualToRawColumn("usr_Email")`).
   - `SqlBuiltExpression` (from `Case()` or `Raw(...)`) also supports `EqualTo`, `NotEqualTo`, `GreaterThan`, `GreaterThanOrEqual`, `LessThan`, `LessThanOrEqual`, `IsNull`, and `IsNotNull`, returning a `SqlPredicate`.

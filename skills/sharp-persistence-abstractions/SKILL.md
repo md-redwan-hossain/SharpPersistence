@@ -14,11 +14,11 @@ Use `IRepositoryCore<TEntity>` (`using SharpPersistence;`) for clean, composable
 
 `repo.Query()` returns `IEntityQuery<TEntity>` (non-tracking by default unless `.EnableTracking()` is called):
 
-- **Filter & Sort:** `.Where(predicate)`, `.OrderBy(selector)`, `.OrderByDesc(selector)`, `.ThenBy(selector)`, `.ThenByDesc(selector)`
+- **Filter & Sort:** `.Where(predicate)`, `.OrderBy(selector)` / `.OrderByDesc(selector)` *(returns `IOrderedEntityQuery<TEntity>`)*, `.ThenBy(selector)`, `.ThenByDesc(selector)`
 - **Tracking & Filters:** `.EnableTracking()`, `.IgnoreQueryFilters()`, `.IgnoreQueryFilters(filterKeys)`
 - **Pagination & Projection:** `.OffsetPaginate(page, limit)`, `.Select(selector)` *(returns `IProjectedEntityQuery<TResult>`)*
 - **Terminals:**
-  - `.GetFirstOrDefaultAsync(ct)` -> `Task<T?>` (or `.Select(x => x.ValueProp).GetFirstOrNullAsync(ct)` for nullable struct return)
+  - `.GetFirstOrDefaultAsync(ct)` -> `Task<T?>` (or `.TryGetFirstAsync(ct)` -> `Task<(bool Found, T Value)>` and `.Select(x => x.ValueProp).GetFirstOrNullAsync(ct)` for value types)
   - `.GetAllAsync(ct)` -> `Task<IList<T>>`
   - `.GetCountAsync(ct)` -> `Task<long>`
   - `.ExistsAsync(ct)` / `.ExistsAsync(condition, ct)` -> `Task<bool>`

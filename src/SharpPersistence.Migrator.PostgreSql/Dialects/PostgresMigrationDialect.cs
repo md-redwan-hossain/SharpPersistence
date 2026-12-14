@@ -161,7 +161,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             if (c == '\'') { inSingleQuote = true; inEscapeString = false; prevWord = null; continue; }
             if (c == '"') { inDoubleQuote = true; prevWord = null; continue; }
 
-            if (c == '$' && TryReadDollarTag(sql, i, out var tag))
+            if (c == '$' && SqlDdlPatterns.TryReadDollarTag(sql, i, out var tag))
             {
                 dollarTag = tag;
                 i += tag.Length - 1;
@@ -228,26 +228,6 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                 yield return trailing;
             }
         }
-    }
-
-    private static bool TryReadDollarTag(string sql, int start, out string tag)
-    {
-        tag = string.Empty;
-        if (start >= sql.Length || sql[start] != '$') return false;
-        var end = start + 1;
-        while (end < sql.Length && (char.IsLetterOrDigit(sql[end]) || sql[end] == '_'))
-        {
-            if (end == start + 1 && char.IsDigit(sql[end])) return false;
-            end++;
-        }
-
-        if (end < sql.Length && sql[end] == '$')
-        {
-            tag = sql[start..(end + 1)];
-            return true;
-        }
-
-        return false;
     }
 
     public string FormatEmptyMigration(string migrationName) =>

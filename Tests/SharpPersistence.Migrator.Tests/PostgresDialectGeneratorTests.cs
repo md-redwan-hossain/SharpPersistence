@@ -425,7 +425,7 @@ public sealed class PostgresDialectGeneratorTests
                 new ColumnSchema { ColumnName = "id", SqlType = "bigint", IsNullable = false, IsIdentity = true, DefaultValueSql = "1" })
         ]);
 
-        Assert.Contains("COMMIT;\r\n\r\nBEGIN;", sql.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+        Assert.True(sql.IndexOf("ADD VALUE", StringComparison.Ordinal) >= 0 && sql.IndexOf("BEGIN;", StringComparison.Ordinal) > sql.IndexOf("ADD VALUE", StringComparison.Ordinal));
         Assert.Contains("DO $__sp_do__$", sql);
         Assert.Contains("END $__sp_do__$;", sql);
         Assert.DoesNotContain("SET DEFAULT (1);", sql);

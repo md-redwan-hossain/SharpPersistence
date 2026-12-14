@@ -298,6 +298,55 @@ public sealed class ProductionAuditRegressionTests
         updatedText.ShouldContain("CtxB context");
     }
 
+    [Fact]
+    public void JsonPayloadIndexAttribute_AllowsMultipleChunks()
+    {
+        var usage = typeof(SharpPersistence.Attributes.JsonPayloadIndexAttribute)
+            .GetCustomAttributes(typeof(AttributeUsageAttribute), inherit: false)
+            .OfType<AttributeUsageAttribute>()
+            .Single();
+
+        usage.AllowMultiple.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("-- @query Test\nSELECT 1 /* unclosed comment")]
+    [InlineData("-- @query Test\nSELECT 'unclosed string")]
+    [InlineData("-- @query Test\nSELECT $$unclosed dollar")]
+    public void SqlParser_RejectsUnclosedConstructAtEof(string sql)
+    {
+        var ex = Should.Throw<Exception>(() =>
+            new SharpPersistence.Parsers.SqlParser().ParseFromString(sql));
+        ex.Message.ShouldContain("Unclosed");
+    }
+
+    [Fact]
+    public void SqlCheckConstraintGenerator_FormatsNegativeIntegersWithInvariantCulture()
+    {
+        var prev = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("fi-FI");
+#pragma warning disable CS0618
+            var gen = new SharpPersistence.Generators.SqlCheckConstraintGenerator(
+                SharpPersistence.Enums.Rdbms.PostgreSql,
+                SharpPersistence.Enums.SqlNamingConvention.LowerSnakeCase);
+            var sqlBetween = gen.Between("Balance", -100, -10);
+            var sqlIn = gen.In("Code", [-5, -1, 0]);
+#pragma warning restore CS0618
+
+            sqlBetween.ShouldContain("-100");
+            sqlBetween.ShouldContain("-10");
+            sqlBetween.ShouldNotContain("\u2212");
+            sqlIn.ShouldContain("-5, -1, 0");
+            sqlIn.ShouldNotContain("\u2212");
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = prev;
+        }
+    }
+
     private static async Task<(ImmutableArray<CodeAction> Actions, string? FixedText)> ApplySingleCodeFixAsync(
         string source,
         CancellationToken ct)

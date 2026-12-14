@@ -401,7 +401,7 @@ internal sealed class FileOperationJournal : IAsyncDisposable
                 File.Delete(path);
                 return;
             }
-            catch (IOException) when (attempt < maxAttempts - 1)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < maxAttempts - 1)
             {
                 Thread.Sleep(50);
             }

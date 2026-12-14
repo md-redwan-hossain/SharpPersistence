@@ -184,7 +184,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
           onClick={() => {
             setSelection({ kind: "all" });
             setOffset(0);
-            void runLiveScan({ offset: 0, refresh: Boolean(scan) });
+            void runLiveScan({ registry: null, offset: 0, refresh: Boolean(scan) });
           }}
         >
           {scanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}

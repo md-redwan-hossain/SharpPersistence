@@ -115,9 +115,9 @@ internal static class EfCoreMigrationManagerExtensions
 
         if (match is null)
         {
-            throw new InvalidOperationException(
-                $"No registered IEntityRegistry found for project '{expectedAssemblyName}'. " +
-                "Register an IEntityRegistry in that project before translating its EF Core migrations.");
+            var loadedMatch = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a =>
+                string.Equals(a.GetName().Name, expectedAssemblyName, StringComparison.OrdinalIgnoreCase));
+            return loadedMatch is not null ? [loadedMatch] : registryAssemblies;
         }
 
         return [match];
