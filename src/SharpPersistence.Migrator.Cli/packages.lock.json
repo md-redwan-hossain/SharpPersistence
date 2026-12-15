@@ -4,12 +4,12 @@
     "net10.0": {
       "Microsoft.CodeAnalysis.CSharp": {
         "type": "Direct",
-        "requested": "[5.6.0, )",
-        "resolved": "5.6.0",
-        "contentHash": "r1DrKQ/L0xTw03wJrLr36AMQNslyaeEKBFyFmQcOKa8HX3YvmhY//JEUafb6IR/m0gmaUVCfBTWitKJRNb7YAA==",
+        "requested": "[5.13.0, )",
+        "resolved": "5.13.0",
+        "contentHash": "vMvpCybWy/IpjAwV9ADLBalQ/QWxwNlqCodFgqAqChdIqj/J17Nfr4upaQgmWrKZf5MsBc+RwWw7WPG9/T3EyQ==",
         "dependencies": {
-          "Microsoft.CodeAnalysis.Analyzers": "5.3.0",
-          "Microsoft.CodeAnalysis.Common": "[5.6.0]"
+          "Microsoft.CodeAnalysis.Analyzers": "5.9.0",
+          "Microsoft.CodeAnalysis.Common": "[5.13.0]"
         }
       },
       "Spectre.Console.Cli": {
@@ -436,10 +436,10 @@
       },
       "Microsoft.CodeAnalysis.Common": {
         "type": "Transitive",
-        "resolved": "5.6.0",
-        "contentHash": "eWYNB5e92PSdkQ0xcmy2aLtrvBXNydnVi0Hj/VjaAely6XBqA3By+ClGAJaj4d16pzQmrXPLLK9RDVuS1Ec9xQ==",
+        "resolved": "5.13.0",
+        "contentHash": "3Yh1eSLhMvki0prAEsJPJpp4dl+k3XrGpWwF9mc5aZXJmoHgnM72WoW8rRr+GpYe+L7+tw6mnI36PCR8Q8Fj+w==",
         "dependencies": {
-          "Microsoft.CodeAnalysis.Analyzers": "5.3.0"
+          "Microsoft.CodeAnalysis.Analyzers": "5.9.0"
         }
       },
       "Spectre.Console": {
@@ -451,7 +451,7 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence.Abstractions": "[2.1.5, )"
+          "SharpPersistence.Abstractions": "[2.2.1, )"
         }
       },
       "sharppersistence.abstractions": {
@@ -461,19 +461,19 @@
         "type": "Project",
         "dependencies": {
           "Humanizer": "[3.0.10, )",
-          "SharpPersistence": "[2.1.5, )"
+          "SharpPersistence": "[2.1.10, )"
         }
       },
       "sharppersistence.migrator.oracle": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.2.2, )"
+          "SharpPersistence.Migrator": "[1.7.3, )"
         }
       },
       "sharppersistence.migrator.postgresql": {
         "type": "Project",
         "dependencies": {
-          "SharpPersistence.Migrator": "[1.2.2, )"
+          "SharpPersistence.Migrator": "[1.7.3, )"
         }
       },
       "Humanizer": {
@@ -537,9 +537,9 @@
       },
       "Microsoft.CodeAnalysis.Analyzers": {
         "type": "CentralTransitive",
-        "requested": "[5.6.0, )",
-        "resolved": "5.3.0",
-        "contentHash": "KuLhbZwB0L8JikL86AE5VWEp3RLNjIcp+j8yz9EJ/UBgRz4+qDEjHg/tluRFbpYpD/e37BqaaNFbQ0vqawBwWQ=="
+        "requested": "[5.13.0, )",
+        "resolved": "5.9.0",
+        "contentHash": "jMNOo+uoBGiWbZ6Wx0dqU93r5WD4P5WnIRZdoz67RP5N09OUetHgAbo4L7hihOH1NHdD2TgW5/l+SP4gQukwww=="
       }
     }
   }
