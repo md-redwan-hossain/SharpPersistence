@@ -1,9 +1,6 @@
-using System.Data.Common;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Services;

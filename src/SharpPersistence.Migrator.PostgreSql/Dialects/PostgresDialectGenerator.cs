@@ -1,11 +1,8 @@
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Services;
 using System.Text;
-using System.Text.RegularExpressions;
 using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Diffing;
-using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 

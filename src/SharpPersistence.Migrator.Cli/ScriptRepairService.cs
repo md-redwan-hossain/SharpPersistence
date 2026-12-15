@@ -2,7 +2,6 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Cli.Ui;
 using SharpPersistence.Migrator.Services;

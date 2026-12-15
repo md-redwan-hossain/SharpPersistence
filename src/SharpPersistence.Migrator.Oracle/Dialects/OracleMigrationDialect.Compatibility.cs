@@ -1,14 +1,9 @@
-using System.Data;
 using System.Data.Common;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
-using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
-using static SharpPersistence.Migrator.Dialects.SqlFormatHelper;
 
 namespace SharpPersistence.Migrator.Dialects;
 

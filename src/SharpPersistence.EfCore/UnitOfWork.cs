@@ -2,7 +2,6 @@ using System.Data;
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
-using SharpPersistence;
 using SharpPersistence.EfCore.Internals;
 
 namespace SharpPersistence.EfCore;

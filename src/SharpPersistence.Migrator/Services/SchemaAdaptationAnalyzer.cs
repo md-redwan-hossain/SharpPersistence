@@ -2,7 +2,6 @@ using System.Data.Common;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
-using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Services;

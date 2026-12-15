@@ -1,5 +1,4 @@
 using System.Linq.Expressions;
-using SharpPersistence;
 
 namespace SharpPersistence.EfCore.Internals;
 
