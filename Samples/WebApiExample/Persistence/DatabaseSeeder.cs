@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using WebApiExample.Entities;
 
 namespace WebApiExample.Persistence;
@@ -8,6 +9,11 @@ public static class DatabaseSeeder
     {
         await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        if (await db.Categories.AnyAsync(ct))
+        {
+            return;
+        }
 
         var electronics = new Category { Name = "Electronics", Description = "Devices and accessories" };
         var books = new Category { Name = "Books", Description = "Technical and fiction books" };

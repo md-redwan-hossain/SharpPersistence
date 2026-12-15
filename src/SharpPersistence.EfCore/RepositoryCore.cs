@@ -1,6 +1,5 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
-using SharpPersistence.Abstractions;
 using SharpPersistence.EfCore.Internals;
 
 namespace SharpPersistence.EfCore;
@@ -21,46 +20,56 @@ public abstract class RepositoryCore<TEntity, TDbContext> : IRepositoryCore<TEnt
 
     public IEntityQuery<TEntity> Query()
     {
-        return new EntityQuery<TEntity>(EntityDbSet);
+        var applyNoTracking = DatabaseContext.ChangeTracker.QueryTrackingBehavior !=
+                              QueryTrackingBehavior.NoTrackingWithIdentityResolution;
+        return new EntityQuery<TEntity>(EntityDbSet, applyNoTracking);
     }
 
     public async Task CreateAsync(TEntity entity, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(entity);
         await EntityDbSet.AddAsync(entity, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task CreateManyAsync(IEnumerable<TEntity> entities, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(entities);
         await EntityDbSet.AddRangeAsync(entities, cancellationToken).ConfigureAwait(false);
     }
 
     public void Create(TEntity entity)
     {
+        ArgumentNullException.ThrowIfNull(entity);
         EntityDbSet.Add(entity);
     }
 
     public void CreateMany(IEnumerable<TEntity> entities)
     {
+        ArgumentNullException.ThrowIfNull(entities);
         EntityDbSet.AddRange(entities);
     }
 
     public virtual void Update(TEntity entityToUpdate)
     {
+        ArgumentNullException.ThrowIfNull(entityToUpdate);
         EntityDbSet.Update(entityToUpdate);
     }
 
     public virtual void UpdateMany(IEnumerable<TEntity> entitiesToUpdate)
     {
+        ArgumentNullException.ThrowIfNull(entitiesToUpdate);
         EntityDbSet.UpdateRange(entitiesToUpdate);
     }
 
     public virtual void Remove(TEntity entityToDelete)
     {
+        ArgumentNullException.ThrowIfNull(entityToDelete);
         EntityDbSet.Remove(entityToDelete);
     }
 
     public virtual void RemoveMany(IEnumerable<TEntity> entitiesToDelete)
     {
+        ArgumentNullException.ThrowIfNull(entitiesToDelete);
         EntityDbSet.RemoveRange(entitiesToDelete);
     }
 
@@ -70,6 +79,17 @@ public abstract class RepositoryCore<TEntity, TDbContext> : IRepositoryCore<TEnt
     {
         ArgumentNullException.ThrowIfNull(condition);
         return EntityDbSet
+            .Where(condition)
+            .ExecuteDeleteAsync(cancellationToken);
+    }
+
+    public virtual Task<int> RemoveManyDirectIgnoringFiltersAsync(
+        Expression<Func<TEntity, bool>> condition,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+        return EntityDbSet
+            .IgnoreQueryFilters()
             .Where(condition)
             .ExecuteDeleteAsync(cancellationToken);
     }

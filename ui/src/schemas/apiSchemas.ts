@@ -174,6 +174,7 @@ export const UiErdSchema = z.object({
   registryFilter: z.string().nullable(),
   nodes: z.array(UiErdNodeSchema),
   edges: z.array(UiErdEdgeSchema),
+  totalMatchingNodes: z.number().nullable().optional(),
 });
 
 export const UiRunlistScriptSchema = z.object({
@@ -188,6 +189,11 @@ export const UiRunlistScriptSchema = z.object({
 export const UiRunlistSchema = z.object({
   error: z.string().nullable(),
   scripts: z.array(UiRunlistScriptSchema),
+  totalCount: z.number().default(0),
+  filteredCount: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
+  registryCounts: z.record(z.string(), z.number()).nullable().optional(),
 });
 
 export const UiMigrationScriptStatusSchema = z.object({
@@ -197,6 +203,9 @@ export const UiMigrationScriptStatusSchema = z.object({
   isApplied: z.boolean(),
   hasChecksumMismatch: z.boolean(),
   appliedAt: z.string().nullable(),
+  order: z.number().default(0),
+  isOverridden: z.boolean().default(false),
+  hasUndoSql: z.boolean().default(false),
 });
 
 export const UiMigrationStatusSchema = z.object({
@@ -204,6 +213,11 @@ export const UiMigrationStatusSchema = z.object({
   pendingCount: z.number(),
   checksumMismatchCount: z.number(),
   scripts: z.array(UiMigrationScriptStatusSchema),
+  totalCount: z.number().default(0),
+  filteredCount: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
+  registryCounts: z.record(z.string(), z.number()).nullable().optional(),
 });
 
 export const UiDoctorItemSchema = z.object({
@@ -229,7 +243,54 @@ export const UiDoctorRegistrySchema = z.object({
   foreignKeyCount: z.number(),
   constraintCount: z.number(),
   items: z.array(UiDoctorItemSchema),
+  errorCount: z.number().default(0),
+  warningCount: z.number().default(0),
+  infoCount: z.number().default(0),
+  totalIssueCount: z.number().default(0),
+  invalidEntityCount: z.number().default(0),
+  invalidColumnCount: z.number().default(0),
+  invalidFkCount: z.number().default(0),
+  invalidConstraintCount: z.number().default(0),
 });
+
+export const UiInvalidRoutineSummarySchema = z.object({
+  totalCount: z.number(),
+  countsByType: z.record(z.string(), z.number()),
+  scannedSchemas: z.array(z.string()),
+});
+
+export const UiInvalidRoutineErrorSchema = z.object({
+  sequence: z.number(),
+  line: z.number(),
+  position: z.number(),
+  text: z.string(),
+});
+
+export const UiInvalidRoutineItemSchema = z.object({
+  owner: z.string(),
+  objectType: z.string(),
+  objectName: z.string(),
+  isUnqualifiedOwner: z.boolean(),
+  hasCompileErrors: z.boolean(),
+  errors: z.array(UiInvalidRoutineErrorSchema),
+  hasMoreErrors: z.boolean(),
+  compileHint: z.string(),
+});
+
+export const UiInvalidRoutinePageSchema = z.object({
+  totalCount: z.number(),
+  filteredCount: z.number(),
+  offset: z.number(),
+  limit: z.number(),
+  countsByType: z.record(z.string(), z.number()),
+  scannedSchemas: z.array(z.string()),
+  items: z.array(UiInvalidRoutineItemSchema),
+  error: z.string().nullable().optional(),
+});
+
+export type UiInvalidRoutineSummary = z.infer<typeof UiInvalidRoutineSummarySchema>;
+export type UiInvalidRoutinePage = z.infer<typeof UiInvalidRoutinePageSchema>;
+export type UiInvalidRoutineItem = z.infer<typeof UiInvalidRoutineItemSchema>;
 
 export const UiDoctorSchema = z.object({
   checkedDatabase: z.boolean(),
@@ -242,6 +303,7 @@ export const UiDoctorSchema = z.object({
   crossRegistryChecks: z.array(UiDoctorItemSchema),
   migrationCoverageChecks: z.array(UiDoctorItemSchema),
   databaseChecks: z.array(UiDoctorItemSchema),
+  invalidRoutines: UiInvalidRoutineSummarySchema.nullable().optional(),
 });
 
 export const UiDependencyNodeSchema = z.object({
@@ -307,6 +369,11 @@ export const UiDryRunRegistrySchema = z.object({
   operations: z.array(UiDryRunOperationSchema),
   sqlScript: z.string(),
   deferredSqlScript: z.string(),
+  totalOperationCount: z.number().default(0),
+  filteredOperationCount: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
+  sqlTruncated: z.boolean().default(false),
 });
 
 export const UiDryRunSchema = z.object({
@@ -353,6 +420,24 @@ export type UiDryRunRegistry = z.infer<typeof UiDryRunRegistrySchema>;
 export type UiSearchHit = z.infer<typeof UiSearchHitSchema>;
 export type UiSearchResponse = z.infer<typeof UiSearchResponseSchema>;
 
+async function extractHttpErrorMessage(res: Response, url: string): Promise<string> {
+  try {
+    const contentType = res.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      const body = (await res.json()) as { error?: unknown; message?: unknown };
+      if (typeof body?.error === "string" && body.error.trim().length > 0) {
+        return body.error;
+      }
+      if (typeof body?.message === "string" && body.message.trim().length > 0) {
+        return body.message;
+      }
+    }
+  } catch {
+    // Fall back to HTTP status message
+  }
+  return `Request to ${url} failed with HTTP ${res.status}`;
+}
+
 export async function fetchValidatedJson<T>(
   url: string,
   schema: z.ZodType<T>,
@@ -360,7 +445,7 @@ export async function fetchValidatedJson<T>(
 ): Promise<T> {
   const res = await fetch(url, { signal });
   if (!res.ok) {
-    throw new Error(`Request to ${url} failed with HTTP ${res.status}`);
+    throw new Error(await extractHttpErrorMessage(res, url));
   }
 
   const raw: unknown = await res.json();
@@ -391,6 +476,10 @@ export const UiDdlStatementSchema = z.object({
 export const UiScriptDdlsSchema = z.object({
   scriptId: z.string(),
   statements: z.array(UiDdlStatementSchema),
+  totalCount: z.number().default(0),
+  filteredCount: z.number().default(0),
+  offset: z.number().default(0),
+  limit: z.number().default(0),
 });
 
 export const UiDdlCheckResultSchema = z.object({
@@ -512,6 +601,11 @@ export const UiRepairScanSchema = z.object({
   inSyncRegistries: z.array(z.string()),
   registriesWithMissing: z.array(UiRepairRegistrySchema),
   combinedRepairSql: z.string(),
+  offset: z.number().default(0),
+  limit: z.number().default(50),
+  totalMissingCount: z.number().default(0),
+  filteredMissingCount: z.number().default(0),
+  missingCountsByRegistry: z.record(z.string(), z.number()).nullable().optional(),
 });
 
 export type UiRepairFileItem = z.infer<typeof UiRepairFileItemSchema>;
@@ -598,7 +692,50 @@ export const UiAdaptReportSchema = z.object({
   error: z.string().nullable().optional(),
   tables: z.array(UiAdaptTableSchema),
   otherTablesBySchema: z.array(UiAdaptOtherSchemaTablesSchema),
+  offset: z.number().default(0),
+  limit: z.number().default(50),
+  totalTables: z.number().default(0),
+  filteredTables: z.number().default(0),
+  needsAlignmentCount: z.number().default(0),
+  alignedCount: z.number().default(0),
+  totalOtherTables: z.number().default(0),
+  filteredOtherTables: z.number().default(0),
+  issueTypeCounts: z.record(z.string(), z.number()).nullable().optional(),
 });
+
+export const UiDoctorColumnGroupSchema = z.object({
+  columnName: z.string(),
+  propertyName: z.string().nullable().optional(),
+  items: z.array(UiDoctorItemSchema),
+});
+
+export const UiDoctorEntityGroupSchema = z.object({
+  entityKey: z.string(),
+  tableName: z.string().nullable().optional(),
+  tableItems: z.array(UiDoctorItemSchema),
+  columns: z.array(UiDoctorColumnGroupSchema),
+  totalCount: z.number(),
+  hasError: z.boolean(),
+  hasWarning: z.boolean(),
+});
+
+export const UiDoctorIssuesPageSchema = z.object({
+  registryName: z.string(),
+  offset: z.number(),
+  limit: z.number(),
+  totalEntityGroups: z.number(),
+  filteredEntityGroups: z.number(),
+  totalIssueCount: z.number(),
+  severityCounts: z.record(z.string(), z.number()),
+  issueTypeCounts: z.record(z.string(), z.number()),
+  locationCounts: z.record(z.string(), z.number()),
+  ungroupedItems: z.array(UiDoctorItemSchema),
+  entityGroups: z.array(UiDoctorEntityGroupSchema),
+});
+
+export type UiDoctorColumnGroup = z.infer<typeof UiDoctorColumnGroupSchema>;
+export type UiDoctorEntityGroup = z.infer<typeof UiDoctorEntityGroupSchema>;
+export type UiDoctorIssuesPage = z.infer<typeof UiDoctorIssuesPageSchema>;
 
 export const UiAdaptOtherTableColumnSchema = z.object({
   name: z.string(),
@@ -650,6 +787,18 @@ export type UiAdaptOtherSchemaTables = z.infer<typeof UiAdaptOtherSchemaTablesSc
 export type UiAdaptReport = z.infer<typeof UiAdaptReportSchema>;
 export type UiAdaptOtherTableInspection = z.infer<typeof UiAdaptOtherTableInspectionSchema>;
 
+export const UiSqlChunkSchema = z.object({
+  lineOffset: z.number(),
+  lineCount: z.number(),
+  totalLines: z.number(),
+  totalBytes: z.number(),
+  fileName: z.string(),
+  lines: z.array(z.string()),
+  fileVersion: z.string().nullable().optional(),
+});
+
+export type UiSqlChunk = z.infer<typeof UiSqlChunkSchema>;
+
 export async function postValidatedJson<T>(
   url: string,
   body: unknown,
@@ -663,7 +812,7 @@ export async function postValidatedJson<T>(
     signal,
   });
   if (!res.ok) {
-    throw new Error(`Request to ${url} failed with HTTP ${res.status}`);
+    throw new Error(await extractHttpErrorMessage(res, url));
   }
   const raw: unknown = await res.json();
   const parsed = schema.safeParse(raw);

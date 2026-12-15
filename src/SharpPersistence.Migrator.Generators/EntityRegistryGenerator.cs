@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -8,12 +7,13 @@ using SharpPersistence.Migrator.Constants;
 namespace SharpPersistence.Migrator.Generators;
 
 [Generator]
-public sealed class EntityRegistryGenerator : IIncrementalGenerator
+public sealed partial class EntityRegistryGenerator : IIncrementalGenerator
 {
     private readonly record struct EntityGroupEntry
     {
         public required string GroupFullName { get; init; }
         public required string EntityFullName { get; init; }
+        public required bool IsReadOnly { get; init; }
     }
 
     private sealed record RegistryCandidate
@@ -60,7 +60,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private readonly record struct ConfigEmitEntry(string EntityFullName, string ConfigFullName);
 
-    private readonly record struct RegistryMapEntry(string EntityFullName, string? ConfigFullName);
+    private readonly record struct RegistryMapEntry(string EntityFullName, string? ConfigFullName, bool IsReadOnly);
 
     private sealed record RegistryEmitModel
     {
@@ -119,41 +119,69 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         var compilationMeta = context.CompilationProvider
             .Select(static (compilation, ct) => ExtractCompilationMeta(compilation, ct));
 
-        var defaultRegistries = context.SyntaxProvider
+        var rawDefaultRegistries = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.EntityRegistryAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax ||
                                      (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => AnalyzeRegistry(ctx, isGeneric: false))
             .Where(static x => x is not null)
-            .Select(static (x, _) => x!)
-            .Collect()
-            .Select(static (arr, _) => new EquatableArray<RegistryCandidate>(
-                arr.Sort(Comparer<RegistryCandidate>.Create(static (a, b) => string.CompareOrdinal(a.FullTypeName, b.FullTypeName)))));
+            .Select(static (x, _) => x!);
 
-        var genericRegistries = context.SyntaxProvider
+        var rawGenericRegistries = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.GenericEntityRegistryAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax ||
                                      (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => AnalyzeRegistry(ctx, isGeneric: true))
             .Where(static x => x is not null)
-            .Select(static (x, _) => x!)
-            .Collect()
-            .Select(static (arr, _) => new EquatableArray<RegistryCandidate>(
-                arr.Sort(Comparer<RegistryCandidate>.Create(static (a, b) => string.CompareOrdinal(a.FullTypeName, b.FullTypeName)))));
+            .Select(static (x, _) => x!);
 
-        var configurations = context.SyntaxProvider
+        var rawConfigurations = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GeneratorConstants.EntityConfigurationAttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax ||
                                      (node is RecordDeclarationSyntax r && !r.IsKind(SyntaxKind.RecordStructDeclaration)),
                 static (ctx, _) => AnalyzeConfiguration(ctx))
-            .Where(static x => x.HasValue)
-            .Select(static (x, _) => x!.Value)
+            .Where(static arr => arr.Length > 0)
+            .SelectMany(static (arr, _) => arr);
+
+        // Location-free diagnostic projections before .Collect() so whitespace/line shifts never bust
+        // diagnostic caches or re-run BuildEntitiesByGroup across 30k-40k entities.
+        var defaultRegistries = rawDefaultRegistries
+            .Select(static (reg, _) => reg with { Location = null })
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<RegistryCandidate>(
+                arr.Sort(Comparer<RegistryCandidate>.Create(static (a, b) => string.CompareOrdinal(a.FullTypeName, b.FullTypeName)))));
+
+        var genericRegistries = rawGenericRegistries
+            .Select(static (reg, _) => reg with { Location = null })
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<RegistryCandidate>(
+                arr.Sort(Comparer<RegistryCandidate>.Create(static (a, b) => string.CompareOrdinal(a.FullTypeName, b.FullTypeName)))));
+
+        var configurations = rawConfigurations
+            .Select(static (cfg, _) => cfg with { Location = null })
             .Collect()
             .Select(static (arr, _) => new EquatableArray<ConfigCandidate>(
-                arr.Sort(Comparer<ConfigCandidate>.Create(static (a, b) => string.CompareOrdinal(a.ConfigFullName, b.ConfigFullName)))));
+                arr.Sort(Comparer<ConfigCandidate>.Create(static (a, b) =>
+                {
+                    var cmp = string.CompareOrdinal(a.ConfigFullName, b.ConfigFullName);
+                    return cmp != 0 ? cmp : string.CompareOrdinal(a.EntityFullName, b.EntityFullName);
+                }))));
+
+        var registryLocations = rawDefaultRegistries
+            .Select(static (reg, _) => new NamedLocationEntry(reg.FullTypeName, reg.Location))
+            .Collect()
+            .Combine(rawGenericRegistries
+                .Select(static (reg, _) => new NamedLocationEntry(reg.FullTypeName, reg.Location))
+                .Collect())
+            .Select(static (pair, _) => new EquatableArray<NamedLocationEntry>(pair.Left.AddRange(pair.Right)));
+
+        var configLocations = rawConfigurations
+            .Select(static (cfg, _) => new NamedLocationEntry($"{cfg.ConfigFullName}|{cfg.EntityFullName}", cfg.Location))
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<NamedLocationEntry>(arr));
 
         var localDefaultEntities = context.SyntaxProvider
             .ForAttributeWithMetadataName(
@@ -187,13 +215,30 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                     return cmp != 0 ? cmp : string.CompareOrdinal(a.EntityFullName, b.EntityFullName);
                 }))));
 
-        // Location-free projections for code generation so whitespace/line shifts never bust emit caches.
-        var validRegistriesEmit = defaultRegistries
-            .Combine(genericRegistries)
-            .Select(static (pair, _) => ExtractValidRegistriesEmit(pair.Left, pair.Right));
+        // Location-free projections before .Collect() so whitespace/line shifts never bust emit caches.
+        var defaultRegistriesEmit = rawDefaultRegistries
+            .Where(static reg => IsValidRegistryCandidate(reg))
+            .Select(static (reg, _) => ToRegistryEmitInfo(reg))
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<RegistryEmitInfo>(
+                arr.Sort(Comparer<RegistryEmitInfo>.Create(static (a, b) => string.CompareOrdinal(a.FullTypeName, b.FullTypeName)))));
 
-        var validConfigsEmit = configurations
-            .Select(static (cfgs, _) => ExtractValidConfigsEmit(cfgs));
+        var genericRegistriesEmit = rawGenericRegistries
+            .Where(static reg => IsValidRegistryCandidate(reg))
+            .Select(static (reg, _) => ToRegistryEmitInfo(reg))
+            .Collect()
+            .Select(static (arr, _) => new EquatableArray<RegistryEmitInfo>(
+                arr.Sort(Comparer<RegistryEmitInfo>.Create(static (a, b) => string.CompareOrdinal(a.FullTypeName, b.FullTypeName)))));
+
+        var validRegistriesEmit = defaultRegistriesEmit
+            .Combine(genericRegistriesEmit)
+            .Select(static (pair, _) => DeduplicateRegistriesEmit(pair.Left, pair.Right));
+
+        var validConfigsEmit = rawConfigurations
+            .Where(static cfg => cfg.IsValid)
+            .Select(static (cfg, _) => new ConfigEmitEntry(cfg.EntityFullName, cfg.ConfigFullName))
+            .Collect()
+            .Select(static (arr, _) => ExtractValidConfigsEmit(arr));
 
         var needsManifests = validRegistriesEmit
             .Select(static (regs, _) => regs.Length > 0);
@@ -230,31 +275,42 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             .Combine(isDisabled)
             .Select(static (pair, _) => !pair.Right && !pair.Left.HasDisableAttribute && pair.Left.HasMigratorReference);
 
-        // Output 1: Diagnostics only (carries locations, never emits source files).
-        var diagnosticPipeline = isEnabled
+        // Output 1: Diagnostics only (computed location-free, joined with locations only when diagnostics exist).
+        var deferredDiagnostics = isEnabled
             .Combine(referencedManifests)
             .Combine(defaultRegistries.Combine(genericRegistries).Combine(configurations))
-            .Combine(localDefaultEntities.Combine(localGroupedEntities));
+            .Combine(localDefaultEntities.Combine(localGroupedEntities))
+            .Select(static (input, _) =>
+            {
+                if (!input.Left.Left.Left)
+                {
+                    return EquatableArray<DeferredRegistryDiagnostic>.Empty;
+                }
 
-        context.RegisterSourceOutput(diagnosticPipeline, static (spc, input) =>
+                var refManifests = input.Left.Left.Right;
+                var regTuple = input.Left.Right;
+                var localTuple = input.Right;
+
+                return ComputeDiagnostics(
+                    refManifests,
+                    regTuple.Left.Left,
+                    regTuple.Left.Right,
+                    regTuple.Right,
+                    localTuple.Left,
+                    localTuple.Right);
+            });
+
+        var resolvedDiagnostics = deferredDiagnostics
+            .Combine(registryLocations.Combine(configLocations));
+
+        context.RegisterSourceOutput(resolvedDiagnostics, static (spc, input) =>
         {
-            if (!input.Left.Left.Left)
+            if (input.Left.Length == 0)
             {
                 return;
             }
 
-            var refManifests = input.Left.Left.Right;
-            var regTuple = input.Left.Right;
-            var localTuple = input.Right;
-
-            ReportDiagnostics(
-                spc,
-                refManifests,
-                regTuple.Left.Left,
-                regTuple.Left.Right,
-                regTuple.Right,
-                localTuple.Left,
-                localTuple.Right);
+            EmitResolvedDiagnostics(spc, input.Left, input.Right.Left, input.Right.Right);
         });
 
         // Output 2: Per-registry partial class files (independent value-equatable models per registry).
@@ -459,40 +515,43 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         });
     }
 
-    private static EquatableArray<RegistryEmitInfo> ExtractValidRegistriesEmit(
-        EquatableArray<RegistryCandidate> defaultRegs,
-        EquatableArray<RegistryCandidate> genericRegs)
+    private static bool IsValidRegistryCandidate(RegistryCandidate reg) =>
+        !reg.HasDuplicateRegistryAttribute &&
+        reg.IsSealed &&
+        reg.HasPublicParameterlessCtor &&
+        reg.IsPartial &&
+        reg.ImplementsInterface;
+
+    private static RegistryEmitInfo ToRegistryEmitInfo(RegistryCandidate reg) =>
+        new()
+        {
+            FullTypeName = reg.FullTypeName,
+            SimpleName = reg.SimpleName,
+            Namespace = reg.Namespace,
+            ContainingTypeDeclarations = reg.ContainingTypeDeclarations,
+            GroupFullName = reg.GroupFullName,
+            HasPublicConfigure = reg.HasPublicConfigure,
+            HasExplicitConfigure = reg.HasExplicitConfigure,
+            IsPubliclyAccessible = reg.IsPubliclyAccessible,
+            IsAccessibleFromGeneratedSource = reg.IsAccessibleFromGeneratedSource,
+            Replacements = reg.Replacements
+        };
+
+    private static EquatableArray<RegistryEmitInfo> DeduplicateRegistriesEmit(
+        EquatableArray<RegistryEmitInfo> defaultRegs,
+        EquatableArray<RegistryEmitInfo> genericRegs)
     {
         var builder = ImmutableArray.CreateBuilder<RegistryEmitInfo>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        void Add(EquatableArray<RegistryCandidate> source)
+        void Add(EquatableArray<RegistryEmitInfo> source)
         {
             foreach (var reg in source)
             {
-                if (!seen.Add(reg.FullTypeName) ||
-                    reg.HasDuplicateRegistryAttribute ||
-                    !reg.IsSealed ||
-                    !reg.HasPublicParameterlessCtor ||
-                    !reg.IsPartial ||
-                    !reg.ImplementsInterface)
+                if (seen.Add(reg.FullTypeName))
                 {
-                    continue;
+                    builder.Add(reg);
                 }
-
-                builder.Add(new RegistryEmitInfo
-                {
-                    FullTypeName = reg.FullTypeName,
-                    SimpleName = reg.SimpleName,
-                    Namespace = reg.Namespace,
-                    ContainingTypeDeclarations = reg.ContainingTypeDeclarations,
-                    GroupFullName = reg.GroupFullName,
-                    HasPublicConfigure = reg.HasPublicConfigure,
-                    HasExplicitConfigure = reg.HasExplicitConfigure,
-                    IsPubliclyAccessible = reg.IsPubliclyAccessible,
-                    IsAccessibleFromGeneratedSource = reg.IsAccessibleFromGeneratedSource,
-                    Replacements = reg.Replacements
-                });
             }
         }
 
@@ -501,18 +560,19 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         return new EquatableArray<RegistryEmitInfo>(builder.ToImmutable());
     }
 
-    private static EquatableArray<ConfigEmitEntry> ExtractValidConfigsEmit(EquatableArray<ConfigCandidate> candidates)
+    private static EquatableArray<ConfigEmitEntry> ExtractValidConfigsEmit(ImmutableArray<ConfigEmitEntry> candidates)
     {
         if (candidates.Length == 0)
         {
             return EquatableArray<ConfigEmitEntry>.Empty;
         }
 
+        var seenPairs = new HashSet<(string ConfigFullName, string EntityFullName)>();
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         var firstByEntity = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var cfg in candidates)
         {
-            if (!cfg.IsValid)
+            if (!seenPairs.Add((cfg.ConfigFullName, cfg.EntityFullName)))
             {
                 continue;
             }
@@ -567,14 +627,21 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var entriesBuilder = ImmutableArray.CreateBuilder<RegistryMapEntry>();
+            ImmutableArray<RegistryMapEntry> entries;
             if (entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched) && matched.Count > 0)
             {
-                foreach (var entityFullName in matched.OrderBy(static e => e, StringComparer.Ordinal))
+                var entriesBuilder = ImmutableArray.CreateBuilder<RegistryMapEntry>(matched.Count);
+                foreach (var kv in matched.OrderBy(static e => e.Key, StringComparer.Ordinal))
                 {
-                    configByEntity.TryGetValue(entityFullName, out var configFullName);
-                    entriesBuilder.Add(new RegistryMapEntry(entityFullName, configFullName));
+                    configByEntity.TryGetValue(kv.Key, out var configFullName);
+                    entriesBuilder.Add(new RegistryMapEntry(kv.Key, configFullName, kv.Value));
                 }
+
+                entries = entriesBuilder.MoveToImmutable();
+            }
+            else
+            {
+                entries = ImmutableArray<RegistryMapEntry>.Empty;
             }
 
             var cleanName = GeneratorConstants.StripGlobalPrefix(reg.FullTypeName);
@@ -597,7 +664,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 ContainingTypeDeclarations = reg.ContainingTypeDeclarations,
                 HasPublicConfigure = reg.HasPublicConfigure,
                 HasExplicitConfigure = reg.HasExplicitConfigure,
-                Entries = new EquatableArray<RegistryMapEntry>(entriesBuilder.ToImmutable())
+                Entries = new EquatableArray<RegistryMapEntry>(entries)
             });
         }
 
@@ -643,6 +710,11 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
 
     private static EntityGroupEntry? ExtractDefaultLocalEntity(GeneratorAttributeSyntaxContext ctx)
     {
+        if (ManifestDiscoveryCache.GetWellKnownSymbols(ctx.SemanticModel.Compilation).IEntityRegistry is null)
+        {
+            return null;
+        }
+
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
@@ -652,15 +724,31 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             return null;
         }
 
+        var isReadOnly = ctx.Attributes.Length > 0;
+        foreach (var attr in ctx.Attributes)
+        {
+            if (!RoslynSymbolHelper.GetNamedBool(attr, KnownNames.AttributeProperties.ReadOnly, out _))
+            {
+                isReadOnly = false;
+                break;
+            }
+        }
+
         return new EntityGroupEntry
         {
             GroupFullName = "global::" + GeneratorConstants.DefaultEntityAttributeMetadataName,
-            EntityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+            EntityFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            IsReadOnly = isReadOnly
         };
     }
 
     private static EquatableArray<EntityGroupEntry> ExtractGroupedLocalEntities(GeneratorAttributeSyntaxContext ctx)
     {
+        if (ManifestDiscoveryCache.GetWellKnownSymbols(ctx.SemanticModel.Compilation).IEntityRegistry is null)
+        {
+            return EquatableArray<EntityGroupEntry>.Empty;
+        }
+
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             symbol.IsAbstract ||
@@ -679,10 +767,12 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
                 groupSym.TypeKind != TypeKind.Error &&
                 !groupSym.IsUnboundGenericType)
             {
+                var isReadOnly = RoslynSymbolHelper.GetNamedBool(attr, KnownNames.AttributeProperties.ReadOnly, out _);
                 builder.Add(new EntityGroupEntry
                 {
                     GroupFullName = groupSym.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                    EntityFullName = entityFullName
+                    EntityFullName = entityFullName,
+                    IsReadOnly = isReadOnly
                 });
             }
         }
@@ -718,9 +808,9 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             groupFullName = "global::" + GeneratorConstants.DefaultEntityAttributeMetadataName;
         }
 
-        var compilation = ctx.SemanticModel.Compilation;
-        var iRegistry = compilation.GetTypeByMetadataName(GeneratorConstants.IEntityRegistryMetadataName);
-        var iBuilder = compilation.GetTypeByMetadataName(GeneratorConstants.IEntityRegistryBuilderMetadataName);
+        var wellKnown = ManifestDiscoveryCache.GetWellKnownSymbols(ctx.SemanticModel.Compilation);
+        var iRegistry = wellKnown.IEntityRegistry;
+        var iBuilder = wellKnown.IEntityRegistryBuilder;
         var implementsInterface = iRegistry is not null &&
             symbol.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i, iRegistry));
 
@@ -778,7 +868,7 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
             ContainingTypeDeclarations = new EquatableArray<string>(RoslynSymbolHelper.FormatContainingTypeDeclarations(symbol)),
             GroupFullName = groupFullName,
             IsSealed = symbol.IsSealed && !symbol.IsAbstract && !SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) && !symbol.IsRecord && !isFileLocal,
-            HasPublicParameterlessCtor = symbol.InstanceConstructors.Any(c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public),
+            HasPublicParameterlessCtor = HasUsablePublicParameterlessCtor(symbol),
             IsPartial = RoslynSymbolHelper.AreAllDeclarationsPartial(symbol),
             ImplementsInterface = implementsInterface,
             HasPublicConfigure = hasPublicConfigure,
@@ -791,454 +881,93 @@ public sealed class EntityRegistryGenerator : IIncrementalGenerator
         };
     }
 
-    private static ConfigCandidate? AnalyzeConfiguration(GeneratorAttributeSyntaxContext ctx)
+    private static bool HasUsablePublicParameterlessCtor(INamedTypeSymbol symbol)
+    {
+        IMethodSymbol? publicParamlessCtor = null;
+        foreach (var ctor in symbol.InstanceConstructors)
+        {
+            if (ctor.Parameters.Length == 0 && ctor.DeclaredAccessibility == Accessibility.Public)
+            {
+                publicParamlessCtor = ctor;
+                break;
+            }
+        }
+
+        if (publicParamlessCtor is null)
+        {
+            return false;
+        }
+
+        foreach (var attr in publicParamlessCtor.GetAttributes())
+        {
+            var ac = attr.AttributeClass;
+            if (ac is not null &&
+                string.Equals(ac.Name, "SetsRequiredMembersAttribute", StringComparison.Ordinal) &&
+                RoslynSymbolHelper.NamespaceEquals(ac.ContainingNamespace, "System.Diagnostics.CodeAnalysis"))
+            {
+                return true;
+            }
+        }
+
+        for (var current = symbol; current is not null; current = current.BaseType)
+        {
+            foreach (var member in current.GetMembers())
+            {
+                if (member is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true })
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static EquatableArray<ConfigCandidate> AnalyzeConfiguration(GeneratorAttributeSyntaxContext ctx)
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol ||
             symbol.TypeKind == TypeKind.Error ||
             ctx.TargetNode is not TypeDeclarationSyntax typeDecl)
         {
-            return null;
+            return EquatableArray<ConfigCandidate>.Empty;
         }
 
-        var attrData = ctx.Attributes.FirstOrDefault();
-        if (attrData?.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } attrClass ||
-            attrClass.TypeArguments[0] is not INamedTypeSymbol entitySymbol ||
-            entitySymbol.TypeKind == TypeKind.Error)
+        var iConfigDef = ManifestDiscoveryCache.GetWellKnownSymbols(ctx.SemanticModel.Compilation).IEntityConfiguration;
+        var hasAccessibleCtor = HasUsablePublicParameterlessCtor(symbol);
+        var baseValid = symbol.IsSealed &&
+                        !symbol.IsAbstract &&
+                        !SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) &&
+                        hasAccessibleCtor &&
+                        SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol);
+        var configFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var location = SourceLocationInfo.From(typeDecl.Identifier.GetLocation());
+
+        var builder = ImmutableArray.CreateBuilder<ConfigCandidate>(ctx.Attributes.Length);
+        foreach (var attrData in ctx.Attributes)
         {
-            return null;
-        }
-
-        var iConfigDef = ctx.SemanticModel.Compilation.GetTypeByMetadataName(GeneratorConstants.IEntityConfigurationMetadataName);
-        var implementsExpected = iConfigDef is not null && symbol.AllInterfaces.Any(i =>
-            i.IsGenericType &&
-            SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, iConfigDef) &&
-            i.TypeArguments.Length == 1 &&
-            SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], entitySymbol));
-
-        var hasAccessibleCtor = symbol.InstanceConstructors.Any(c =>
-            c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public);
-
-        var isValid = symbol.IsSealed && !symbol.IsAbstract && !SharedRoslynHelpers.HasGenericTypeInHierarchy(symbol) &&
-                      implementsExpected && hasAccessibleCtor &&
-                      SharedRoslynHelpers.IsAccessibleFromGeneratedSource(symbol);
-
-        return new ConfigCandidate
-        {
-            ConfigFullName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            EntityFullName = entitySymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            IsValid = isValid,
-            Location = SourceLocationInfo.From(typeDecl.Identifier.GetLocation())
-        };
-    }
-
-    private static void ReportDiagnostics(
-        SourceProductionContext spc,
-        EquatableArray<EquatableArray<LocalDiscoveredEntity>> refManifests,
-        EquatableArray<RegistryCandidate> defaultRegs,
-        EquatableArray<RegistryCandidate> genericRegs,
-        EquatableArray<ConfigCandidate> configCandidates,
-        EquatableArray<EntityGroupEntry> localDefault,
-        EquatableArray<EntityGroupEntry> localGrouped)
-    {
-        var configsByEntity = new Dictionary<string, List<ConfigCandidate>>(StringComparer.Ordinal);
-        foreach (var cfg in configCandidates)
-        {
-            if (!cfg.IsValid)
-            {
-                spc.ReportDiagnostic(Diagnostic.Create(
-                    GeneratorConstants.ConfigurationInvalid,
-                    cfg.Location?.ToLocation() ?? Location.None,
-                    GeneratorConstants.StripGlobalPrefix(cfg.ConfigFullName),
-                    GeneratorConstants.StripGlobalPrefix(cfg.EntityFullName)));
-                continue;
-            }
-
-            if (!configsByEntity.TryGetValue(cfg.EntityFullName, out var list))
-            {
-                list = [];
-                configsByEntity[cfg.EntityFullName] = list;
-            }
-
-            list.Add(cfg);
-        }
-
-        var validConfigByEntity = new Dictionary<string, ConfigCandidate>(StringComparer.Ordinal);
-        foreach (var kv in configsByEntity)
-        {
-            if (kv.Value.Count > 1)
-            {
-                var names = string.Join(", ", kv.Value
-                    .Select(c => GeneratorConstants.StripGlobalPrefix(c.ConfigFullName))
-                    .OrderBy(x => x, StringComparer.Ordinal));
-                foreach (var dup in kv.Value)
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        GeneratorConstants.DuplicateEntityConfiguration,
-                        dup.Location?.ToLocation() ?? Location.None,
-                        GeneratorConstants.StripGlobalPrefix(kv.Key),
-                        names));
-                }
-            }
-            else
-            {
-                validConfigByEntity[kv.Key] = kv.Value[0];
-            }
-        }
-
-        var validRegistries = new List<RegistryCandidate>();
-        var seenRegistryTypes = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var reg in defaultRegs.Concat(genericRegs))
-        {
-            if (!seenRegistryTypes.Add(reg.FullTypeName))
+            if (attrData.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 1 } attrClass ||
+                attrClass.TypeArguments[0] is not INamedTypeSymbol entitySymbol ||
+                entitySymbol.TypeKind == TypeKind.Error)
             {
                 continue;
             }
 
-            if (reg.HasDuplicateRegistryAttribute || !reg.IsSealed || !reg.HasPublicParameterlessCtor || !reg.IsPartial || !reg.ImplementsInterface)
-            {
-                spc.ReportDiagnostic(Diagnostic.Create(
-                    GeneratorConstants.RegistryMustBeSealedPartialImplementingInterface,
-                    reg.Location?.ToLocation() ?? Location.None,
-                    GeneratorConstants.StripGlobalPrefix(reg.FullTypeName)));
-                continue;
-            }
+            var implementsExpected = iConfigDef is not null && symbol.AllInterfaces.Any(i =>
+                i.IsGenericType &&
+                SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, iConfigDef) &&
+                i.TypeArguments.Length == 1 &&
+                SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], entitySymbol));
 
-            validRegistries.Add(reg);
+            builder.Add(new ConfigCandidate
+            {
+                ConfigFullName = configFullName,
+                EntityFullName = entitySymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                IsValid = baseValid && implementsExpected,
+                Location = location
+            });
         }
 
-        if (validRegistries.Count == 0)
-        {
-            return;
-        }
-
-        var activeGroups = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var reg in validRegistries)
-        {
-            activeGroups.Add(reg.GroupFullName);
-        }
-
-        var entitiesByGroup = BuildEntitiesByGroup(refManifests, localDefault, localGrouped, activeGroups);
-        var firstRegistryByEntity = new Dictionary<string, RegistryCandidate>(StringComparer.Ordinal);
-        Dictionary<string, List<RegistryCandidate>>? duplicateRegistriesByEntity = null;
-        var allMatchedEntities = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var reg in validRegistries)
-        {
-            if (!entitiesByGroup.TryGetValue(reg.GroupFullName, out var matched))
-            {
-                continue;
-            }
-
-            foreach (var entity in matched)
-            {
-                allMatchedEntities.Add(entity);
-                if (!firstRegistryByEntity.TryGetValue(entity, out var firstReg))
-                {
-                    firstRegistryByEntity[entity] = reg;
-                }
-                else
-                {
-                    duplicateRegistriesByEntity ??= new Dictionary<string, List<RegistryCandidate>>(StringComparer.Ordinal);
-                    if (!duplicateRegistriesByEntity.TryGetValue(entity, out var dups))
-                    {
-                        dups = [firstReg];
-                        duplicateRegistriesByEntity[entity] = dups;
-                    }
-
-                    dups.Add(reg);
-                }
-            }
-        }
-
-        if (duplicateRegistriesByEntity is not null)
-        {
-            foreach (var kv in duplicateRegistriesByEntity)
-            {
-                var regNames = string.Join(", ", kv.Value
-                    .Select(r => GeneratorConstants.StripGlobalPrefix(r.FullTypeName))
-                    .OrderBy(x => x, StringComparer.Ordinal));
-                foreach (var reg in kv.Value)
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        GeneratorConstants.DuplicateEntityAcrossRegistries,
-                        reg.Location?.ToLocation() ?? Location.None,
-                        GeneratorConstants.StripGlobalPrefix(kv.Key),
-                        regNames));
-                }
-            }
-        }
-
-        foreach (var kv in validConfigByEntity)
-        {
-            if (!allMatchedEntities.Contains(kv.Key))
-            {
-                spc.ReportDiagnostic(Diagnostic.Create(
-                    GeneratorConstants.OrphanEntityConfiguration,
-                    kv.Value.Location?.ToLocation() ?? Location.None,
-                    GeneratorConstants.StripGlobalPrefix(kv.Value.ConfigFullName),
-                    GeneratorConstants.StripGlobalPrefix(kv.Key)));
-            }
-        }
-
-        var localOwnerByStub = new Dictionary<string, (string OwnerFullTypeName, RegistryCandidate Registry)>(StringComparer.Ordinal);
-        foreach (var reg in validRegistries)
-        {
-            foreach (var rep in reg.Replacements)
-            {
-                var loc = reg.Location?.ToLocation() ?? Location.None;
-                if (string.Equals(rep.StubFullTypeName, rep.OwnerFullTypeName, StringComparison.Ordinal))
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        GeneratorConstants.InvalidEntityReplacement,
-                        loc,
-                        $"ReplaceEntity<{rep.StubSimpleName}, {rep.OwnerSimpleName}> on '{reg.SimpleName}' cannot replace '{rep.StubSimpleName}' with itself."));
-                    continue;
-                }
-
-                if (rep.OwnerMarkedReadOnly)
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        GeneratorConstants.InvalidEntityReplacement,
-                        loc,
-                        $"ReplaceEntity<{rep.StubSimpleName}, {rep.OwnerSimpleName}> on '{reg.SimpleName}' cannot replace '{rep.StubSimpleName}' with ReadOnly entity '{rep.OwnerSimpleName}'."));
-                    continue;
-                }
-
-                if (!rep.BothAccessibleFromRoot)
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        GeneratorConstants.InvalidEntityReplacement,
-                        loc,
-                        $"ReplaceEntity<{rep.StubSimpleName}, {rep.OwnerSimpleName}> on '{reg.SimpleName}' requires both '{rep.StubSimpleName}' and '{rep.OwnerSimpleName}' to be accessible from generated root code."));
-                    continue;
-                }
-
-                if (!entitiesByGroup.TryGetValue(reg.GroupFullName, out var regEntities) ||
-                    !regEntities.Contains(rep.OwnerFullTypeName))
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        GeneratorConstants.InvalidEntityReplacement,
-                        loc,
-                        $"ReplaceEntity<{rep.StubSimpleName}, {rep.OwnerSimpleName}> on '{reg.SimpleName}' requires owner entity '{rep.OwnerSimpleName}' to belong to '{reg.SimpleName}'."));
-                    continue;
-                }
-
-                if (localOwnerByStub.TryGetValue(rep.StubFullTypeName, out var existing) &&
-                    !string.Equals(existing.OwnerFullTypeName, rep.OwnerFullTypeName, StringComparison.Ordinal))
-                {
-                    spc.ReportDiagnostic(Diagnostic.Create(
-                        GeneratorConstants.InvalidEntityReplacement,
-                        loc,
-                        $"Conflicting [ReplaceEntity] mappings for '{rep.StubSimpleName}': '{GeneratorConstants.StripGlobalPrefix(existing.OwnerFullTypeName)}' (on '{existing.Registry.SimpleName}') vs '{GeneratorConstants.StripGlobalPrefix(rep.OwnerFullTypeName)}' (on '{reg.SimpleName}')."));
-                    continue;
-                }
-
-                localOwnerByStub[rep.StubFullTypeName] = (rep.OwnerFullTypeName, reg);
-            }
-        }
-
-        if (localOwnerByStub.Count > 0)
-        {
-            var stubToOwner = new Dictionary<string, string>(localOwnerByStub.Count, StringComparer.Ordinal);
-            foreach (var kv in localOwnerByStub)
-            {
-                stubToOwner[kv.Key] = kv.Value.OwnerFullTypeName;
-            }
-
-            var (_, cycles) = RoslynSymbolHelper.FindCyclicReplacementStubs(stubToOwner);
-            foreach (var cycle in cycles)
-            {
-                var chain = string.Join(" -> ", cycle.Select(GeneratorConstants.StripGlobalPrefix)) +
-                            " -> " + GeneratorConstants.StripGlobalPrefix(cycle[0]);
-                var reportedLocs = new HashSet<SourceLocationInfo?>();
-                foreach (var stub in cycle)
-                {
-                    if (localOwnerByStub.TryGetValue(stub, out var info) && reportedLocs.Add(info.Registry.Location))
-                    {
-                        spc.ReportDiagnostic(Diagnostic.Create(
-                            GeneratorConstants.InvalidEntityReplacement,
-                            info.Registry.Location?.ToLocation() ?? Location.None,
-                            $"Cyclic [ReplaceEntity] mapping detected: {chain}."));
-                    }
-                }
-            }
-        }
+        return new EquatableArray<ConfigCandidate>(builder.ToImmutable());
     }
 
-    private static Dictionary<string, HashSet<string>> BuildEntitiesByGroup(
-        EquatableArray<EquatableArray<LocalDiscoveredEntity>> referencedEntries,
-        EquatableArray<EntityGroupEntry> localDefault,
-        EquatableArray<EntityGroupEntry> localGrouped,
-        HashSet<string> activeGroups)
-    {
-        var map = new Dictionary<string, HashSet<string>>(activeGroups.Count, StringComparer.Ordinal);
-
-        void AddLocal(EquatableArray<EntityGroupEntry> entries)
-        {
-            foreach (var entry in entries)
-            {
-                if (!activeGroups.Contains(entry.GroupFullName))
-                {
-                    continue;
-                }
-
-                if (!map.TryGetValue(entry.GroupFullName, out var set))
-                {
-                    set = new HashSet<string>(StringComparer.Ordinal);
-                    map[entry.GroupFullName] = set;
-                }
-
-                set.Add(entry.EntityFullName);
-            }
-        }
-
-        AddLocal(localDefault);
-        AddLocal(localGrouped);
-
-        foreach (var asmEntries in referencedEntries)
-        {
-            foreach (var entry in asmEntries)
-            {
-                if (!activeGroups.Contains(entry.GroupFullName))
-                {
-                    continue;
-                }
-
-                if (!map.TryGetValue(entry.GroupFullName, out var set))
-                {
-                    set = new HashSet<string>(StringComparer.Ordinal);
-                    map[entry.GroupFullName] = set;
-                }
-
-                set.Add(entry.FullTypeName);
-            }
-        }
-
-        return map;
-    }
-
-    private static void EmitRegistryPartial(SourceProductionContext spc, RegistryEmitModel reg)
-    {
-        var sb = new StringBuilder(Math.Max(256, reg.Entries.Length * 96));
-        sb.AppendLine("// <auto-generated/>");
-        sb.AppendLine("#nullable enable");
-        sb.AppendLine();
-
-        var indent = string.Empty;
-        if (!string.IsNullOrWhiteSpace(reg.Namespace))
-        {
-            sb.AppendLine($"namespace {reg.Namespace};");
-            sb.AppendLine();
-        }
-
-        foreach (var outer in reg.ContainingTypeDeclarations)
-        {
-            sb.AppendLine($"{indent}{outer}");
-            sb.AppendLine($"{indent}{{");
-            indent += "    ";
-        }
-
-        sb.AppendLine($"{indent}partial class {reg.SimpleName}");
-        sb.AppendLine($"{indent}{{");
-        sb.AppendLine($"{indent}    void global::{GeneratorConstants.IEntityRegistryMetadataName}.Configure(");
-        sb.AppendLine($"{indent}        global::{GeneratorConstants.IEntityRegistryBuilderMetadataName} registry)");
-        sb.AppendLine($"{indent}    {{");
-
-        foreach (var entry in reg.Entries)
-        {
-            if (entry.ConfigFullName is not null)
-            {
-                sb.AppendLine($"{indent}        registry.Map<{entry.EntityFullName}, {entry.ConfigFullName}>();");
-            }
-            else
-            {
-                sb.AppendLine($"{indent}        registry.Map<{entry.EntityFullName}>();");
-            }
-        }
-
-        if (reg.HasPublicConfigure)
-        {
-            sb.AppendLine($"{indent}        Configure(registry);");
-        }
-
-        sb.AppendLine($"{indent}    }}");
-        sb.AppendLine($"{indent}}}");
-
-        for (var i = reg.ContainingTypeDeclarations.Length - 1; i >= 0; i--)
-        {
-            indent = indent.Substring(0, indent.Length - 4);
-            sb.AppendLine($"{indent}}}");
-        }
-
-        spc.AddSource(reg.HintName, sb.ToString());
-    }
-
-    private static void EmitProjectAggregator(SourceProductionContext spc, AggregatorEmitModel model)
-    {
-        var sanitized = SharedRoslynHelpers.SanitizeAssemblyNameWithHash(model.AssemblyName);
-        var sb = new StringBuilder();
-        sb.AppendLine("// <auto-generated/>");
-        sb.AppendLine("#nullable enable");
-        sb.AppendLine();
-        sb.AppendLine($"namespace {GeneratorConstants.GeneratedNamespace};");
-        sb.AppendLine();
-
-        sb.AppendLine($"[global::{GeneratorConstants.EntityRegistryIndexAttributeMetadataName}(");
-        for (var i = 0; i < model.ValidRegistryFullNames.Length; i++)
-        {
-            var suffix = i < model.ValidRegistryFullNames.Length - 1 ? "," : ")]";
-            sb.AppendLine($"    typeof({model.ValidRegistryFullNames[i]}){suffix}");
-        }
-
-        sb.AppendLine($"public static class {GeneratorConstants.EntityRegistryIndexPrefix}{sanitized}");
-        sb.AppendLine("{");
-        sb.AppendLine("}");
-
-        spc.AddSource("SharpPersistence.Migrator.EntityRegistryIndex.g.cs", sb.ToString());
-    }
-
-    private static void EmitRootExtension(SourceProductionContext spc, RootEmitModel model)
-    {
-        foreach (var message in model.DiagnosticMessages)
-        {
-            spc.ReportDiagnostic(Diagnostic.Create(
-                GeneratorConstants.InvalidEntityReplacement,
-                Location.None,
-                message));
-        }
-
-        var sb = new StringBuilder();
-        sb.AppendLine("// <auto-generated/>");
-        sb.AppendLine("#nullable enable");
-        sb.AppendLine();
-        sb.AppendLine($"namespace {GeneratorConstants.GeneratedNamespace};");
-        sb.AppendLine();
-        sb.AppendLine("public static class GeneratedEntityRegistryExtensions");
-        sb.AppendLine("{");
-        sb.AppendLine("    public static global::SharpPersistence.Migrator.Configuration.DbMigratorOptionsBuilder AddGeneratedEntityRegistries(");
-        sb.AppendLine("        this global::SharpPersistence.Migrator.Configuration.DbMigratorOptionsBuilder builder)");
-        sb.AppendLine("    {");
-
-        foreach (var regFullName in model.AllRegistryFullNames)
-        {
-            sb.AppendLine($"        builder.AddRegistry<{regFullName}>();");
-        }
-
-        if (model.Replacements.Length > 0)
-        {
-            sb.AppendLine("        builder.ReplaceEntityTypes(r =>");
-            sb.AppendLine("        {");
-            foreach (var rep in model.Replacements)
-            {
-                sb.AppendLine($"            r.Replace<{rep.StubFullTypeName}, {rep.OwnerFullTypeName}>();");
-            }
-            sb.AppendLine("        });");
-        }
-
-        sb.AppendLine("        return builder;");
-        sb.AppendLine("    }");
-        sb.AppendLine("}");
-
-        spc.AddSource("SharpPersistence.Migrator.GeneratedEntityRegistries.g.cs", sb.ToString());
-    }
 }

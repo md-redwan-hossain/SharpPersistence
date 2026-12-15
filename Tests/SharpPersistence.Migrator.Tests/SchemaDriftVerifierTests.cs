@@ -71,8 +71,9 @@ public sealed class SchemaDriftVerifierTests
         Assert.Contains(items, i => i.Kind == "ExtraColumn" && i.ColumnName == "extra_col");
         Assert.Contains(items, i => i.Kind == "TypeMismatch" && i.ColumnName == "code");
         Assert.Contains(items, i => i.Kind == "NullabilityMismatch" && i.ColumnName == "code");
-        // ID matched case-insensitively without false MissingColumn/ExtraColumn
-        Assert.DoesNotContain(items, i => string.Equals(i.ColumnName, "id", StringComparison.OrdinalIgnoreCase));
+        // ID matched case-insensitively without false MissingColumn/ExtraColumn, while flagging exact-case drift
+        Assert.DoesNotContain(items, i => string.Equals(i.ColumnName, "id", StringComparison.OrdinalIgnoreCase) && i.Kind is "MissingColumn" or "ExtraColumn");
+        Assert.Contains(items, i => i.Kind == "ColumnNameCaseMismatch" && i.ColumnName == "id" && i.Actual == "ID");
     }
 
     [Fact]
@@ -145,7 +146,7 @@ public sealed class SchemaDriftVerifierTests
     }
 
     [Fact]
-    public void VerifyCore_MatchesSchemaAndTableNamesCaseInsensitively()
+    public void VerifyCore_MatchesSchemaAndTableNamesCaseInsensitively_AndFlagsExactCaseDrift()
     {
         var verifier = new SchemaDriftVerifier(CreatePostgresOptions());
         var orders = new TableSchema
@@ -170,7 +171,44 @@ public sealed class SchemaDriftVerifierTests
         };
 
         var items = verifier.VerifyCore([("SalesRegistry", orders)], liveCols, liveObjs);
-        Assert.Empty(items);
+        Assert.DoesNotContain(items, i => i.Kind is "MissingTable" or "MissingColumn" or "ExtraColumn");
+        Assert.Contains(items, i => i.Kind == "TableNameCaseMismatch" && i.Expected == "orders" && i.Actual == "ORDERS");
+        Assert.Contains(items, i => i.Kind == "ColumnNameCaseMismatch" && i.Expected == "id" && i.Actual == "ID");
+    }
+
+    [Fact]
+    public void VerifyCore_Oracle_DetectsQuotedMixedCaseColumnAndTableDrift()
+    {
+        var verifier = new SchemaDriftVerifier(new DbMigratorOptions
+        {
+            Dialect = SqlDialect.Oracle,
+            IdentifierCase = SqlIdentifierCase.UpperSnakeCase
+        });
+
+        var table = new TableSchema
+        {
+            EntityName = "Smm.GmtMachineStatus",
+            Schema = "SMM",
+            TableName = "GMT_MACHINE_STATUS",
+            PrimaryKey = new PrimaryKeySchema { Name = "PK_GMT_MACHINE_STATUS", ColumnNames = ["ID"] },
+            Columns = [new ColumnSchema { PropertyName = "Id", ColumnName = "ID", SqlType = "NUMBER(19)", IsNullable = false }]
+        };
+
+        var liveCols = new Dictionary<(string Schema, string TableName), Dictionary<string, LiveColumnInfo>>
+        {
+            [("SMM", "Gmt_Machine_Status")] = new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Id"] = new LiveColumnInfo(false, "NUMBER(19)")
+            }
+        };
+        var liveObjs = new Dictionary<(string Schema, string TableName), LiveTableObjects>
+        {
+            [("SMM", "Gmt_Machine_Status")] = new() { PrimaryKey = new LivePrimaryKeyInfo("PK_GMT_MACHINE_STATUS", ["Id"]) }
+        };
+
+        var items = verifier.VerifyCore([("SmmRegistry", table)], liveCols, liveObjs);
+        Assert.Contains(items, i => i.Kind == "TableNameCaseMismatch" && i.Details.Contains("ORA-00942", StringComparison.Ordinal));
+        Assert.Contains(items, i => i.Kind == "ColumnNameCaseMismatch" && i.Details.Contains("ORA-00904", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -5,4 +5,3 @@
 
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
-SPM017 | SharpPersistence.Migrator | Error | DbContext decorated with BindEntityRegistry requires SharpPersistence.Migrator.EfCore.PostgreSql or SharpPersistence.Migrator.EfCore.Oracle to auto-generate OnModelCreating

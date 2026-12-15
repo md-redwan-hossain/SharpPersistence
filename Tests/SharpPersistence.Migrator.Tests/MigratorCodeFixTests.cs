@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
 using Microsoft.CodeAnalysis.CodeFixes;
@@ -147,13 +146,20 @@ public sealed class MigratorCodeFixTests
     public async Task Spm013_ConvertsOnModelCreatingToOnModelCreatingPartial()
     {
         const string source = """
-            [BindEntityRegistry<SalesRegistry>]
-            public sealed partial class SalesDbContext : DbContext
+            namespace Microsoft.EntityFrameworkCore { public class DbContext { } public class ModelBuilder { public void HasDefaultSchema(string schema) { } } }
+            namespace SharpPersistence.Migrator.EfCore.PostgreSql { public static class PostgresEfCoreModelBridgeExtensions { } }
+            namespace App
             {
-                protected override void OnModelCreating(ModelBuilder modelBuilder)
+                using Microsoft.EntityFrameworkCore;
+
+                [BindEntityRegistry<SalesRegistry>]
+                public sealed partial class SalesDbContext : DbContext
                 {
-                    base.OnModelCreating(modelBuilder);
-                    modelBuilder.HasDefaultSchema("sales");
+                    protected override void OnModelCreating(ModelBuilder modelBuilder)
+                    {
+                        base.OnModelCreating(modelBuilder);
+                        modelBuilder.HasDefaultSchema("sales");
+                    }
                 }
             }
             """;

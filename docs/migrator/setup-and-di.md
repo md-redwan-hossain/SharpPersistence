@@ -68,7 +68,7 @@ builder.Services.AddDbMigrator(opt =>
 | `ConfigureProperties<T>(phase, action)` | — | Global CLR-type conventions (e.g. all `string` max length `255`, or `Enum`) |
 | `ConfigureEntities(phase, action)` | — | Global entity/interface conventions (e.g. shared audit FKs, keys, schemas) |
 | `ReplaceEntityTypes(cfg)` | — | Replaces cross-module `Ref*` types with their owning entity (`r.Replace<RefUser, User>()`) |
-| `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, `HasComputedColumnSql`, and `HasFunctionalIndex` |
+| `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, `HasComputedColumnSql`, `HasFunctionalIndex`, and `HasExclusionConstraint` |
 | `AllowMigrationUndoIf(predicate)` | Disallowed (fail-closed) | Enables dev-time `db-migrator undo` and `IDbMigrator.UndoAsync` only when the predicate returns `true` (`Func<bool>` or `Func<IServiceProvider, bool>`) |
 | `AddRegistry<T>()` | — | Manually register an `IEntityRegistry` (prefer `AddGeneratedEntityRegistries()`) |
 
@@ -203,12 +203,26 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 | `DbMigratorConsts.RunlistOverridesFileName` | `"db-migrator-runlist.overrides.jsonc"` |
 | `DbMigratorConsts.UndoScriptSuffix` | `".undo.sql"` |
 | `DbMigratorConsts.UndoSnapshotsDirectoryName` | `"_undo"` |
-| `DbMigratorConsts.RuntimeStateDirectoryName` | `.db-migrator-runtime-state` |
+| `DbMigratorConsts.RuntimeStateDirectoryName` | `".db-migrator-runtime-state"` |
 | `DbMigratorConsts.UndoLockFileName` | `".undo.lock"` |
 | `DbMigratorConsts.UndoNotSupportedMarker` | `"-- UNDO_NOT_SUPPORTED_OR_DETERMINISTIC"` |
 | `DbMigratorConsts.UndoCorrelationPrefix` | `"-- undo: "` |
 | `DbMigratorConsts.IoTrxLockFileName` | `".io-trx.lock"` |
 | `DbMigratorConsts.IoTrxBackupDirectoryName` | `".io-trx.bak"` |
+
+### MSBuild Auto-Copy of Migration Scripts
+
+`SharpPersistence.Migrator` ships MSBuild targets that automatically copy `DbMigrator/Scripts/**/*.sql` (excluding `*.undo.sql`) and `db-migrator-runlist*.jsonc` to your build and publish output directories (`CopyToOutputDirectory=PreserveNewest`). To opt out (for example, when packaging scripts separately), set:
+
+```xml
+<PropertyGroup>
+  <SharpPersistenceAutoCopyMigrationScripts>false</SharpPersistenceAutoCopyMigrationScripts>
+</PropertyGroup>
+```
+
+### `IDbMigrator` Runtime Surface
+
+In addition to `MigrateAsync(...)` and `UndoAsync(...)`, `IDbMigrator` exposes `GetStatusAsync(...)`, `CanConnectToDatabaseAsync(...)`, `HasPendingMigrationAsync(...)`, `EnsureHistoryTableAsync(...)`, `GetAppliedMigrationsAsync(...)`, and `GetPendingMigrationsAsync(...)` for embedding migration orchestration, health checks, and CI gates directly in C# hosts.
 
 See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for a detailed guide and examples of reordering scripts with `db-migrator-runlist.overrides.jsonc`.
 

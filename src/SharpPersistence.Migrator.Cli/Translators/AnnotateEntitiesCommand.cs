@@ -46,8 +46,9 @@ internal sealed class AnnotateEntitiesSettings : CliSettingsBase
 
 internal sealed class AnnotateEntitiesCommand : Command<AnnotateEntitiesSettings>
 {
-    public override int Execute(CommandContext context, AnnotateEntitiesSettings settings)
+    public override int Execute(CommandContext context, AnnotateEntitiesSettings settings, CancellationToken cancellationToken)
     {
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var result = CliStatus.Run(
             "Scanning and annotating entity classes...",
             () => EntityAnnotator.AnnotateDirectory(
@@ -55,7 +56,8 @@ internal sealed class AnnotateEntitiesCommand : Command<AnnotateEntitiesSettings
                 settings.EntityGroupName,
                 settings.EntityGroupNamespace,
                 settings.ReadOnly,
-                settings.DryRun));
+                settings.DryRun,
+                cancellationToken: ct));
 
         var attrDisplay = settings.ReadOnly
             ? $"[{result.MarkerAttribute.AttributeShortName}(ReadOnly = true)]"

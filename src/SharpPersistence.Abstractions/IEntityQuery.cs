@@ -1,6 +1,6 @@
 using System.Linq.Expressions;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 /// <summary>
 /// Composable read query over an entity type.
@@ -18,6 +18,4 @@ public interface IEntityQuery<T> : IProjectedEntityQuery<T>
     IEntityQuery<T> IgnoreQueryFilters();
 
     IEntityQuery<T> IgnoreQueryFilters(IReadOnlyCollection<string> filterKeys);
-
-    new IEntityQuery<T> OffsetPaginate(int page, int limit);
 }

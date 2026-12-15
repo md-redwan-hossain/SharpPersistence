@@ -112,13 +112,19 @@ public abstract class ColumnBuilderBase<TBuilder>
     public TBuilder HasConversion(Type providerClrType)
     {
         Definition.ProviderClrType = providerClrType;
+        Definition.ValueConverter = null;
         return Self;
     }
 
     public TBuilder ValueGeneratedOnAdd(bool isIdentity = true)
     {
         Definition.IsIdentity = isIdentity;
-        Definition.ValueGenerated = isIdentity ? ValueGenerationMode.OnAdd : ValueGenerationMode.Default;
+        if (!isIdentity)
+        {
+            Definition.IdentityOptions = null;
+        }
+
+        Definition.ValueGenerated = ValueGenerationMode.OnAdd;
         return Self;
     }
 
@@ -153,6 +159,7 @@ public abstract class ColumnBuilderBase<TBuilder>
     public TBuilder ValueGeneratedOnAddOrUpdate()
     {
         Definition.IsIdentity = false;
+        Definition.IdentityOptions = null;
         Definition.ValueGenerated = ValueGenerationMode.OnAddOrUpdate;
         return Self;
     }
@@ -161,6 +168,8 @@ public abstract class ColumnBuilderBase<TBuilder>
     {
         Definition.IsRowVersion = true;
         Definition.IsConcurrencyToken = true;
+        Definition.IsIdentity = false;
+        Definition.IdentityOptions = null;
         Definition.ValueGenerated = ValueGenerationMode.OnAddOrUpdate;
         return Self;
     }

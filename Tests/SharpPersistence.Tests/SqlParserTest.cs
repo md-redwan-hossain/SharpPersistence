@@ -1,5 +1,4 @@
 using System.Reflection;
-using SharpPersistence.Abstractions;
 using SharpPersistence.Parsers;
 using Shouldly;
 
@@ -247,5 +246,69 @@ public class SqlParserTest
         parsed["OracleDollarIdent"].ShouldContain("SYS$USERS$TEMP");
         parsed["PostgresArrayWithSpace"].ShouldContain("ARRAY ['a]b', 'c]d']");
         parsed["TrailingQuery"].ShouldContain("SELECT 1;");
+    }
+
+    [Fact]
+    public void ParseFromString_HandlesQuotesInsideBrackets_AndNonNestedBlockCommentsForOracle()
+    {
+        const string sql = """
+            -- #start# BracketLiterals
+            SELECT arr["a]b"], ARRAY[$$x]y$$], arr[N'p]q'] FROM t;
+            -- #end# BracketLiterals
+
+            -- #start# OracleNonNestedComment
+            /* outer /* inner */
+            SELECT 42 FROM dual;
+            -- #end# OracleNonNestedComment
+
+            -- #start# AfterComment
+            SELECT 99;
+            -- #end# AfterComment
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql);
+        parsed.Count().ShouldBe(3);
+        parsed["BracketLiterals"].ShouldContain("ARRAY[$$x]y$$]");
+        parsed["OracleNonNestedComment"].ShouldContain("SELECT 42 FROM dual;");
+        parsed["AfterComment"].ShouldContain("SELECT 99;");
+    }
+
+    [Fact]
+    public void ParseFromString_StripsTrailingLineCommentsOnStartAndEndTags()
+    {
+        const string sql = """
+            -- #start# GetUsers -- main query
+            SELECT id, name FROM users;
+            -- #end# GetUsers -- end of query
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql);
+        parsed.Count().ShouldBe(1);
+        parsed["GetUsers"].ShouldContain("SELECT id, name FROM users;");
+    }
+
+    [Fact]
+    public void ParseFromString_HandlesPostgresUnicodeStringInsideArrayBrackets_AndOptionalNestedBlockComments()
+    {
+        const string sql = """
+            -- #start# UnicodeArray
+            SELECT ARRAY[U&'hello]world\0021', U&'second'] AS items;
+            -- #end# UnicodeArray
+
+            -- #start# NestedCommentQuery
+            /* outer
+               /* inner
+            -- #end# NestedCommentQuery
+               */
+            still commented out
+            */
+            SELECT 123;
+            -- #end# NestedCommentQuery
+            """;
+
+        var parsed = new SqlParser().ParseFromString(sql, allowNestedBlockComments: true);
+        parsed.Count().ShouldBe(2);
+        parsed["UnicodeArray"].ShouldContain("ARRAY[U&'hello]world\\0021', U&'second']");
+        parsed["NestedCommentQuery"].ShouldContain("SELECT 123;");
     }
 }

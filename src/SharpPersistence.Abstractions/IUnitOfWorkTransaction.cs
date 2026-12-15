@@ -1,6 +1,6 @@
 using System.Data.Common;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 public interface IUnitOfWorkTransaction : IDisposable, IAsyncDisposable
 {

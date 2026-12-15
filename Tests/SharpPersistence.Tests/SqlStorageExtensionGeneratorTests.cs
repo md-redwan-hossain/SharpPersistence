@@ -4,7 +4,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
-using SharpPersistence.Abstractions;
 using SharpPersistence.Generators;
 
 namespace SharpPersistence.Tests;
@@ -124,7 +123,7 @@ public sealed class SqlStorageExtensionGeneratorTests
             """;
 
         const string callerCode = """
-            using SharpPersistence.Abstractions;
+            using SharpPersistence;
             using MyApp.Billing;
 
             namespace Caller;
@@ -161,11 +160,11 @@ public sealed class SqlStorageExtensionGeneratorTests
         var generatedCode = generatedTree.GetText(TestContext.Current.CancellationToken).ToString();
 
         Assert.Contains("namespace MyApp.Billing;", generatedCode);
-        Assert.Contains("public static string GetCustomerBalanceSql(this global::SharpPersistence.Abstractions.IParsedSqlStorage storage)", generatedCode);
+        Assert.Contains("public static string GetCustomerBalanceSql(this global::SharpPersistence.IParsedSqlStorage storage)", generatedCode);
         Assert.Contains("=> storage[\"get_customer_balance\"];", generatedCode);
-        Assert.Contains("public static string GetInsertOrderSql(this global::SharpPersistence.Abstractions.IParsedSqlStorage storage)", generatedCode);
-        Assert.Contains("public static string GetBalanceSql(this global::SharpPersistence.Abstractions.IParsedSqlStorage storage)", generatedCode);
-        Assert.Contains("public static string GetMonthlyRevenueSql(this global::SharpPersistence.Abstractions.IParsedSqlStorage storage)", generatedCode);
+        Assert.Contains("public static string GetInsertOrderSql(this global::SharpPersistence.IParsedSqlStorage storage)", generatedCode);
+        Assert.Contains("public static string GetBalanceSql(this global::SharpPersistence.IParsedSqlStorage storage)", generatedCode);
+        Assert.Contains("public static string GetMonthlyRevenueSql(this global::SharpPersistence.IParsedSqlStorage storage)", generatedCode);
         Assert.DoesNotContain("/// <summary>", generatedCode);
         Assert.DoesNotContain("Queries/Billing.sql", generatedCode);
         Assert.DoesNotContain("SqlTags", generatedCode);

@@ -40,31 +40,15 @@ internal static class RoslynSymbolHelper
         return false;
     }
 
-    public static bool IsMarkedReadOnly(
-        INamedTypeSymbol entitySym,
-        INamedTypeSymbol? defaultEntityAttr,
-        INamedTypeSymbol? genericEntityAttr)
+    public static bool AreAllEntityAttributesReadOnly(INamedTypeSymbol entitySym)
     {
-        if (defaultEntityAttr is null && genericEntityAttr is null)
-        {
-            return false;
-        }
-
         var hasEntityAttr = false;
         foreach (var attr in entitySym.GetAttributes())
         {
             var attrClass = attr.AttributeClass;
-            if (attrClass is null)
-            {
-                continue;
-            }
-
-            var isEntityAttr =
-                (defaultEntityAttr is not null && SymbolEqualityComparer.Default.Equals(attrClass, defaultEntityAttr)) ||
-                (genericEntityAttr is not null && attrClass.IsGenericType &&
-                 SymbolEqualityComparer.Default.Equals(attrClass.OriginalDefinition, genericEntityAttr));
-
-            if (isEntityAttr)
+            if (attrClass is not null &&
+                string.Equals(attrClass.Name, "EntityAttribute", StringComparison.Ordinal) &&
+                NamespaceEquals(attrClass.ContainingNamespace, "SharpPersistence.Attributes"))
             {
                 hasEntityAttr = true;
                 if (!GetNamedBool(attr, KnownNames.AttributeProperties.ReadOnly, out _))
@@ -116,14 +100,14 @@ internal static class RoslynSymbolHelper
         INamedTypeSymbol groupSym)
     {
         var isDefaultGroup = groupSym.Name is "EntityAttribute" or "DefaultEntityGroup" &&
-                             NamespaceEquals(groupSym.ContainingNamespace, "SharpPersistence.Abstractions.Attributes");
+                             NamespaceEquals(groupSym.ContainingNamespace, "SharpPersistence.Attributes");
 
         foreach (var attr in entitySym.GetAttributes())
         {
             var attrClass = attr.AttributeClass;
             if (attrClass is null ||
                 !string.Equals(attrClass.Name, "EntityAttribute", StringComparison.Ordinal) ||
-                !NamespaceEquals(attrClass.ContainingNamespace, "SharpPersistence.Abstractions.Attributes"))
+                !NamespaceEquals(attrClass.ContainingNamespace, "SharpPersistence.Attributes"))
             {
                 continue;
             }
@@ -195,7 +179,7 @@ internal static class RoslynSymbolHelper
                 ? (current.TypeKind == TypeKind.Struct ? "partial record struct" : "partial record")
                 : current.TypeKind switch
                 {
-                    TypeKind.Struct => "partial struct",
+                    TypeKind.Struct => current.IsRefLikeType ? "ref partial struct" : "partial struct",
                     TypeKind.Interface => "partial interface",
                     _ => "partial class"
                 };

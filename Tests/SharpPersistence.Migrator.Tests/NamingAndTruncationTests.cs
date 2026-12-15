@@ -1,7 +1,9 @@
 using System.Text;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
+using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
+using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Tests;
@@ -93,5 +95,74 @@ public sealed class NamingAndTruncationTests
 
         var explicitTable = schema.Tables.Single(t => t.EntityName.EndsWith(nameof(ExplicitNameItem), StringComparison.Ordinal));
         Assert.Equal("custom_singular", explicitTable.TableName);
+    }
+
+    private sealed class LongRenameEntity
+    {
+        public int Id { get; set; }
+        public string Value { get; set; } = string.Empty;
+    }
+
+    private sealed class LongRenameV1Config : IEntityConfiguration<LongRenameEntity>
+    {
+        public const string LongOldTable = "enterprise_customer_billing_subscription_adjustment_audit_ledger_entries_v1";
+        public const string LongOldColumn = "enterprise_customer_billing_subscription_adjustment_audit_description_text_v1";
+
+        public void Configure(EntityBuilder<LongRenameEntity> builder)
+        {
+            builder.ToTable(LongOldTable);
+            builder.HasKey(x => x.Id);
+            builder.Property(x => x.Value).HasColumnName(LongOldColumn);
+        }
+    }
+
+    private sealed class LongRenameV2Config : IEntityConfiguration<LongRenameEntity>
+    {
+        public void Configure(EntityBuilder<LongRenameEntity> builder)
+        {
+            builder.ToTable("billing_ledger_entries")
+                .HasPreviousTableName(LongRenameV1Config.LongOldTable);
+            builder.HasKey(x => x.Id);
+            builder.Property(x => x.Value)
+                .HasColumnName("audit_description")
+                .HasPreviousColumnName(LongRenameV1Config.LongOldColumn);
+        }
+    }
+
+    private sealed class LongRenameV1Registry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry) =>
+            registry.Map<LongRenameEntity, LongRenameV1Config>();
+    }
+
+    private sealed class LongRenameV2Registry : IEntityRegistry
+    {
+        public void Configure(IEntityRegistryBuilder registry) =>
+            registry.Map<LongRenameEntity, LongRenameV2Config>();
+    }
+
+    [Fact]
+    public void SchemaFinalizer_TruncatesPreviousTableAndColumnNames_SoLongRenamesEmitRenameInsteadOfDropCreate()
+    {
+        var reg1 = new LongRenameV1Registry();
+        var reg2 = new LongRenameV2Registry();
+
+        var v1Model = SchemaScanner.ScanRegistry(reg1, SqlDialect.PostgreSql, SqlIdentifierCase.LowerSnakeCase, [reg1]);
+        var v2Model = SchemaScanner.ScanRegistry(reg2, SqlDialect.PostgreSql, SqlIdentifierCase.LowerSnakeCase, [reg2]);
+
+        var expectedTruncatedTable = NamingFormatter.TruncateIdentifier(LongRenameV1Config.LongOldTable, SqlDialect.PostgreSql);
+        var expectedTruncatedCol = NamingFormatter.TruncateIdentifier(LongRenameV1Config.LongOldColumn, SqlDialect.PostgreSql);
+
+        var v2Table = Assert.Single(v2Model.Tables);
+        Assert.Equal(expectedTruncatedTable, v2Table.PreviousTableName);
+        Assert.Equal(expectedTruncatedCol, v2Table.Columns.Single(c => c.PropertyName == nameof(LongRenameEntity.Value)).PreviousColumnName);
+
+        var v1Diff = StandaloneSchemaDiffer.GenerateDiff(v1Model, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+        var v2Diff = StandaloneSchemaDiffer.GenerateDiff(v2Model, v1Diff.UpdatedSnapshotJson, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+
+        Assert.Contains($"RENAME TO \"billing_ledger_entries\"", v2Diff.SqlScript);
+        Assert.Contains($"RENAME COLUMN \"{expectedTruncatedCol}\" TO \"audit_description\"", v2Diff.SqlScript);
+        Assert.DoesNotContain("DROP TABLE", v2Diff.SqlScript);
+        Assert.DoesNotContain("DROP COLUMN", v2Diff.SqlScript);
     }
 }

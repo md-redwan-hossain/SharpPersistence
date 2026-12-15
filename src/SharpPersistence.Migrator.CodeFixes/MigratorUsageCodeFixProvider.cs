@@ -34,7 +34,7 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         {
             var node = root.FindNode(diagnostic.Location.SourceSpan, getInnermostNodeForTie: true);
             if (node.FirstAncestorOrSelf<InvocationExpressionSyntax>() is not { } invocation ||
-                invocation.Expression is not (MemberAccessExpressionSyntax or MemberBindingExpressionSyntax))
+                !CanSafelyRemoveInvocation(invocation))
             {
                 continue;
             }
@@ -76,10 +76,17 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
                     return document.WithSyntaxRoot(root.ReplaceNode(condAccess, chainReplacement));
                 }
 
-                if (condAccess.Parent is ExpressionStatementSyntax condStmt)
+                if (condAccess.Parent is ExpressionStatementSyntax condStmt &&
+                    condAccess.Expression is not (InvocationExpressionSyntax or ConditionalAccessExpressionSyntax))
                 {
-                    var removedRoot = root.RemoveNode(condStmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
-                    return document.WithSyntaxRoot(removedRoot);
+                    return document.WithSyntaxRoot(RemoveOrEmptyStatement(root, condStmt));
+                }
+
+                if (condAccess.Parent is LambdaExpressionSyntax condLambda &&
+                    condAccess.Expression is not (InvocationExpressionSyntax or ConditionalAccessExpressionSyntax))
+                {
+                    var updatedLambda = condLambda.WithBody(SyntaxFactory.Block()).WithAdditionalAnnotations(Formatter.Annotation);
+                    return document.WithSyntaxRoot(root.ReplaceNode(condLambda, updatedLambda));
                 }
 
                 var condReplacement = condAccess.Expression
@@ -107,8 +114,7 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
         {
             if (invocation.Parent is ExpressionStatementSyntax stmt)
             {
-                var removedRoot = root.RemoveNode(stmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
-                return document.WithSyntaxRoot(removedRoot);
+                return document.WithSyntaxRoot(RemoveOrEmptyStatement(root, stmt));
             }
 
             if (invocation.Parent is LambdaExpressionSyntax lambda)
@@ -123,5 +129,45 @@ public sealed class MigratorUsageCodeFixProvider : CodeFixProvider
             .WithAdditionalAnnotations(Formatter.Annotation);
 
         return document.WithSyntaxRoot(root.ReplaceNode(invocation, replacement));
+    }
+
+    private static SyntaxNode RemoveOrEmptyStatement(SyntaxNode root, ExpressionStatementSyntax stmt)
+    {
+        if (stmt.Parent is not (BlockSyntax or SwitchSectionSyntax))
+        {
+            var emptyBlock = SyntaxFactory.Block()
+                .WithLeadingTrivia(stmt.GetLeadingTrivia())
+                .WithTrailingTrivia(stmt.GetTrailingTrivia())
+                .WithAdditionalAnnotations(Formatter.Annotation);
+            return root.ReplaceNode(stmt, emptyBlock);
+        }
+
+        return root.RemoveNode(stmt, SyntaxRemoveOptions.KeepLeadingTrivia) ?? root;
+    }
+
+    private static bool CanSafelyRemoveInvocation(InvocationExpressionSyntax invocation)
+    {
+        if (invocation.Expression is MemberBindingExpressionSyntax)
+        {
+            return true;
+        }
+
+        if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
+        {
+            return false;
+        }
+
+        // Chained on another invocation (e.g., b.Property(x => x.Name).IsRequired()) is safe to unwrap.
+        if (memberAccess.Expression is InvocationExpressionSyntax)
+        {
+            return true;
+        }
+
+        // Standalone statement, lambda body, or fluent receiver for another member access is safe.
+        return invocation.Parent is
+            ExpressionStatementSyntax or
+            LambdaExpressionSyntax or
+            MemberAccessExpressionSyntax or
+            ConditionalAccessExpressionSyntax;
     }
 }

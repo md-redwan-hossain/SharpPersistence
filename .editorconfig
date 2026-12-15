@@ -1,0 +1,8 @@
+root = true
+
+[*.cs]
+# Enforce System.Threading.Lock on .NET 9+ (automatically inactive on netstandard2.0)
+dotnet_diagnostic.IDE0330.severity = warning
+
+# Enforce [GeneratedRegex] on .NET 7+ (automatically inactive on netstandard2.0)
+dotnet_diagnostic.SYSLIB1045.severity = warning

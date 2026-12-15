@@ -1,5 +1,5 @@
 using System.Data.Common;
-using System.Reflection;
+using System.Text.RegularExpressions;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
@@ -7,7 +7,7 @@ using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Services;
 
-internal sealed class DbMigrator : IDbMigrator
+internal sealed partial class DbMigrator : IDbMigrator
 {
     private readonly DbMigratorOptions _options;
     private readonly IServiceProvider _serviceProvider;
@@ -165,37 +165,17 @@ internal sealed class DbMigrator : IDbMigrator
         Guid? toScriptId = null)
     {
         ValidateMigrationTarget(steps, toScriptId);
-        await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
 
         if (dryRun)
         {
+            await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
+            MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
             progress?.Report("Checking pending migrations...");
             return await GetPendingMigrationsAsync(steps, toScriptId, cancellationToken).ConfigureAwait(false);
         }
 
+        // Fast fail-fast before opening a DB connection; re-checked under the DB lock below.
         MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
-
-        var scripts = _scriptStore.DiscoverScripts();
-        var targetIndex = ResolveTargetScriptIndex(scripts, toScriptId);
-        string[]? precomputedChecksums = null;
-        if (scripts.Count > 0)
-        {
-            progress?.Report($"Verifying checksums for {scripts.Count} migration script(s)...");
-            precomputedChecksums = new string[scripts.Count];
-            await Parallel.ForEachAsync(
-                Enumerable.Range(0, scripts.Count),
-                new ParallelOptions
-                {
-                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
-                    CancellationToken = cancellationToken
-                },
-                async (idx, ct) =>
-                {
-                    precomputedChecksums[idx] = await MigrationScriptStore
-                        .ComputeFileSha256Async(scripts[idx].FullPath, ct)
-                        .ConfigureAwait(false);
-                }).ConfigureAwait(false);
-        }
 
         progress?.Report("Connecting to database and acquiring migration lock...");
         await using var conn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -205,6 +185,32 @@ internal sealed class DbMigrator : IDbMigrator
         try
         {
             migrationLock = await _dialect.AcquireLockAsync(conn, _options, cancellationToken).ConfigureAwait(false);
+
+            await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
+            MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
+
+            var scripts = _scriptStore.DiscoverScripts();
+            var targetIndex = ResolveTargetScriptIndex(scripts, toScriptId);
+            string[]? precomputedChecksums = null;
+            if (scripts.Count > 0)
+            {
+                progress?.Report($"Verifying checksums for {scripts.Count} migration script(s)...");
+                precomputedChecksums = new string[scripts.Count];
+                await Parallel.ForEachAsync(
+                    Enumerable.Range(0, scripts.Count),
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
+                        CancellationToken = cancellationToken
+                    },
+                    async (idx, ct) =>
+                    {
+                        precomputedChecksums[idx] = await MigrationScriptStore
+                            .ComputeFileSha256Async(scripts[idx].FullPath, ct)
+                            .ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+            }
+
             var historyExists = await _historyStore.HistoryTableExistsAsync(conn, cancellationToken).ConfigureAwait(false);
             var applied = historyExists
                 ? await _historyStore.ReadAppliedAsync(conn, cancellationToken).ConfigureAwait(false)
@@ -546,6 +552,18 @@ internal sealed class DbMigrator : IDbMigrator
                     var commitIdx = -1;
                     for (var j = i + 1; j < statements.Count; j++)
                     {
+                        if (IsTransactionBeginStatement(statements[j]))
+                        {
+                            throw new InvalidOperationException(
+                                "Migration script contains a nested BEGIN transaction statement before the previous BEGIN was closed.");
+                        }
+
+                        if (SqlTransactionScanner.IsTransactionRollbackStatement(statements[j]))
+                        {
+                            throw new InvalidOperationException(
+                                "Migration script contains an explicit ROLLBACK/ABORT inside a BEGIN block, which is not supported in migration scripts.");
+                        }
+
                         if (IsTransactionCommitStatement(statements[j]))
                         {
                             commitIdx = j;
@@ -599,9 +617,14 @@ internal sealed class DbMigrator : IDbMigrator
                 {
                     await ExecuteWithLockRetryAsync(async ct =>
                     {
-                        if (isConcurrent && _options.Dialect == SharpPersistence.Enums.SqlDialect.PostgreSql)
+                        if (isConcurrent)
                         {
-                            await TryDropInvalidPostgresConcurrentIndexAsync(conn, stmt, ct).ConfigureAwait(false);
+                            await _dialect.CleanupInvalidConcurrentIndexAsync(
+                                conn,
+                                stmt,
+                                _options.CommandTimeoutSeconds,
+                                ResolveCommandTimeoutSeconds(isConcurrentStatement: true),
+                                ct).ConfigureAwait(false);
                         }
 
                         await using var execCmd = conn.CreateCommand();
@@ -631,10 +654,7 @@ internal sealed class DbMigrator : IDbMigrator
     internal static bool TryParseConcurrentIndexTarget(string stmt, out string? schema, out string indexName)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(stmt);
-        var match = System.Text.RegularExpressions.Regex.Match(
-            sanitized,
-            @"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""(?:""""|[^""])+""|[A-Za-z_][A-Za-z0-9_$]*)",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var match = ConcurrentIndexTargetRegex().Match(sanitized);
         if (!match.Success)
         {
             schema = null;
@@ -649,69 +669,6 @@ internal sealed class DbMigrator : IDbMigrator
             ? match.Groups[3].Value.Replace("\"\"", "\"", StringComparison.Ordinal)
             : match.Groups[4].Success ? match.Groups[4].Value.ToLowerInvariant() : null;
         return true;
-    }
-
-    private async Task TryDropInvalidPostgresConcurrentIndexAsync(
-        DbConnection conn,
-        string stmt,
-        CancellationToken ct)
-    {
-        if (!TryParseConcurrentIndexTarget(stmt, out var schema, out var indexName))
-        {
-            return;
-        }
-
-        await using var checkCmd = conn.CreateCommand();
-        checkCmd.CommandTimeout = _options.CommandTimeoutSeconds;
-        checkCmd.CommandText = schema is null
-            ? """
-              SELECT n.nspname, c.relname
-              FROM pg_catalog.pg_index i
-              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-              WHERE n.nspname = current_schema() AND c.relname = @idx AND NOT i.indisvalid
-              LIMIT 1;
-              """
-            : """
-              SELECT n.nspname, c.relname
-              FROM pg_catalog.pg_index i
-              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
-              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-              WHERE n.nspname = @sch AND c.relname = @idx AND NOT i.indisvalid
-              LIMIT 1;
-              """;
-        var pIdx = checkCmd.CreateParameter();
-        pIdx.ParameterName = "@idx";
-        pIdx.Value = indexName;
-        checkCmd.Parameters.Add(pIdx);
-        if (schema is not null)
-        {
-            var pSch = checkCmd.CreateParameter();
-            pSch.ParameterName = "@sch";
-            pSch.Value = schema;
-            checkCmd.Parameters.Add(pSch);
-        }
-
-        string? invalidSchema = null;
-        string? invalidIndex = null;
-        await using (var reader = await checkCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
-        {
-            if (await reader.ReadAsync(ct).ConfigureAwait(false))
-            {
-                invalidSchema = reader.GetString(0);
-                invalidIndex = reader.GetString(1);
-            }
-        }
-
-        if (invalidSchema is not null && invalidIndex is not null)
-        {
-            var qSchema = invalidSchema.Replace("\"", "\"\"", StringComparison.Ordinal);
-            var qIndex = invalidIndex.Replace("\"", "\"\"", StringComparison.Ordinal);
-            await using var dropCmd = conn.CreateCommand();
-            dropCmd.CommandTimeout = ResolveCommandTimeoutSeconds(isConcurrentStatement: true);
-            dropCmd.CommandText = $"DROP INDEX CONCURRENTLY IF EXISTS \"{qSchema}\".\"{qIndex}\";";
-            await dropCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        }
     }
 
     private async Task ExecuteStatementBatchInTransactionAsync(
@@ -972,14 +929,16 @@ internal sealed class DbMigrator : IDbMigrator
     public Task<DoctorReport> DiagnoseAsync(
         string? registryFilter = null,
         bool checkDatabase = false,
-        CancellationToken ct = default) =>
-        DiagnoseAsync(registryFilter, checkDatabase, progress: null, ct);
+        CancellationToken ct = default,
+        bool includeInvalidRoutineDetails = true) =>
+        DiagnoseAsync(registryFilter, checkDatabase, progress: null, ct, includeInvalidRoutineDetails);
 
     public Task<DoctorReport> DiagnoseAsync(
         string? registryFilter,
         bool checkDatabase,
         IProgress<string>? progress,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool includeInvalidRoutineDetails = true)
     {
         var doctor = new MigrationDoctor(
             _options,
@@ -988,7 +947,22 @@ internal sealed class DbMigrator : IDbMigrator
             _scriptStore,
             _historyStore,
             _driftVerifier);
-        return doctor.DiagnoseAsync(registryFilter, checkDatabase, ct, progress);
+        return doctor.DiagnoseAsync(registryFilter, checkDatabase, ct, progress, includeInvalidRoutineDetails);
+    }
+
+    internal async Task<InvalidRoutinePage> ReadInvalidRoutinesPageAsync(
+        string? registryFilter,
+        InvalidRoutineQuery query,
+        CancellationToken ct = default)
+    {
+        if (!_dialect.SupportsInvalidRoutineCheck)
+        {
+            return InvalidRoutinePage.Empty;
+        }
+
+        var schemas = DoctorDatabaseValidator.ExtractSchemasForRoutineCheck(_options, registryFilter, preScannedModels: null);
+        await using var conn = await _connectionOpener.OpenAsync(ct).ConfigureAwait(false);
+        return await _dialect.ReadInvalidRoutinesPageAsync(conn, schemas, query, ct).ConfigureAwait(false);
     }
 
     internal string ResolveMigrationsDirectory() => _scriptStore.ResolveMigrationsDirectory();
@@ -1094,6 +1068,9 @@ internal sealed class DbMigrator : IDbMigrator
         public int StatementNumber { get; } = statementNumber;
         public string SqlSnippet { get; } = sqlSnippet;
     }
+
+    [GeneratedRegex(@"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""(?:""""|[^""])+""|[A-Za-z_][A-Za-z0-9_$]*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ConcurrentIndexTargetRegex();
 }
 
 internal sealed record EfCoreHistorySyncResult(IReadOnlyList<string> SyncedScripts, int TranslatedScriptCount, IReadOnlyList<string> DiscoveredTables, int TotalEfCoreMigrationIds, int AlreadySyncedCount);

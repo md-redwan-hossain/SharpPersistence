@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import {
   AlertTriangle,
   Check,
@@ -9,6 +10,7 @@ import {
   Loader2,
   PanelLeft,
   RefreshCw,
+  Search,
   Terminal,
   Wrench,
 } from "lucide-react";
@@ -18,14 +20,14 @@ import {
   UiRepairFilesSchema,
   UiRepairScanSchema,
   type UiRepairFileItem,
-  type UiRepairRegistry,
   type UiRepairScan,
 } from "../schemas/apiSchemas";
+import { ChunkedSqlViewer } from "./ChunkedSqlViewer";
 import { RunlistDdlPanel } from "./RunlistDdlPanel";
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
-import { SqlCodeBlock } from "./ui/sql-code-block";
+import { PaginationBar } from "./ui/pagination-bar";
 
 type Selection =
   | { kind: "all" }
@@ -42,11 +44,17 @@ export function RepairView({ scan, onScanLoaded }: Props) {
   const [scanError, setScanError] = useState<string | null>(null);
   const [files, setFiles] = useState<UiRepairFileItem[]>([]);
   const [selection, setSelection] = useState<Selection>({ kind: "all" });
-  const [fileSql, setFileSql] = useState<string>("");
-  const [fileLoading, setFileLoading] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const { copied: copiedCmd, copy: copyCli } = useCopyToClipboard(1800);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [limit, setLimit] = useState(50);
+
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(id);
+  }, [search]);
 
   const loadFiles = async (signal?: AbortSignal) => {
     try {
@@ -58,7 +66,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
   };
 
   const scanAbortRef = useRef<AbortController | null>(null);
-  const userPickedSelectionRef = useRef(false);
+  const hasScannedRef = useRef(Boolean(scan && scan.connected && !scan.error));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,51 +77,42 @@ export function RepairView({ scan, onScanLoaded }: Props) {
     };
   }, []);
 
-  useEffect(() => {
-    if (selection.kind !== "file") {
-      return;
-    }
+  const activeRegistryFilter = selection.kind === "registry" ? selection.registryName : undefined;
 
-    const controller = new AbortController();
-    setFileLoading(true);
-    setFileError(null);
-    fetch(API_ROUTES.repairFileSql(selection.fileName), { signal: controller.signal })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.text();
-      })
-      .then((text) => {
-        setFileSql(text);
-        setFileLoading(false);
-      })
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        setFileError(err instanceof Error ? err.message : String(err));
-        setFileLoading(false);
-      });
-
-    return () => controller.abort();
-  }, [selection]);
-
-  const runLiveScan = async () => {
+  const runLiveScan = async (opts?: {
+    registry?: string | null;
+    search?: string;
+    offset?: number;
+    limit?: number;
+    refresh?: boolean;
+  }) => {
     scanAbortRef.current?.abort();
     const controller = new AbortController();
     scanAbortRef.current = controller;
-    userPickedSelectionRef.current = false;
+
+    const nextRegistry = opts && "registry" in opts ? opts.registry ?? undefined : activeRegistryFilter;
+    const nextSearch = opts?.search ?? debouncedSearch;
+    const nextOffset = opts?.offset ?? offset;
+    const nextLimit = opts?.limit ?? limit;
 
     setScanning(true);
     setScanError(null);
     try {
-      const data = await fetchValidatedJson(API_ROUTES.repairScan(), UiRepairScanSchema, controller.signal);
+      const data = await fetchValidatedJson(
+        API_ROUTES.repairScan({
+          registry: nextRegistry,
+          search: nextSearch || undefined,
+          offset: nextOffset,
+          limit: nextLimit,
+          refresh: opts?.refresh,
+          includeSql: false,
+        }),
+        UiRepairScanSchema,
+        controller.signal
+      );
       if (controller.signal.aborted) return;
+      hasScannedRef.current = Boolean(data.connected && !data.error);
       onScanLoaded(data);
-      if (!userPickedSelectionRef.current) {
-        if (data.registriesWithMissing.length > 0) {
-          setSelection({ kind: "registry", registryName: data.registriesWithMissing[0].registryName });
-        } else {
-          setSelection({ kind: "all" });
-        }
-      }
       await loadFiles(controller.signal);
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -125,30 +124,35 @@ export function RepairView({ scan, onScanLoaded }: Props) {
     }
   };
 
+  useEffect(() => {
+    if (!hasScannedRef.current || selection.kind === "file") return;
+    setOffset(0);
+    void runLiveScan({
+      registry: activeRegistryFilter ?? null,
+      search: debouncedSearch,
+      offset: 0,
+      limit,
+      refresh: false,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedSearch]);
+
+  const registryCounts: [string, number][] = scan?.missingCountsByRegistry
+    ? Object.entries(scan.missingCountsByRegistry).sort(([a], [b]) => a.localeCompare(b))
+    : (scan?.registriesWithMissing ?? []).map((r) => [r.registryName, r.missingObjects.length]);
+
   const totalMissing = scan
-    ? scan.registriesWithMissing.reduce((acc, r) => acc + r.missingObjects.length, 0)
+    ? scan.totalMissingCount || scan.registriesWithMissing.reduce((acc, r) => acc + r.missingObjects.length, 0)
     : 0;
 
-  const activeRegistry: UiRepairRegistry | null =
-    selection.kind === "registry" && scan
-      ? scan.registriesWithMissing.find((r) => r.registryName === selection.registryName) ?? null
-      : null;
+  const filteredMissing = scan ? scan.filteredMissingCount : 0;
 
   const cliCommand =
-    selection.kind === "registry" && activeRegistry
-      ? `db-migrator repair --registry ${activeRegistry.registryName}`
+    selection.kind === "registry"
+      ? `db-migrator repair --registry ${selection.registryName}`
       : "db-migrator repair";
 
-  const copyCliCommand = () => {
-    if (!navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(cliCommand).then(
-      () => {
-        setCopiedCmd(true);
-        window.setTimeout(() => setCopiedCmd(false), 1800);
-      },
-      () => {},
-    );
-  };
+  const copyCliCommand = () => copyCli(cliCommand);
 
   const sidebarContent = (
     <div className="flex flex-col h-full p-2 space-y-3 overflow-y-auto">
@@ -162,7 +166,10 @@ export function RepairView({ scan, onScanLoaded }: Props) {
               variant="ghost"
               size="icon"
               disabled={scanning}
-              onClick={() => void runLiveScan()}
+              onClick={() => {
+                setOffset(0);
+                void runLiveScan({ offset: 0, refresh: true });
+              }}
               title="Re-scan live database"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
@@ -174,7 +181,11 @@ export function RepairView({ scan, onScanLoaded }: Props) {
           variant={scan ? "outline" : "default"}
           className="w-full justify-center gap-1.5 text-xs"
           disabled={scanning}
-          onClick={() => void runLiveScan()}
+          onClick={() => {
+            setSelection({ kind: "all" });
+            setOffset(0);
+            void runLiveScan({ registry: null, offset: 0, refresh: Boolean(scan) });
+          }}
         >
           {scanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
           {scanning ? "Scanning Live DB..." : scan ? "Re-scan Live DB" : "Scan Live DB"}
@@ -183,16 +194,18 @@ export function RepairView({ scan, onScanLoaded }: Props) {
 
       {scan && scan.connected && !scan.error && (
         <>
-          {scan.registriesWithMissing.length > 0 && (
+          {registryCounts.length > 0 && (
             <div className="space-y-0.5">
               <div className="px-2 text-xs font-semibold text-muted-foreground">
-                Needs Repair ({scan.registriesWithMissing.length})
+                Needs Repair ({registryCounts.length})
               </div>
-              {scan.registriesWithMissing.length > 1 && (
+              {registryCounts.length > 1 && (
                 <button
                   onClick={() => {
                     setSelection({ kind: "all" });
+                    setOffset(0);
                     setMobileOpen(false);
+                    void runLiveScan({ registry: null, offset: 0, refresh: false });
                   }}
                   className={`w-full text-left px-2.5 py-2 rounded-md text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
                     selection.kind === "all"
@@ -204,15 +217,16 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                   <span className="font-mono text-[11px] tabular-nums shrink-0 opacity-80">{totalMissing}</span>
                 </button>
               )}
-              {scan.registriesWithMissing.map((reg) => {
-                const isActive = selection.kind === "registry" && selection.registryName === reg.registryName;
+              {registryCounts.map(([regName, count]) => {
+                const isActive = selection.kind === "registry" && selection.registryName === regName;
                 return (
                   <button
-                    key={reg.registryName}
+                    key={regName}
                     onClick={() => {
-                      userPickedSelectionRef.current = true;
-                      setSelection({ kind: "registry", registryName: reg.registryName });
+                      setSelection({ kind: "registry", registryName: regName });
+                      setOffset(0);
                       setMobileOpen(false);
+                      void runLiveScan({ registry: regName, offset: 0, refresh: false });
                     }}
                     className={`w-full text-left px-2.5 py-2 rounded-md text-xs flex items-center justify-between gap-2 transition cursor-pointer ${
                       isActive
@@ -222,10 +236,10 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
                       <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                      <span className="truncate">{reg.registryName}</span>
+                      <span className="truncate">{regName}</span>
                     </span>
                     <span className="font-mono text-[11px] tabular-nums shrink-0 opacity-80">
-                      {reg.missingObjects.length}
+                      {count}
                     </span>
                   </button>
                 );
@@ -267,7 +281,6 @@ export function RepairView({ scan, onScanLoaded }: Props) {
               <button
                 key={f.fileName}
                 onClick={() => {
-                  userPickedSelectionRef.current = true;
                   setSelection({ kind: "file", fileName: f.fileName });
                   setMobileOpen(false);
                 }}
@@ -288,20 +301,10 @@ export function RepairView({ scan, onScanLoaded }: Props) {
     </div>
   );
 
-  const displayedItems =
-    selection.kind === "registry" && activeRegistry
-      ? activeRegistry.missingObjects
-      : scan?.registriesWithMissing.flatMap((r) => r.missingObjects) ?? [];
-
-  const displayedSql =
-    selection.kind === "registry" && activeRegistry
-      ? activeRegistry.repairSql
-      : scan?.combinedRepairSql ?? "";
+  const displayedItems = scan?.registriesWithMissing.flatMap((r) => r.missingObjects) ?? [];
 
   const headerTitle =
-    selection.kind === "registry" && activeRegistry
-      ? activeRegistry.registryName
-      : "All Missing Objects";
+    selection.kind === "registry" ? selection.registryName : "All Missing Objects";
 
   return (
     <div className="flex min-h-[calc(100vh-115px)] relative">
@@ -352,18 +355,17 @@ export function RepairView({ scan, onScanLoaded }: Props) {
               checkLiveUrl={API_ROUTES.repairFileCheckLive(selection.fileName)}
               showHistoryBadge={false}
             />
-            <CardContent className="pt-4">
-              {fileLoading ? (
-                <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Loading repair script...
-                </div>
-              ) : fileError ? (
-                <div className="text-xs text-rose-500">{fileError}</div>
-              ) : (
-                <SqlCodeBlock code={fileSql} />
-              )}
-            </CardContent>
+            <ChunkedSqlViewer
+              cacheKey={`repair-file:${selection.fileName}`}
+              chunkUrl={(chunkOffset, chunkLines) =>
+                API_ROUTES.repairFileSqlChunk(selection.fileName, chunkOffset, chunkLines)
+              }
+              rawUrl={API_ROUTES.repairFileSqlRaw(selection.fileName)}
+              searchUrl={(q, fromLine, maxMatches) =>
+                API_ROUTES.repairFileSqlSearch(selection.fileName, q, fromLine, maxMatches)
+              }
+              emptyLabel="Repair script is empty."
+            />
           </Card>
         ) : scanError || (scan && (!scan.connected || scan.error)) ? (
           <Card className="max-w-3xl mx-auto">
@@ -413,7 +415,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                 <div className="flex items-center gap-2">
                   <h2 className="text-base font-semibold">{headerTitle}</h2>
                   <Badge variant="warning" className="text-[11px]">
-                    {displayedItems.length} missing
+                    {filteredMissing} missing
                   </Badge>
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5">
@@ -423,57 +425,107 @@ export function RepairView({ scan, onScanLoaded }: Props) {
                 </p>
               </div>
 
-              <div className="flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs">
-                <Terminal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                <code className="font-mono text-[11px]">{cliCommand}</code>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6 ml-1"
-                  onClick={copyCliCommand}
-                  title="Copy CLI command to save to _repairs/"
-                >
-                  {copiedCmd ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Filter missing objects..."
+                    className="h-8 pl-8 pr-2.5 rounded-md border border-border bg-background text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring w-48"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs">
+                  <Terminal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                  <code className="font-mono text-[11px]">{cliCommand}</code>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 ml-1"
+                    onClick={copyCliCommand}
+                    title="Copy CLI command to save to _repairs/"
+                  >
+                    {copiedCmd ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                  </Button>
+                </div>
               </div>
             </div>
 
             <Card>
               <CardHeader className="py-3">
                 <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Missing Objects ({displayedItems.length})
+                  Missing Objects ({filteredMissing})
                 </CardTitle>
               </CardHeader>
               <CardContent className="pt-0 divide-y divide-border">
-                {displayedItems.map((item, idx) => (
-                  <div key={`${item.scriptId}-${item.objectType}-${item.target}-${idx}`} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Badge variant="outline" className="text-[10px] font-mono uppercase shrink-0">
-                        {item.objectType}
-                      </Badge>
-                      <span className="font-mono text-xs font-medium truncate">{item.target}</span>
-                    </div>
-                    <div className="text-[11px] text-muted-foreground font-mono flex flex-wrap items-center gap-1.5">
-                      <span>{item.scriptId}</span>
-                      <span>·</span>
-                      <span>{item.registryName}</span>
-                      <span>[{item.displayMigrationName}]</span>
-                      <span>[{item.timestampUtc}]</span>
-                    </div>
+                {displayedItems.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-muted-foreground">
+                    No missing objects match the current search.
                   </div>
-                ))}
+                ) : (
+                  displayedItems.map((item, idx) => (
+                    <div key={`${item.scriptId}-${item.objectType}-${item.target}-${idx}`} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Badge variant="outline" className="text-[10px] font-mono uppercase shrink-0">
+                          {item.objectType}
+                        </Badge>
+                        <span className="font-mono text-xs font-medium truncate">{item.target}</span>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground font-mono flex flex-wrap items-center gap-1.5">
+                        <span>{item.scriptId}</span>
+                        <span>·</span>
+                        <span>{item.registryName}</span>
+                        <span>[{item.displayMigrationName}]</span>
+                        <span>[{item.timestampUtc}]</span>
+                      </div>
+                    </div>
+                  ))
+                )}
               </CardContent>
+              <PaginationBar
+                offset={offset}
+                limit={limit}
+                filteredCount={filteredMissing}
+                returnedCount={displayedItems.length}
+                itemLabel="missing objects"
+                loading={scanning}
+                onOffsetChange={(nextOffset) => {
+                  setOffset(nextOffset);
+                  void runLiveScan({ offset: nextOffset, refresh: false });
+                }}
+                onLimitChange={(nextLimit) => {
+                  setLimit(nextLimit);
+                  setOffset(0);
+                  void runLiveScan({ offset: 0, limit: nextLimit, refresh: false });
+                }}
+                className="px-6 py-2.5 border-t border-border bg-muted/20"
+              />
             </Card>
 
-            <Card>
+            <Card className="overflow-hidden">
               <CardHeader className="py-3">
                 <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Repair SQL Preview (Idempotent · Read-only)
                 </CardTitle>
               </CardHeader>
-              <CardContent className="pt-0">
-                <SqlCodeBlock code={displayedSql} />
-              </CardContent>
+              <ChunkedSqlViewer
+                cacheKey={`repair-scan:${activeRegistryFilter ?? "ALL"}:${debouncedSearch}:${scan.elapsedMs}:${filteredMissing}`}
+                chunkUrl={(chunkOffset, chunkLines) =>
+                  API_ROUTES.repairScanSqlChunk(activeRegistryFilter, debouncedSearch || undefined, chunkOffset, chunkLines)
+                }
+                rawUrl={API_ROUTES.repairScanSqlRaw(activeRegistryFilter, debouncedSearch || undefined)}
+                searchUrl={(q, fromLine, maxMatches) =>
+                  API_ROUTES.repairScanSqlSearch(
+                    activeRegistryFilter,
+                    debouncedSearch || undefined,
+                    q,
+                    fromLine,
+                    maxMatches
+                  )
+                }
+                emptyLabel="No repair SQL generated for the current filter."
+              />
             </Card>
           </div>
         )}

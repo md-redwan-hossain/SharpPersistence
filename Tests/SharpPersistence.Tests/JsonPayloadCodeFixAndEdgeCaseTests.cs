@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 using SharpPersistence.Abstractions.CodeFixes;
 using SharpPersistence.Abstractions.Generators;
 using Shouldly;
@@ -71,7 +71,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
         var source = """
             using System;
             using System.Collections.Generic;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             [assembly: RegisterJsonPayload<DateOnly>]
 
@@ -123,7 +123,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     public async Task CodeFix_Adds_Bind_Method_To_Semicolon_And_Context_Binders()
     {
         var semicolonSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -139,7 +139,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
 
         var contextSource = """
             using System.Collections.Generic;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -157,10 +157,10 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     }
 
     [Fact]
-    public async Task CodeFix_Does_Not_Add_Duplicate_Bind_When_Invalid_Bind_Exists()
+    public async Task CodeFix_Fixes_Invalid_Bind_InPlace_Without_Adding_Duplicate()
     {
         var constrainedSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -172,8 +172,12 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
             """;
 
         var (actions, fixedText) = await ApplyCodeFixAsync(constrainedSource);
-        actions.ShouldBeEmpty();
-        fixedText.ShouldBeNull();
+        actions.Length.ShouldBe(1);
+        actions[0].Title.ShouldBe("Fix Bind<T> method signature");
+        fixedText.ShouldNotBeNull();
+        fixedText.ShouldNotContain("where T");
+        fixedText.IndexOf("Bind<T>", StringComparison.Ordinal)
+            .ShouldBe(fixedText.LastIndexOf("Bind<T>", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -181,7 +185,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     {
         var source = """
             using System.Collections.Generic;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -221,13 +225,15 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     }
 
     [Fact]
-    public void Reports_SPJP001_For_Array_In_RegisterJsonPayload_And_Respects_DisableDiscovery()
+    public void Accepts_Valid_Array_And_Reports_SPJP001_For_Invalid_Array_Element_And_Respects_DisableDiscovery()
     {
         var ct = TestContext.Current.CancellationToken;
         var arraySource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using System;
+            using SharpPersistence.Attributes;
 
             [assembly: RegisterJsonPayload<int[]>]
+            [assembly: RegisterJsonPayload<IDisposable[]>]
             """;
 
         var arrayCompilation = CSharpCompilation.Create(
@@ -238,10 +244,11 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
 
         GeneratorDriver arrayDriver = CSharpGeneratorDriver.Create(new JsonPayloadGenerator());
         arrayDriver = arrayDriver.RunGeneratorsAndUpdateCompilation(arrayCompilation, out _, out _, ct);
-        arrayDriver.GetRunResult().Diagnostics.ShouldContain(d => d.Id == "SPJP001");
+        var arrayDiagnostics = arrayDriver.GetRunResult().Diagnostics;
+        arrayDiagnostics.Count(d => d.Id == "SPJP001").ShouldBe(1);
 
         var disabledSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             [assembly: DisableJsonPayloadDiscovery]
 
@@ -279,7 +286,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     {
         var ct = TestContext.Current.CancellationToken;
         var internalSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -306,7 +313,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
         output.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
 
         var fileSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -336,7 +343,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
         var ct = TestContext.Current.CancellationToken;
         var source = """
             using System;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 

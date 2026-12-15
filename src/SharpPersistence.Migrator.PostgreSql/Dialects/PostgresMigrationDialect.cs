@@ -1,4 +1,3 @@
-using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Services;
 using System.Data.Common;
 using System.Security.Cryptography;
@@ -21,8 +20,10 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public ISqlDialectGenerator CreateDdlGenerator() => new PostgresDialectGenerator();
 
-    public string NormalizeSchemaName(string? schema) =>
+    internal static string NormalizeSchema(string? schema) =>
         string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
+
+    public string NormalizeSchemaName(string? schema) => NormalizeSchema(schema);
 
     public Task<Dictionary<(string Schema, string Table), LiveTableObjects>> ReadLiveTableObjectsAsync(
         DbConnection conn,
@@ -44,23 +45,12 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         return t == typeof(short) ? "smallint" : t == typeof(int) ? "integer" : "bigint";
     }
 
-    public IEnumerable<string> SplitScriptStatements(string sql)
-    {
-        if (!DbMigrator.ContainsNonOuterTransactionalControl(sql))
-        {
-            yield return sql;
-            yield break;
-        }
+    public IEnumerable<string> SplitScriptStatements(string sql) =>
+        SplitTopLevelStatements(sql);
 
-        // PostgreSQL rejects CONCURRENTLY/VACUUM inside multi-statement implicit transaction batches and requires
-        // splitting multi-transaction blocks (e.g., AddEnumValueOp); respect comments, quotes, and BEGIN ATOMIC blocks.
-        foreach (var stmt in SplitTopLevelStatements(sql))
-        {
-            yield return stmt;
-        }
-    }
+    public IEnumerable<string> SplitTopLevelStatements(string sql) => SplitStatements(sql);
 
-    public IEnumerable<string> SplitTopLevelStatements(string sql)
+    public static IEnumerable<string> SplitStatements(string sql)
     {
         var start = 0;
         var inSingleQuote = false;
@@ -171,7 +161,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             if (c == '\'') { inSingleQuote = true; inEscapeString = false; prevWord = null; continue; }
             if (c == '"') { inDoubleQuote = true; prevWord = null; continue; }
 
-            if (c == '$' && TryReadDollarTag(sql, i, out var tag))
+            if (c == '$' && SqlDdlPatterns.TryReadDollarTag(sql, i, out var tag))
             {
                 dollarTag = tag;
                 i += tag.Length - 1;
@@ -240,26 +230,6 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         }
     }
 
-    private static bool TryReadDollarTag(string sql, int start, out string tag)
-    {
-        tag = string.Empty;
-        if (start >= sql.Length || sql[start] != '$') return false;
-        var end = start + 1;
-        while (end < sql.Length && (char.IsLetterOrDigit(sql[end]) || sql[end] == '_'))
-        {
-            if (end == start + 1 && char.IsDigit(sql[end])) return false;
-            end++;
-        }
-
-        if (end < sql.Length && sql[end] == '$')
-        {
-            tag = sql[start..(end + 1)];
-            return true;
-        }
-
-        return false;
-    }
-
     public string FormatEmptyMigration(string migrationName) =>
         $"-- Empty migration: {migrationName}{Environment.NewLine}BEGIN;{Environment.NewLine}{Environment.NewLine}-- Add custom SQL here{Environment.NewLine}{Environment.NewLine}COMMIT;{Environment.NewLine}";
 
@@ -324,7 +294,13 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
             var prevNl = span[..lineEnd].LastIndexOfAny('\r', '\n');
             var lineStart = prevNl < 0 ? 0 : prevNl + 1;
-            var trimmed = StripTrailingLineComment(StripTrailingBlockComments(span[lineStart..lineEnd], ref inBlockComment)).Trim();
+            var lineSpan = span[lineStart..lineEnd];
+            if (!inBlockComment)
+            {
+                lineSpan = StripTrailingLineCommentOutsideBlock(lineSpan);
+            }
+
+            var trimmed = StripTrailingLineComment(StripTrailingBlockComments(lineSpan, ref inBlockComment)).Trim();
             if (!inBlockComment && trimmed.Length > 0)
             {
                 hasCommit = SqlTransactionScanner.IsTransactionCommitStatement(trimmed.ToString());
@@ -365,6 +341,77 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
     {
         var idx = line.IndexOf("--", StringComparison.Ordinal);
         return idx >= 0 ? line[..idx] : line;
+    }
+
+    private static ReadOnlySpan<char> StripTrailingLineCommentOutsideBlock(ReadOnlySpan<char> line)
+    {
+        var inSingle = false;
+        var inDouble = false;
+        var inBlock = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            var next = i + 1 < line.Length ? line[i + 1] : '\0';
+            if (inBlock)
+            {
+                if (c == '*' && next == '/')
+                {
+                    inBlock = false;
+                    i++;
+                }
+
+                continue;
+            }
+
+            if (inSingle)
+            {
+                if (c == '\'' && next == '\'')
+                {
+                    i++;
+                }
+                else if (c == '\'')
+                {
+                    inSingle = false;
+                }
+
+                continue;
+            }
+
+            if (inDouble)
+            {
+                if (c == '"' && next == '"')
+                {
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inDouble = false;
+                }
+
+                continue;
+            }
+
+            if (c == '-' && next == '-')
+            {
+                return line[..i];
+            }
+
+            if (c == '/' && next == '*')
+            {
+                inBlock = true;
+                i++;
+            }
+            else if (c == '\'')
+            {
+                inSingle = true;
+            }
+            else if (c == '"')
+            {
+                inDouble = true;
+            }
+        }
+
+        return line;
     }
 
     private static ReadOnlySpan<char> StripLeadingBlockComments(ReadOnlySpan<char> line, ref bool inBlockComment)
@@ -674,6 +721,13 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
     private static string NormalizeNonArrayTypeName(string trimmed)
     {
         var lower = trimmed.ToLowerInvariant().Replace(", ", ",", StringComparison.Ordinal);
+        var parenIdx = lower.IndexOf('(', StringComparison.Ordinal);
+        if (parenIdx > 0 && char.IsWhiteSpace(lower[parenIdx - 1]))
+        {
+            var basePart = lower[..parenIdx].TrimEnd();
+            lower = basePart + lower[parenIdx..];
+        }
+
         if (lower.StartsWith("varchar(", StringComparison.Ordinal))
         {
             return "character varying" + lower["varchar".Length..];
@@ -682,6 +736,11 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         if (lower.StartsWith("char(", StringComparison.Ordinal))
         {
             return "character" + lower["char".Length..];
+        }
+
+        if (lower.StartsWith("bpchar(", StringComparison.Ordinal))
+        {
+            return "character" + lower["bpchar".Length..];
         }
 
         if (lower.StartsWith("decimal(", StringComparison.Ordinal))
@@ -730,7 +789,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             "float8" or "float" => "double precision",
             "varbit" => "bit varying",
             "varchar" => "character varying",
-            "char" => "character(1)",
+            "char" or "bpchar" => "character(1)",
             "decimal" => "numeric",
             "timestamptz" => "timestamp with time zone",
             "timestamp" => "timestamp without time zone",
@@ -744,14 +803,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             return normalized;
         }
 
-        if (trimmed.Contains('"', StringComparison.Ordinal))
+        if (trimmed.Contains('"', StringComparison.Ordinal) || trimmed.Contains('.', StringComparison.Ordinal))
         {
             var parts = trimmed.Split('.', 2);
             if (parts.Length == 2)
             {
                 var schemaPart = UnquoteIfSimpleLowercase(parts[0]);
                 var typePart = UnquoteIfSimpleLowercase(parts[1]);
-                return string.Equals(schemaPart, "public", StringComparison.Ordinal)
+                return string.Equals(schemaPart, "public", StringComparison.OrdinalIgnoreCase)
                     ? typePart
                     : $"{schemaPart}.{typePart}";
             }
@@ -768,6 +827,88 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         CancellationToken ct) =>
         PostgresPermissionChecker.CheckAsync(conn, requirements, ct);
 
+    public async Task CleanupInvalidConcurrentIndexAsync(
+        DbConnection conn,
+        string statement,
+        int checkTimeoutSeconds,
+        int dropTimeoutSeconds,
+        CancellationToken ct)
+    {
+        if (!DbMigrator.TryParseConcurrentIndexTarget(statement, out var schema, out var indexName))
+        {
+            return;
+        }
+
+        await using var checkCmd = conn.CreateCommand();
+        checkCmd.CommandTimeout = checkTimeoutSeconds;
+        checkCmd.CommandText = schema is null
+            ? """
+              SELECT n.nspname, c.relname
+              FROM pg_catalog.pg_index i
+              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = current_schema() AND c.relname = @idx AND NOT i.indisvalid
+              LIMIT 1;
+              """
+            : """
+              SELECT n.nspname, c.relname
+              FROM pg_catalog.pg_index i
+              JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = @sch AND c.relname = @idx AND NOT i.indisvalid
+              LIMIT 1;
+              """;
+        var pIdx = checkCmd.CreateParameter();
+        pIdx.ParameterName = "@idx";
+        pIdx.Value = indexName;
+        checkCmd.Parameters.Add(pIdx);
+        if (schema is not null)
+        {
+            var pSch = checkCmd.CreateParameter();
+            pSch.ParameterName = "@sch";
+            pSch.Value = schema;
+            checkCmd.Parameters.Add(pSch);
+        }
+
+        string? invalidSchema = null;
+        string? invalidIndex = null;
+        await using (var reader = await checkCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            if (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                invalidSchema = reader.GetString(0);
+                invalidIndex = reader.GetString(1);
+            }
+        }
+
+        if (invalidSchema is not null && invalidIndex is not null)
+        {
+            var qSchema = invalidSchema.Replace("\"", "\"\"", StringComparison.Ordinal);
+            var qIndex = invalidIndex.Replace("\"", "\"\"", StringComparison.Ordinal);
+            await using var dropCmd = conn.CreateCommand();
+            dropCmd.CommandTimeout = dropTimeoutSeconds;
+            dropCmd.CommandText = $"DROP INDEX CONCURRENTLY IF EXISTS \"{qSchema}\".\"{qIndex}\";";
+            await dropCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private static readonly HashSet<string> PostgresReservedKeywords = new(StringComparer.Ordinal)
+    {
+        "all", "analyse", "analyze", "and", "any", "array", "as", "asc", "asymmetric",
+        "authorization", "binary", "both", "case", "cast", "check", "collate", "collation",
+        "column", "concurrently", "constraint", "create", "cross", "current_catalog",
+        "current_date", "current_role", "current_schema", "current_time", "current_timestamp",
+        "current_user", "default", "deferrable", "desc", "distinct", "do", "else", "end",
+        "except", "false", "fetch", "for", "foreign", "freeze", "from", "full", "grant",
+        "group", "having", "ilike", "in", "initially", "inner", "intersect", "into", "is",
+        "isnull", "join", "lateral", "leading", "left", "like", "limit", "localtime",
+        "localtimestamp", "natural", "not", "notnull", "null", "offset", "on", "only", "or",
+        "order", "outer", "overlaps", "placing", "primary", "references", "returning", "right",
+        "select", "session_user", "similar", "some", "symmetric", "system_user", "table",
+        "tablesample", "then", "to", "trailing", "true", "type", "union", "unique", "user",
+        "using", "variadic", "verbose", "when", "where", "window", "with"
+    };
+
     private static string UnquoteIfSimpleLowercase(string identifier)
     {
         var t = identifier.Trim();
@@ -776,11 +917,12 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             var inner = t[1..^1].Replace("\"\"", "\"");
             var isSimpleLower = inner.Length > 0 &&
                                 (char.IsLower(inner[0]) || inner[0] == '_') &&
-                                inner.All(c => char.IsLower(c) || char.IsDigit(c) || c == '_');
+                                inner.All(c => char.IsLower(c) || char.IsDigit(c) || c == '_') &&
+                                !PostgresReservedKeywords.Contains(inner);
             return isSimpleLower ? inner : t;
         }
 
-        return t;
+        return t.ToLowerInvariant();
     }
 
     public async Task ApplyTransactionTimeoutsAsync(
@@ -938,6 +1080,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                             $"[{regName}] Column '{table.QualifiedName}.{col.ColumnName}' is a VIRTUAL generated column, which requires PostgreSQL 18+ (connected server: {serverVersion}).",
                             Hint: "Use HasComputedColumnSql(..., stored: true) on PostgreSQL 17 and earlier, or upgrade to PostgreSQL 18+."));
                     }
+
+                    if (major < 12 && !string.IsNullOrWhiteSpace(col.ComputedColumnSql) && col.IsComputedStored)
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Column '{table.QualifiedName}.{col.ColumnName}' is a STORED generated column, which requires PostgreSQL 12+ (connected server: {serverVersion}).",
+                            Hint: "Upgrade to PostgreSQL 12+ or replace the generated column with a trigger/view."));
+                    }
                 }
 
                 foreach (var ix in table.Indexes)
@@ -949,6 +1099,14 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
                             $"[{regName}] Index '{ix.Name}' on '{table.QualifiedName}' uses AreNullsDistinct(false) (NULLS NOT DISTINCT), which requires PostgreSQL 15+ (connected server: {serverVersion}).",
                             Hint: "Upgrade to PostgreSQL 15+ or remove AreNullsDistinct(false)."));
                     }
+
+                    if (major < 11 && ix.IncludedPropertyNames is { Count: > 0 })
+                    {
+                        items.Add(new DoctorCheckItem(
+                            DoctorSeverity.Error,
+                            $"[{regName}] Index '{ix.Name}' on '{table.QualifiedName}' uses INCLUDE (...) covering columns, which requires PostgreSQL 11+ (connected server: {serverVersion}).",
+                            Hint: "Upgrade to PostgreSQL 11+ or remove IncludeProperties(...) from the index."));
+                    }
                 }
             }
         }
@@ -956,7 +1114,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         return items;
     }
 
-    private static bool TryParseMajorVersion(string? serverVersion, out int major)
+    internal static bool TryParseMajorVersion(string? serverVersion, out int major)
     {
         major = 0;
         if (string.IsNullOrWhiteSpace(serverVersion))

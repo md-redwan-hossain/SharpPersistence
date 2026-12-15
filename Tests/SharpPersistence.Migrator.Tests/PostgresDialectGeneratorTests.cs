@@ -58,6 +58,28 @@ public sealed class PostgresDialectGeneratorTests
         Assert.Contains("role IN ('admin', 'user')", sql);
     }
 
+    [Fact]
+    public void RenameTable_SchemaMoveAndRename_RenamesInOldSchemaBeforeMoving_WithTempFallback()
+    {
+        var sql = _generator.GenerateSql([new RenameTableOp("public", "orders", "sales", "customer_orders")]);
+
+        // Single guarded DO block checking EXISTS(public.orders) AND NOT EXISTS(sales.customer_orders)
+        var doCount = sql.Split("DO $$", StringSplitOptions.None).Length - 1;
+        Assert.Equal(1, doCount);
+        Assert.Contains("n.nspname = 'public' AND t.relname = 'orders'", sql);
+        Assert.Contains("n.nspname = 'sales' AND t.relname = 'customer_orders'", sql);
+        Assert.DoesNotContain("n.nspname = 'sales' AND t.relname = 'orders'", sql);
+
+        // Primary branch: rename inside old schema first, then SET SCHEMA
+        var renameIdx = sql.IndexOf("ALTER TABLE \"public\".\"orders\" RENAME TO \"customer_orders\";", StringComparison.Ordinal);
+        var moveIdx = sql.IndexOf("ALTER TABLE \"public\".\"customer_orders\" SET SCHEMA \"sales\";", StringComparison.Ordinal);
+        Assert.True(renameIdx >= 0 && moveIdx > renameIdx);
+
+        // Fallback branch when public.customer_orders already exists: rename via temp name
+        Assert.Contains("n.nspname = 'public' AND t.relname = 'customer_orders'", sql);
+        Assert.Contains("__sp_mv_", sql);
+    }
+
     private sealed class SearchUser
     {
         public Guid Id { get; set; }
@@ -403,7 +425,7 @@ public sealed class PostgresDialectGeneratorTests
                 new ColumnSchema { ColumnName = "id", SqlType = "bigint", IsNullable = false, IsIdentity = true, DefaultValueSql = "1" })
         ]);
 
-        Assert.Contains("COMMIT;\r\n\r\nBEGIN;", sql.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+        Assert.True(sql.IndexOf("ADD VALUE", StringComparison.Ordinal) >= 0 && sql.IndexOf("BEGIN;", StringComparison.Ordinal) > sql.IndexOf("ADD VALUE", StringComparison.Ordinal));
         Assert.Contains("DO $__sp_do__$", sql);
         Assert.Contains("END $__sp_do__$;", sql);
         Assert.DoesNotContain("SET DEFAULT (1);", sql);

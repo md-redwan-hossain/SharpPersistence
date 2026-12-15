@@ -6,7 +6,6 @@ using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Diffing;
-using SharpPersistence.Migrator.EfCore;
 using SharpPersistence.Migrator.EfCore.PostgreSql;
 using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
@@ -182,7 +181,7 @@ public sealed class OwnsOneTests
 
         var tableDef = SchemaScanner.BuildSingleTableDefinition(
             typeof(Order),
-            typeof(InvalidOptionalOwnedOrderConfig),
+            MappedEntityRegistration.Create<Order>(new InvalidOptionalOwnedOrderConfig()),
             null,
             options.Dialect,
             options.IdentifierCase,

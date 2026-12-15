@@ -41,7 +41,10 @@ public class SqlExpressionBuilder
     public string NestedSeparator { get; init; } = "_";
     public Func<string, string?>? ColumnNameResolver { get; init; }
 
-    internal SqlRenderContext Context => new(Dialect, IdentifierCase, DelimitIdentifiers, NestedSeparator, ColumnNameResolver);
+    private SqlRenderContext? _cachedContext;
+
+    internal SqlRenderContext Context =>
+        _cachedContext ??= new(Dialect, IdentifierCase, DelimitIdentifiers, NestedSeparator, ColumnNameResolver);
 
     /// <summary>
     /// Creates an entity-scoped column builder for <typeparamref name="TEntity"/>.

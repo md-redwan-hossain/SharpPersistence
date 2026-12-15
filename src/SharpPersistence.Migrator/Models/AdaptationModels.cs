@@ -13,9 +13,12 @@ internal sealed record AdaptedTableReport(
     string QualifiedName,
     IReadOnlyList<AdaptedColumnMismatch> ColumnMismatches,
     IReadOnlyList<AdaptedUnmappedColumn> UnmappedColumns,
-    IReadOnlyList<AdaptedConstraintSuggestion> ConstraintSuggestions)
+    IReadOnlyList<AdaptedConstraintSuggestion> ConstraintSuggestions,
+    string? LiveTableName = null,
+    bool IsTableNameCaseMismatch = false)
 {
     public bool IsAligned =>
+        !IsTableNameCaseMismatch &&
         ColumnMismatches.Count == 0 &&
         UnmappedColumns.Count == 0 &&
         ConstraintSuggestions.Count == 0;
@@ -30,7 +33,9 @@ internal sealed record AdaptedColumnMismatch(
     bool LiveIsNullable,
     bool IsTypeMismatch,
     bool IsNullabilityMismatch,
-    string ConfigSnippet);
+    string ConfigSnippet,
+    string? LiveColumnName = null,
+    bool IsNameCaseMismatch = false);
 
 internal sealed record AdaptedUnmappedColumn(
     string ColumnName,

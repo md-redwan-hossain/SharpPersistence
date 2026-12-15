@@ -84,7 +84,8 @@ internal static class UndoSnapshotPatchBuilder
         bool isDeferredDropScript,
         bool pairedWithOtherGlobalScript,
         IMigrationDialect dialect,
-        Guid? pairedPreGlobalScriptId = null)
+        Guid? pairedPreGlobalScriptId = null,
+        Guid? pairedDeferredScriptId = null)
     {
         var patch = new UndoSnapshotPatch
         {
@@ -94,7 +95,10 @@ internal static class UndoSnapshotPatchBuilder
             GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
             PostSnapshotChecksum = pairedWithOtherGlobalScript
                 ? null
-                : SnapshotJsonSerializer.ComputeSha256(updatedGlobalJson)
+                : SnapshotJsonSerializer.ComputeSha256(updatedGlobalJson),
+            PairedDeferredScriptId = pairedDeferredScriptId is { } defId && defId != Guid.Empty
+                ? defId.ToString("N")
+                : null
         };
 
         var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new DbMigratorModel();
@@ -127,7 +131,8 @@ internal static class UndoSnapshotPatchBuilder
         string snapshotName,
         string? existingSnapshotJson,
         string generatedUpSql,
-        string? updatedSnapshotJson = null)
+        string? updatedSnapshotJson = null,
+        string? renamedFromSnapshot = null)
     {
         var postJson = updatedSnapshotJson ?? existingSnapshotJson;
         return new UndoSnapshotPatch
@@ -135,6 +140,7 @@ internal static class UndoSnapshotPatchBuilder
             ScriptId = scriptId.ToString("N"),
             SnapshotName = snapshotName,
             SnapshotExistedBefore = existingSnapshotJson is not null,
+            RenamedFromSnapshot = renamedFromSnapshot,
             GeneratedUpChecksum = SnapshotJsonSerializer.ComputeSha256(generatedUpSql),
             PostSnapshotChecksum = postJson is not null
                 ? SnapshotJsonSerializer.ComputeSha256(postJson)
@@ -184,7 +190,7 @@ internal static class UndoSnapshotPatchBuilder
             ?? StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
             ?? new DbMigratorModel { Dialect = dialect };
 
-        ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
+        var savedHints = ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
 
         try
         {
@@ -210,6 +216,16 @@ internal static class UndoSnapshotPatchBuilder
                 oracleCompat,
                 forwardOperations,
                 oracleOptions);
+        }
+        finally
+        {
+            if (savedHints is not null)
+            {
+                for (var i = savedHints.Count - 1; i >= 0; i--)
+                {
+                    savedHints[i]();
+                }
+            }
         }
     }
 
@@ -439,58 +455,115 @@ internal static class UndoSnapshotPatchBuilder
         };
     }
 
-    private static void ApplyReverseRenameHints(
+    private static List<Action>? ApplyReverseRenameHints(
         DbMigratorModel previousModel,
         IReadOnlyList<SchemaOperation>? forwardOperations,
         SqlDialect dialect)
     {
         if (forwardOperations is null || forwardOperations.Count == 0 || previousModel.Tables.Count == 0)
         {
-            return;
+            return null;
         }
 
         var cmp = dialect == SqlDialect.PostgreSql ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        var tablesByKey = new Dictionary<(string Schema, string Table), TableSchema>();
-        foreach (var t in previousModel.Tables)
-        {
-            var ns = dialect == SqlDialect.PostgreSql && string.IsNullOrWhiteSpace(t.Schema)
-                ? "public"
-                : (t.Schema?.Trim() ?? string.Empty);
-            tablesByKey.TryAdd((dialect == SqlDialect.PostgreSql ? ns : ns.ToUpperInvariant(), dialect == SqlDialect.PostgreSql ? t.TableName : t.TableName.ToUpperInvariant()), t);
-        }
+        var colComparer = dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
-        static (string Schema, string Table) NormKey(SqlDialect d, string? schema, string table)
+        static string NormSchema(SqlDialect d, string? schema)
         {
             var ns = d == SqlDialect.PostgreSql && string.IsNullOrWhiteSpace(schema)
                 ? "public"
                 : (schema?.Trim() ?? string.Empty);
-            return d == SqlDialect.PostgreSql ? (ns, table) : (ns.ToUpperInvariant(), table.ToUpperInvariant());
+            return d == SqlDialect.PostgreSql ? ns : ns.ToUpperInvariant();
         }
 
-        var tablesByNewKey = new Dictionary<(string Schema, string Table), TableSchema>();
+        static (string Schema, string Table) NormKey(SqlDialect d, string? schema, string table)
+        {
+            var ns = NormSchema(d, schema);
+            return d == SqlDialect.PostgreSql ? (ns, table) : (ns, table.ToUpperInvariant());
+        }
+
+        var currentTableAtKey = new Dictionary<(string Schema, string Table), TableSchema>();
+        foreach (var t in previousModel.Tables)
+        {
+            currentTableAtKey.TryAdd(NormKey(dialect, t.Schema, t.TableName), t);
+        }
+
+        var finalTableName = new Dictionary<TableSchema, (string? Schema, string Table)>();
+        var currentColsByTable = new Dictionary<TableSchema, Dictionary<string, ColumnSchema>>();
+        var finalColName = new Dictionary<ColumnSchema, string>();
+
         foreach (var op in forwardOperations)
         {
-            if (op is RenameTableOp rt &&
-                tablesByKey.TryGetValue(NormKey(dialect, rt.OldSchema, rt.OldTableName), out var renamedTable))
+            if (op is RenameTableOp rt)
             {
-                renamedTable.PreviousTableName = rt.NewTableName;
-                renamedTable.PreviousSchema = rt.NewSchema;
-                tablesByNewKey[NormKey(dialect, rt.NewSchema, rt.NewTableName)] = renamedTable;
+                var oldKey = NormKey(dialect, rt.OldSchema, rt.OldTableName);
+                if (currentTableAtKey.TryGetValue(oldKey, out var renamedTable))
+                {
+                    currentTableAtKey.Remove(oldKey);
+                    currentTableAtKey[NormKey(dialect, rt.NewSchema, rt.NewTableName)] = renamedTable;
+                    finalTableName[renamedTable] = (rt.NewSchema, rt.NewTableName);
+                }
             }
             else if (op is RenameColumnOp rc)
             {
                 var key = NormKey(dialect, rc.Schema, rc.TableName);
-                var targetTable = tablesByKey.GetValueOrDefault(key) ?? tablesByNewKey.GetValueOrDefault(key);
-                if (targetTable is not null)
+                if (currentTableAtKey.TryGetValue(key, out var targetTable))
                 {
-                    var oldCol = targetTable.Columns.FirstOrDefault(c => string.Equals(c.ColumnName, rc.OldName, cmp));
-                    if (oldCol is not null)
+                    if (!currentColsByTable.TryGetValue(targetTable, out var colMap))
                     {
-                        oldCol.PreviousColumnName = rc.NewName;
+                        colMap = new Dictionary<string, ColumnSchema>(colComparer);
+                        foreach (var c in targetTable.Columns)
+                        {
+                            colMap.TryAdd(c.ColumnName, c);
+                        }
+                        currentColsByTable[targetTable] = colMap;
+                    }
+
+                    if (colMap.TryGetValue(rc.OldName, out var col))
+                    {
+                        colMap.Remove(rc.OldName);
+                        colMap[rc.NewName] = col;
+                        finalColName[col] = rc.NewName;
                     }
                 }
             }
         }
+
+        List<Action>? restoreActions = null;
+        foreach (var (renamedTable, (newSchema, newTableName)) in finalTableName)
+        {
+            var tableChanged = !string.Equals(newTableName, renamedTable.TableName, cmp) ||
+                               !string.Equals(NormSchema(dialect, newSchema), NormSchema(dialect, renamedTable.Schema), cmp);
+            if (!tableChanged)
+            {
+                continue;
+            }
+
+            var origTableName = renamedTable.PreviousTableName;
+            var origSchema = renamedTable.PreviousSchema;
+            (restoreActions ??= []).Add(() =>
+            {
+                renamedTable.PreviousTableName = origTableName;
+                renamedTable.PreviousSchema = origSchema;
+            });
+
+            renamedTable.PreviousTableName = newTableName;
+            renamedTable.PreviousSchema = newSchema;
+        }
+
+        foreach (var (col, newColName) in finalColName)
+        {
+            if (string.Equals(newColName, col.ColumnName, cmp))
+            {
+                continue;
+            }
+
+            var origColName = col.PreviousColumnName;
+            (restoreActions ??= []).Add(() => col.PreviousColumnName = origColName);
+            col.PreviousColumnName = newColName;
+        }
+
+        return restoreActions;
     }
 
     public static string BuildGlobalUndoSql(
@@ -514,10 +587,11 @@ internal static class UndoSnapshotPatchBuilder
             Extensions = next.Extensions is not null ? [.. next.Extensions] : null
         };
 
-        var prevEnums = (prev.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
-        var nextEnums = (next.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
-        var prevExts = (prev.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
-        var nextExts = (next.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), StringComparer.OrdinalIgnoreCase);
+        var keyComparer = GetKeyComparer(migrationDialect);
+        var prevEnums = (prev.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), keyComparer);
+        var nextEnums = (next.Enums ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), keyComparer);
+        var prevExts = (prev.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), keyComparer);
+        var nextExts = (next.Extensions ?? []).ToDictionary(e => Key(migrationDialect, e.Schema, e.Name), keyComparer);
 
         if (!isDeferredDropScript)
         {
@@ -638,13 +712,14 @@ internal static class UndoSnapshotPatchBuilder
             return snapshotJson;
         }
 
-        var removeByTable = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var keyComparer = GetKeyComparer(dialect);
+        var removeByTable = new Dictionary<string, HashSet<string>>(keyComparer);
         foreach (var op in fkOps)
         {
             var tableKey = Key(dialect, op.Schema, op.TableName);
             if (!removeByTable.TryGetValue(tableKey, out var names))
             {
-                names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                names = new HashSet<string>(keyComparer);
                 removeByTable[tableKey] = names;
             }
 
@@ -699,7 +774,7 @@ internal static class UndoSnapshotPatchBuilder
             return;
         }
 
-        string updatedJson;
+        string? updatedJson;
         if (modelCache is not null)
         {
             if (!modelCache.TryGetValue(snapshotPath, out var model))
@@ -709,42 +784,73 @@ internal static class UndoSnapshotPatchBuilder
             }
 
             ApplyPatchToModel(patch, model, dialect);
-            updatedJson = SnapshotJsonSerializer.SerializeSnapshot(model);
             modelCache.Remove(snapshotPath);
-            modelCache[targetPath] = model;
+            if (IsEmptyGlobalSnapshot(patch, model))
+            {
+                updatedJson = null;
+            }
+            else
+            {
+                updatedJson = SnapshotJsonSerializer.SerializeSnapshot(model);
+                modelCache[targetPath] = model;
+            }
         }
         else
         {
             var currentJson = File.ReadAllText(snapshotPath);
-            updatedJson = ApplyPatchInMemory(patch, currentJson, dialect)!;
+            updatedJson = ApplyPatchInMemory(patch, currentJson, dialect);
+        }
+
+        if (updatedJson is null)
+        {
+            if (File.Exists(snapshotPath))
+            {
+                File.Delete(snapshotPath);
+            }
+
+            return;
         }
 
         Directory.CreateDirectory(snapshotsDir);
         WriteAtomic(targetPath, updatedJson);
 
+        var pathComparison = OperatingSystem.IsLinux()
+            ? StringComparison.Ordinal
+            : StringComparison.OrdinalIgnoreCase;
         if (!string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot) &&
-            !string.Equals(Path.GetFullPath(targetPath), Path.GetFullPath(snapshotPath), StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(Path.GetFullPath(targetPath), Path.GetFullPath(snapshotPath), pathComparison) &&
             File.Exists(snapshotPath))
         {
             File.Delete(snapshotPath);
         }
     }
 
+    private static bool IsEmptyGlobalSnapshot(UndoSnapshotPatch patch, DbMigratorModel model) =>
+        string.Equals(patch.SnapshotName, "_global", StringComparison.OrdinalIgnoreCase) &&
+        model.Tables.Count == 0 &&
+        model.Sequences is not { Count: > 0 } &&
+        model.Enums is not { Count: > 0 } &&
+        model.Extensions is not { Count: > 0 };
+
+    private static StringComparer GetKeyComparer(IMigrationDialect dialect) =>
+        dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
     private static void ApplyPatchToModel(UndoSnapshotPatch patch, DbMigratorModel model, IMigrationDialect dialect)
     {
+        var keyComparer = GetKeyComparer(dialect);
         model.LastScriptId = patch.PreviousLastScriptId;
 
         if (patch.RemoveTables is { Count: > 0 })
         {
-            var removeSet = patch.RemoveTables.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removeSet = patch.RemoveTables.ToHashSet(keyComparer);
             model.Tables.RemoveAll(t => removeSet.Contains(Key(dialect, t.Schema, t.TableName)));
         }
 
-        RestoreItemsInPlace(model.Tables, patch.RestoreTables, t => Key(dialect, t.Schema, t.TableName));
+        RestoreItemsInPlace(model.Tables, patch.RestoreTables, t => Key(dialect, t.Schema, t.TableName), keyComparer);
 
         if (patch.RemoveSequences is { Count: > 0 } && model.Sequences is not null)
         {
-            var removeSet = patch.RemoveSequences.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removeSet = patch.RemoveSequences.ToHashSet(keyComparer);
             model.Sequences.RemoveAll(s => removeSet.Contains(Key(dialect, s.Schema, s.Name)));
             if (model.Sequences.Count == 0)
             {
@@ -755,12 +861,12 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreSequences is { Count: > 0 })
         {
             model.Sequences ??= [];
-            RestoreItemsInPlace(model.Sequences, patch.RestoreSequences, s => Key(dialect, s.Schema, s.Name));
+            RestoreItemsInPlace(model.Sequences, patch.RestoreSequences, s => Key(dialect, s.Schema, s.Name), keyComparer);
         }
 
         if (patch.RemoveEnums is { Count: > 0 } && model.Enums is not null)
         {
-            var removeSet = patch.RemoveEnums.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removeSet = patch.RemoveEnums.ToHashSet(keyComparer);
             model.Enums.RemoveAll(e => removeSet.Contains(Key(dialect, e.Schema, e.Name)));
             if (model.Enums.Count == 0)
             {
@@ -771,12 +877,12 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreEnums is { Count: > 0 })
         {
             model.Enums ??= [];
-            RestoreItemsInPlace(model.Enums, patch.RestoreEnums, e => Key(dialect, e.Schema, e.Name));
+            RestoreItemsInPlace(model.Enums, patch.RestoreEnums, e => Key(dialect, e.Schema, e.Name), keyComparer);
         }
 
         if (patch.RemoveExtensions is { Count: > 0 } && model.Extensions is not null)
         {
-            var removeSet = patch.RemoveExtensions.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removeSet = patch.RemoveExtensions.ToHashSet(keyComparer);
             model.Extensions.RemoveAll(e => removeSet.Contains(Key(dialect, e.Schema, e.Name)));
             if (model.Extensions.Count == 0)
             {
@@ -787,18 +893,22 @@ internal static class UndoSnapshotPatchBuilder
         if (patch.RestoreExtensions is { Count: > 0 })
         {
             model.Extensions ??= [];
-            RestoreItemsInPlace(model.Extensions, patch.RestoreExtensions, e => Key(dialect, e.Schema, e.Name));
+            RestoreItemsInPlace(model.Extensions, patch.RestoreExtensions, e => Key(dialect, e.Schema, e.Name), keyComparer);
         }
     }
 
-    private static void RestoreItemsInPlace<T>(List<T> target, List<T>? restoredItems, Func<T, string> getKey)
+    private static void RestoreItemsInPlace<T>(
+        List<T> target,
+        List<T>? restoredItems,
+        Func<T, string> getKey,
+        StringComparer keyComparer)
     {
         if (restoredItems is not { Count: > 0 })
         {
             return;
         }
 
-        var indexByKey = new Dictionary<string, int>(target.Count, StringComparer.OrdinalIgnoreCase);
+        var indexByKey = new Dictionary<string, int>(target.Count, keyComparer);
         var duplicatesToRemove = default(HashSet<int>);
         for (var i = 0; i < target.Count; i++)
         {
@@ -838,42 +948,8 @@ internal static class UndoSnapshotPatchBuilder
         }
     }
 
-    public static void WriteAtomic(string path, string content)
-    {
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(tempPath, content);
-            const int maxAttempts = 4;
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    File.Move(tempPath, path, overwrite: true);
-                    break;
-                }
-                catch (Exception ex) when (attempt < maxAttempts && ex is IOException or UnauthorizedAccessException)
-                {
-                    Thread.Sleep(25 * attempt);
-                }
-            }
-        }
-        catch
-        {
-            if (File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
-            }
-
-            throw;
-        }
-    }
+    public static void WriteAtomic(string path, string content) =>
+        FileOperationJournal.WriteAtomic(path, content);
 
     private static HashSet<string>? CollectModifiedTableKeys(
         IReadOnlyList<SchemaOperation>? forwardOperations,
@@ -966,11 +1042,21 @@ internal static class UndoSnapshotPatchBuilder
                 case AlterTableStorageParametersOp ats:
                     keys.Add(Key(dialect, ats.Schema, ats.TableName));
                     break;
-                case SetIndexTablespaceOp sit when !string.IsNullOrWhiteSpace(sit.TableName):
-                    keys.Add(Key(dialect, sit.Schema, sit.TableName!));
+                case SetIndexTablespaceOp sit:
+                    if (string.IsNullOrWhiteSpace(sit.TableName))
+                    {
+                        return null;
+                    }
+
+                    keys.Add(Key(dialect, sit.Schema, sit.TableName));
                     break;
-                case AlterIndexStorageParametersOp aisp when !string.IsNullOrWhiteSpace(aisp.TableName):
-                    keys.Add(Key(dialect, aisp.Schema, aisp.TableName!));
+                case AlterIndexStorageParametersOp aisp:
+                    if (string.IsNullOrWhiteSpace(aisp.TableName))
+                    {
+                        return null;
+                    }
+
+                    keys.Add(Key(dialect, aisp.Schema, aisp.TableName));
                     break;
             }
         }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Clock, Database, FileCode2, Filter, Loader2, RefreshCw, Search } from "lucide-react";
 import { API_ROUTES } from "../lib/apiRoutes";
 import {
@@ -15,7 +15,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent } from "./ui/card";
 import { Combobox } from "./ui/combobox";
 import { Input } from "./ui/input";
-import { SqlCodeBlock } from "./ui/sql-code-block";
+import { ChunkedSqlViewer } from "./ChunkedSqlViewer";
 import { RunlistDdlPanel } from "./RunlistDdlPanel";
 
 const REGISTRY_PILL_STYLES = [
@@ -64,35 +64,99 @@ interface Props {
   onMigrationStatusLoaded: (data: UiMigrationStatus) => void;
 }
 
+const RUNLIST_PAGE_SIZE = 100;
+
+interface RunlistRow extends UiRunlistScript {
+  live?: UiMigrationScriptStatus;
+}
+
+function appendUniqueById<T extends { id: string }>(prev: T[], next: T[]): T[] {
+  if (prev.length === 0) return next;
+  const seen = new Set(prev.map((item) => item.id));
+  const merged = [...prev];
+  for (const item of next) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
 export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props) {
   const [runlist, setRunlist] = useState<UiRunlist | null>(null);
+  const [loadedRunlistScripts, setLoadedRunlistScripts] = useState<UiRunlistScript[]>([]);
+  const [loadedStatusScripts, setLoadedStatusScripts] = useState<UiMigrationScriptStatus[]>([]);
+  const [statusFilteredCount, setStatusFilteredCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreExhausted, setLoadMoreExhausted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [registryFilter, setRegistryFilter] = useState<string>("__all__");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<"up" | "undo" | "ddl">("up");
-  const [sqlCache, setSqlCache] = useState<Record<string, string>>({});
-  const [sqlError, setSqlError] = useState<string | null>(null);
-  const [loadingSql, setLoadingSql] = useState(false);
-  const [undoSqlCache, setUndoSqlCache] = useState<Record<string, string>>({});
-  const [undoSqlError, setUndoSqlError] = useState<string | null>(null);
-  const [loadingUndoSql, setLoadingUndoSql] = useState(false);
   const statusAbortRef = useRef<AbortController | null>(null);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+  const lastLoadedLiveQueryKeyRef = useRef<string | null>(null);
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => () => statusAbortRef.current?.abort(), []);
+  const hasLiveStatus = migrationStatus !== null;
+  const effectiveStatusFilter: StatusFilter =
+    statusFilter === "mismatch" && (migrationStatus?.checksumMismatchCount ?? 0) === 0
+      ? "all"
+      : statusFilter;
+
+  const liveQueryKey = `${debouncedSearch}|${registryFilter}|${effectiveStatusFilter}`;
+
+  useEffect(
+    () => () => {
+      statusAbortRef.current?.abort();
+      loadMoreAbortRef.current?.abort();
+    },
+    []
+  );
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [search]);
 
   const checkLiveStatus = () => {
     statusAbortRef.current?.abort();
+    loadMoreAbortRef.current?.abort();
     const controller = new AbortController();
     statusAbortRef.current = controller;
     setStatusLoading(true);
     setStatusError(null);
-    fetchValidatedJson(API_ROUTES.migrationStatus, UiMigrationStatusSchema, controller.signal)
+    fetchValidatedJson(
+      API_ROUTES.migrationStatus({
+        search: debouncedSearch || undefined,
+        registry: registryFilter !== "__all__" ? registryFilter : undefined,
+        status: effectiveStatusFilter !== "all" ? effectiveStatusFilter : undefined,
+        offset: 0,
+        limit: RUNLIST_PAGE_SIZE,
+        refresh: true,
+      }),
+      UiMigrationStatusSchema,
+      controller.signal
+    )
       .then((data) => {
+        lastLoadedLiveQueryKeyRef.current = liveQueryKey;
+        setLoading(false);
+        setLoadMoreExhausted(false);
+        setLoadedStatusScripts(data.scripts);
+        setStatusFilteredCount(data.filteredCount);
+        setSelectedId((prev) =>
+          prev && data.scripts.some((s) => s.id === prev) ? prev : data.scripts[0]?.id ?? null
+        );
         onMigrationStatusLoaded(data);
       })
       .catch((err: unknown) => {
@@ -105,12 +169,29 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
   };
 
   useEffect(() => {
+    if (hasLiveStatus) return;
+    loadMoreAbortRef.current?.abort();
     const controller = new AbortController();
     setLoading(true);
-    fetchValidatedJson(API_ROUTES.runlist, UiRunlistSchema, controller.signal)
+    setLoadingMore(false);
+    setLoadMoreExhausted(false);
+    setError(null);
+    fetchValidatedJson(
+      API_ROUTES.runlist({
+        search: debouncedSearch || undefined,
+        registry: registryFilter !== "__all__" ? registryFilter : undefined,
+        offset: 0,
+        limit: RUNLIST_PAGE_SIZE,
+      }),
+      UiRunlistSchema,
+      controller.signal
+    )
       .then((data) => {
         setRunlist(data);
-        setSelectedId((prev) => prev ?? data.scripts[0]?.id ?? null);
+        setLoadedRunlistScripts(data.scripts);
+        setSelectedId((prev) =>
+          prev && data.scripts.some((s) => s.id === prev) ? prev : data.scripts[0]?.id ?? null
+        );
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
@@ -121,136 +202,199 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
       });
 
     return () => controller.abort();
-  }, []);
-
-  const registryCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    if (!runlist) return [];
-    for (const s of runlist.scripts) {
-      counts.set(s.registryName, (counts.get(s.registryName) ?? 0) + 1);
-    }
-    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [runlist]);
-
-  const statusById = useMemo(() => {
-    const map = new Map<string, UiMigrationScriptStatus>();
-    if (!migrationStatus) return map;
-    for (const s of migrationStatus.scripts) {
-      map.set(s.id.toLowerCase(), s);
-    }
-    return map;
-  }, [migrationStatus]);
-
-  const effectiveStatusFilter: StatusFilter =
-    statusFilter === "mismatch" && (migrationStatus?.checksumMismatchCount ?? 0) === 0
-      ? "all"
-      : statusFilter;
-
-  const filtered = useMemo(() => {
-    if (!runlist) return [];
-    const q = search.trim().toLowerCase();
-    return runlist.scripts.filter((s) => {
-      if (registryFilter !== "__all__" && s.registryName !== registryFilter) {
-        return false;
-      }
-      if (migrationStatus && effectiveStatusFilter !== "all") {
-        const st = statusById.get(s.id.toLowerCase());
-        if (effectiveStatusFilter === "pending" && st?.isApplied) return false;
-        if (effectiveStatusFilter === "applied" && (!st?.isApplied || st.hasChecksumMismatch)) return false;
-        if (effectiveStatusFilter === "mismatch" && !st?.hasChecksumMismatch) return false;
-      }
-      if (!q) return true;
-      return (
-        s.scriptName.toLowerCase().includes(q) ||
-        s.registryName.toLowerCase().includes(q) ||
-        s.id.toLowerCase().includes(q)
-      );
-    });
-  }, [runlist, search, registryFilter, migrationStatus, effectiveStatusFilter, statusById]);
-
-  const activeScript: UiRunlistScript | null = useMemo(() => {
-    if (!runlist) return null;
-    if (selectedId) {
-      const matchInFiltered = filtered.find((s) => s.id === selectedId);
-      if (matchInFiltered) return matchInFiltered;
-      if (registryFilter === "__all__" && !search.trim() && effectiveStatusFilter === "all") {
-        const match = runlist.scripts.find((s) => s.id === selectedId);
-        if (match) return match;
-      }
-    }
-    return filtered[0] ?? null;
-  }, [runlist, filtered, selectedId, registryFilter, search, effectiveStatusFilter]);
+  }, [hasLiveStatus, debouncedSearch, registryFilter]);
 
   useEffect(() => {
-    setSqlError(null);
-    if (!activeScript || sqlCache[activeScript.id] !== undefined) {
-      setLoadingSql(false);
+    if (!hasLiveStatus) {
+      lastLoadedLiveQueryKeyRef.current = null;
+      return;
+    }
+    if (lastLoadedLiveQueryKeyRef.current === liveQueryKey) {
+      setLoading(false);
       return;
     }
 
+    loadMoreAbortRef.current?.abort();
     const controller = new AbortController();
-    setLoadingSql(true);
-    fetch(API_ROUTES.runlistSql(activeScript.id), { signal: controller.signal })
-      .then(async (res) => {
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        return res.text();
+    setLoading(true);
+    setLoadingMore(false);
+    setLoadMoreExhausted(false);
+    setStatusError(null);
+    fetchValidatedJson(
+      API_ROUTES.migrationStatus({
+        search: debouncedSearch || undefined,
+        registry: registryFilter !== "__all__" ? registryFilter : undefined,
+        status: effectiveStatusFilter !== "all" ? effectiveStatusFilter : undefined,
+        offset: 0,
+        limit: RUNLIST_PAGE_SIZE,
+        refresh: false,
+      }),
+      UiMigrationStatusSchema,
+      controller.signal
+    )
+      .then((data) => {
+        lastLoadedLiveQueryKeyRef.current = liveQueryKey;
+        setLoadedStatusScripts(data.scripts);
+        setStatusFilteredCount(data.filteredCount);
+        setSelectedId((prev) =>
+          prev && data.scripts.some((s) => s.id === prev) ? prev : data.scripts[0]?.id ?? null
+        );
       })
-      .then((text) => setSqlCache((prev) => ({ ...prev, [activeScript.id]: text })))
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setSqlError("-- Failed to load SQL script");
-        }
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setStatusError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoadingSql(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => controller.abort();
-  }, [activeScript, sqlCache]);
+  }, [hasLiveStatus, liveQueryKey, debouncedSearch, registryFilter, effectiveStatusFilter]);
+
+  const filteredTotalCount = hasLiveStatus
+    ? statusFilteredCount
+    : (runlist?.filteredCount ?? loadedRunlistScripts.length);
+  const loadedCount = hasLiveStatus ? loadedStatusScripts.length : loadedRunlistScripts.length;
+  const hasMore = loadedCount < filteredTotalCount && !loadMoreExhausted;
+  const hasLoadError = hasLiveStatus ? statusError !== null : error !== null;
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || statusLoading || !hasMore) return;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
+    setLoadingMore(true);
+
+    if (hasLiveStatus) {
+      setStatusError(null);
+      const prevIds = new Set(loadedStatusScripts.map((s) => s.id));
+      fetchValidatedJson(
+        API_ROUTES.migrationStatus({
+          search: debouncedSearch || undefined,
+          registry: registryFilter !== "__all__" ? registryFilter : undefined,
+          status: effectiveStatusFilter !== "all" ? effectiveStatusFilter : undefined,
+          offset: loadedStatusScripts.length,
+          limit: RUNLIST_PAGE_SIZE,
+          refresh: false,
+        }),
+        UiMigrationStatusSchema,
+        controller.signal
+      )
+        .then((data) => {
+          if (data.scripts.length === 0 || data.scripts.every((s) => prevIds.has(s.id))) {
+            setLoadMoreExhausted(true);
+          }
+          setLoadedStatusScripts((prev) => appendUniqueById(prev, data.scripts));
+          setStatusFilteredCount(data.filteredCount);
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          setStatusError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingMore(false);
+        });
+    } else {
+      setError(null);
+      const prevIds = new Set(loadedRunlistScripts.map((s) => s.id));
+      fetchValidatedJson(
+        API_ROUTES.runlist({
+          search: debouncedSearch || undefined,
+          registry: registryFilter !== "__all__" ? registryFilter : undefined,
+          offset: loadedRunlistScripts.length,
+          limit: RUNLIST_PAGE_SIZE,
+        }),
+        UiRunlistSchema,
+        controller.signal
+      )
+        .then((data) => {
+          if (data.scripts.length === 0 || data.scripts.every((s) => prevIds.has(s.id))) {
+            setLoadMoreExhausted(true);
+          }
+          setRunlist(data);
+          setLoadedRunlistScripts((prev) => appendUniqueById(prev, data.scripts));
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          setError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingMore(false);
+        });
+    }
+  }, [
+    loading,
+    loadingMore,
+    statusLoading,
+    hasMore,
+    hasLiveStatus,
+    debouncedSearch,
+    registryFilter,
+    effectiveStatusFilter,
+    loadedStatusScripts,
+    loadedRunlistScripts,
+  ]);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !hasMore || hasLoadError) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMore();
+        }
+      },
+      {
+        root: listContainerRef.current,
+        rootMargin: "160px",
+      }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, hasLoadError, loadMore]);
+
+  const registryCounts = useMemo<[string, number][]>(() => {
+    const countsRecord = migrationStatus?.registryCounts ?? runlist?.registryCounts;
+    if (countsRecord) {
+      return Object.entries(countsRecord).sort((a, b) => a[0].localeCompare(b[0]));
+    }
+    const source = hasLiveStatus ? loadedStatusScripts : loadedRunlistScripts;
+    const counts = new Map<string, number>();
+    for (const s of source) {
+      counts.set(s.registryName, (counts.get(s.registryName) ?? 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [migrationStatus, runlist, hasLiveStatus, loadedStatusScripts, loadedRunlistScripts]);
+
+  const rows: RunlistRow[] = useMemo(() => {
+    if (hasLiveStatus) {
+      return loadedStatusScripts.map((s) => ({
+        order: s.order,
+        id: s.id,
+        registryName: s.registryName,
+        scriptName: s.scriptName,
+        isOverridden: s.isOverridden,
+        hasUndoSql: s.hasUndoSql,
+        live: s,
+      }));
+    }
+    return loadedRunlistScripts;
+  }, [hasLiveStatus, loadedStatusScripts, loadedRunlistScripts]);
+
+  const activeScript: RunlistRow | null = useMemo(() => {
+    if (selectedId) {
+      const match = rows.find((s) => s.id === selectedId);
+      if (match) return match;
+    }
+    return rows[0] ?? null;
+  }, [rows, selectedId]);
 
   const effectiveDetailTab: "up" | "undo" | "ddl" =
     detailTab === "undo" && !activeScript?.hasUndoSql ? "up" : detailTab;
 
-  useEffect(() => {
-    setUndoSqlError(null);
-    if (
-      effectiveDetailTab !== "undo" ||
-      !activeScript ||
-      !activeScript.hasUndoSql ||
-      undoSqlCache[activeScript.id] !== undefined
-    ) {
-      setLoadingUndoSql(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    setLoadingUndoSql(true);
-    fetch(API_ROUTES.runlistUndoSql(activeScript.id), { signal: controller.signal })
-      .then(async (res) => {
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        return res.text();
-      })
-      .then((text) => setUndoSqlCache((prev) => ({ ...prev, [activeScript.id]: text })))
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setUndoSqlError("-- Failed to load undo SQL script");
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingUndoSql(false);
-      });
-
-    return () => controller.abort();
-  }, [activeScript, effectiveDetailTab, undoSqlCache]);
-
-  const activeSql = activeScript ? sqlCache[activeScript.id] ?? sqlError ?? "" : "";
-  const activeUndoSql = activeScript ? undoSqlCache[activeScript.id] ?? undoSqlError ?? "" : "";
-
-  if (loading) {
+  if (loading && !runlist && !migrationStatus) {
     return (
       <div className="h-64 flex items-center justify-center gap-2 text-xs text-muted-foreground">
         <Loader2 className="w-4 h-4 animate-spin" />
@@ -275,6 +419,10 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
     );
   }
 
+  const totalScriptCount = hasLiveStatus
+    ? (migrationStatus.totalCount || migrationStatus.appliedCount + migrationStatus.pendingCount)
+    : (runlist?.totalCount || loadedRunlistScripts.length);
+
   return (
     <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-6.75rem)] lg:overflow-hidden">
       {/* Left Script List */}
@@ -284,9 +432,9 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
             <span className="font-semibold">Execution Order</span>
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
-                {filtered.length === (runlist?.scripts.length ?? 0)
-                  ? `${runlist?.scripts.length ?? 0} scripts`
-                  : `${filtered.length} / ${runlist?.scripts.length ?? 0} scripts`}
+                {filteredTotalCount === totalScriptCount
+                  ? `${totalScriptCount} scripts`
+                  : `${filteredTotalCount} / ${totalScriptCount} scripts`}
               </span>
               <Button
                 size="sm"
@@ -317,7 +465,7 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
-                  { id: "all", label: `All (${migrationStatus.scripts.length})` },
+                  { id: "all", label: `All (${totalScriptCount})` },
                   { id: "pending", label: `Pending (${migrationStatus.pendingCount})` },
                   { id: "applied", label: `Applied (${migrationStatus.appliedCount})` },
                   ...(migrationStatus.checksumMismatchCount > 0
@@ -339,12 +487,12 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
               ))}
             </div>
           )}
-          {registryCounts.length > 1 && (
+          {(registryCounts.length > 1 || registryFilter !== "__all__") && (
             <Combobox
               value={registryFilter}
               onValueChange={setRegistryFilter}
               options={[
-                { value: "__all__", label: `All registries (${runlist?.scripts.length ?? 0})` },
+                { value: "__all__", label: `All registries (${totalScriptCount})` },
                 ...registryCounts.map(([name, count]) => ({
                   value: name,
                   label: `${name} (${count})`,
@@ -368,13 +516,19 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
           </div>
         </div>
 
-        <div className="flex-1 max-h-64 lg:max-h-none overflow-y-auto divide-y divide-border/70">
-          {filtered.length === 0 ? (
+        <div ref={listContainerRef} className="flex-1 max-h-64 lg:max-h-none overflow-y-auto divide-y divide-border/70">
+          {loading && rows.length === 0 ? (
+            <div className="p-6 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              Loading scripts...
+            </div>
+          ) : rows.length === 0 ? (
             <div className="p-6 text-center text-xs text-muted-foreground">No migration scripts found.</div>
           ) : (
-            filtered.map((s) => {
-              const isActive = activeScript?.id === s.id;
-              const live = statusById.get(s.id.toLowerCase());
+            <>
+              {rows.map((s) => {
+                const isActive = activeScript?.id === s.id;
+                const live = s.live;
               return (
                 <button
                   key={s.id}
@@ -422,7 +576,26 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
                   <div className="mt-0.5 text-[11px] font-mono text-muted-foreground break-all whitespace-normal">{s.id}</div>
                 </button>
               );
-            })
+              })}
+              <div ref={sentinelRef} className="px-4 py-2.5 text-center text-[11px] text-muted-foreground">
+                {loadingMore ? (
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Loading more scripts...
+                  </span>
+                ) : hasMore ? (
+                  <button
+                    type="button"
+                    onClick={loadMore}
+                    className="text-primary hover:underline cursor-pointer"
+                  >
+                    Showing {rows.length} of {filteredTotalCount} (load more)
+                  </button>
+                ) : filteredTotalCount > RUNLIST_PAGE_SIZE ? (
+                  <span>All {filteredTotalCount} scripts loaded</span>
+                ) : null}
+              </div>
+            </>
           )}
         </div>
       </aside>
@@ -454,7 +627,7 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
                 <div className="flex items-center flex-wrap gap-2 text-[11px] font-mono text-muted-foreground mt-1">
                   <span>{activeScript.id}</span>
                   {(() => {
-                    const activeLive = statusById.get(activeScript.id.toLowerCase());
+                    const activeLive = activeScript.live;
                     if (!activeLive) return null;
                     if (activeLive.hasChecksumMismatch) {
                       return (
@@ -529,14 +702,24 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
               <RunlistDdlPanel scriptId={activeScript.id} fullHeight />
             ) : (
               <div className="flex-1 overflow-auto">
-                {(effectiveDetailTab === "undo" ? loadingUndoSql : loadingSql) ? (
-                  <div className="p-4 flex items-center gap-2 text-xs text-muted-foreground">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {effectiveDetailTab === "undo" ? "Loading undo SQL..." : "Loading SQL..."}
-                  </div>
-                ) : (
-                  <SqlCodeBlock code={effectiveDetailTab === "undo" ? activeUndoSql : activeSql} />
-                )}
+                <ChunkedSqlViewer
+                  cacheKey={`${activeScript.id}:${effectiveDetailTab}`}
+                  chunkUrl={(offset, lines) =>
+                    effectiveDetailTab === "undo"
+                      ? API_ROUTES.runlistUndoSqlChunk(activeScript.id, offset, lines)
+                      : API_ROUTES.runlistSqlChunk(activeScript.id, offset, lines)
+                  }
+                  rawUrl={
+                    effectiveDetailTab === "undo"
+                      ? API_ROUTES.runlistUndoSqlRaw(activeScript.id)
+                      : API_ROUTES.runlistSqlRaw(activeScript.id)
+                  }
+                  searchUrl={(query, fromLine, maxMatches) =>
+                    effectiveDetailTab === "undo"
+                      ? API_ROUTES.runlistUndoSqlSearch(activeScript.id, query, fromLine, maxMatches)
+                      : API_ROUTES.runlistSqlSearch(activeScript.id, query, fromLine, maxMatches)
+                  }
+                />
               </div>
             )}
           </>

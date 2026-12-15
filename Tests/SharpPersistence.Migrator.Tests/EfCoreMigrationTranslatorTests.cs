@@ -1,6 +1,5 @@
 using Microsoft.EntityFrameworkCore.Migrations;
 using SharpPersistence.Enums;
-using SharpPersistence.Migrator.EfCore;
 using SharpPersistence.Migrator.Enums;
 using EfCoreMigrationTranslator = SharpPersistence.Migrator.Cli.Translators.EfCoreMigrationTranslator;
 
@@ -137,6 +136,161 @@ public sealed class EfCoreMigrationTranslatorTests
         {
             Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void TranslateFromDirectory_UpdateAndDeleteData_FormatsLiteralsAndHandlesDbNullKeys()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sm_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempDir, "20260103000000_DmlAndLiterals.cs"),
+                "[Migration(\"20260103000000_DmlAndLiterals\")]");
+
+            var pg = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
+                tempDir,
+                SqlDialect.PostgreSql,
+                searchAssemblies: [typeof(SampleDmlAndLiteralsMigration).Assembly]));
+
+            Assert.Contains("UPDATE \"public\".\"items\"", pg.SqlScript);
+            Assert.Contains("\"tenant_id\" IS NULL", pg.SqlScript);
+            Assert.DoesNotContain("\"tenant_id\" = NULL", pg.SqlScript);
+            Assert.Contains("'O''Brien'", pg.SqlScript);
+            Assert.Contains("'\\xdeadbeef'", pg.SqlScript);
+            Assert.Contains("true", pg.SqlScript);
+            Assert.Contains("DELETE FROM \"public\".\"items\"", pg.SqlScript);
+
+            var oracle = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
+                tempDir,
+                SqlDialect.Oracle,
+                OracleDbCompatibility.Oracle19,
+                searchAssemblies: [typeof(SampleDmlAndLiteralsMigration).Assembly]));
+
+            Assert.Contains("\"tenant_id\" IS NULL", oracle.SqlScript);
+            Assert.DoesNotContain("\"tenant_id\" = NULL", oracle.SqlScript);
+            Assert.Contains("HEXTORAW('DEADBEEF')", oracle.SqlScript);
+            Assert.Contains("DATE '2026-05-01'", oracle.SqlScript);
+            Assert.Contains("TIMESTAMP '2026-05-01 10:20:30.000000 +00:00'", oracle.SqlScript);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TranslateFromDirectory_AlterRenameAndSequences_TranslatesForPostgresAndOracle()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sm_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempDir, "20260104000000_AlterRenameSeq.cs"),
+                "[Migration(\"20260104000000_AlterRenameSeq\")]");
+
+            var pg = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
+                tempDir,
+                SqlDialect.PostgreSql,
+                searchAssemblies: [typeof(SampleAlterRenameSequenceMigration).Assembly]));
+
+            Assert.DoesNotContain("Unsupported EF Core operation skipped", pg.SqlScript);
+            Assert.Contains("RENAME TO", pg.SqlScript);
+            Assert.Contains("RENAME COLUMN", pg.SqlScript);
+            Assert.Contains("ALTER TABLE \"public\".\"orders\"", pg.SqlScript);
+            Assert.Contains("CREATE SEQUENCE", pg.SqlScript);
+            Assert.Contains("ALTER SEQUENCE", pg.SqlScript);
+            Assert.Contains("DROP SEQUENCE", pg.SqlScript);
+
+            var oracle = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
+                tempDir,
+                SqlDialect.Oracle,
+                OracleDbCompatibility.Oracle19,
+                searchAssemblies: [typeof(SampleAlterRenameSequenceMigration).Assembly]));
+
+            Assert.DoesNotContain("Unsupported EF Core operation skipped", oracle.SqlScript);
+            Assert.Contains("CREATE SEQUENCE", oracle.SqlScript);
+            Assert.Contains("ALTER SEQUENCE", oracle.SqlScript);
+            Assert.Contains("DROP SEQUENCE", oracle.SqlScript);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+}
+
+[Migration("20260103000000_DmlAndLiterals")]
+public sealed class SampleDmlAndLiteralsMigration : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder)
+    {
+        migrationBuilder.UpdateData(
+            schema: "public",
+            table: "items",
+            keyColumns: ["id", "tenant_id"],
+            keyValues: new object[] { 1, DBNull.Value },
+            columns: ["name", "payload", "is_active", "created_date", "updated_at"],
+            values: new object[]
+            {
+                "O'Brien",
+                new byte[] { 0xDE, 0xAD, 0xBE, 0xEF },
+                true,
+                new DateOnly(2026, 5, 1),
+                new DateTimeOffset(2026, 5, 1, 10, 20, 30, TimeSpan.Zero)
+            });
+
+        migrationBuilder.DeleteData(
+            schema: "public",
+            table: "items",
+            keyColumns: ["id", "tenant_id"],
+            keyValues: new object[] { 2, DBNull.Value });
+    }
+}
+
+[Migration("20260104000000_AlterRenameSeq")]
+public sealed class SampleAlterRenameSequenceMigration : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder)
+    {
+        migrationBuilder.RenameTable(
+            name: "old_orders",
+            schema: "public",
+            newName: "orders",
+            newSchema: "public");
+
+        migrationBuilder.RenameColumn(
+            name: "amt",
+            schema: "public",
+            table: "orders",
+            newName: "amount");
+
+        migrationBuilder.AlterColumn<decimal>(
+            name: "amount",
+            schema: "public",
+            table: "orders",
+            type: "numeric(18,2)",
+            nullable: false,
+            oldClrType: typeof(decimal),
+            oldType: "numeric(10,2)",
+            oldNullable: true);
+
+        migrationBuilder.CreateSequence(
+            name: "seq_orders",
+            schema: "public",
+            startValue: 100L,
+            incrementBy: 5);
+
+        migrationBuilder.AlterSequence(
+            name: "seq_orders",
+            schema: "public",
+            incrementBy: 10);
+
+        migrationBuilder.DropSequence(
+            name: "seq_legacy",
+            schema: "public");
     }
 }
 

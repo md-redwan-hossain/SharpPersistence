@@ -1,6 +1,6 @@
 using System.ComponentModel;
 
-namespace SharpPersistence.Abstractions.Attributes;
+namespace SharpPersistence.Attributes;
 
 /// <summary>
 /// Marks a type for compile-time JSON payload discovery.
@@ -38,7 +38,7 @@ public sealed class DisableJsonPayloadDiscoveryAttribute : Attribute;
 /// Records discovered JSON payload types on a compiler-generated index class.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
+[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
 public sealed class JsonPayloadIndexAttribute(params Type[] payloadTypes) : Attribute
 {
     public Type[] PayloadTypes { get; } = payloadTypes;

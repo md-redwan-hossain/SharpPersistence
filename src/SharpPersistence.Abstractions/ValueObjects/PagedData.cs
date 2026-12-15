@@ -1,4 +1,4 @@
-namespace SharpPersistence.Abstractions.ValueObjects;
+namespace SharpPersistence.ValueObjects;
 
 public record PagedData<T>(ICollection<T> Payload, long TotalCount)
 {

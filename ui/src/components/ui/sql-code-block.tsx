@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Highlight, themes } from "prism-react-renderer";
 import { Check, Copy, WrapText } from "lucide-react";
 import { Button } from "./button";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 
 function useIsDarkMode(): boolean {
   const [isDark, setIsDark] = useState(() =>
@@ -24,6 +25,8 @@ interface SqlCodeBlockProps {
   code: string;
   showToolbar?: boolean;
   maxHeightClass?: string;
+  startLineNumber?: number;
+  highlightLine?: number | null;
 }
 
 const MAX_HIGHLIGHT_LINES = 2000;
@@ -32,46 +35,23 @@ export function SqlCodeBlock({
   code,
   showToolbar = true,
   maxHeightClass,
+  startLineNumber = 1,
+  highlightLine = null,
 }: SqlCodeBlockProps) {
   const isDark = useIsDarkMode();
   const [wrap, setWrap] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const { copied, copy, reset } = useCopyToClipboard(1600);
 
   useEffect(() => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-    setCopied(false);
-  }, [code]);
+    reset();
+  }, [code, reset]);
 
-  useEffect(() => () => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-  }, []);
-
-  const trimmed = code.replace(/\r\n/g, "\n").trimEnd();
-  const lines = trimmed ? trimmed.split("\n") : [];
+  const normalized = code.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = normalized.length === 0 ? [] : normalized.split("\n");
   const lineCount = lines.length;
   const skipHighlight = lineCount > MAX_HIGHLIGHT_LINES;
 
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      setCopied(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopied(false);
-      }, 1600);
-    } catch {
-      // Clipboard unavailable
-    }
-  };
+  const handleCopy = () => copy(code);
 
   return (
     <div className="flex flex-col bg-muted/30 dark:bg-zinc-950">
@@ -106,23 +86,49 @@ export function SqlCodeBlock({
 
       <div className={`overflow-auto ${maxHeightClass ?? ""}`}>
         {skipHighlight ? (
-          <pre className={`m-0 py-3 px-4 font-mono text-xs leading-relaxed bg-transparent ${wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}>
-            {trimmed}
+          <pre className="m-0 py-3 px-2 font-mono text-xs leading-relaxed bg-transparent">
+            {lines.map((lineText, i) => {
+              const lineNum = startLineNumber + i;
+              const isHighlighted = highlightLine !== null && lineNum === highlightLine;
+              return (
+                <div
+                  key={lineNum}
+                  className={`flex rounded-xs px-1 ${
+                    isHighlighted
+                      ? "bg-amber-500/20 dark:bg-amber-400/20 ring-1 ring-amber-500/40"
+                      : "hover:bg-muted/50 dark:hover:bg-zinc-900/60"
+                  }`}
+                >
+                  <span className="select-none min-w-12 pr-3 text-right text-muted-foreground/50 shrink-0 tabular-nums">
+                    {lineNum}
+                  </span>
+                  <span className={wrap ? "whitespace-pre-wrap break-words min-w-0 flex-1" : "whitespace-pre"}>
+                    {lineText.length === 0 ? "\u00A0" : lineText}
+                  </span>
+                </div>
+              );
+            })}
           </pre>
         ) : (
-          <Highlight theme={isDark ? themes.oneDark : themes.github} code={trimmed} language="sql">
+          <Highlight theme={isDark ? themes.oneDark : themes.github} code={normalized} language="sql">
             {({ tokens, getLineProps, getTokenProps }) => (
               <pre className="m-0 py-3 px-2 font-mono text-xs leading-relaxed bg-transparent">
                 {tokens.map((line, i) => {
+                  const lineNum = startLineNumber + i;
+                  const isHighlighted = highlightLine !== null && lineNum === highlightLine;
                   const lineProps = getLineProps({ line });
                   return (
                     <div
-                      key={i}
+                      key={lineNum}
                       {...lineProps}
-                      className={`${lineProps.className ?? ""} flex hover:bg-muted/50 dark:hover:bg-zinc-900/60 rounded-xs px-1`}
+                      className={`${lineProps.className ?? ""} flex rounded-xs px-1 ${
+                        isHighlighted
+                          ? "bg-amber-500/20 dark:bg-amber-400/20 ring-1 ring-amber-500/40"
+                          : "hover:bg-muted/50 dark:hover:bg-zinc-900/60"
+                      }`}
                     >
-                      <span className="select-none w-10 pr-3 text-right text-muted-foreground/50 shrink-0 tabular-nums">
-                        {i + 1}
+                      <span className="select-none min-w-12 pr-3 text-right text-muted-foreground/50 shrink-0 tabular-nums">
+                        {lineNum}
                       </span>
                       <span className={wrap ? "whitespace-pre-wrap break-words min-w-0 flex-1" : "whitespace-pre"}>
                         {line.map((token, key) => (

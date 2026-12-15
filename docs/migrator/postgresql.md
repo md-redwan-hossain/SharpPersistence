@@ -119,17 +119,26 @@ builder.Property(x => x.Payload)
     .OnAlterCastDirectly();
 
 // Fluent transforms (auto-casts to target SQL type):
-// USING COALESCE(NULLIF(TRIM("status"), ''), 'pending')::"order_status"
+// USING COALESCE(NULLIF(LOWER(TRIM("status")), ''), 'pending')::"order_status"
 builder.Property(x => x.Status)
-    .OnAlterCastUsing(c => c.Trim().NullIfEmpty().Coalesce("pending"));
+    .OnAlterCastUsing(c => c.Trim().Lower().NullIfEmpty().Coalesce("pending").CastToTargetType());
 
-// Unix epoch conversion: USING to_timestamp("created_at")
+// Case transforms (.Lower() / .Upper()) and Unix epoch conversion: USING to_timestamp("created_at")
 builder.Property(x => x.CreatedAt)
     .OnAlterCastUsing(c => c.FromUnixEpoch());
 
 // Custom expression (column identifier is injected safely):
 builder.Property(x => x.IsActive)
     .OnAlterCastUsing(c => c.Expression(col => $"CASE WHEN {col} = 'Y' THEN TRUE ELSE FALSE END"));
+```
+
+### Composite Indexes with Operator Classes (`HasOperator`)
+
+Attach PostgreSQL operator classes (`text_pattern_ops`, `jsonb_path_ops`, `gist_trgm_ops`, etc.) to individual keys in a composite index using `HasOperator(...)`:
+
+```csharp
+builder.HasIndex(x => new { x.TenantId, x.Email })
+    .HasOperator(x => x.Email, "varchar_pattern_ops");
 ```
 
 ## Pre-Migration Permission Preflight

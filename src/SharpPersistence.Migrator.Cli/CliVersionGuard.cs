@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Reflection;
 using System.Text.Json;
 using SharpPersistence.Migrator.Services;
@@ -15,6 +16,8 @@ internal sealed record VersionCheckResult(VersionCheckSeverity Severity, string?
 
 internal static class CliVersionGuard
 {
+    private static readonly SearchValues<char> SemVerSuffixSeparators = SearchValues.Create('-', '+');
+
     private const string MigratorAssemblyName = "SharpPersistence.Migrator";
     private const string MigratorDllFileName = "SharpPersistence.Migrator.dll";
     private const string MigratorLibraryPrefix = "SharpPersistence.Migrator/";
@@ -167,7 +170,7 @@ internal static class CliVersionGuard
             return null;
         }
 
-        var cutIdx = raw.IndexOfAny(['-', '+']);
+        var cutIdx = raw.AsSpan().IndexOfAny(SemVerSuffixSeparators);
         var numeric = cutIdx >= 0 ? raw[..cutIdx] : raw;
         return Version.TryParse(numeric, out var parsed) ? NormalizeThreePart(parsed) : null;
     }

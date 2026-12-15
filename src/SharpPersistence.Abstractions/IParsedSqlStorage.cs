@@ -1,6 +1,6 @@
-using SharpPersistence.Abstractions.ValueObjects;
+using SharpPersistence.ValueObjects;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 public interface IParsedSqlStorage : IEnumerable<ParsedSql>
 {

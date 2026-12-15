@@ -5,9 +5,10 @@ namespace SharpPersistence.Migrator.Cli;
 
 internal sealed class RunlistShowCommand : AsyncCommand<RunlistShowSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, RunlistShowSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, RunlistShowSettings settings, CancellationToken cancellationToken)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var runlist = manager.CreateRunlistManager();
@@ -54,15 +55,16 @@ internal sealed class RunlistShowCommand : AsyncCommand<RunlistShowSettings>
 
 internal sealed class RunlistSyncCommand : AsyncCommand<RunlistSyncSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, RunlistSyncSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, RunlistSyncSettings settings, CancellationToken cancellationToken)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var runlist = manager.CreateRunlistManager();
             var result = await CliStatus.RunAsync(
                 "Syncing migration runlist and script IDs...",
-                () => runlist.SyncAsync(settings.Prune, settings.DryRun)).ConfigureAwait(false);
+                () => runlist.SyncAsync(settings.Prune, settings.DryRun, ct)).ConfigureAwait(false);
 
             var prefix = settings.DryRun ? "[yellow]DRY RUN:[/] " : string.Empty;
             if (result.StampedFiles is { Count: > 0 })

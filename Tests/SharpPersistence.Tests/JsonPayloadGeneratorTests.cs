@@ -2,9 +2,8 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using SharpPersistence.Abstractions.Attributes;
+using SharpPersistence.Attributes;
 using SharpPersistence.Abstractions.Generators;
-using SharpPersistence.Abstractions.ValueObjects;
 using Shouldly;
 
 namespace SharpPersistence.Tests;
@@ -58,8 +57,8 @@ public sealed class JsonPayloadGeneratorTests
     {
         var source = """
             using System;
-            using SharpPersistence.Abstractions.Attributes;
-            using SharpPersistence.Abstractions.ValueObjects;
+            using SharpPersistence.Attributes;
+            using SharpPersistence.ValueObjects;
 
             [assembly: RegisterJsonPayload<DateOnly>]
             [assembly: RegisterJsonPayload<KeyData<long, string>>]
@@ -89,7 +88,7 @@ public sealed class JsonPayloadGeneratorTests
         generated.ShouldContain("typeof(global::Demo.RecordPayload)");
         generated.ShouldContain("typeof(global::Demo.RecordStructPayload)");
         generated.ShouldContain("typeof(global::System.DateOnly)");
-        generated.ShouldContain("typeof(global::SharpPersistence.Abstractions.ValueObjects.KeyData<long, string>)");
+        generated.ShouldContain("typeof(global::SharpPersistence.ValueObjects.KeyData<long, string>)");
     }
 
     [Fact]
@@ -97,7 +96,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var moduleSource = """
             using System;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             [assembly: RegisterJsonPayload<DateOnly>]
 
@@ -112,7 +111,7 @@ public sealed class JsonPayloadGeneratorTests
 
         var hostSource = """
             using System;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             [assembly: RegisterJsonPayload<DateOnly>]
 
@@ -154,7 +153,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var source = """
             using System.Collections.Generic;
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -184,7 +183,7 @@ public sealed class JsonPayloadGeneratorTests
     public void Reports_SPJP001_For_NonPublic_Abstract_And_OpenGeneric_Payload_Types()
     {
         var source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace Demo;
 
@@ -207,7 +206,7 @@ public sealed class JsonPayloadGeneratorTests
     public async Task Analyzer_Reports_SPJP002_When_Binder_Not_Static_Partial()
     {
         var source = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -226,7 +225,7 @@ public sealed class JsonPayloadGeneratorTests
     public async Task Analyzer_Reports_SPJP003_When_Bind_Method_Missing_Or_Constrained()
     {
         var missingSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -238,7 +237,7 @@ public sealed class JsonPayloadGeneratorTests
         missingDiags.ShouldContain(d => d.Id == "SPJP003");
 
         var constrainedSource = """
-            using SharpPersistence.Abstractions.Attributes;
+            using SharpPersistence.Attributes;
 
             namespace AppRoot;
 
@@ -251,5 +250,187 @@ public sealed class JsonPayloadGeneratorTests
 
         var constrainedDiags = await RunAnalyzerAsync(constrainedSource);
         constrainedDiags.ShouldContain(d => d.Id == "SPJP003");
+    }
+
+    [Fact]
+    public void IncrementalCache_CrossAssemblyAndUnrelatedEdit_KeepsOutputsCached()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (refComp, _) = RunGenerator("""
+            using SharpPersistence.Attributes;
+            namespace RefModule;
+            [JsonPayload]
+            public sealed record RemotePayload(string Code);
+            """, assemblyName: "RefModule");
+
+        var appTree = CSharpSyntaxTree.ParseText("""
+            using SharpPersistence.Attributes;
+            namespace AppRoot;
+            [JsonPayload]
+            public sealed record LocalPayload(int Id);
+
+            [GenerateJsonPayloadBindings]
+            public static partial class PayloadBinder
+            {
+                private static void Bind<T>() { }
+            }
+            """, path: "App.cs", cancellationToken: ct);
+        var helperTree = CSharpSyntaxTree.ParseText("namespace AppRoot; public static class Helper { public static int X => 1; }", path: "Helper.cs", cancellationToken: ct);
+
+        var compilation = CSharpCompilation.Create(
+            "AppRoot",
+            [appTree, helperTree],
+            [.. BaseReferences, refComp.ToMetadataReference()],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators: [new JsonPayloadGenerator().AsSourceGenerator()],
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+
+        driver = driver.RunGenerators(compilation, ct);
+        var run1 = driver.GetRunResult().Results[0];
+        run1.GeneratedSources.Length.ShouldBeGreaterThanOrEqualTo(2);
+
+        var updatedHelper = CSharpSyntaxTree.ParseText("namespace AppRoot; public static class Helper { public static int X => 2; }", path: "Helper.cs", cancellationToken: ct);
+        driver = driver.RunGenerators(compilation.ReplaceSyntaxTree(helperTree, updatedHelper), ct);
+        var run2 = driver.GetRunResult().Results[0];
+
+        var sourceReasons = run2.TrackedOutputSteps
+            .SelectMany(kv => kv.Value)
+            .SelectMany(s => s.Outputs)
+            .Select(o => o.Reason)
+            .ToArray();
+
+        sourceReasons.ShouldNotBeEmpty();
+        sourceReasons.ShouldAllBe(r => r == IncrementalStepRunReason.Cached || r == IncrementalStepRunReason.Unchanged);
+    }
+
+    [Fact]
+    public void ArrayAndNamedTuplePayloads_AndInterfaceKeywordBinder_CompileCleanly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tree = CSharpSyntaxTree.ParseText("""
+            using SharpPersistence.Attributes;
+
+            [assembly: RegisterJsonPayload<byte[]>]
+            [assembly: RegisterJsonPayload<(int, string)>]
+
+            namespace @event;
+
+            public partial interface IOuter
+            {
+                [GenerateJsonPayloadBindings]
+                public static partial class @class
+                {
+                    private static void Bind<T>() { }
+                }
+            }
+            """, path: "Payloads.cs", cancellationToken: ct);
+
+        var compilation = CSharpCompilation.Create(
+            "TupleArrayTest",
+            [tree],
+            BaseReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new JsonPayloadGenerator());
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var genDiags, ct);
+
+        genDiags.Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
+        var compileErrors = outputCompilation.GetDiagnostics(ct)
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .ToArray();
+        compileErrors.ShouldBeEmpty();
+
+        var generated = string.Join("\n", outputCompilation.SyntaxTrees.Skip(1).Select(t => t.ToString()));
+        generated.ShouldContain("typeof(byte[])");
+        generated.ShouldContain("typeof(global::System.ValueTuple<int, string>)");
+        generated.ShouldContain("partial interface IOuter");
+        generated.ShouldContain("static partial class @class");
+    }
+
+    [Fact]
+    public void NotNullConstraintOnBind_IsRejected()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tree = CSharpSyntaxTree.ParseText("""
+            using SharpPersistence.Attributes;
+
+            namespace App;
+
+            [JsonPayload]
+            public sealed record Sample(int Id);
+
+            [GenerateJsonPayloadBindings]
+            public static partial class BadBinder
+            {
+                private static void Bind<T>() where T : notnull { }
+            }
+            """, path: "BadBinder.cs", cancellationToken: ct);
+
+        var compilation = CSharpCompilation.Create(
+            "NotNullTest",
+            [tree],
+            BaseReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new JsonPayloadGenerator());
+        var run = driver.RunGenerators(compilation, ct).GetRunResult();
+        run.GeneratedTrees.ShouldNotContain(t => t.FilePath.Contains("JsonPayloadBindings", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ReferencedAssembly_ArrayAndTuplePayloads_AreDiscoveredAndCompileCleanly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var refTree = CSharpSyntaxTree.ParseText("""
+            using SharpPersistence.Attributes;
+
+            [assembly: RegisterJsonPayload<RefModule.RemoteDto[]>]
+            [assembly: RegisterJsonPayload<(int, string)>]
+
+            namespace RefModule;
+
+            public sealed record RemoteDto(string Code);
+            """, path: "RefPayloads.cs", cancellationToken: ct);
+
+        var refComp = CSharpCompilation.Create(
+            "RefModuleArrayTuple",
+            [refTree],
+            BaseReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver refDriver = CSharpGeneratorDriver.Create(new JsonPayloadGenerator());
+        refDriver.RunGeneratorsAndUpdateCompilation(refComp, out var refOutputComp, out var refGenDiags, ct);
+        refGenDiags.Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
+        refOutputComp.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
+
+        var appTree = CSharpSyntaxTree.ParseText("""
+            using SharpPersistence.Attributes;
+
+            namespace AppRoot;
+
+            [GenerateJsonPayloadBindings]
+            public static partial class RemoteBinder
+            {
+                private static void Bind<T>() { }
+            }
+            """, path: "AppBinder.cs", cancellationToken: ct);
+
+        var appComp = CSharpCompilation.Create(
+            "AppRootArrayTuple",
+            [appTree],
+            [.. BaseReferences, refOutputComp.ToMetadataReference()],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver appDriver = CSharpGeneratorDriver.Create(new JsonPayloadGenerator());
+        appDriver.RunGeneratorsAndUpdateCompilation(appComp, out var appOutputComp, out var appGenDiags, ct);
+
+        appGenDiags.Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
+        appOutputComp.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
+
+        var generated = string.Join("\n", appOutputComp.SyntaxTrees.Skip(1).Select(t => t.ToString()));
+        generated.ShouldContain("Bind<global::RefModule.RemoteDto[]>()");
+        generated.ShouldContain("Bind<global::System.ValueTuple<int, string>>()");
     }
 }

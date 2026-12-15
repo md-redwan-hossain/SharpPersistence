@@ -64,6 +64,7 @@ internal interface IMigrationDialect : ISqlDialectMetadata
     Task<IAsyncDisposable?> AcquireLockAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
     Task ApplyTransactionTimeoutsAsync(DbConnection conn, DbTransaction tx, MigrationExecutionOptions execution, CancellationToken ct) => Task.CompletedTask;
     Task<IAsyncDisposable?> ApplySessionTimeoutsAsync(DbConnection conn, MigrationExecutionOptions execution, bool isConcurrentStatement, CancellationToken ct) => Task.FromResult<IAsyncDisposable?>(null);
+    Task CleanupInvalidConcurrentIndexAsync(DbConnection conn, string statement, int checkTimeoutSeconds, int dropTimeoutSeconds, CancellationToken ct) => Task.CompletedTask;
     bool IsLockTimeoutException(Exception ex) => false;
     Task EnsureHistoryTableAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
     Task<bool> HistoryTableExistsAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
@@ -108,6 +109,21 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         DbConnection conn,
         DatabasePermissionRequirements requirements,
         CancellationToken ct);
+
+    bool SupportsInvalidRoutineCheck => false;
+
+    Task<InvalidRoutineSummary> CountInvalidRoutinesAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        CancellationToken ct) =>
+        Task.FromResult(InvalidRoutineSummary.Empty);
+
+    Task<InvalidRoutinePage> ReadInvalidRoutinesPageAsync(
+        DbConnection conn,
+        IReadOnlyList<string> schemas,
+        InvalidRoutineQuery query,
+        CancellationToken ct) =>
+        Task.FromResult(InvalidRoutinePage.Empty);
 }
 
 internal static class MigrationDialectRegistry

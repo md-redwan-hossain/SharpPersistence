@@ -50,7 +50,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
             switch (op)
             {
-                case EnsureExtensionOp or DropExtensionOp or CreateEnumOp or AddEnumValueOp or DropEnumOp
+                case EnsureExtensionOp or AlterExtensionSchemaOp or DropExtensionOp or CreateEnumOp or AddEnumValueOp or DropEnumOp
                     or AddExclusionConstraintOp or DropExclusionConstraintOp
                     or SetTableLoggedOp or SetTableTablespaceOp or AlterTableStorageParametersOp
                     or SetIndexTablespaceOp or AlterIndexStorageParametersOp:
@@ -95,7 +95,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                 case DropTableOp d:
                     if (SupportsIfExists)
                     {
-                        sb.AppendLine($"DROP TABLE IF EXISTS {Qualify(d.Schema, d.TableName)} CASCADE CONSTRAINTS PURGE;");
+                        sb.AppendLine($"DROP TABLE IF EXISTS {Qualify(d.Schema, d.TableName)};");
                     }
                     else
                     {
@@ -103,7 +103,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                             sb,
                             BuildTableExistsQuery(d.Schema, d.TableName),
                             executeWhenExists: true,
-                            $"DROP TABLE {Qualify(d.Schema, d.TableName)} CASCADE CONSTRAINTS PURGE");
+                            $"DROP TABLE {Qualify(d.Schema, d.TableName)}");
                     }
                     sb.AppendLine();
                     break;
@@ -112,7 +112,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                     if (!string.Equals(
                             string.IsNullOrWhiteSpace(rt.OldSchema) ? string.Empty : rt.OldSchema.Trim(),
                             string.IsNullOrWhiteSpace(rt.NewSchema) ? string.Empty : rt.NewSchema.Trim(),
-                            StringComparison.Ordinal))
+                            StringComparison.OrdinalIgnoreCase))
                     {
                         throw new NotSupportedException(
                             $"Oracle does not support moving table '{rt.OldTableName}' across schemas ('{rt.OldSchema}' -> '{rt.NewSchema}') via ALTER TABLE RENAME.");
@@ -454,16 +454,24 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         {
             if (applyDefaultChange)
             {
+                var modifyTypeAndDefault = $"ALTER TABLE {table} MODIFY ({col} {alc.NewCol.SqlType} {defaultClause})";
+                var modifyDefaultOnly = $"ALTER TABLE {table} MODIFY ({col} {defaultClause})";
+                var needsClob = NeedsClobChunking(modifyTypeAndDefault) || NeedsClobChunking(modifyDefaultOnly);
                 sb.AppendLine("DECLARE");
                 sb.AppendLine("    v_cnt NUMBER := 0;");
+                if (needsClob)
+                {
+                    sb.AppendLine("    v_sql CLOB;");
+                }
+
                 sb.AppendLine("BEGIN");
                 sb.AppendLine($"    {BuildColumnTypeDiffersQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName, alc.NewCol.SqlType)}");
                 sb.AppendLine("    IF v_cnt > 0 THEN");
-                sb.AppendLine($"        EXECUTE IMMEDIATE '{EscapeLiteral($"ALTER TABLE {table} MODIFY ({col} {alc.NewCol.SqlType} {defaultClause})")}';");
+                AppendExecuteImmediate(sb, modifyTypeAndDefault, "        ", NeedsClobChunking(modifyTypeAndDefault));
                 sb.AppendLine("    ELSE");
                 sb.AppendLine($"        {BuildColumnExistsQuery(alc.Schema, alc.TableName, alc.NewCol.ColumnName)}");
                 sb.AppendLine("        IF v_cnt > 0 THEN");
-                sb.AppendLine($"            EXECUTE IMMEDIATE '{EscapeLiteral($"ALTER TABLE {table} MODIFY ({col} {defaultClause})")}';");
+                AppendExecuteImmediate(sb, modifyDefaultOnly, "            ", NeedsClobChunking(modifyDefaultOnly));
                 sb.AppendLine("        END IF;");
                 sb.AppendLine("    END IF;");
                 sb.AppendLine("END;");
@@ -583,44 +591,62 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         AddForeignKeyOp afk,
         ref HashSet<(string PrincipalSchema, string PrincipalTable, string Grantee)>? emittedReferenceGrants)
     {
-        if (_emitReferenceGrants && !string.IsNullOrWhiteSpace(afk.ForeignKey.PrincipalSchema))
+        if (_emitReferenceGrants)
         {
-            var prinSchema = afk.ForeignKey.PrincipalSchema.Trim();
             var prinTable = afk.ForeignKey.PrincipalTable.Trim();
-
-            if (!string.IsNullOrWhiteSpace(afk.Schema))
+            if (!string.IsNullOrWhiteSpace(afk.ForeignKey.PrincipalSchema))
             {
-                var depSchema = afk.Schema.Trim();
-                if (!string.Equals(depSchema, prinSchema, StringComparison.OrdinalIgnoreCase))
+                var prinSchema = afk.ForeignKey.PrincipalSchema.Trim();
+
+                if (!string.IsNullOrWhiteSpace(afk.Schema))
+                {
+                    var depSchema = afk.Schema.Trim();
+                    if (!string.Equals(depSchema, prinSchema, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var grantKey = (
+                            prinSchema.ToUpperInvariant(),
+                            prinTable.ToUpperInvariant(),
+                            depSchema.ToUpperInvariant());
+
+                        emittedReferenceGrants ??= [];
+                        if (emittedReferenceGrants.Add(grantKey))
+                        {
+                            AppendCatalogGuardedDdl(
+                                sb,
+                                BuildReferencePrivilegeExistsQuery(depSchema, prinSchema, prinTable),
+                                executeWhenExists: false,
+                                $"GRANT REFERENCES ON {Qualify(prinSchema, prinTable)} TO {Quote(depSchema)}");
+                            sb.AppendLine();
+                        }
+                    }
+                }
+                else
                 {
                     var grantKey = (
                         prinSchema.ToUpperInvariant(),
                         prinTable.ToUpperInvariant(),
-                        depSchema.ToUpperInvariant());
+                        string.Empty);
 
                     emittedReferenceGrants ??= [];
                     if (emittedReferenceGrants.Add(grantKey))
                     {
-                        AppendCatalogGuardedDdl(
-                            sb,
-                            BuildReferencePrivilegeExistsQuery(depSchema, prinSchema, prinTable),
-                            executeWhenExists: false,
-                            $"GRANT REFERENCES ON {Qualify(prinSchema, prinTable)} TO {Quote(depSchema)}");
+                        AppendCurrentUserReferenceGrant(sb, prinSchema, prinTable);
                         sb.AppendLine();
                     }
                 }
             }
-            else
+            else if (!string.IsNullOrWhiteSpace(afk.Schema))
             {
+                var depSchema = afk.Schema.Trim();
                 var grantKey = (
-                    prinSchema.ToUpperInvariant(),
+                    string.Empty,
                     prinTable.ToUpperInvariant(),
-                    string.Empty);
+                    depSchema.ToUpperInvariant());
 
                 emittedReferenceGrants ??= [];
                 if (emittedReferenceGrants.Add(grantKey))
                 {
-                    AppendCurrentUserReferenceGrant(sb, prinSchema, prinTable);
+                    AppendCurrentUserTableReferenceGrant(sb, prinTable, depSchema);
                     sb.AppendLine();
                 }
             }
@@ -649,6 +675,25 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         sb.AppendLine($"        SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_PRIVS WHERE GRANTEE = USER AND TABLE_SCHEMA = '{escapedPrinSchema}' AND TABLE_NAME = '{escapedPrinTable}' AND PRIVILEGE = 'REFERENCES';");
         sb.AppendLine("        IF v_cnt = 0 THEN");
         sb.AppendLine($"            EXECUTE IMMEDIATE 'GRANT REFERENCES ON {escapedTarget} TO \"' || REPLACE(USER, '\"', '\"\"') || '\"';");
+        sb.AppendLine("        END IF;");
+        sb.AppendLine("    END IF;");
+        sb.AppendLine("END;");
+        sb.AppendLine("/");
+    }
+
+    private static void AppendCurrentUserTableReferenceGrant(StringBuilder sb, string principalTable, string granteeSchema)
+    {
+        var escapedPrinTable = EscapeLiteral(principalTable);
+        var escapedGrantee = EscapeLiteral(granteeSchema);
+        var escapedGrantTarget = EscapeLiteral(Quote(principalTable));
+        var escapedGranteeIdent = EscapeLiteral(Quote(granteeSchema));
+        sb.AppendLine("DECLARE");
+        sb.AppendLine("    v_cnt NUMBER := 0;");
+        sb.AppendLine("BEGIN");
+        sb.AppendLine($"    IF USER <> '{escapedGrantee}' THEN");
+        sb.AppendLine($"        SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_PRIVS WHERE GRANTEE = '{escapedGrantee}' AND TABLE_SCHEMA = USER AND TABLE_NAME = '{escapedPrinTable}' AND PRIVILEGE = 'REFERENCES';");
+        sb.AppendLine("        IF v_cnt = 0 THEN");
+        sb.AppendLine($"            EXECUTE IMMEDIATE 'GRANT REFERENCES ON {escapedGrantTarget} TO {escapedGranteeIdent}';");
         sb.AppendLine("        END IF;");
         sb.AppendLine("    END IF;");
         sb.AppendLine("END;");
@@ -774,6 +819,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         var upper = (targetSqlType ?? string.Empty).Trim().ToUpperInvariant();
         if (TryParseOracleTypeArgs(upper, out var baseType, out var arg1, out var arg2, out var lengthUnit))
         {
+            if (baseType == "VARCHAR")
+            {
+                baseType = "VARCHAR2";
+            }
+
             if (baseType is "VARCHAR2" or "NVARCHAR2" or "CHAR" or "NCHAR")
             {
                 if (lengthUnit == "BYTE")
@@ -794,6 +844,11 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
                 return $"DATA_TYPE = 'RAW' AND DATA_LENGTH = {arg1}";
             }
 
+            if (baseType == "FLOAT")
+            {
+                return $"DATA_TYPE = 'FLOAT' AND NVL(DATA_PRECISION, 126) = {arg1}";
+            }
+
             if (baseType is "NUMBER" or "DECIMAL" or "NUMERIC" or "DEC")
             {
                 var scale = arg2 ?? 0;
@@ -804,6 +859,16 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
                 return $"DATA_TYPE = 'NUMBER' AND NVL(DATA_PRECISION, -1) = {arg1} AND NVL(DATA_SCALE, 0) = {scale}";
             }
+        }
+
+        if (upper is "FLOAT" or "DOUBLE PRECISION")
+        {
+            return "DATA_TYPE = 'FLOAT' AND NVL(DATA_PRECISION, 126) = 126";
+        }
+
+        if (upper == "REAL")
+        {
+            return "DATA_TYPE = 'FLOAT' AND NVL(DATA_PRECISION, -1) = 63";
         }
 
         if (upper is "NUMBER" or "DECIMAL" or "NUMERIC" or "DEC")
@@ -913,82 +978,90 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         var condition = executeWhenExists ? "v_cnt > 0" : "v_cnt = 0";
         sb.AppendLine("DECLARE");
         sb.AppendLine("    v_cnt NUMBER := 0;");
-        var escaped = EscapeLiteral(statement);
-        if (Encoding.UTF8.GetByteCount(escaped) > 30_000)
+        var needsClob = NeedsClobChunking(statement);
+        if (needsClob)
         {
             sb.AppendLine("    v_sql CLOB;");
-            sb.AppendLine("BEGIN");
-            sb.AppendLine($"    {catalogCountQuery}");
-            sb.AppendLine($"    IF {condition} THEN");
-            sb.AppendLine("        v_sql := EMPTY_CLOB();");
-            const int maxChunkBytes = 3500;
-            var chunkBuf = new StringBuilder(maxChunkBytes);
-            var chunkBytes = 0;
-            for (var i = 0; i < statement.Length; i++)
-            {
-                var c = statement[i];
-                int stepChars = 1;
-                int charBytes;
-                if (char.IsHighSurrogate(c) && i + 1 < statement.Length && char.IsLowSurrogate(statement[i + 1]))
-                {
-                    stepChars = 2;
-                    charBytes = 4;
-                }
-                else
-                {
-                    charBytes = c == '\'' ? 2 : Encoding.UTF8.GetByteCount(new ReadOnlySpan<char>(ref c));
-                }
-
-                if (chunkBytes + charBytes > maxChunkBytes && chunkBuf.Length > 0)
-                {
-                    sb.AppendLine($"        v_sql := v_sql || TO_CLOB('{chunkBuf}');");
-                    chunkBuf.Clear();
-                    chunkBytes = 0;
-                }
-
-                if (stepChars == 2)
-                {
-                    chunkBuf.Append(c);
-                    chunkBuf.Append(statement[i + 1]);
-                    i++;
-                }
-                else if (c == '\'')
-                {
-                    chunkBuf.Append("''");
-                }
-                else
-                {
-                    chunkBuf.Append(c);
-                }
-
-                chunkBytes += charBytes;
-            }
-
-            if (chunkBuf.Length > 0)
-            {
-                sb.AppendLine($"        v_sql := v_sql || TO_CLOB('{chunkBuf}');");
-            }
-            sb.AppendLine("        EXECUTE IMMEDIATE v_sql;");
-            sb.AppendLine("    END IF;");
-            sb.AppendLine("END;");
-            sb.AppendLine("/");
-            return;
         }
 
         sb.AppendLine("BEGIN");
         sb.AppendLine($"    {catalogCountQuery}");
         sb.AppendLine($"    IF {condition} THEN");
-        sb.AppendLine($"        EXECUTE IMMEDIATE '{escaped}';");
+        AppendExecuteImmediate(sb, statement, "        ", needsClob);
         sb.AppendLine("    END IF;");
         sb.AppendLine("END;");
         sb.AppendLine("/");
+    }
+
+    private static bool NeedsClobChunking(string statement) =>
+        Encoding.UTF8.GetByteCount(EscapeLiteral(statement)) > 30_000;
+
+    private static void AppendExecuteImmediate(StringBuilder sb, string statement, string indent, bool useClob)
+    {
+        if (!useClob)
+        {
+            sb.AppendLine($"{indent}EXECUTE IMMEDIATE '{EscapeLiteral(statement)}';");
+            return;
+        }
+
+        sb.AppendLine($"{indent}v_sql := EMPTY_CLOB();");
+        const int maxChunkBytes = 3500;
+        var chunkBuf = new StringBuilder(maxChunkBytes);
+        var chunkBytes = 0;
+        for (var i = 0; i < statement.Length; i++)
+        {
+            var c = statement[i];
+            int stepChars = 1;
+            int charBytes;
+            if (char.IsHighSurrogate(c) && i + 1 < statement.Length && char.IsLowSurrogate(statement[i + 1]))
+            {
+                stepChars = 2;
+                charBytes = 4;
+            }
+            else
+            {
+                charBytes = c == '\'' ? 2 : Encoding.UTF8.GetByteCount(new ReadOnlySpan<char>(ref c));
+            }
+
+            if (chunkBytes + charBytes > maxChunkBytes && chunkBuf.Length > 0)
+            {
+                sb.AppendLine($"{indent}v_sql := v_sql || TO_CLOB('{chunkBuf}');");
+                chunkBuf.Clear();
+                chunkBytes = 0;
+            }
+
+            if (stepChars == 2)
+            {
+                chunkBuf.Append(c);
+                chunkBuf.Append(statement[i + 1]);
+                i++;
+            }
+            else if (c == '\'')
+            {
+                chunkBuf.Append("''");
+            }
+            else
+            {
+                chunkBuf.Append(c);
+            }
+
+            chunkBytes += charBytes;
+        }
+
+        if (chunkBuf.Length > 0)
+        {
+            sb.AppendLine($"{indent}v_sql := v_sql || TO_CLOB('{chunkBuf}');");
+        }
+
+        sb.AppendLine($"{indent}EXECUTE IMMEDIATE v_sql;");
     }
 
     private static string FormatColumnDefinition(ColumnSchema col, string? tableName = null)
     {
         if (!string.IsNullOrWhiteSpace(col.ComputedColumnSql))
         {
-            return $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL";
+            var virtualDef = $"{Quote(col.ColumnName)} {col.SqlType} GENERATED ALWAYS AS ({col.ComputedColumnSql}) VIRTUAL";
+            return col.IsNullable ? virtualDef : $"{virtualDef} NOT NULL";
         }
 
         var parts = new List<string> { Quote(col.ColumnName), col.SqlType };
@@ -1071,15 +1144,16 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
 
     private static string NormalizeOracleDefault(string defaultSql, string sqlType)
     {
-        var trimmedType = sqlType.Trim();
+        var compactType = sqlType.Replace(" ", string.Empty, StringComparison.Ordinal);
         var trimmedDefault = defaultSql.Trim();
-        if (string.Equals(trimmedType, "NUMBER(1)", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(compactType, "NUMBER(1)", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(compactType, "NUMBER(1,0)", StringComparison.OrdinalIgnoreCase))
         {
             if (trimmedDefault.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) return "1";
             if (trimmedDefault.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) return "0";
         }
-        else if (string.Equals(trimmedType, "BOOLEAN", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(trimmedType, "BOOL", StringComparison.OrdinalIgnoreCase))
+        else if (string.Equals(compactType, "BOOLEAN", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(compactType, "BOOL", StringComparison.OrdinalIgnoreCase))
         {
             if (trimmedDefault == "1") return "TRUE";
             if (trimmedDefault == "0") return "FALSE";

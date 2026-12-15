@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -32,6 +31,7 @@ internal sealed class FileOperationJournal : IAsyncDisposable
     private FileStream? _journalStream;
     private int _backupCounter;
     private bool _committed;
+    private bool _rolledBack;
     private bool _disposed;
 
     private FileOperationJournal(
@@ -133,18 +133,24 @@ internal sealed class FileOperationJournal : IAsyncDisposable
         var fullFrom = Path.GetFullPath(fromPath);
         var fullTo = Path.GetFullPath(toPath);
 
-        if (string.Equals(fullFrom, fullTo, PathComparison))
+        if (string.Equals(fullFrom, fullTo, StringComparison.Ordinal))
         {
             return;
         }
 
-        if (File.Exists(fullTo))
+        var isCaseOnlyRename = PathComparison == StringComparison.OrdinalIgnoreCase &&
+                               string.Equals(fullFrom, fullTo, StringComparison.OrdinalIgnoreCase);
+
+        if (!isCaseOnlyRename && File.Exists(fullTo))
         {
             var backupPath = CreateBackupCopy(fullTo);
             AppendJournalEntry(new IoTrxEntry("Overwrite", fullTo, BackupPath: backupPath));
         }
 
-        AppendJournalEntry(new IoTrxEntry("Move", fullFrom, DestinationPath: fullTo));
+        var tempPath = isCaseOnlyRename
+            ? $"{fullFrom}.{Environment.ProcessId}.{Guid.NewGuid():N}.caserename.tmp"
+            : null;
+        AppendJournalEntry(new IoTrxEntry("Move", fullFrom, DestinationPath: fullTo, TempPath: tempPath));
 
         var destDir = Path.GetDirectoryName(fullTo);
         if (!string.IsNullOrWhiteSpace(destDir))
@@ -152,7 +158,15 @@ internal sealed class FileOperationJournal : IAsyncDisposable
             Directory.CreateDirectory(destDir);
         }
 
-        File.Move(fullFrom, fullTo, overwrite: true);
+        if (isCaseOnlyRename && tempPath is not null)
+        {
+            File.Move(fullFrom, tempPath, overwrite: false);
+            File.Move(tempPath, fullTo, overwrite: false);
+        }
+        else
+        {
+            File.Move(fullFrom, fullTo, overwrite: true);
+        }
     }
 
     public void DeleteFile(string path)
@@ -184,11 +198,12 @@ internal sealed class FileOperationJournal : IAsyncDisposable
 
     public void Rollback()
     {
-        if (_committed)
+        if (_committed || _rolledBack)
         {
             return;
         }
 
+        _rolledBack = true;
         CloseJournalStream();
         RollbackEntries(_entries);
 
@@ -206,7 +221,7 @@ internal sealed class FileOperationJournal : IAsyncDisposable
         _disposed = true;
         try
         {
-            if (!_committed)
+            if (!_committed && !_rolledBack)
             {
                 Rollback();
             }
@@ -218,6 +233,41 @@ internal sealed class FileOperationJournal : IAsyncDisposable
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    internal static void WriteAtomic(string fullPath, string content)
+    {
+        var dir = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tmpPath = $"{fullPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 16384, FileOptions.None))
+            {
+                using (var writer = new StreamWriter(fs, Utf8NoBom, bufferSize: 16384, leaveOpen: true))
+                {
+                    writer.Write(content);
+                    writer.Flush();
+                }
+
+                fs.Flush(flushToDisk: true);
+            }
+
+            MoveWithRetry(tmpPath, fullPath);
+        }
+        catch
+        {
+            if (File.Exists(tmpPath))
+            {
+                try { File.Delete(tmpPath); } catch { /* best effort */ }
+            }
+
+            throw;
+        }
     }
 
     internal static async Task WriteAtomicAsync(string fullPath, string content, CancellationToken ct)
@@ -242,7 +292,7 @@ internal sealed class FileOperationJournal : IAsyncDisposable
                 fs.Flush(flushToDisk: true);
             }
 
-            File.Move(tmpPath, fullPath, overwrite: true);
+            await MoveWithRetryAsync(tmpPath, fullPath, ct).ConfigureAwait(false);
         }
         catch
         {
@@ -252,6 +302,40 @@ internal sealed class FileOperationJournal : IAsyncDisposable
             }
 
             throw;
+        }
+    }
+
+    private static void MoveWithRetry(string sourcePath, string destPath)
+    {
+        const int maxAttempts = 4;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(sourcePath, destPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < maxAttempts && ex is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(25 * attempt);
+            }
+        }
+    }
+
+    private static async Task MoveWithRetryAsync(string sourcePath, string destPath, CancellationToken ct)
+    {
+        const int maxAttempts = 4;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(sourcePath, destPath, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (attempt < maxAttempts && ex is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(25 * attempt, ct).ConfigureAwait(false);
+            }
         }
     }
 
@@ -317,7 +401,7 @@ internal sealed class FileOperationJournal : IAsyncDisposable
                 File.Delete(path);
                 return;
             }
-            catch (IOException) when (attempt < maxAttempts - 1)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < maxAttempts - 1)
             {
                 Thread.Sleep(50);
             }
@@ -420,9 +504,7 @@ internal sealed class FileOperationJournal : IAsyncDisposable
                     break;
 
                 case "Move":
-                    if (!string.IsNullOrWhiteSpace(entry.DestinationPath) &&
-                        File.Exists(entry.DestinationPath) &&
-                        !File.Exists(entry.Path))
+                    if (!string.IsNullOrWhiteSpace(entry.TempPath) && File.Exists(entry.TempPath))
                     {
                         var dir = Path.GetDirectoryName(entry.Path);
                         if (!string.IsNullOrWhiteSpace(dir))
@@ -430,7 +512,29 @@ internal sealed class FileOperationJournal : IAsyncDisposable
                             Directory.CreateDirectory(dir);
                         }
 
-                        File.Move(entry.DestinationPath, entry.Path, overwrite: true);
+                        File.Move(entry.TempPath, entry.Path, overwrite: true);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(entry.DestinationPath) && File.Exists(entry.DestinationPath))
+                    {
+                        var isCaseOnly = PathComparison == StringComparison.OrdinalIgnoreCase &&
+                                         string.Equals(entry.DestinationPath, entry.Path, StringComparison.OrdinalIgnoreCase) &&
+                                         !string.Equals(entry.DestinationPath, entry.Path, StringComparison.Ordinal);
+                        if (isCaseOnly)
+                        {
+                            var rollbackTemp = $"{entry.Path}.{Environment.ProcessId}.{Guid.NewGuid():N}.caserollback.tmp";
+                            File.Move(entry.DestinationPath, rollbackTemp, overwrite: false);
+                            File.Move(rollbackTemp, entry.Path, overwrite: false);
+                        }
+                        else if (!File.Exists(entry.Path))
+                        {
+                            var dir = Path.GetDirectoryName(entry.Path);
+                            if (!string.IsNullOrWhiteSpace(dir))
+                            {
+                                Directory.CreateDirectory(dir);
+                            }
+
+                            File.Move(entry.DestinationPath, entry.Path, overwrite: true);
+                        }
                     }
                     break;
             }
@@ -573,5 +677,6 @@ internal sealed class FileOperationJournal : IAsyncDisposable
         string Kind,
         string Path,
         string? DestinationPath = null,
-        string? BackupPath = null);
+        string? BackupPath = null,
+        string? TempPath = null);
 }

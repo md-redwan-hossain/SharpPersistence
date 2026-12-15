@@ -4,12 +4,6 @@ namespace SharpPersistence.Migrator.PostgreSql;
 
 public sealed class PostgresTypeConversionBuilder
 {
-    private const string TrimTemplate = "TRIM({0})";
-    private const string LowerTemplate = "LOWER({0})";
-    private const string UpperTemplate = "UPPER({0})";
-    private const string NullIfEmptyTemplate = "NULLIF({0}, '')";
-    private const string CoalesceTemplate = "COALESCE({0}, '{1}')";
-    private const string ToTimestampTemplate = "to_timestamp({0})";
     private const string CastOperator = "::";
 
     private readonly List<Func<string, string>> _steps = [];
@@ -17,25 +11,25 @@ public sealed class PostgresTypeConversionBuilder
 
     public PostgresTypeConversionBuilder Trim()
     {
-        _steps.Add(static expr => string.Format(TrimTemplate, expr));
+        _steps.Add(static expr => $"TRIM({expr})");
         return this;
     }
 
     public PostgresTypeConversionBuilder Lower()
     {
-        _steps.Add(static expr => string.Format(LowerTemplate, expr));
+        _steps.Add(static expr => $"LOWER({expr})");
         return this;
     }
 
     public PostgresTypeConversionBuilder Upper()
     {
-        _steps.Add(static expr => string.Format(UpperTemplate, expr));
+        _steps.Add(static expr => $"UPPER({expr})");
         return this;
     }
 
     public PostgresTypeConversionBuilder NullIfEmpty()
     {
-        _steps.Add(static expr => string.Format(NullIfEmptyTemplate, expr));
+        _steps.Add(static expr => $"NULLIF({expr}, '')");
         return this;
     }
 
@@ -43,13 +37,13 @@ public sealed class PostgresTypeConversionBuilder
     {
         ArgumentNullException.ThrowIfNull(fallbackLiteral);
         var escaped = SqlFormatHelper.EscapeLiteral(fallbackLiteral);
-        _steps.Add(expr => string.Format(CoalesceTemplate, expr, escaped));
+        _steps.Add(expr => $"COALESCE({expr}, '{escaped}')");
         return this;
     }
 
     public PostgresTypeConversionBuilder FromUnixEpoch()
     {
-        _steps.Add(static expr => string.Format(ToTimestampTemplate, expr));
+        _steps.Add(static expr => $"to_timestamp({expr})");
         _castToTargetType = false;
         return this;
     }

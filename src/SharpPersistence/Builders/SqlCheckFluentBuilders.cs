@@ -11,9 +11,15 @@ namespace SharpPersistence;
 /// <summary>
 /// Fluent builder for column-level SQL check-constraint predicates and transformations.
 /// </summary>
-public sealed class SqlColumnBuilder<TEntity, TProp>
+internal interface ISqlExpressionNode
+{
+    SqlExpression Node { get; }
+}
+
+public sealed class SqlColumnBuilder<TEntity, TProp> : ISqlExpressionNode
 {
     internal SqlExpression Node { get; }
+    SqlExpression ISqlExpressionNode.Node => Node;
     internal SqlRenderContext Context { get; }
     internal bool EnumAsString { get; }
 
@@ -350,9 +356,10 @@ public sealed class SqlColumnBuilder<TEntity, TProp>
 /// <summary>
 /// Fluent builder for numeric SQL comparisons.
 /// </summary>
-public class SqlNumericComparison<TEntity>
+public class SqlNumericComparison<TEntity> : ISqlExpressionNode
 {
     internal SqlExpression Node { get; }
+    SqlExpression ISqlExpressionNode.Node => Node;
     internal SqlRenderContext Context { get; }
 
     internal SqlNumericComparison(SqlExpression node, SqlRenderContext context)
@@ -526,9 +533,10 @@ public sealed class SqlNumericExpression<TEntity> : SqlNumericComparison<TEntity
 /// <summary>
 /// Represents a rendered SQL expression that implicitly converts to <see cref="string"/>.
 /// </summary>
-public class SqlBuiltExpression
+public class SqlBuiltExpression : ISqlExpressionNode
 {
     internal SqlExpression Node { get; }
+    SqlExpression ISqlExpressionNode.Node => Node;
     internal SqlRenderContext Context { get; }
 
     internal SqlBuiltExpression(SqlExpression node, SqlRenderContext context)
@@ -539,46 +547,42 @@ public class SqlBuiltExpression
 
     public override string ToString() => SqlCheckRenderer.Render(Node, Context);
 
+    private static SqlExpression ResolveOperand(object? value) => value switch
+    {
+        SqlExpression expr => expr,
+        ISqlExpressionNode node => node.Node,
+        SqlNumericValue num => num.Expression ?? throw new ArgumentException("Numeric value cannot be uninitialized.", nameof(value)),
+        _ => new SqlLiteralExpression(value)
+    };
+
     public SqlPredicate EqualTo(object? value)
-        => value is SqlBuiltExpression built
-            ? Compare(SqlOperators.Equal, built.Node)
-            : Compare(SqlOperators.Equal, new SqlLiteralExpression(value));
+        => Compare(SqlOperators.Equal, ResolveOperand(value));
 
     public SqlPredicate NotEqualTo(object? value)
-        => value is SqlBuiltExpression built
-            ? Compare(SqlOperators.NotEqual, built.Node)
-            : Compare(SqlOperators.NotEqual, new SqlLiteralExpression(value));
+        => Compare(SqlOperators.NotEqual, ResolveOperand(value));
 
     public SqlPredicate GreaterThan(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return value is SqlBuiltExpression built
-            ? Compare(SqlOperators.GreaterThan, built.Node)
-            : Compare(SqlOperators.GreaterThan, new SqlLiteralExpression(value));
+        return Compare(SqlOperators.GreaterThan, ResolveOperand(value));
     }
 
     public SqlPredicate GreaterThanOrEqual(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return value is SqlBuiltExpression built
-            ? Compare(SqlOperators.GreaterThanOrEqual, built.Node)
-            : Compare(SqlOperators.GreaterThanOrEqual, new SqlLiteralExpression(value));
+        return Compare(SqlOperators.GreaterThanOrEqual, ResolveOperand(value));
     }
 
     public SqlPredicate LessThan(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return value is SqlBuiltExpression built
-            ? Compare(SqlOperators.LessThan, built.Node)
-            : Compare(SqlOperators.LessThan, new SqlLiteralExpression(value));
+        return Compare(SqlOperators.LessThan, ResolveOperand(value));
     }
 
     public SqlPredicate LessThanOrEqual(object value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return value is SqlBuiltExpression built
-            ? Compare(SqlOperators.LessThanOrEqual, built.Node)
-            : Compare(SqlOperators.LessThanOrEqual, new SqlLiteralExpression(value));
+        return Compare(SqlOperators.LessThanOrEqual, ResolveOperand(value));
     }
 
     public SqlPredicate EqualTo<TExpr>(TExpr other) where TExpr : SqlBuiltExpression
@@ -696,8 +700,17 @@ public class SqlBuiltExpression
     private SqlPredicate Compare(string op, SqlExpression right)
         => new(new SqlBinaryExpression(Node, op, right), Context);
 
-    public static implicit operator string(SqlBuiltExpression expression) => expression.ToString();
-    public static implicit operator SqlExpression(SqlBuiltExpression expression) => expression.Node;
+    public static implicit operator string(SqlBuiltExpression expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        return expression.ToString();
+    }
+
+    public static implicit operator SqlExpression(SqlBuiltExpression expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+        return expression.Node;
+    }
 }
 
 /// <summary>
@@ -783,6 +796,7 @@ internal sealed class SqlCheckCaseBuilder :
     public IBuildableSqlCase<SqlPredicate, SqlExpression, SqlBuiltExpression> Then(SqlExpression then)
     {
         ArgumentNullException.ThrowIfNull(then);
+        EnsureScalarCaseValue(then);
         var next = new (SqlExpression Condition, SqlExpression Then)[_branches.Length + 1];
         Array.Copy(_branches, next, _branches.Length);
         next[^1] = (_pendingCondition!, then);
@@ -792,8 +806,29 @@ internal sealed class SqlCheckCaseBuilder :
     public SqlBuiltExpression EndWithElse(SqlExpression elseValue)
     {
         ArgumentNullException.ThrowIfNull(elseValue);
+        EnsureScalarCaseValue(elseValue);
         return new SqlBuiltExpression(new SqlCaseExpression(_branches, elseValue), _context);
     }
+
+    private void EnsureScalarCaseValue(SqlExpression value)
+    {
+        if (_context.Dialect is SharpPersistence.Enums.SqlDialect.Oracle or SharpPersistence.Enums.SqlDialect.SqlServer && IsPredicateExpression(value))
+        {
+            throw new InvalidOperationException(
+                "Boolean predicates cannot be used directly as CASE THEN or ELSE scalar values in Oracle or SQL Server. Use scalar expressions (such as 1 or 0) instead.");
+        }
+    }
+
+    private static bool IsPredicateExpression(SqlExpression expression) => expression switch
+    {
+        SqlLogicalExpression or SqlNotExpression or SqlNullCheckExpression
+            or SqlBetweenExpression or SqlInExpression => true,
+        SqlBinaryExpression binary => binary.Operator is SqlOperators.Equal or SqlOperators.NotEqual
+            or SqlOperators.GreaterThan or SqlOperators.GreaterThanOrEqual
+            or SqlOperators.LessThan or SqlOperators.LessThanOrEqual
+            or SqlOperators.Like or SqlOperators.NotLike,
+        _ => false
+    };
 
     public SqlBuiltExpression End()
         => new(new SqlCaseExpression(_branches, Else: null), _context);

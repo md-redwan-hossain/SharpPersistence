@@ -1,5 +1,4 @@
 using SharpPersistence.Migrator.Cli.Translators;
-using SharpPersistence.Migrator.EfCore;
 
 namespace SharpPersistence.Migrator.Tests;
 
@@ -219,7 +218,7 @@ public sealed class EfCoreConfigTranslatorTests
             var sourceFile = Path.Combine(subDir, "OrderConfiguration.cs");
             File.WriteAllText(sourceFile, originalSource);
 
-            var firstRun = EfCoreConfigTranslator.TranslateDirectory(tempRoot);
+            var firstRun = EfCoreConfigTranslator.TranslateDirectory(tempRoot, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Single(firstRun);
 
             Assert.Equal(originalSource, File.ReadAllText(sourceFile));
@@ -232,15 +231,15 @@ public sealed class EfCoreConfigTranslatorTests
             Assert.True(File.Exists(translatedFile));
             Assert.Contains("IEntityConfiguration<Order>", File.ReadAllText(translatedFile));
 
-            var secondRun = EfCoreConfigTranslator.TranslateDirectory(tempRoot);
+            var secondRun = EfCoreConfigTranslator.TranslateDirectory(tempRoot, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Single(secondRun);
             Assert.False(Directory.Exists(Path.Combine(
                 tempRoot,
                 EfCoreConfigTranslator.DefaultOutputDirectoryName,
                 EfCoreConfigTranslator.DefaultOutputDirectoryName)));
 
-            Assert.Throws<IOException>(() => EfCoreConfigTranslator.TranslateDirectory(sourceFile));
-            Assert.Throws<IOException>(() => EfCoreConfigTranslator.TranslateDirectory(tempRoot, outputDirectory: sourceFile));
+            Assert.Throws<IOException>(() => EfCoreConfigTranslator.TranslateDirectory(sourceFile, cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Throws<IOException>(() => EfCoreConfigTranslator.TranslateDirectory(tempRoot, outputDirectory: sourceFile, cancellationToken: TestContext.Current.CancellationToken));
         }
         finally
         {
@@ -291,7 +290,7 @@ public sealed class EfCoreConfigTranslatorTests
                 """);
 
             // 1. Default output (<source>/TranslatedEfConfigs)
-            var defaultTranslated = EfCoreConfigTranslator.TranslateDirectory(entityConfigsDir, dryRun: true);
+            var defaultTranslated = EfCoreConfigTranslator.TranslateDirectory(entityConfigsDir, dryRun: true, cancellationToken: TestContext.Current.CancellationToken);
             var userDefault = defaultTranslated.Single(t => t.EntityTypeName == "User");
             var invDefault = defaultTranslated.Single(t => t.EntityTypeName == "Invoice");
 
@@ -304,7 +303,7 @@ public sealed class EfCoreConfigTranslatorTests
 
             // 2. Sibling --output-path (../MigratorConfigs)
             var siblingOutput = Path.Combine(tempRoot, "Persistence", "MigratorConfigs");
-            var siblingTranslated = EfCoreConfigTranslator.TranslateDirectory(entityConfigsDir, siblingOutput, dryRun: true);
+            var siblingTranslated = EfCoreConfigTranslator.TranslateDirectory(entityConfigsDir, siblingOutput, dryRun: true, cancellationToken: TestContext.Current.CancellationToken);
             var userSibling = siblingTranslated.Single(t => t.EntityTypeName == "User");
             var invSibling = siblingTranslated.Single(t => t.EntityTypeName == "Invoice");
 
@@ -320,7 +319,8 @@ public sealed class EfCoreConfigTranslatorTests
                 entityConfigsDir,
                 siblingOutput,
                 dryRun: true,
-                targetNamespace: "MyApp.Custom.Configs");
+                targetNamespace: "MyApp.Custom.Configs",
+                cancellationToken: TestContext.Current.CancellationToken);
             var userExplicit = explicitTranslated.Single(t => t.EntityTypeName == "User");
             var invExplicit = explicitTranslated.Single(t => t.EntityTypeName == "Invoice");
 
@@ -573,7 +573,8 @@ public sealed class EfCoreConfigTranslatorTests
         var result = EfCoreConfigTranslator.TranslateSource(input);
 
         Assert.NotNull(result);
-        Assert.Contains("using SharpPersistence.Extensions;", result.TranslatedSource);
+        Assert.Contains("using SharpPersistence;", result.TranslatedSource);
+        Assert.DoesNotContain("using SharpPersistence.Extensions;", result.TranslatedSource);
         Assert.DoesNotContain("new SqlCheckConstraintGenerator", result.TranslatedSource);
         Assert.Contains("""builder.HasCheckConstraint("ck_code_len", expr => expr.Column(x => x.Code).Length().GreaterThan(3));""", result.TranslatedSource);
         Assert.Contains("""builder.HasCheckConstraint("ck_dates", expr => expr.Column(x => x.EndDate).GreaterThanOrEqual(x => x.StartDate));""", result.TranslatedSource);
@@ -941,7 +942,7 @@ public sealed class EfCoreConfigTranslatorTests
                 }
                 """);
 
-            var results = EfCoreConfigTranslator.TranslateDirectory(configsDir, outputDirectory: null, dryRun: true);
+            var results = EfCoreConfigTranslator.TranslateDirectory(configsDir, outputDirectory: null, dryRun: true, cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.Equal(2, results.Count);
 
@@ -1016,7 +1017,7 @@ public sealed class EfCoreConfigTranslatorTests
                 }
                 """);
 
-            var results = EfCoreConfigTranslator.TranslateDirectory(appDir, outputDirectory: null, dryRun: true);
+            var results = EfCoreConfigTranslator.TranslateDirectory(appDir, outputDirectory: null, dryRun: true, cancellationToken: TestContext.Current.CancellationToken);
 
             var translated = Assert.Single(results).TranslatedSource;
             Assert.Contains("expr.Column(x => x.Code).In([LocalEntity.Active])", translated);
@@ -1101,7 +1102,8 @@ public sealed class EfCoreConfigTranslatorTests
             var index = WorkspaceEntityPropertyIndex.Build(
                 tempDir,
                 Path.Combine(tempDir, "out"),
-                ["InvoiceRecord", "MoneyKey"]);
+                ["InvoiceRecord", "MoneyKey"],
+                cancellationToken: TestContext.Current.CancellationToken);
 
             Assert.NotNull(index);
             Assert.Equal("long", index[("InvoiceRecord", "Id")]);
@@ -1262,5 +1264,38 @@ public sealed class EfCoreConfigTranslatorTests
         // Only WalletId should emit .HasUniqueIndex() (UserId is PK, BadgeId already has unique HasIndex)
         var occurrences = code.Split(".HasUniqueIndex()", StringSplitOptions.None).Length - 1;
         Assert.Equal(1, occurrences);
+    }
+
+    [Fact]
+    public void TranslateSource_PreservesLeadingTriviaFromRemovedEfCoreUsing()
+    {
+        const string source = """
+            // Copyright (c) Contoso
+            #nullable enable
+            using Microsoft.EntityFrameworkCore;
+            using Microsoft.EntityFrameworkCore.Metadata.Builders;
+            using MyApp.Domain;
+
+            namespace MyApp.Infrastructure;
+
+            public sealed class OrderConfig : IEntityTypeConfiguration<Order>
+            {
+                public void Configure(EntityTypeBuilder<Order> builder)
+                {
+                    builder.ToTable("orders");
+                    builder.HasKey(x => x.Id);
+                }
+            }
+            """;
+
+        var result = EfCoreConfigTranslator.TranslateSource(source, "OrderConfig.cs");
+        Assert.NotNull(result);
+
+        var code = result.TranslatedSource;
+        Assert.Contains("// Copyright (c) Contoso", code);
+        Assert.Contains("#nullable enable", code);
+        Assert.True(
+            code.IndexOf("#nullable enable", StringComparison.Ordinal) <
+            code.IndexOf("using MyApp.Domain;", StringComparison.Ordinal));
     }
 }

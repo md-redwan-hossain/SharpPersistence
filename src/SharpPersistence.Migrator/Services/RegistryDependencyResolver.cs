@@ -1,6 +1,5 @@
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Models;
@@ -88,7 +87,8 @@ internal static class RegistryDependencyResolver
             return [];
         }
 
-        var registryByName = BuildRegistryMap(registries);
+        var duplicateSimpleNames = MigrationScriptGenerator.FindDuplicateSimpleRegistryNames(registries);
+        var registryByName = BuildRegistryMap(registries, duplicateSimpleNames);
 
         var scannedAll = SchemaScanner.ScanAllByRegistry(
             registries,
@@ -114,7 +114,7 @@ internal static class RegistryDependencyResolver
         {
             orderedNames = SortNamesByGraph(
                 registryByName.Keys.ToList(),
-                BuildEdgesFromScannedModels(scannedAll, dialect));
+                BuildEdgesFromScannedModels(scannedAll, dialect, duplicateSimpleNames));
         }
         catch (InvalidOperationException ex) when (validationErrors is not null)
         {
@@ -123,7 +123,7 @@ internal static class RegistryDependencyResolver
         }
 
         var scannedSchemas = scannedAll.ToDictionary(
-            static x => x.Registry.GetType().Name,
+            x => MigrationScriptGenerator.GetRegistryStorageName(x.Registry.GetType(), duplicateSimpleNames),
             static x => x.Model,
             StringComparer.Ordinal);
 
@@ -141,7 +141,8 @@ internal static class RegistryDependencyResolver
             return;
         }
 
-        var registryByName = BuildRegistryMap(registries);
+        var duplicateSimpleNames = MigrationScriptGenerator.FindDuplicateSimpleRegistryNames(registries);
+        var registryByName = BuildRegistryMap(registries, duplicateSimpleNames);
 
         var dialectMeta = MigrationDialectRegistry.Get(dialect);
         var tableKeyComparer = new QualifiedTableComparer(
@@ -193,20 +194,22 @@ internal static class RegistryDependencyResolver
         _ = SortNamesByGraph(registryByName.Keys.ToList(), edges);
     }
 
-    private static Dictionary<string, IEntityRegistry> BuildRegistryMap(IReadOnlyList<IEntityRegistry> registries)
+    private static Dictionary<string, IEntityRegistry> BuildRegistryMap(
+        IReadOnlyList<IEntityRegistry> registries,
+        HashSet<string> duplicateSimpleNames)
     {
         var registryByName = new Dictionary<string, IEntityRegistry>(registries.Count, StringComparer.Ordinal);
         foreach (var registry in registries)
         {
             var regType = registry.GetType();
-            if (registryByName.TryGetValue(regType.Name, out var existing))
+            var storageName = MigrationScriptGenerator.GetRegistryStorageName(regType, duplicateSimpleNames);
+            if (registryByName.TryGetValue(storageName, out var existing))
             {
                 throw new InvalidOperationException(
-                    $"Duplicate entity registry short name '{regType.Name}' found for '{existing.GetType().FullName}' and '{regType.FullName}'. " +
-                    "Rename one of the registry classes so each registry has a unique short class name.");
+                    $"Duplicate entity registry name '{storageName}' found for '{existing.GetType().FullName}' and '{regType.FullName}'.");
             }
 
-            registryByName[regType.Name] = registry;
+            registryByName[storageName] = registry;
         }
 
         return registryByName;
@@ -214,7 +217,8 @@ internal static class RegistryDependencyResolver
 
     private static HashSet<(string PrincipalName, string DependentName)> BuildEdgesFromScannedModels(
         IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> scannedAll,
-        SqlDialect dialect)
+        SqlDialect dialect,
+        HashSet<string> duplicateSimpleNames)
     {
         var dialectMeta = MigrationDialectRegistry.Get(dialect);
         var ownerByEntityName = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -224,7 +228,7 @@ internal static class RegistryDependencyResolver
 
         foreach (var (registry, schema) in scannedAll)
         {
-            var regName = registry.GetType().Name;
+            var regName = MigrationScriptGenerator.GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
             foreach (var table in schema.Tables)
             {
                 if (table.ExcludeFromMigrations)
@@ -241,7 +245,7 @@ internal static class RegistryDependencyResolver
         var edges = new HashSet<(string PrincipalName, string DependentName)>();
         foreach (var (registry, schema) in scannedAll)
         {
-            var currentName = registry.GetType().Name;
+            var currentName = MigrationScriptGenerator.GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
             foreach (var table in schema.Tables)
             {
                 if (table.ExcludeFromMigrations)

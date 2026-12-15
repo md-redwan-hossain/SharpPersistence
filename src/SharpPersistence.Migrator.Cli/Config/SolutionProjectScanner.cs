@@ -41,10 +41,13 @@ internal static partial class SolutionProjectScanner
         return start;
     }
 
+    private readonly record struct BuildPropsHints(bool HasMigratorRef, bool IsExe, bool IsMigratorRoot);
+
     public static IReadOnlyList<ScannedProjectInfo> ScanSolution(string solutionRoot)
     {
         var csprojPaths = DiscoverCsprojPaths(solutionRoot);
         var results = new List<ScannedProjectInfo>(csprojPaths.Count);
+        var buildPropsCache = new Dictionary<string, BuildPropsHints>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var fullPath in csprojPaths)
         {
@@ -53,7 +56,7 @@ internal static partial class SolutionProjectScanner
                 continue;
             }
 
-            var classification = ClassifyProject(fullPath);
+            var classification = ClassifyProject(fullPath, buildPropsCache);
             if (classification.IsTestProject)
             {
                 continue;
@@ -172,24 +175,20 @@ internal static partial class SolutionProjectScanner
     {
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var slnx = Directory.EnumerateFiles(solutionRoot, "*.slnx", SearchOption.TopDirectoryOnly)
+        var slnxFiles = Directory.EnumerateFiles(solutionRoot, "*.slnx", SearchOption.TopDirectoryOnly)
             .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault();
-
-        if (slnx is not null)
+            .ToList();
+        foreach (var slnx in slnxFiles)
         {
             ParseSlnx(slnx, solutionRoot, paths);
         }
-        else
-        {
-            var sln = Directory.EnumerateFiles(solutionRoot, "*.sln", SearchOption.TopDirectoryOnly)
-                .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
 
-            if (sln is not null)
-            {
-                ParseSln(sln, solutionRoot, paths);
-            }
+        var slnFiles = Directory.EnumerateFiles(solutionRoot, "*.sln", SearchOption.TopDirectoryOnly)
+            .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (var sln in slnFiles)
+        {
+            ParseSln(sln, solutionRoot, paths);
         }
 
         if (paths.Count == 0)
@@ -250,7 +249,9 @@ internal static partial class SolutionProjectScanner
         }
     }
 
-    private static (bool IsTestProject, bool IsMigratorRoot) ClassifyProject(string csprojPath)
+    private static (bool IsTestProject, bool IsMigratorRoot) ClassifyProject(
+        string csprojPath,
+        Dictionary<string, BuildPropsHints>? buildPropsCache = null)
     {
         var fileName = Path.GetFileName(csprojPath);
         var isTest = fileName.EndsWith(".Tests.csproj", StringComparison.OrdinalIgnoreCase) ||
@@ -300,7 +301,7 @@ internal static partial class SolutionProjectScanner
                     e.Name.LocalName.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
                     e.Name.LocalName.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase))
                 .Select(static e => e.Attribute("Include")?.Value ?? string.Empty)
-                .Any(static r => r.Contains("SharpPersistence", StringComparison.OrdinalIgnoreCase));
+                .Any(static r => r.Contains("SharpPersistence.Migrator", StringComparison.OrdinalIgnoreCase));
             var outputType = doc.Descendants()
                 .FirstOrDefault(static e => e.Name.LocalName.Equals("OutputType", StringComparison.OrdinalIgnoreCase))
                 ?.Value;
@@ -320,7 +321,7 @@ internal static partial class SolutionProjectScanner
 
             if (!isMigratorRoot && (!hasMigratorRef || !isExe))
             {
-                InspectAncestorBuildProps(Path.GetDirectoryName(csprojPath), ref hasMigratorRef, ref isExe, ref isMigratorRoot);
+                InspectAncestorBuildProps(Path.GetDirectoryName(csprojPath), buildPropsCache, ref hasMigratorRef, ref isExe, ref isMigratorRoot);
             }
 
             if (!isMigratorRoot && !hasMigratorRef && !isExe)
@@ -349,6 +350,14 @@ internal static partial class SolutionProjectScanner
 
     private static void ScanProjectSourceFiles(string dir, ref bool isMigratorRoot)
     {
+        // Fast path: check root Program.cs first so large repos short-circuit immediately.
+        var programCs = Path.Combine(dir, "Program.cs");
+        if (File.Exists(programCs) && ContainsMigratorMarker(programCs))
+        {
+            isMigratorRoot = true;
+            return;
+        }
+
         var found = 0;
         Parallel.ForEach(SourceFileEnumerator.EnumerateFiles(dir, "*.cs"), (csFile, loopState) =>
         {
@@ -358,30 +367,15 @@ internal static partial class SolutionProjectScanner
                 return;
             }
 
-            try
+            if (string.Equals(csFile, programCs, StringComparison.OrdinalIgnoreCase))
             {
-                var content = File.ReadAllText(csFile);
-                if (!content.Contains("EntityRegistryRoot", StringComparison.Ordinal) &&
-                    !content.Contains("AddDbMigrator", StringComparison.Ordinal) &&
-                    !content.Contains("IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
-                {
-                    return;
-                }
-
-                var cleaned = StripCSharpComments(content);
-                if (cleaned.Contains("[assembly: EntityRegistryRoot", StringComparison.Ordinal) ||
-                    cleaned.Contains(".AddDbMigrator(", StringComparison.Ordinal) ||
-                    cleaned.Contains(": IDesignTimeDbMigratorFactory", StringComparison.Ordinal) ||
-                    cleaned.Contains(", IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
-                {
-                    Interlocked.Exchange(ref found, 1);
-                    loopState.Stop();
-                    return;
-                }
+                return;
             }
-            catch
+
+            if (ContainsMigratorMarker(csFile))
             {
-                // Ignore unreadable files
+                Interlocked.Exchange(ref found, 1);
+                loopState.Stop();
             }
         });
 
@@ -391,8 +385,32 @@ internal static partial class SolutionProjectScanner
         }
     }
 
+    private static bool ContainsMigratorMarker(string csFile)
+    {
+        try
+        {
+            var content = File.ReadAllText(csFile);
+            if (!content.Contains("EntityRegistryRoot", StringComparison.Ordinal) &&
+                !content.Contains("AddDbMigrator", StringComparison.Ordinal) &&
+                !content.Contains("IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var cleaned = StripCSharpComments(content);
+            return EntityRegistryRootMarkerRx().IsMatch(cleaned) ||
+                   AddDbMigratorMarkerRx().IsMatch(cleaned) ||
+                   DesignTimeFactoryMarkerRx().IsMatch(cleaned);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static void InspectAncestorBuildProps(
         string? startDir,
+        Dictionary<string, BuildPropsHints>? buildPropsCache,
         ref bool hasMigratorRef,
         ref bool isExe,
         ref bool isMigratorRoot)
@@ -400,54 +418,18 @@ internal static partial class SolutionProjectScanner
         var dir = startDir;
         while (!string.IsNullOrWhiteSpace(dir))
         {
-            foreach (var fileName in new[] { "Directory.Build.props", "Directory.Packages.props" })
+            if (buildPropsCache is null || !buildPropsCache.TryGetValue(dir, out var hints))
             {
-                var path = Path.Combine(dir, fileName);
-                if (!File.Exists(path))
+                hints = ReadDirectoryBuildProps(dir);
+                if (buildPropsCache is not null)
                 {
-                    continue;
-                }
-
-                try
-                {
-                    var doc = XDocument.Load(path);
-                    if (!hasMigratorRef && doc.Descendants().Any(static e =>
-                            (e.Name.LocalName.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
-                             e.Name.LocalName.Equals("PackageVersion", StringComparison.OrdinalIgnoreCase) ||
-                             e.Name.LocalName.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase)) &&
-                            (e.Attribute("Include")?.Value ?? string.Empty).Contains("SharpPersistence", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        hasMigratorRef = true;
-                    }
-
-                    if (!isExe)
-                    {
-                        var ot = doc.Descendants()
-                            .FirstOrDefault(static e => e.Name.LocalName.Equals("OutputType", StringComparison.OrdinalIgnoreCase))
-                            ?.Value?.Trim();
-                        if (string.Equals(ot, "Exe", StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(ot, "WinExe", StringComparison.OrdinalIgnoreCase))
-                        {
-                            isExe = true;
-                        }
-                    }
-
-                    if (!isMigratorRoot)
-                    {
-                        var rp = doc.Descendants()
-                            .FirstOrDefault(static e => e.Name.LocalName.Equals("EntityRegistryRoot", StringComparison.OrdinalIgnoreCase))
-                            ?.Value?.Trim();
-                        if (string.Equals(rp, "true", StringComparison.OrdinalIgnoreCase))
-                        {
-                            isMigratorRoot = true;
-                        }
-                    }
-                }
-                catch
-                {
-                    // Ignore malformed props file
+                    buildPropsCache[dir] = hints;
                 }
             }
+
+            hasMigratorRef |= hints.HasMigratorRef;
+            isExe |= hints.IsExe;
+            isMigratorRoot |= hints.IsMigratorRoot;
 
             if (File.Exists(Path.Combine(dir, "global.json")) || Directory.Exists(Path.Combine(dir, ".git")))
             {
@@ -455,6 +437,42 @@ internal static partial class SolutionProjectScanner
             }
 
             dir = Path.GetDirectoryName(dir);
+        }
+    }
+
+    private static BuildPropsHints ReadDirectoryBuildProps(string dir)
+    {
+        var path = Path.Combine(dir, "Directory.Build.props");
+        if (!File.Exists(path))
+        {
+            return default;
+        }
+
+        try
+        {
+            var doc = XDocument.Load(path);
+            var hasMigratorRef = doc.Descendants().Any(static e =>
+                (e.Name.LocalName.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) ||
+                 e.Name.LocalName.Equals("ProjectReference", StringComparison.OrdinalIgnoreCase)) &&
+                (e.Attribute("Include")?.Value ?? string.Empty).Contains("SharpPersistence", StringComparison.OrdinalIgnoreCase));
+
+            var ot = doc.Descendants()
+                .FirstOrDefault(static e => e.Name.LocalName.Equals("OutputType", StringComparison.OrdinalIgnoreCase))
+                ?.Value?.Trim();
+            var isExe = string.Equals(ot, "Exe", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(ot, "WinExe", StringComparison.OrdinalIgnoreCase);
+
+            var rp = doc.Descendants()
+                .FirstOrDefault(static e => e.Name.LocalName.Equals("EntityRegistryRoot", StringComparison.OrdinalIgnoreCase))
+                ?.Value?.Trim();
+            var isMigratorRoot = string.Equals(rp, "true", StringComparison.OrdinalIgnoreCase);
+
+            return new BuildPropsHints(hasMigratorRef, isExe, isMigratorRoot);
+        }
+        catch
+        {
+            // Ignore malformed props file
+            return default;
         }
     }
 
@@ -511,53 +529,60 @@ internal static partial class SolutionProjectScanner
 
             if (rawQuoteCount > 0)
             {
-                sb.Append(c);
                 if (c == '"')
                 {
                     var closeCount = 1;
                     while (i + closeCount < source.Length && source[i + closeCount] == '"')
                     {
-                        sb.Append('"');
                         closeCount++;
                     }
                     i += closeCount - 1;
                     if (closeCount >= rawQuoteCount)
                     {
                         rawQuoteCount = 0;
+                        sb.Append('"');
                     }
+                }
+                else if (c is '\r' or '\n')
+                {
+                    sb.Append(c);
                 }
                 continue;
             }
 
             if (inString)
             {
-                sb.Append(c);
                 if (inVerbatim)
                 {
                     if (c == '"')
                     {
                         if (i + 1 < source.Length && source[i + 1] == '"')
                         {
-                            sb.Append('"');
                             i++;
                         }
                         else
                         {
                             inString = false;
                             inVerbatim = false;
+                            sb.Append('"');
                         }
+                    }
+                    else if (c is '\r' or '\n')
+                    {
+                        sb.Append(c);
                     }
                 }
                 else if (c == '\\')
                 {
                     if (i + 1 < source.Length)
                     {
-                        sb.Append(source[++i]);
+                        i++;
                     }
                 }
                 else if (c == '"')
                 {
                     inString = false;
+                    sb.Append('"');
                 }
                 continue;
             }
@@ -585,11 +610,21 @@ internal static partial class SolutionProjectScanner
                 continue;
             }
 
+            if (((c == '@' && i + 2 < source.Length && source[i + 1] == '$' && source[i + 2] == '"') ||
+                 (c == '$' && i + 2 < source.Length && source[i + 1] == '@' && source[i + 2] == '"')))
+            {
+                inString = true;
+                inVerbatim = true;
+                sb.Append('"');
+                i += 2;
+                continue;
+            }
+
             if (c == '@' && i + 1 < source.Length && source[i + 1] == '"')
             {
                 inString = true;
                 inVerbatim = true;
-                sb.Append("@\"");
+                sb.Append('"');
                 i++;
                 continue;
             }
@@ -605,7 +640,7 @@ internal static partial class SolutionProjectScanner
                 if (qCount >= 3)
                 {
                     rawQuoteCount = qCount;
-                    sb.Append('"', qCount);
+                    sb.Append('"');
                     i += qCount - 1;
                     continue;
                 }
@@ -631,4 +666,13 @@ internal static partial class SolutionProjectScanner
 
     [GeneratedRegex(@"Project\(""\{[^}]+\}""\)\s*=\s*""[^""]+"",\s*""([^""]+\.csproj)""", RegexOptions.IgnoreCase)]
     private static partial Regex SlnProjectRegex();
+
+    [GeneratedRegex(@"\[\s*assembly\s*:\s*(?:global::)?(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*EntityRegistryRoot(?:Attribute)?\b", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex EntityRegistryRootMarkerRx();
+
+    [GeneratedRegex(@"\.\s*AddDbMigrator\s*(?:<[^;{}()]*>\s*)?\(", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex AddDbMigratorMarkerRx();
+
+    [GeneratedRegex(@"(?:(?<!:):|,)\s*(?:global::)?(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*IDesignTimeDbMigratorFactory\b", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex DesignTimeFactoryMarkerRx();
 }

@@ -487,7 +487,7 @@ export function App() {
             }}
             onOpenInEntities={(regName) => {
               const first = overview.registries.find((r) => r.name === regName)?.tables[0];
-              if (first) setSelectedTableKey(tableKey(first));
+              setSelectedTableKey(first ? tableKey(first) : `${regName}::`);
               switchTab("entities");
             }}
           />

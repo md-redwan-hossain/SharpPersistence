@@ -2,10 +2,8 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Cli.Ui;
-using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Services;
 
 namespace SharpPersistence.Migrator.Cli;
@@ -80,9 +78,12 @@ internal static partial class ScriptRepairService
             _byKey[key] = entry;
         }
 
-        public bool Remove(string key, SqlDialect dialect)
+        public bool Remove(string key, SqlDialect dialect) =>
+            TryRemove(key, dialect, out _);
+
+        public bool TryRemove(string key, SqlDialect dialect, out SurvivingDdlEntry? removed)
         {
-            if (!_byKey.Remove(key, out var removed))
+            if (!_byKey.Remove(key, out removed))
             {
                 return false;
             }
@@ -106,15 +107,107 @@ internal static partial class ScriptRepairService
             return true;
         }
 
-        public void RemoveUnqualifiedIndex(string objectName, SqlDialect dialect)
+        public bool TryRemoveUnqualifiedIndex(string objectName, SqlDialect dialect, out SurvivingDdlEntry? removed)
         {
             var normObj = NormalizeName(objectName, dialect);
             if (_indexKeysByName.TryGetValue(normObj, out var matches) && matches.Count == 1)
             {
                 foreach (var singleKey in matches)
                 {
-                    Remove(singleKey, dialect);
-                    break;
+                    return TryRemove(singleKey, dialect, out removed);
+                }
+            }
+
+            removed = null;
+            return false;
+        }
+
+        public void RemoveUnqualifiedIndex(string objectName, SqlDialect dialect) =>
+            TryRemoveUnqualifiedIndex(objectName, dialect, out _);
+
+        public void RenameTableChildren(string? schema, string oldTableName, string newTableName, SqlDialect dialect)
+        {
+            var normSchema = NormalizeSchema(schema, dialect);
+            var normOldTable = NormalizeName(oldTableName, dialect);
+            if (!_byTableChildren.TryGetValue((normSchema, normOldTable), out var childKeys))
+            {
+                return;
+            }
+
+            foreach (var k in childKeys.ToArray())
+            {
+                if (!TryRemove(k, dialect, out var child) || child is null)
+                {
+                    continue;
+                }
+
+                var oldStmt = child.Statement;
+                var newTarget = string.Equals(oldStmt.ObjectType, "Column", StringComparison.OrdinalIgnoreCase)
+                    ? $"{FormatQualifiedTarget(oldStmt.Schema, newTableName)}.{oldStmt.ObjectName}"
+                    : oldStmt.Target;
+                var rewrittenSql = RewriteRenamedIdentifierInSql(oldStmt.Sql, oldTableName, newTableName, "Table");
+                var updatedStmt = oldStmt with { TableName = newTableName, Target = newTarget, Sql = rewrittenSql };
+                var newKey = BuildObjectKey(updatedStmt, dialect);
+                Set(newKey, child with { Statement = updatedStmt }, dialect);
+            }
+        }
+
+        public void RenameTableColumnReferences(string? schema, string? tableName, string oldColumnName, string newColumnName, SqlDialect dialect)
+        {
+            if (string.IsNullOrWhiteSpace(tableName))
+            {
+                return;
+            }
+
+            var normSchema = NormalizeSchema(schema, dialect);
+            var normTable = NormalizeName(tableName, dialect);
+
+            var tableKey = $"TABLE|{normSchema}|{normTable}";
+            if (!_byKey.TryGetValue(tableKey, out var tableEntry) &&
+                dialect == SqlDialect.Oracle &&
+                !string.IsNullOrEmpty(normSchema))
+            {
+                tableKey = $"TABLE||{normTable}";
+                _byKey.TryGetValue(tableKey, out tableEntry);
+            }
+
+            if (tableEntry is not null &&
+                string.Equals(tableEntry.Statement.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+            {
+                var rewrittenTableSql = RewriteRenamedColumnInParentheses(
+                    tableEntry.Statement.Sql,
+                    oldColumnName,
+                    newColumnName,
+                    isCreateTable: true);
+                if (!string.Equals(rewrittenTableSql, tableEntry.Statement.Sql, StringComparison.Ordinal))
+                {
+                    _byKey[tableKey] = tableEntry with { Statement = tableEntry.Statement with { Sql = rewrittenTableSql } };
+                }
+            }
+
+            if (!_byTableChildren.TryGetValue((normSchema, normTable), out var childKeys))
+            {
+                return;
+            }
+
+            foreach (var k in childKeys.ToArray())
+            {
+                if (!_byKey.TryGetValue(k, out var child))
+                {
+                    continue;
+                }
+
+                var oldStmt = child.Statement;
+                if (!string.Equals(oldStmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(oldStmt.ObjectType, "Constraint", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var rewrittenSql = RewriteRenamedColumnInParentheses(oldStmt.Sql, oldColumnName, newColumnName);
+                if (!string.Equals(rewrittenSql, oldStmt.Sql, StringComparison.Ordinal))
+                {
+                    _byKey[k] = child with { Statement = oldStmt with { Sql = rewrittenSql } };
                 }
             }
         }
@@ -213,13 +306,11 @@ internal static partial class ScriptRepairService
         foreach (var stmt in statements)
         {
             var key = BuildObjectKey(stmt, dialect);
-            if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(stmt.Action, "RENAME", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase))
             {
                 if (!surviving.Remove(key, dialect))
                 {
-                    if (string.Equals(stmt.Action, "DROP", StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                    if (string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
                         string.IsNullOrWhiteSpace(stmt.Schema))
                     {
                         surviving.RemoveUnqualifiedIndex(stmt.ObjectName, dialect);
@@ -238,6 +329,66 @@ internal static partial class ScriptRepairService
                 else if (string.Equals(stmt.ObjectType, "Schema", StringComparison.OrdinalIgnoreCase))
                 {
                     surviving.RemoveSchemaObjects(stmt.ObjectName, dialect);
+                }
+
+                continue;
+            }
+
+            if (string.Equals(stmt.Action, "RENAME", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!surviving.TryRemove(key, dialect, out var removed))
+                {
+                    if (string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase) &&
+                        string.IsNullOrWhiteSpace(stmt.Schema))
+                    {
+                        surviving.TryRemoveUnqualifiedIndex(stmt.ObjectName, dialect, out removed);
+                    }
+                    else if (dialect == SqlDialect.Oracle && !string.IsNullOrWhiteSpace(stmt.Schema))
+                    {
+                        var unqualifiedStmt = stmt with { Schema = null };
+                        surviving.TryRemove(BuildObjectKey(unqualifiedStmt, dialect), dialect, out removed);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(stmt.NewName))
+                {
+                    var newName = stmt.NewName;
+                    if (removed is not null)
+                    {
+                        var oldStmt = removed.Statement;
+                        var isTable = string.Equals(oldStmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase);
+                        var isColumn = string.Equals(oldStmt.ObjectType, "Column", StringComparison.OrdinalIgnoreCase);
+                        var isConstraint = string.Equals(oldStmt.ObjectType, "Constraint", StringComparison.OrdinalIgnoreCase);
+                        var updatedTableName = isTable ? newName : oldStmt.TableName;
+                        var updatedTarget = isColumn
+                            ? $"{FormatQualifiedTarget(oldStmt.Schema, updatedTableName)}.{newName}"
+                            : isConstraint
+                                ? newName
+                                : FormatQualifiedTarget(oldStmt.Schema, newName);
+                        var rewrittenSql = RewriteRenamedIdentifierInSql(oldStmt.Sql, oldStmt.ObjectName, newName, oldStmt.ObjectType);
+                        var updatedStmt = oldStmt with
+                        {
+                            TableName = updatedTableName,
+                            ObjectName = newName,
+                            Target = updatedTarget,
+                            Sql = rewrittenSql
+                        };
+                        var newKey = BuildObjectKey(updatedStmt, dialect);
+                        surviving.Set(newKey, removed with { Statement = updatedStmt }, dialect);
+                    }
+
+                    if (string.Equals(stmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+                    {
+                        surviving.RenameTableChildren(stmt.Schema, stmt.ObjectName, newName, dialect);
+                    }
+                    else if (string.Equals(stmt.ObjectType, "Column", StringComparison.OrdinalIgnoreCase))
+                    {
+                        surviving.RenameTableColumnReferences(stmt.Schema, stmt.TableName, stmt.ObjectName, newName, dialect);
+                    }
+                }
+                else if (string.Equals(stmt.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+                {
+                    surviving.RemoveTableChildren(stmt.Schema, stmt.ObjectName, dialect);
                 }
 
                 continue;
@@ -315,7 +466,15 @@ internal static partial class ScriptRepairService
             }
 
             var appliedRecords = await historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
-            var appliedById = appliedRecords.ToDictionary(r => r.ScriptId, r => r);
+            var appliedById = new Dictionary<Guid, DateTimeOffset>(appliedRecords.Count);
+            foreach (var record in appliedRecords)
+            {
+                if (!appliedById.TryGetValue(record.ScriptId, out var existingAppliedAt) ||
+                    record.AppliedAt > existingAppliedAt)
+                {
+                    appliedById[record.ScriptId] = record.AppliedAt;
+                }
+            }
 
             var survivingMap = new SurvivingDdlIndex();
             var order = 0;
@@ -324,7 +483,7 @@ internal static partial class ScriptRepairService
 
             foreach (var entry in effectiveOrder)
             {
-                if (!appliedById.TryGetValue(entry.Id, out var applied))
+                if (!appliedById.TryGetValue(entry.Id, out var appliedAt))
                 {
                     pendingCount++;
                     continue;
@@ -337,7 +496,7 @@ internal static partial class ScriptRepairService
                     entry.Id,
                     entry.RegistryName,
                     entry.ScriptName,
-                    applied.AppliedAt,
+                    appliedAt,
                     sql,
                     options.Dialect,
                     ref order);
@@ -399,7 +558,7 @@ internal static partial class ScriptRepairService
                 missing,
                 repairSql);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             sw.Stop();
             var root = MigrationDoctor.UnwrapException(ex);
@@ -458,421 +617,4 @@ internal static partial class ScriptRepairService
     public static string ResolveRepairsDirectory(DbMigrator manager) =>
         Path.Combine(manager.ResolveMigrationsDirectory(), DbMigratorConsts.RepairsDirectoryName);
 
-    public static string EnsureIdempotentSql(UiDdlStatementDto stmt, SqlDialect dialect)
-    {
-        var raw = stmt.Sql.Trim();
-        if (raw.Length == 0)
-        {
-            return raw;
-        }
-
-        if (IsAlreadyIdempotent(raw, dialect))
-        {
-            return EnsureTerminator(raw, dialect);
-        }
-
-        return dialect == SqlDialect.PostgreSql
-            ? WrapPostgresIdempotent(stmt, raw)
-            : WrapOracleIdempotent(stmt, raw);
-    }
-
-    internal static (string DisplayName, DateTimeOffset TimestampUtc) ExtractDisplayMetadata(
-        string scriptName,
-        Guid scriptId,
-        DateTimeOffset fallbackTimestamp)
-    {
-        var fileName = Path.GetFileNameWithoutExtension(scriptName);
-        var rest = fileName;
-
-        var idPrefix = scriptId.ToString("N") + "_";
-        if (rest.StartsWith(idPrefix, StringComparison.OrdinalIgnoreCase))
-        {
-            rest = rest[idPrefix.Length..];
-        }
-        else if (rest.Length > 33 && rest[32] == '_' && Guid.TryParseExact(rest[..32], "N", out _))
-        {
-            rest = rest[33..];
-        }
-
-        DateTimeOffset? parsedTs = null;
-        if (rest.Length > 15 && rest[14] == '_' &&
-            DateTimeOffset.TryParseExact(
-                rest[..14],
-                "yyyyMMddHHmmss",
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                out var fileTs))
-        {
-            parsedTs = fileTs;
-            rest = rest[15..];
-        }
-
-        var displayName = string.IsNullOrWhiteSpace(rest) ? fileName : rest;
-        var timestamp = parsedTs ?? TryExtractUuidV7Timestamp(scriptId) ?? fallbackTimestamp.ToUniversalTime();
-        return (displayName, timestamp);
-    }
-
-    private static DateTimeOffset? TryExtractUuidV7Timestamp(Guid id)
-    {
-        Span<byte> bytes = stackalloc byte[16];
-        if (!id.TryWriteBytes(bytes, bigEndian: true, out _))
-        {
-            return null;
-        }
-
-        var version = (bytes[6] & 0xF0) >> 4;
-        if (version != 7)
-        {
-            return null;
-        }
-
-        long ms = ((long)bytes[0] << 40)
-            | ((long)bytes[1] << 32)
-            | ((long)bytes[2] << 24)
-            | ((long)bytes[3] << 16)
-            | ((long)bytes[4] << 8)
-            | bytes[5];
-
-        try
-        {
-            return DateTimeOffset.FromUnixTimeMilliseconds(ms);
-        }
-        catch (ArgumentOutOfRangeException)
-        {
-            return null;
-        }
-    }
-
-    private static bool IsAlreadyIdempotent(string sql, SqlDialect dialect)
-    {
-        var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql, stripDollarQuoted: dialect != SqlDialect.PostgreSql).TrimStart();
-        if (dialect == SqlDialect.PostgreSql)
-        {
-            if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            if (sanitized.StartsWith("DO ", StringComparison.OrdinalIgnoreCase) ||
-                sanitized.StartsWith("DO$", StringComparison.OrdinalIgnoreCase) ||
-                sanitized.StartsWith("DO\r", StringComparison.OrdinalIgnoreCase) ||
-                sanitized.StartsWith("DO\n", StringComparison.OrdinalIgnoreCase))
-            {
-                return sanitized.Contains("pg_catalog.", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("information_schema.", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("pg_class", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("pg_constraint", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("pg_type", StringComparison.OrdinalIgnoreCase) ||
-                       sanitized.Contains("EXCEPTION", StringComparison.OrdinalIgnoreCase);
-            }
-
-            return false;
-        }
-
-        if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (sanitized.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase) ||
-            sanitized.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase))
-        {
-            return sanitized.Contains("EXCEPTION", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("COUNT(*)", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("ALL_TABLES", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("USER_TABLES", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("ALL_TAB_COLUMNS", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("USER_TAB_COLUMNS", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("ALL_CONSTRAINTS", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("USER_CONSTRAINTS", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("ALL_INDEXES", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("USER_INDEXES", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("ALL_SEQUENCES", StringComparison.OrdinalIgnoreCase) ||
-                   sanitized.Contains("ALL_TYPES", StringComparison.OrdinalIgnoreCase);
-        }
-
-        return false;
-    }
-
-    internal static string EnsureTerminator(string sql, SqlDialect dialect)
-    {
-        var trimmed = sql.TrimEnd();
-        if (dialect == SqlDialect.Oracle)
-        {
-            var noComments = SqlDdlPatterns.StripComments(trimmed).TrimStart();
-            var isPlSql = noComments.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase) ||
-                          noComments.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase);
-            if (isPlSql)
-            {
-                return Translators.EfCoreMigrationTranslator.HasStandaloneSlashTerminator(trimmed)
-                    ? trimmed
-                    : trimmed + "\n/";
-            }
-
-            return trimmed.EndsWith(';') ? trimmed : trimmed + ";";
-        }
-
-        return trimmed.EndsWith(';') ? trimmed : trimmed + ";";
-    }
-
-    private static string WrapPostgresIdempotent(UiDdlStatementDto stmt, string rawSql)
-    {
-        var terminated = rawSql.EndsWith(';') ? rawSql : rawSql + ";";
-
-        if (string.Equals(stmt.ObjectType, "Index", StringComparison.OrdinalIgnoreCase))
-        {
-            var concurrentMatch = CreateIndexConcurrentlyRx().Match(terminated);
-            if (concurrentMatch.Success)
-            {
-                return string.Concat(
-                    terminated.AsSpan(0, concurrentMatch.Length),
-                    "IF NOT EXISTS ",
-                    terminated.AsSpan(concurrentMatch.Length));
-            }
-        }
-
-        var schema = EscapeSqlLiteral(string.IsNullOrWhiteSpace(stmt.Schema) ? "public" : stmt.Schema.Trim());
-        var table = EscapeSqlLiteral((stmt.TableName ?? string.Empty).Trim());
-        var obj = EscapeSqlLiteral(stmt.ObjectName.Trim());
-
-        var existsQuery = stmt.ObjectType switch
-        {
-            "Schema" =>
-                $"SELECT 1 FROM information_schema.schemata WHERE schema_name = '{obj}'",
-            "Extension" =>
-                $"SELECT 1 FROM pg_extension WHERE extname = '{obj}'",
-            "Table" =>
-                $"SELECT 1 FROM information_schema.tables WHERE table_schema = '{schema}' AND table_name = '{obj}'",
-            "Column" =>
-                $"SELECT 1 FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name = '{table}' AND column_name = '{obj}'",
-            "Constraint" => string.IsNullOrEmpty(table)
-                ? $"SELECT 1 FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = '{schema}' AND c.conname = '{obj}'"
-                : $"SELECT 1 FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE n.nspname = '{schema}' AND cl.relname = '{table}' AND c.conname = '{obj}'",
-            "Index" =>
-                $"SELECT 1 FROM pg_indexes WHERE schemaname = '{schema}' AND indexname = '{obj}'",
-            "Sequence" =>
-                $"SELECT 1 FROM information_schema.sequences WHERE sequence_schema = '{schema}' AND sequence_name = '{obj}'",
-            "Type" =>
-                $"SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = '{schema}' AND t.typname = '{obj}'",
-            _ => null,
-        };
-
-        if (existsQuery is null)
-        {
-            return terminated;
-        }
-
-        var indented = IndentLines(terminated, "        ");
-        var tag = "$$";
-        if (indented.Contains(tag, StringComparison.Ordinal) || existsQuery.Contains(tag, StringComparison.Ordinal))
-        {
-            var suffix = 0;
-            do
-            {
-                tag = suffix == 0 ? "$sp_repair$" : $"$sp_repair_{suffix}$";
-                suffix++;
-            }
-            while (indented.Contains(tag, StringComparison.Ordinal) || existsQuery.Contains(tag, StringComparison.Ordinal));
-        }
-
-        return $$"""
-            DO {{tag}}
-            BEGIN
-                IF NOT EXISTS (
-                    {{existsQuery}}
-                ) THEN
-            {{indented}}
-                END IF;
-            END {{tag}};
-            """;
-    }
-
-    internal static string WrapOracleIdempotent(UiDdlStatementDto stmt, string rawSql)
-    {
-        var trimmed = rawSql.TrimEnd();
-        var sanitizedHead = SqlDdlPatterns.StripComments(trimmed).TrimStart();
-        var isPlSql = sanitizedHead.StartsWith("BEGIN", StringComparison.OrdinalIgnoreCase) ||
-                      sanitizedHead.StartsWith("DECLARE", StringComparison.OrdinalIgnoreCase);
-        var inner = isPlSql
-            ? (Translators.EfCoreMigrationTranslator.HasStandaloneSlashTerminator(trimmed)
-                ? trimmed[..^1].TrimEnd()
-                : trimmed)
-            : trimmed.TrimEnd(';').TrimEnd();
-        var escapedInner = EscapeSqlLiteral(inner);
-        static string OracleMatch(string column, string rawValue)
-        {
-            var trimmed = rawValue.Trim();
-            var upper = trimmed.ToUpperInvariant();
-            if (string.Equals(trimmed, upper, StringComparison.Ordinal))
-            {
-                return $"{column} = '{EscapeSqlLiteral(trimmed)}'";
-            }
-
-            return $"{column} IN ('{EscapeSqlLiteral(trimmed)}', '{EscapeSqlLiteral(upper)}')";
-        }
-
-        var rawSchema = stmt.Schema?.Trim() ?? string.Empty;
-        var rawTable = stmt.TableName?.Trim() ?? string.Empty;
-        var rawObj = stmt.ObjectName.Trim();
-
-        var ownerClause = string.IsNullOrEmpty(rawSchema)
-            ? "OWNER = USER"
-            : OracleMatch("OWNER", rawSchema);
-        var seqOwnerClause = string.IsNullOrEmpty(rawSchema)
-            ? "SEQUENCE_OWNER = USER"
-            : OracleMatch("SEQUENCE_OWNER", rawSchema);
-
-        var countQuery = stmt.ObjectType switch
-        {
-            "Table" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TABLES WHERE {ownerClause} AND {OracleMatch("TABLE_NAME", rawObj)}",
-            "Column" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TAB_COLUMNS WHERE {ownerClause} AND {OracleMatch("TABLE_NAME", rawTable)} AND {OracleMatch("COLUMN_NAME", rawObj)}",
-            "Constraint" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_CONSTRAINTS WHERE {ownerClause} AND {OracleMatch("CONSTRAINT_NAME", rawObj)}",
-            "Index" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_INDEXES WHERE {ownerClause} AND {OracleMatch("INDEX_NAME", rawObj)}",
-            "Sequence" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_SEQUENCES WHERE {seqOwnerClause} AND {OracleMatch("SEQUENCE_NAME", rawObj)}",
-            "Type" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TYPES WHERE {ownerClause} AND {OracleMatch("TYPE_NAME", rawObj)}",
-            _ => null,
-        };
-
-        if (countQuery is null)
-        {
-            return EnsureTerminator(rawSql, SqlDialect.Oracle);
-        }
-
-        if (Encoding.UTF8.GetByteCount(escapedInner) <= 30000)
-        {
-            return $$"""
-                DECLARE
-                    v_count NUMBER;
-                BEGIN
-                    {{countQuery}};
-                    IF v_count = 0 THEN
-                        EXECUTE IMMEDIATE '{{escapedInner}}';
-                    END IF;
-                END;
-                /
-                """;
-        }
-
-        // Chunk >30 KB UTF-8 DDL via CLOB to stay under Oracle's 32,767-byte PLS-00172 string literal limit.
-        var sb = new StringBuilder();
-        sb.AppendLine("DECLARE");
-        sb.AppendLine("    v_count NUMBER;");
-        sb.AppendLine("    v_sql CLOB := EMPTY_CLOB();");
-        sb.AppendLine("BEGIN");
-        sb.Append("    ").Append(countQuery).AppendLine(";");
-        sb.AppendLine("    IF v_count = 0 THEN");
-        var raw = inner;
-        const int maxChunkChars = 7500; // Worst-case 4 UTF-8 bytes/char = 30,000 bytes < 32,767
-        for (var offset = 0; offset < raw.Length;)
-        {
-            var len = Math.Min(maxChunkChars, raw.Length - offset);
-            if (offset + len < raw.Length && char.IsHighSurrogate(raw[offset + len - 1]))
-            {
-                len--;
-            }
-
-            if (len <= 0)
-            {
-                len = 1;
-            }
-
-            var chunk = raw.Substring(offset, len).Replace("'", "''");
-            sb.Append("        v_sql := v_sql || TO_CLOB('").Append(chunk).AppendLine("');");
-            offset += len;
-        }
-
-        sb.AppendLine("        EXECUTE IMMEDIATE v_sql;");
-        sb.AppendLine("    END IF;");
-        sb.AppendLine("END;");
-        sb.Append('/');
-        return sb.ToString();
-    }
-
-    private static string BuildObjectKey(UiDdlStatementDto stmt, SqlDialect dialect)
-    {
-        var type = stmt.ObjectType.ToUpperInvariant();
-        var schema = NormalizeSchema(stmt.Schema, dialect);
-        var table = NormalizeName(stmt.TableName, dialect);
-        var obj = NormalizeName(stmt.ObjectName, dialect);
-
-        return type switch
-        {
-            "SCHEMA" or "EXTENSION" => $"{type}|{obj}",
-            "COLUMN" or "CONSTRAINT" => $"{type}|{schema}|{table}|{obj}",
-            _ => $"{type}|{schema}|{obj}",
-        };
-    }
-
-    private static string NormalizeSchema(string? schema, SqlDialect dialect)
-    {
-        if (string.IsNullOrWhiteSpace(schema))
-        {
-            return dialect == SqlDialect.PostgreSql ? "public" : string.Empty;
-        }
-
-        return NormalizeName(schema, dialect);
-    }
-
-    private static string NormalizeName(string? name, SqlDialect dialect)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            return string.Empty;
-        }
-
-        var trimmed = name.Trim().Trim('"');
-        return dialect == SqlDialect.Oracle
-            ? trimmed.ToUpperInvariant()
-            : trimmed.ToLowerInvariant();
-    }
-
-    private static int GetDependencyRank(string objectType) =>
-        objectType.ToUpperInvariant() switch
-        {
-            "SCHEMA" => 0,
-            "EXTENSION" => 1,
-            "TYPE" => 2,
-            "SEQUENCE" => 3,
-            "TABLE" => 4,
-            "COLUMN" => 5,
-            "INDEX" => 6,
-            "CONSTRAINT" => 7,
-            _ => 8,
-        };
-
-    private static string SanitizeOptionalName(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            return string.Empty;
-        }
-
-        var cleaned = InvalidFileCharsRx().Replace(name.Trim(), "_");
-        cleaned = MultiUnderscoreRx().Replace(cleaned, "_").Trim('_');
-        return cleaned;
-    }
-
-    private static string EscapeSqlLiteral(string value) =>
-        Dialects.SqlFormatHelper.EscapeLiteral(value);
-
-    private static string IndentLines(string text, string indent)
-    {
-        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        return string.Join('\n', lines.Select(l => l.Length == 0 ? l : indent + l));
-    }
-
-    [GeneratedRegex(@"\A(?:\s|--[^\r\n]*(?:\r?\n|$)|/\*[\s\S]*?\*/)*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+", RegexOptions.IgnoreCase)]
-    private static partial Regex CreateIndexConcurrentlyRx();
-
-    [GeneratedRegex(@"[^a-zA-Z0-9_\-]+")]
-    private static partial Regex InvalidFileCharsRx();
-
-    [GeneratedRegex(@"_+")]
-    private static partial Regex MultiUnderscoreRx();
 }

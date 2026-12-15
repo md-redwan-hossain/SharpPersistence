@@ -1,4 +1,4 @@
-namespace SharpPersistence.Abstractions.ValueObjects;
+namespace SharpPersistence.ValueObjects;
 
 public readonly record struct KeyData<TKey, TData>
 {

@@ -1,3 +1,4 @@
+using System.Globalization;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Models;
 
@@ -50,14 +51,14 @@ internal static class SqlTypeResolver
             return ResolvePostgreSql(Enum.GetUnderlyingType(t), maxLength, precision, scale, enumLookup);
         }
 
-        if (t == typeof(string)) return maxLength.HasValue ? $"character varying({maxLength.Value})" : "text";
+        if (t == typeof(string)) return maxLength.HasValue ? string.Create(CultureInfo.InvariantCulture, $"character varying({maxLength.Value})") : "text";
         if (t == typeof(char)) return "character(1)";
         if (t == typeof(short) || t == typeof(byte) || t == typeof(sbyte)) return "smallint";
         if (t == typeof(int) || t == typeof(ushort)) return "integer";
         if (t == typeof(long) || t == typeof(uint)) return "bigint";
         if (t == typeof(ulong)) return "numeric(20,0)";
         if (t == typeof(bool)) return "boolean";
-        if (t == typeof(decimal)) return precision.HasValue ? $"numeric({precision},{scale ?? 0})" : "numeric";
+        if (t == typeof(decimal)) return precision.HasValue ? string.Create(CultureInfo.InvariantCulture, $"numeric({precision.Value},{scale ?? 0})") : "numeric";
         if (t == typeof(double)) return "double precision";
         if (t == typeof(float)) return "real";
         if (t == typeof(DateTime) || t == typeof(DateTimeOffset)) return "timestamp with time zone";
@@ -84,7 +85,9 @@ internal static class SqlTypeResolver
             var unicode = isUnicode != false;
             if (maxLength.HasValue)
             {
-                return unicode ? $"NVARCHAR2({maxLength.Value})" : $"VARCHAR2({maxLength.Value})";
+                return unicode
+                    ? string.Create(CultureInfo.InvariantCulture, $"NVARCHAR2({maxLength.Value})")
+                    : string.Create(CultureInfo.InvariantCulture, $"VARCHAR2({maxLength.Value})");
             }
 
             return unicode ? "NCLOB" : "CLOB";
@@ -99,7 +102,7 @@ internal static class SqlTypeResolver
         if (t == typeof(long)) return "NUMBER(19)";
         if (t == typeof(ulong)) return "NUMBER(20)";
         if (t == typeof(bool)) return "NUMBER(1)";
-        if (t == typeof(decimal)) return precision.HasValue ? $"NUMBER({precision},{scale ?? 0})" : "NUMBER(18,2)";
+        if (t == typeof(decimal)) return precision.HasValue ? string.Create(CultureInfo.InvariantCulture, $"NUMBER({precision.Value},{scale ?? 0})") : "NUMBER(18,2)";
         if (t == typeof(double)) return "BINARY_DOUBLE";
         if (t == typeof(float)) return "BINARY_FLOAT";
         if (t == typeof(DateTime)) return "TIMESTAMP(7)";

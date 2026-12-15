@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using SharpPersistence.Migrator.Cli.Translators;
 using SharpPersistence.Migrator.Models;
 using Spectre.Console;
@@ -115,9 +114,9 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
             : new RegistryResolutionResult(true, [selected.FilterToken!], null);
     }
 
-    public override async Task<int> ExecuteAsync(CommandContext context, DiffSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, DiffSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -225,8 +224,9 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
 
 internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSettings>
 {
-    public override int Execute(CommandContext context, TranslateEfConfigsSettings settings)
+    public override int Execute(CommandContext context, TranslateEfConfigsSettings settings, CancellationToken cancellationToken)
     {
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var inputDir = Path.GetFullPath(settings.SourcePath);
         var outputDir = EfCoreConfigTranslator.ResolveOutputDirectory(inputDir, settings.OutputPath);
         var translated = CliStatus.Run(
@@ -237,7 +237,8 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
                 dryRun: settings.DryRun,
                 addEntityConfigurationAttribute: !settings.NoAttribute,
                 targetNamespace: settings.Namespace,
-                overwrite: settings.Force));
+                overwrite: settings.Force,
+                cancellationToken: ct));
 
         if (translated.Count == 0)
         {
@@ -315,9 +316,9 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
 
 internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, MigrateSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, MigrateSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -434,9 +435,9 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
 
 internal sealed class StatusCommand : AsyncCommand<SharedSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, SharedSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, SharedSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -481,9 +482,9 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
 
 internal sealed class PendingScriptsCommand : AsyncCommand<PendingScriptsSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, PendingScriptsSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, PendingScriptsSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -514,9 +515,9 @@ internal sealed class PendingModelChangesCommand : AsyncCommand<PendingModelChan
 {
     private const string PendingCheckMigrationName = "pending_check";
 
-    public override async Task<int> ExecuteAsync(CommandContext context, PendingModelChangesSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, PendingModelChangesSettings settings, CancellationToken cancellationToken)
     {
-        var ct = CliEnvironment.CancellationToken;
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -597,15 +598,16 @@ internal sealed class PendingModelChangesCommand : AsyncCommand<PendingModelChan
 
 internal sealed class TranslateEfMigrationCommand : AsyncCommand<TranslateEfSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, TranslateEfSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, TranslateEfSettings settings, CancellationToken cancellationToken)
     {
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var dir = PathGuard.EnsureReadableDirectory(settings.SourcePath, "--source-path");
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var translated = await CliStatus.RunAsync(
                 "Translating EF Core migrations...",
-                () => manager.TranslateEfCoreMigrationsAsync(dir, dryRun: settings.DryRun)).ConfigureAwait(false);
+                () => manager.TranslateEfCoreMigrationsAsync(dir, dryRun: settings.DryRun, ct: ct)).ConfigureAwait(false);
             if (translated.Count == 0)
             {
                 AnsiConsole.MarkupLine($"[grey]No EF Core migrations found in: {Markup.Escape(dir)}[/]");
@@ -638,9 +640,10 @@ internal sealed class TranslateEfMigrationCommand : AsyncCommand<TranslateEfSett
 
 internal sealed class SyncEfCoreHistoryCommand : AsyncCommand<SyncEfCoreHistorySettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, SyncEfCoreHistorySettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, SyncEfCoreHistorySettings settings, CancellationToken cancellationToken)
     {
-        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings).ConfigureAwait(false);
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
+        var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
             var result = await CliStatus.RunAsync(
@@ -648,7 +651,8 @@ internal sealed class SyncEfCoreHistoryCommand : AsyncCommand<SyncEfCoreHistoryS
                 () => manager.SyncEfCoreHistoryDetailedAsync(
                     dryRun: settings.DryRun,
                     schema: settings.Schema,
-                    efHistoryTable: settings.EfHistoryTable)).ConfigureAwait(false);
+                    efHistoryTable: settings.EfHistoryTable,
+                    ct: ct)).ConfigureAwait(false);
 
             if (result.SyncedScripts.Count == 0)
             {

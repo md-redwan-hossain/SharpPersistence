@@ -141,7 +141,10 @@ internal sealed class MigrationRunlistManager
             return;
         }
 
-        using var _ = await AcquireRunlistLockAsync(ct).ConfigureAwait(false);
+        await using var ownedTrx = trx is null
+            ? await FileOperationJournal.BeginAsync(_scriptStore, "runlist-append", checkUndoLock: true, ct).ConfigureAwait(false)
+            : null;
+        var effectiveTrx = trx ?? ownedTrx!;
 
         var existingIds = File.Exists(RunlistPath)
             ? ReadRunlistIds(RunlistPath)
@@ -160,20 +163,28 @@ internal sealed class MigrationRunlistManager
         }
 
         var (scriptsById, _, _) = ScanDiskScripts();
-        await WriteRunlistAsync(updated, scriptsById, ct, trx).ConfigureAwait(false);
+        await WriteRunlistAsync(updated, scriptsById, ct, effectiveTrx).ConfigureAwait(false);
+        ownedTrx?.Commit();
     }
 
-    public async Task RemoveScriptIdsAsync(IReadOnlyCollection<Guid> idsToRemove, CancellationToken ct)
+    public async Task RemoveScriptIdsAsync(
+        IReadOnlyCollection<Guid> idsToRemove,
+        CancellationToken ct,
+        FileOperationJournal? trx = null)
     {
         if (idsToRemove.Count == 0)
         {
             return;
         }
 
-        using var _ = await AcquireRunlistLockAsync(ct).ConfigureAwait(false);
+        await using var ownedTrx = trx is null
+            ? await FileOperationJournal.BeginAsync(_scriptStore, "runlist-remove", checkUndoLock: false, ct).ConfigureAwait(false)
+            : null;
+        var effectiveTrx = trx ?? ownedTrx!;
 
         if (!File.Exists(RunlistPath))
         {
+            ownedTrx?.Commit();
             return;
         }
 
@@ -182,7 +193,8 @@ internal sealed class MigrationRunlistManager
         var updated = existingIds.Where(id => !removeSet.Contains(id)).ToList();
 
         var (scriptsById, _, _) = ScanDiskScripts();
-        await WriteRunlistAsync(updated, scriptsById, ct).ConfigureAwait(false);
+        await WriteRunlistAsync(updated, scriptsById, ct, effectiveTrx).ConfigureAwait(false);
+        ownedTrx?.Commit();
     }
 
     public List<Guid> FindReferencedOverrideIds(IReadOnlyCollection<Guid> targetIds)
@@ -311,6 +323,14 @@ internal sealed class MigrationRunlistManager
             }
         }
 
+        if (trx is not null)
+        {
+            foreach (var (sourcePath, destPath) in pendingMoves)
+            {
+                trx.MoveFile(sourcePath, destPath);
+            }
+        }
+
         var untracked = allEntries.Where(e => !preservedSet.Contains(e.Id)).ToList();
         IReadOnlyList<RunlistScriptEntry> sortedUntracked;
         if (untracked.Count > 1)
@@ -333,11 +353,6 @@ internal sealed class MigrationRunlistManager
 
         if (trx is not null)
         {
-            foreach (var (sourcePath, destPath) in pendingMoves)
-            {
-                trx.MoveFile(sourcePath, destPath);
-            }
-
             if (shouldWriteRunlist)
             {
                 await WriteRunlistAsync(finalIds, scriptsById, ct, trx).ConfigureAwait(false);
@@ -381,58 +396,6 @@ internal sealed class MigrationRunlistManager
         }
 
         await FileOperationJournal.WriteAtomicAsync(RunlistPath, content, ct).ConfigureAwait(false);
-    }
-
-    private async Task<IDisposable> AcquireRunlistLockAsync(CancellationToken ct)
-    {
-        var dir = Path.GetDirectoryName(RunlistPath);
-        string lockPath;
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-            var baseDir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? dir;
-            var stateDir = FileOperationJournal.EnsureRuntimeStateDir(baseDir);
-            lockPath = Path.Combine(stateDir, $"{Path.GetFileName(RunlistPath)}.lock");
-        }
-        else
-        {
-            lockPath = $"{RunlistPath}.lock";
-        }
-
-        const int maxAttempts = 50;
-        var delayMs = 25;
-        for (var attempt = 1; ; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                var stream = new FileStream(
-                    lockPath,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None,
-                    bufferSize: 1,
-                    FileOptions.None);
-                FileOperationJournal.TryMakeLockSharedOnUnix(lockPath);
-                return new RunlistFileLock(stream);
-            }
-            catch (IOException) when (attempt < maxAttempts)
-            {
-                await Task.Delay(delayMs, ct).ConfigureAwait(false);
-                delayMs = Math.Min(delayMs * 2, 200);
-            }
-            catch (IOException ex)
-            {
-                throw new InvalidOperationException(
-                    $"Timed out waiting for exclusive lock on runlist '{RunlistPath}' ({lockPath}).",
-                    ex);
-            }
-        }
-    }
-
-    private sealed class RunlistFileLock(FileStream stream) : IDisposable
-    {
-        public void Dispose() => stream.Dispose();
     }
 
     private static string FormatRunlistJsonc(
@@ -1036,11 +999,21 @@ internal sealed class MigrationRunlistManager
         {
             for (var i = 0; i < seq.Count; i++)
             {
+                if (!indexById.TryGetValue(seq[i], out var fromIdx))
+                {
+                    throw new InvalidOperationException(
+                        $"Override sequence in '{DbMigratorConsts.RunlistOverridesFileName}' references script ID '{seq[i]:N}' which is not present in '{DbMigratorConsts.RunlistFileName}'. Run 'db-migrator runlist sync' to reconcile the runlist.");
+                }
+
                 overriddenIds.Add(seq[i]);
                 if (i + 1 < seq.Count)
                 {
-                    var fromIdx = indexById[seq[i]];
-                    var toIdx = indexById[seq[i + 1]];
+                    if (!indexById.TryGetValue(seq[i + 1], out var toIdx))
+                    {
+                        throw new InvalidOperationException(
+                            $"Override sequence in '{DbMigratorConsts.RunlistOverridesFileName}' references script ID '{seq[i + 1]:N}' which is not present in '{DbMigratorConsts.RunlistFileName}'. Run 'db-migrator runlist sync' to reconcile the runlist.");
+                    }
+
                     if (adj[fromIdx].Add(toIdx))
                     {
                         inDegree[toIdx]++;

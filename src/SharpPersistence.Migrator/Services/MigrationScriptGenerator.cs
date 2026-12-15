@@ -1,4 +1,5 @@
 using System.Globalization;
+using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
@@ -62,19 +63,21 @@ internal sealed class MigrationScriptGenerator(
         var generatedScriptIds = new List<Guid>();
         var deferredScriptIds = new List<Guid>();
 
-        var orphanedSnapshots = await LoadOrphanedSnapshotsAsync(stateDir, sortedRegistries, ct).ConfigureAwait(false);
+        var duplicateSimpleNames = FindDuplicateSimpleRegistryNames(sortedRegistries);
+        var orphanedSnapshots = await LoadOrphanedSnapshotsAsync(stateDir, sortedRegistries, duplicateSimpleNames, ct).ConfigureAwait(false);
         var planned = new List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, string? PreviousJson, SchemaDiffResult Diff)>(targets.Count);
 
         foreach (var (registry, currentSchema) in targets)
         {
-            var registryName = registry.GetType().Name;
+            var registryName = GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
             var snapshotPath = Path.Combine(stateDir, $"{registryName}.json");
             string? previousJson = null;
+            DbMigratorModel? previousModel = null;
             string? renamedFromPath = null;
 
             if (File.Exists(snapshotPath))
             {
-                previousJson = await File.ReadAllTextAsync(snapshotPath, ct).ConfigureAwait(false);
+                previousModel = await SnapshotJsonSerializer.DeserializeSnapshotFromFileAsync(snapshotPath, options.Dialect, ct).ConfigureAwait(false);
             }
             else if (orphanedSnapshots.Count > 0)
             {
@@ -86,7 +89,7 @@ internal sealed class MigrationScriptGenerator(
                     {
                         if (confirmRename($"Was registry '{orphan.RegistryName}' renamed to '{registryName}'? (Matched table(s): {matchedList})"))
                         {
-                            previousJson = orphan.Json;
+                            previousModel = orphan.Model;
                             renamedFromPath = orphan.FilePath;
                             orphanedSnapshots.Remove(orphan.RegistryName);
                         }
@@ -100,6 +103,15 @@ internal sealed class MigrationScriptGenerator(
                 }
             }
 
+            if (previousModel is not null)
+            {
+                var sourcePath = renamedFromPath ?? snapshotPath;
+                if (File.Exists(sourcePath))
+                {
+                    previousJson = await File.ReadAllTextAsync(sourcePath, ct).ConfigureAwait(false);
+                }
+            }
+
             var result = StandaloneSchemaDiffer.GenerateDiff(
                 currentSchema,
                 previousJson,
@@ -107,7 +119,8 @@ internal sealed class MigrationScriptGenerator(
                 interactiveRenamePrompt,
                 options.Oracle.Compatibility,
                 confirmRename,
-                oracleOptions: options.Oracle);
+                oracleOptions: options.Oracle,
+                preloadedPreviousSchema: previousModel);
 
             planned.Add((registryName, snapshotPath, renamedFromPath, previousJson, result));
         }
@@ -155,19 +168,19 @@ internal sealed class MigrationScriptGenerator(
         {
             if (!result.HasChanges)
             {
-                if (renamedFromPath is not null)
-                {
-                    if (!dryRun)
-                    {
-                        pendingSnapshotMoves.Add((renamedFromPath, snapshotPath));
-                    }
-
-                    generated.Add(new GeneratedMigrationItem(
-                        registryName, null, null, string.Empty, string.Empty, false, snapshotPath, renamedFromPath));
-                }
-
                 if (!allowEmpty)
                 {
+                    if (renamedFromPath is not null)
+                    {
+                        if (!dryRun)
+                        {
+                            pendingSnapshotMoves.Add((renamedFromPath, snapshotPath));
+                        }
+
+                        generated.Add(new GeneratedMigrationItem(
+                            registryName, null, null, string.Empty, string.Empty, false, snapshotPath, renamedFromPath));
+                    }
+
                     continue;
                 }
 
@@ -175,6 +188,7 @@ internal sealed class MigrationScriptGenerator(
                 var emptyDir = Path.Combine(sqlRootDir, registryName);
                 var emptySqlPath = Path.Combine(emptyDir, MigrationScriptHeader.FormatScriptFileName(emptyId, timestamp, migrationName));
                 var emptySql = dialect.FormatEmptyMigration(migrationName);
+                var emptyRenamedFromName = renamedFromPath is not null ? Path.GetFileNameWithoutExtension(renamedFromPath) : null;
 
                 if (!dryRun)
                 {
@@ -183,7 +197,11 @@ internal sealed class MigrationScriptGenerator(
                     if (previousJson is not null)
                     {
                         updatedEmptySnapshotJson = SnapshotJsonSerializer.WithLastScriptId(previousJson, emptyId.ToString("N"));
-                        pendingSnapshotWrites.Add((snapshotPath, updatedEmptySnapshotJson, null));
+                        pendingSnapshotWrites.Add((snapshotPath, updatedEmptySnapshotJson, renamedFromPath));
+                    }
+                    else if (renamedFromPath is not null)
+                    {
+                        pendingSnapshotMoves.Add((renamedFromPath, snapshotPath));
                     }
 
                     var emptyPatch = UndoSnapshotPatchBuilder.BuildEmptyPatch(
@@ -191,7 +209,8 @@ internal sealed class MigrationScriptGenerator(
                         registryName,
                         previousJson,
                         emptySql,
-                        updatedEmptySnapshotJson);
+                        updatedEmptySnapshotJson,
+                        emptyRenamedFromName);
 
                     pendingFileWrites.Add((emptySqlPath, emptySql));
                     pendingFileWrites.Add((GetUndoSqlPath(emptySqlPath), emptyUndoSql));
@@ -200,7 +219,15 @@ internal sealed class MigrationScriptGenerator(
                         UndoSnapshotPatchBuilder.SerializePatch(emptyPatch)));
                 }
 
-                generated.Add(new GeneratedMigrationItem(registryName, emptySqlPath, null, emptySql, string.Empty, true));
+                generated.Add(new GeneratedMigrationItem(
+                    registryName,
+                    emptySqlPath,
+                    null,
+                    emptySql,
+                    string.Empty,
+                    true,
+                    renamedFromPath is not null ? snapshotPath : null,
+                    renamedFromPath));
                 generatedScriptIds.Add(emptyId);
                 continue;
             }
@@ -469,7 +496,8 @@ internal sealed class MigrationScriptGenerator(
                     preRegistrySql,
                     isDeferredDropScript: false,
                     pairedWithOtherGlobalScript: hasBoth,
-                    dialect);
+                    dialect,
+                    pairedDeferredScriptId: hasBoth ? deferredDropId : null);
 
                 pendingFileWrites.Add((globalSqlPath, preRegistrySql));
                 pendingFileWrites.Add((GetUndoSqlPath(globalSqlPath), globalUndoSql));
@@ -594,21 +622,70 @@ internal sealed class MigrationScriptGenerator(
                 return string.Empty;
             }
 
-            var joined = string.Join(Environment.NewLine, statements);
-            return wrapInTransaction
-                ? $"BEGIN;{Environment.NewLine}{joined}{Environment.NewLine}COMMIT;{Environment.NewLine}"
-                : joined + Environment.NewLine;
+            if (!wrapInTransaction)
+            {
+                return string.Join(Environment.NewLine, statements) + Environment.NewLine;
+            }
+
+            var sb = new System.Text.StringBuilder();
+            var txBatch = new List<string>();
+
+            void FlushTxBatch()
+            {
+                if (txBatch.Count == 0)
+                {
+                    return;
+                }
+
+                sb.AppendLine("BEGIN;");
+                foreach (var s in txBatch)
+                {
+                    sb.AppendLine(s);
+                }
+                sb.AppendLine("COMMIT;");
+                txBatch.Clear();
+            }
+
+            foreach (var stmt in statements)
+            {
+                if (DbMigrator.ContainsNonOuterTransactionalControl(stmt))
+                {
+                    FlushTxBatch();
+                    sb.AppendLine(stmt);
+                }
+                else
+                {
+                    txBatch.Add(stmt);
+                }
+            }
+
+            FlushTxBatch();
+            return sb.ToString();
         }
 
         return (FormatPartition(preStatements), FormatPartition(dropStatements));
     }
 
-    private static async Task<Dictionary<string, (string FilePath, string Json, DbMigratorModel Model)>> LoadOrphanedSnapshotsAsync(
+    internal static HashSet<string> FindDuplicateSimpleRegistryNames(IReadOnlyList<IEntityRegistry> registries) =>
+        registries
+            .Select(static r => r.GetType().Name)
+            .GroupBy(static n => n, StringComparer.OrdinalIgnoreCase)
+            .Where(static g => g.Count() > 1)
+            .Select(static g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    internal static string GetRegistryStorageName(Type registryType, HashSet<string> duplicateSimpleNames) =>
+        duplicateSimpleNames.Contains(registryType.Name)
+            ? (registryType.FullName ?? registryType.Name)
+            : registryType.Name;
+
+    private static async Task<Dictionary<string, (string FilePath, DbMigratorModel Model)>> LoadOrphanedSnapshotsAsync(
         string stateDir,
         IReadOnlyList<IEntityRegistry> activeRegistries,
+        HashSet<string> duplicateSimpleNames,
         CancellationToken ct)
     {
-        var result = new Dictionary<string, (string, string, DbMigratorModel)>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, (string, DbMigratorModel)>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(stateDir))
         {
             return result;
@@ -618,7 +695,7 @@ internal sealed class MigrationScriptGenerator(
             ? StringComparer.OrdinalIgnoreCase
             : StringComparer.Ordinal;
         var activeNames = activeRegistries
-            .Select(r => r.GetType().Name)
+            .Select(r => GetRegistryStorageName(r.GetType(), duplicateSimpleNames))
             .ToHashSet(activeNameComparer);
 
         foreach (var file in Directory.EnumerateFiles(stateDir, "*.json", SearchOption.TopDirectoryOnly))
@@ -629,25 +706,24 @@ internal sealed class MigrationScriptGenerator(
                 continue;
             }
 
-            var json = await File.ReadAllTextAsync(file, ct).ConfigureAwait(false);
-            var model = StandaloneSchemaDiffer.DeserializeSnapshot(json);
+            var model = await SnapshotJsonSerializer.DeserializeSnapshotFromFileAsync(file, ct: ct).ConfigureAwait(false);
             if (model is not null && model.Tables.Count > 0)
             {
-                result[name] = (file, json, model);
+                result[name] = (file, model);
             }
         }
 
         return result;
     }
 
-    private static (string RegistryName, string FilePath, string Json, List<string> MatchedTables)? FindMatchingOrphanSnapshot(
-        Dictionary<string, (string FilePath, string Json, DbMigratorModel Model)> orphans,
+    private static (string RegistryName, string FilePath, DbMigratorModel Model, List<string> MatchedTables)? FindMatchingOrphanSnapshot(
+        Dictionary<string, (string FilePath, DbMigratorModel Model)> orphans,
         DbMigratorModel currentSchema)
     {
         var currentQualified = currentSchema.Tables.Select(t => t.QualifiedName).ToHashSet(StringComparer.Ordinal);
         var currentEntities = currentSchema.Tables.Select(t => t.EntityName).ToHashSet(StringComparer.Ordinal);
 
-        foreach (var (orphanName, (filePath, json, model)) in orphans)
+        foreach (var (orphanName, (filePath, model)) in orphans)
         {
             var matched = model.Tables
                 .Where(t => currentQualified.Contains(t.QualifiedName) || currentEntities.Contains(t.EntityName))
@@ -658,7 +734,7 @@ internal sealed class MigrationScriptGenerator(
 
             if (matched.Count > 0)
             {
-                return (orphanName, filePath, json, matched);
+                return (orphanName, filePath, model, matched);
             }
         }
 
@@ -669,8 +745,11 @@ internal sealed class MigrationScriptGenerator(
         List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, string? PreviousJson, SchemaDiffResult Diff)> planned,
         IMigrationDialect dialect)
     {
-        var droppedByTable = new Dictionary<string, string>(StringComparer.Ordinal);
-        var createdByTable = new Dictionary<string, string>(StringComparer.Ordinal);
+        var tableKeyComparer = dialect.Dialect == SqlDialect.Oracle
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var droppedByTable = new Dictionary<string, string>(tableKeyComparer);
+        var createdByTable = new Dictionary<string, string>(tableKeyComparer);
 
         foreach (var (registryName, _, _, _, diff) in planned)
         {

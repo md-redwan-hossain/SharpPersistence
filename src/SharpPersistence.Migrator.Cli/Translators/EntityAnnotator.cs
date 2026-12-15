@@ -28,7 +28,7 @@ internal sealed record EntityAnnotationResult(
 internal static class EntityAnnotator
 {
     public const string DefaultAttributeName = "Entity";
-    public const string DefaultAttributeNamespace = "SharpPersistence.Abstractions.Attributes";
+    public const string DefaultAttributeNamespace = "SharpPersistence.Attributes";
 
     public static ResolvedMarkerAttribute ResolveMarkerAttribute(
         string? entityGroupName,
@@ -64,7 +64,8 @@ internal static class EntityAnnotator
         string? entityGroupName = null,
         string? entityGroupNamespace = null,
         bool readOnly = false,
-        bool dryRun = false)
+        bool dryRun = false,
+        CancellationToken cancellationToken = default)
     {
         var fullDir = PathGuard.EnsureReadableDirectory(directory, "--directory");
         var marker = ResolveMarkerAttribute(entityGroupName, entityGroupNamespace);
@@ -72,37 +73,48 @@ internal static class EntityAnnotator
         var warnings = new List<string>();
 
         var files = SourceFileEnumerator.EnumerateFiles(fullDir, "*.cs").ToList();
-        var parsedFiles = new (string File, string Source, CompilationUnitSyntax Root, string Newline)[files.Count];
-        Parallel.For(0, files.Count, i =>
+        var parallelOptions = new ParallelOptions { CancellationToken = cancellationToken };
+
+        // Pass 1: stream files to collect already-marked partial class keys without retaining syntax trees in memory.
+        var alreadyMarkedPartials = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        Parallel.For(0, files.Count, parallelOptions, i =>
         {
             var source = File.ReadAllText(files[i]);
-            var newline = DetectNewLine(source);
-            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
-            parsedFiles[i] = (files[i], source, root, newline);
-        });
+            if (!source.Contains("partial", StringComparison.Ordinal))
+            {
+                return;
+            }
 
-        // Pre-scan partial declarations so [Entity] is never duplicated across partial files (CS0579).
-        var alreadyMarkedPartials = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (_, _, root, _) in parsedFiles)
-        {
+            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
             foreach (var cls in EnumerateEligibleClasses(root))
             {
                 if (cls.Modifiers.Any(SyntaxKind.PartialKeyword) &&
                     EntityAnnotationSyntaxRewriter.HasMarkerAttribute(cls, marker))
                 {
-                    alreadyMarkedPartials.Add(BuildClassKey(cls));
+                    alreadyMarkedPartials.TryAdd(BuildClassKey(cls), 0);
                 }
             }
-        }
+        });
 
+        // Pass 2: stream files in parallel to rewrite and write to disk, preserving deterministic ordering.
         var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        foreach (var (file, source, root, newline) in parsedFiles)
+        var perFileItems = new List<AnnotatedEntityItem>?[files.Count];
+        Parallel.For(0, files.Count, parallelOptions, i =>
         {
+            var file = files[i];
+            var source = File.ReadAllText(file);
+            if (!source.Contains("class", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var newline = DetectNewLine(source);
+            var root = CSharpSyntaxTree.ParseText(source).GetCompilationUnitRoot();
             var rewriter = new EntityAnnotationSyntaxRewriter(marker, readOnly, newline, alreadyMarkedPartials);
             var (updated, changes, modified) = AnnotateParsedRoot(source, root, marker, newline, rewriter);
             if (changes.Count == 0)
             {
-                continue;
+                return;
             }
 
             if (modified && !dryRun)
@@ -111,9 +123,20 @@ internal static class EntityAnnotator
             }
 
             var relPath = Path.GetRelativePath(fullDir, file).Replace('\\', '/');
+            var fileItems = new List<AnnotatedEntityItem>(changes.Count);
             foreach (var (entityName, alreadyAnnotated, itemModified) in changes)
             {
-                items.Add(new AnnotatedEntityItem(entityName, file, relPath, alreadyAnnotated, itemModified));
+                fileItems.Add(new AnnotatedEntityItem(entityName, file, relPath, alreadyAnnotated, itemModified));
+            }
+
+            perFileItems[i] = fileItems;
+        });
+
+        for (var i = 0; i < perFileItems.Length; i++)
+        {
+            if (perFileItems[i] is { Count: > 0 } fileItems)
+            {
+                items.AddRange(fileItems);
             }
         }
 
@@ -311,7 +334,7 @@ internal static class EntityAnnotator
         ResolvedMarkerAttribute marker,
         bool readOnly,
         string newline,
-        HashSet<string>? markedPartials) : CSharpSyntaxRewriter
+        ConcurrentDictionary<string, byte>? markedPartials) : CSharpSyntaxRewriter
     {
         public List<(string EntityName, bool AlreadyAnnotated, bool Modified)> Changes { get; } = [];
         public bool AnyModified { get; private set; }
@@ -326,6 +349,7 @@ internal static class EntityAnnotator
 
             if (node.Modifiers.Any(SyntaxKind.AbstractKeyword) ||
                 node.Modifiers.Any(SyntaxKind.StaticKeyword) ||
+                node.Modifiers.Any(SyntaxKind.FileKeyword) ||
                 node.TypeParameterList is not null)
             {
                 return node;
@@ -341,7 +365,7 @@ internal static class EntityAnnotator
             if (markedPartials is not null && node.Modifiers.Any(SyntaxKind.PartialKeyword))
             {
                 var key = BuildClassKey(node);
-                if (!markedPartials.Add(key))
+                if (!markedPartials.TryAdd(key, 0))
                 {
                     Changes.Add((className, AlreadyAnnotated: true, Modified: false));
                     return node;

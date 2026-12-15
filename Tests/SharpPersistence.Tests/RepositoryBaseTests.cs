@@ -2,7 +2,6 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
 using Microsoft.Extensions.DependencyInjection;
-using SharpPersistence.Abstractions;
 using SharpPersistence.Tests.TestDependencyFiles;
 
 namespace SharpPersistence.Tests;
@@ -782,8 +781,8 @@ public class RepositoryBaseTests : IAsyncLifetime
         var names = await _repository.Query()
             .Where(e => e.NumericValue > 1)
             .OrderBy(e => e.Name)
-            .Select(e => e.Name)
             .OffsetPaginate(1, 2)
+            .Select(e => e.Name)
             .GetAllAsync(TestContext.Current.CancellationToken);
 
         names.Count.ShouldBe(2);
@@ -904,11 +903,11 @@ public class RepositoryBaseTests : IAsyncLifetime
     {
         var ct = TestContext.Current.CancellationToken;
 
-        int directSum = await _repository.Query()
+        long directSum = await _repository.Query()
             .Where(e => e.NumericValue >= 2)
             .SumAsync(e => e.NumericValue, ct);
 
-        int computedSum = await _repository.Query()
+        long computedSum = await _repository.Query()
             .Where(e => e.NumericValue >= 2)
             .SumAsync(e => e.NumericValue * 2, ct);
 
@@ -1004,42 +1003,64 @@ public class RepositoryBaseTests : IAsyncLifetime
     {
         var ct = TestContext.Current.CancellationToken;
 
-        short sumShort = await _repository.Query().SumAsync(e => (short)e.NumericValue, ct);
-        sumShort.ShouldBe((short)10);
+        long sumShort = await _repository.Query().SumAsync(e => (short)e.NumericValue, ct);
+        sumShort.ShouldBe(10L);
+
+        long sumNullable = await _repository.Query().SumAsync(e => (int?)e.NumericValue, ct);
+        sumNullable.ShouldBe(10L);
+
+        long sumEmptyNullable = await _repository.Query()
+            .Where(e => e.Name == "NON_EXISTENT")
+            .SumAsync(e => (int?)e.NumericValue, ct);
+        sumEmptyNullable.ShouldBe(0L);
 
         await Should.ThrowAsync<ArgumentNullException>(() =>
-            _repository.Query().SumAsync<int>(null!, ct));
+            _repository.Query().SumAsync((System.Linq.Expressions.Expression<Func<TestEntity, long>>)null!, ct));
         await Should.ThrowAsync<ArgumentNullException>(() =>
             _repository.Query().MinOrNullAsync<int>(null!, ct));
         await Should.ThrowAsync<ArgumentNullException>(() =>
             _repository.Query().MaxOrNullAsync<int>(null!, ct));
     }
 
-    private sealed class TestUnitOfWork(TestDbContext dbContext) : SharpPersistence.EfCore.UnitOfWork<TestDbContext>(dbContext);
+    private readonly record struct EntitySummaryDto(string Name, int NumericValue);
 
     [Fact]
-    public async Task UnitOfWork_ExecuteInTransactionAsync_ReusesAmbientTransactionWhenNested()
+    public async Task Query_GetFirstOrNullAsync_WorksForMultiPropertyStructDto()
     {
         var ct = TestContext.Current.CancellationToken;
-        var uow = new TestUnitOfWork(_dbContext);
 
-        await uow.ExecuteInTransactionAsync(async innerCt =>
-        {
-            var outerTx = uow.CurrentTransaction;
-            outerTx.ShouldNotBeNull();
+        EntitySummaryDto? missing = await _repository.Query()
+            .Where(e => e.Name == "NON_EXISTENT")
+            .Select(e => new EntitySummaryDto(e.Name, e.NumericValue))
+            .GetFirstOrNullAsync(ct);
 
-            await uow.ExecuteInTransactionAsync(async nestedCt =>
-            {
-                uow.CurrentTransaction.ShouldBeSameAs(outerTx);
-                await _repository.CreateAsync(new TestEntity { Name = "NestedTx", NumericValue = 42 }, nestedCt);
-                await uow.SaveAsync(nestedCt);
-            }, innerCt);
+        missing.ShouldBeNull();
 
-            uow.CurrentTransaction.ShouldBeSameAs(outerTx);
-        }, ct);
+        EntitySummaryDto? found = await _repository.Query()
+            .Where(e => e.Name == "A")
+            .Select(e => new EntitySummaryDto(e.Name, e.NumericValue))
+            .GetFirstOrNullAsync(ct);
 
-        uow.CurrentTransaction.ShouldBeNull();
-        _dbContext.TestEntities.Any(e => e.Name == "NestedTx").ShouldBeTrue();
+        found.ShouldNotBeNull();
+        found.Value.Name.ShouldBe("A");
+        found.Value.NumericValue.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Query_ChainedOrderBy_PreservesPrimarySortKey()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        await _repository.CreateAsync(new TestEntity { Name = "Z", NumericValue = 1 }, ct);
+        await _dbContext.SaveChangesAsync(ct);
+
+        var items = await _repository.Query()
+            .Where(e => e.NumericValue <= 2)
+            .OrderBy(e => e.NumericValue)
+            .OrderByDesc(e => e.Name)
+            .GetAllAsync(ct);
+
+        items.Select(e => e.Name).ShouldBe(["Z", "A", "B"]);
     }
 
     [Fact]
@@ -1062,46 +1083,71 @@ public class RepositoryBaseTests : IAsyncLifetime
         (await noTrackCtx.SaveChangesAsync(ct)).ShouldBe(1);
     }
 
-    private sealed class RetryingOnceExecutionStrategy(Microsoft.EntityFrameworkCore.Storage.ExecutionStrategyDependencies deps)
-        : Microsoft.EntityFrameworkCore.Storage.ExecutionStrategy(deps, maxRetryCount: 2, maxRetryDelay: TimeSpan.Zero)
-    {
-        protected override bool ShouldRetryOn(Exception exception) => exception is InvalidOperationException;
-    }
+    private sealed class ConcreteTestUnitOfWork(TestDbContext dbContext)
+        : SharpPersistence.EfCore.UnitOfWork<TestDbContext>(dbContext);
 
-    private sealed class RetryingOnceStrategyFactory(Microsoft.EntityFrameworkCore.Storage.ExecutionStrategyDependencies deps)
-        : Microsoft.EntityFrameworkCore.Storage.IExecutionStrategyFactory
+    [Fact]
+    public async Task RepositoryBase_ThenByAndThenByDesc_OrdersBySecondaryKey()
     {
-        public Microsoft.EntityFrameworkCore.Storage.IExecutionStrategy Create() => new RetryingOnceExecutionStrategy(deps);
+        var ct = TestContext.Current.CancellationToken;
+        _dbContext.TestEntities.Add(new TestEntity { Name = "Z", NumericValue = 1 });
+        await _dbContext.SaveChangesAsync(ct);
+
+        var ascItems = await _repository.Query()
+            .Where(e => e.NumericValue <= 2)
+            .OrderBy(e => e.NumericValue)
+            .ThenBy(e => e.Name)
+            .GetAllAsync(ct);
+        ascItems.Select(e => e.Name).ShouldBe(["A", "Z", "B"]);
+
+        var descItems = await _repository.Query()
+            .Where(e => e.NumericValue <= 2)
+            .OrderBy(e => e.NumericValue)
+            .ThenByDesc(e => e.Name)
+            .GetAllAsync(ct);
+        descItems.Select(e => e.Name).ShouldBe(["Z", "A", "B"]);
     }
 
     [Fact]
-    public async Task UnitOfWork_ExecuteInTransactionAsync_ClearsChangeTrackerOnRetry()
+    public async Task RepositoryBase_SumAsync_IntAndFloatOverloads_ComputeExactSums()
     {
         var ct = TestContext.Current.CancellationToken;
-        var retryOptions = new DbContextOptionsBuilder<TestDbContext>()
-            .UseSqlite(_connection)
-            .ReplaceService<Microsoft.EntityFrameworkCore.Storage.IExecutionStrategyFactory, RetryingOnceStrategyFactory>()
-            .Options;
+        var intSum = await _repository.Query().SumAsync(e => e.NumericValue, ct);
+        intSum.ShouldBe(10);
 
-        await using var retryCtx = new TestDbContext(retryOptions);
-        var repo = new TestRepository(retryCtx);
-        var uow = new TestUnitOfWork(retryCtx);
-        var attempts = 0;
+        var nullableIntSum = await _repository.Query().SumAsync(e => (int?)e.NumericValue, ct);
+        nullableIntSum.ShouldBe(10);
 
-        await uow.ExecuteInTransactionAsync(async innerCt =>
+        var floatSum = await _repository.Query().SumAsync(e => (float)e.NumericValue, ct);
+        floatSum.ShouldBe(10f);
+
+        var nullableFloatSum = await _repository.Query().SumAsync(e => (float?)e.NumericValue, ct);
+        nullableFloatSum.ShouldBe(10f);
+    }
+
+    [Fact]
+    public async Task UnitOfWork_BeginTransactionAndSaveAsync_CommitsAndRollsBack()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var uow = new ConcreteTestUnitOfWork(_dbContext);
+
+        await using (var tx = await uow.BeginTransactionAsync(ct))
         {
-            attempts++;
-            retryCtx.ChangeTracker.Entries().ShouldBeEmpty();
-            await repo.CreateAsync(new TestEntity { Name = "RetryTx", NumericValue = attempts }, innerCt);
-            if (attempts == 1)
-            {
-                throw new InvalidOperationException("Simulated transient failure");
-            }
+            _dbContext.TestEntities.Add(new TestEntity { Name = "RolledBack", NumericValue = 99 });
+            await uow.SaveAsync(ct);
+            await tx.RollbackAsync(ct);
+        }
 
-            await uow.SaveAsync(innerCt);
-        }, ct);
+        _dbContext.ChangeTracker.Clear();
+        (await _dbContext.TestEntities.AnyAsync(e => e.Name == "RolledBack", ct)).ShouldBeFalse();
 
-        attempts.ShouldBe(2);
-        retryCtx.TestEntities.Count(e => e.Name == "RetryTx").ShouldBe(1);
+        await using (var tx = await uow.BeginTransactionAsync(ct))
+        {
+            _dbContext.TestEntities.Add(new TestEntity { Name = "Committed", NumericValue = 100 });
+            await uow.SaveAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+
+        (await _dbContext.TestEntities.AnyAsync(e => e.Name == "Committed", ct)).ShouldBeTrue();
     }
 }

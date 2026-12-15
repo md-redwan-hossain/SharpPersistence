@@ -1,6 +1,5 @@
-using SharpPersistence.Abstractions;
-using SharpPersistence.Abstractions.ValueObjects;
 using SharpPersistence.Parsers.Internals;
+using SharpPersistence.ValueObjects;
 
 namespace SharpPersistence.Parsers;
 
@@ -9,7 +8,9 @@ public class SqlParser
     private const string DefaultDirectoryName = "sharp_persistence_sql_files";
 
     public IParsedSqlStorage ParseFromStorage(string directoryName = DefaultDirectoryName,
-        bool throwIfDirectoryNotExists = false)
+        bool throwIfDirectoryNotExists = false,
+        bool allowNestedBlockComments = false,
+        bool allowBackslashEscapes = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directoryName);
         var parser = new SqlParserEngine();
@@ -18,7 +19,7 @@ public class SqlParser
         var sqlFiles = LoadFromDirectory(directoryName, throwIfDirectoryNotExists, validationErrors);
         foreach (var sqlFile in sqlFiles)
         {
-            parser.Parse(sqlFile.Content, sqlFile.FileName);
+            parser.Parse(sqlFile.Content, sqlFile.FileName, allowNestedBlockComments, allowBackslashEscapes);
         }
 
         ThrowExceptionIfErrorsExist(validationErrors, parser.ValidationErrors);
@@ -26,12 +27,15 @@ public class SqlParser
         return parser.ParsedSqlStatements;
     }
 
-    public IParsedSqlStorage ParseFromString(string sqlContent)
+    public IParsedSqlStorage ParseFromString(
+        string sqlContent,
+        bool allowNestedBlockComments = false,
+        bool allowBackslashEscapes = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sqlContent);
         var parser = new SqlParserEngine();
 
-        parser.Parse(sqlContent, "sql from string");
+        parser.Parse(sqlContent, "sql from string", allowNestedBlockComments, allowBackslashEscapes);
         ThrowExceptionIfErrorsExist([], parser.ValidationErrors);
         parser.ParsedSqlStatements.Freeze();
         return parser.ParsedSqlStatements;

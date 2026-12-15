@@ -782,4 +782,79 @@ public sealed class StandaloneSchemaDifferTests
         Assert.Contains("ALTER TABLE IF EXISTS \"public\".\"logs\" SET TABLESPACE \"pg_default\";", diff.SqlScript);
         Assert.Contains("ALTER INDEX IF EXISTS \"public\".\"ix_logs_id\" SET TABLESPACE \"pg_default\";", diff.SqlScript);
     }
+
+    [Fact]
+    public void CyclicIndexAndConstraintSwap_BreaksCyclesViaTemporaryNames()
+    {
+        var oldModel = new DbMigratorModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Metric",
+                    TableName = "metrics",
+                    Schema = "public",
+                    Columns =
+                    [
+                        new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false },
+                        new ColumnSchema { PropertyName = "A", ColumnName = "col_a", SqlType = "integer", IsNullable = false },
+                        new ColumnSchema { PropertyName = "B", ColumnName = "col_b", SqlType = "integer", IsNullable = false }
+                    ],
+                    Indexes =
+                    [
+                        new IndexSchema { Name = "ix_a", Keys = [new IndexKeySchema { ColumnName = "col_a" }], PropertyNames = ["A"] },
+                        new IndexSchema { Name = "ix_b", Keys = [new IndexKeySchema { ColumnName = "col_b" }], PropertyNames = ["B"] }
+                    ],
+                    CheckConstraints =
+                    [
+                        new CheckConstraintSchema { Name = "ck_a", Sql = "\"col_a\" > 0" },
+                        new CheckConstraintSchema { Name = "ck_b", Sql = "\"col_b\" > 0" }
+                    ]
+                }
+            ]
+        };
+
+        var newModel = new DbMigratorModel
+        {
+            Tables =
+            [
+                new TableSchema
+                {
+                    EntityName = "Metric",
+                    TableName = "metrics",
+                    Schema = "public",
+                    Columns =
+                    [
+                        new ColumnSchema { PropertyName = "Id", ColumnName = "id", SqlType = "bigint", IsNullable = false },
+                        new ColumnSchema { PropertyName = "A", ColumnName = "col_a", SqlType = "integer", IsNullable = false },
+                        new ColumnSchema { PropertyName = "B", ColumnName = "col_b", SqlType = "integer", IsNullable = false }
+                    ],
+                    Indexes =
+                    [
+                        new IndexSchema { Name = "ix_a", Keys = [new IndexKeySchema { ColumnName = "col_b" }], PropertyNames = ["B"] },
+                        new IndexSchema { Name = "ix_b", Keys = [new IndexKeySchema { ColumnName = "col_a" }], PropertyNames = ["A"] }
+                    ],
+                    CheckConstraints =
+                    [
+                        new CheckConstraintSchema { Name = "ck_a", Sql = "\"col_b\" > 0" },
+                        new CheckConstraintSchema { Name = "ck_b", Sql = "\"col_a\" > 0" }
+                    ]
+                }
+            ]
+        };
+
+        var snapshot = StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false).UpdatedSnapshotJson;
+        var diff = StandaloneSchemaDiffer.GenerateDiff(newModel, snapshot, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
+
+        Assert.NotNull(diff.Operations);
+        var indexRenames = diff.Operations.OfType<RenameIndexOp>().ToList();
+        var constraintRenames = diff.Operations.OfType<RenameConstraintOp>().ToList();
+
+        Assert.Equal(3, indexRenames.Count);
+        Assert.Equal(3, constraintRenames.Count);
+        Assert.Contains(indexRenames, r => r.NewName.StartsWith("sp_tmp_rn_", StringComparison.Ordinal));
+        Assert.Contains(constraintRenames, r => r.NewName.StartsWith("sp_tmp_rn_", StringComparison.Ordinal));
+        Assert.DoesNotContain(diff.Operations, op => op is DropIndexOp or DropCheckConstraintOp);
+    }
 }

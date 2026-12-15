@@ -1,6 +1,5 @@
 using System.Data.Common;
 using SharpPersistence.Enums;
-using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Dialects;
 using SharpPersistence.Migrator.Models;
@@ -11,6 +10,20 @@ internal sealed class SchemaAdaptationAnalyzer
 {
     private readonly DbMigratorOptions _options;
     private readonly IMigrationDialect _dialect;
+
+    private bool UseCaseSensitiveIdentifiers =>
+        _options.Dialect == SqlDialect.PostgreSql &&
+        _options.IdentifierCase is SqlIdentifierCase.PascalCase or SqlIdentifierCase.CamelCase;
+
+    private StringComparer IdentifierComparer =>
+        UseCaseSensitiveIdentifiers
+            ? StringComparer.Ordinal
+            : StringComparer.OrdinalIgnoreCase;
+
+    private SchemaTableKeyComparer TableKeyComparer =>
+        UseCaseSensitiveIdentifiers
+            ? SchemaTableKeyComparer.Ordinal
+            : SchemaTableKeyComparer.OrdinalIgnoreCase;
 
     public SchemaAdaptationAnalyzer(DbMigratorOptions options)
     {
@@ -25,14 +38,31 @@ internal sealed class SchemaAdaptationAnalyzer
     {
         var scannedRegistries = RegistryDependencyResolver.SortAndScanTopologically(_options);
 
+        HashSet<int>? matchedRegistryIndices = null;
+        if (!string.IsNullOrWhiteSpace(registryFilter))
+        {
+            var registryTypes = scannedRegistries.Select(static s => s.Registry.GetType()).ToList();
+            var (isSuccess, matchedIndices, errorMessage) = MigrationScriptGenerator.TryResolveRegistryFilters(
+                registryTypes,
+                [registryFilter.Trim()]);
+            if (!isSuccess)
+            {
+                throw new InvalidOperationException(errorMessage);
+            }
+
+            matchedRegistryIndices = [.. matchedIndices];
+        }
+
         var allMappedTables = new List<(string RegistryName, TableSchema Table)>();
         var targetTables = new List<(string RegistryName, TableSchema Table)>();
+        var duplicateSimpleNames = MigrationScriptGenerator.FindDuplicateSimpleRegistryNames(
+            scannedRegistries.Select(static s => s.Registry).ToList());
 
-        foreach (var (registry, model) in scannedRegistries)
+        for (var i = 0; i < scannedRegistries.Count; i++)
         {
-            var registryName = registry.GetType().Name;
-            var matchesFilter = string.IsNullOrWhiteSpace(registryFilter) ||
-                                string.Equals(registryName, registryFilter.Trim(), StringComparison.OrdinalIgnoreCase);
+            var (registry, model) = scannedRegistries[i];
+            var registryName = MigrationScriptGenerator.GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
+            var matchesFilter = matchedRegistryIndices is null || matchedRegistryIndices.Contains(i);
 
             foreach (var table in model.Tables)
             {
@@ -57,14 +87,68 @@ internal sealed class SchemaAdaptationAnalyzer
 
         var activeSchemas = targetTables
             .Select(t => ResolveEffectiveSchema(t.Table.Schema, defaultSchema))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(IdentifierComparer)
             .ToList();
 
-        var liveColumns = await _dialect.ReadLiveColumnsAsync(conn, targetTables, ct).ConfigureAwait(false);
-        var liveObjects = await _dialect.ReadLiveTableObjectsAsync(conn, targetTables, ct).ConfigureAwait(false);
         var liveTableNames = await _dialect.ReadLiveTableNamesAsync(conn, activeSchemas, ct).ConfigureAwait(false);
+        var queryTables = ResolveLiveQueryTables(targetTables, liveTableNames, s => ResolveEffectiveSchema(s, defaultSchema), TableKeyComparer);
+        var liveColumns = await _dialect.ReadLiveColumnsAsync(conn, queryTables, ct).ConfigureAwait(false);
+        var liveObjects = await _dialect.ReadLiveTableObjectsAsync(conn, queryTables, ct).ConfigureAwait(false);
 
         return AnalyzeCore(allMappedTables, targetTables, liveColumns, liveObjects, liveTableNames, defaultSchema);
+    }
+
+    internal static IReadOnlyList<(string RegistryName, TableSchema Table)> ResolveLiveQueryTables(
+        IReadOnlyList<(string RegistryName, TableSchema Table)> targetTables,
+        IReadOnlyList<(string Schema, string Table)> liveTableNames,
+        Func<string?, string>? normalizeSchema = null,
+        SchemaTableKeyComparer? tableKeyComparer = null)
+    {
+        if (liveTableNames.Count == 0)
+        {
+            return targetTables;
+        }
+
+        var resolveSchema = normalizeSchema ?? (static s => s?.Trim() ?? string.Empty);
+        var liveActualByKey = new Dictionary<(string Schema, string Table), string>(
+            liveTableNames.Count,
+            tableKeyComparer ?? SchemaTableKeyComparer.Instance);
+        foreach (var (schema, table) in liveTableNames)
+        {
+            liveActualByKey.TryAdd((resolveSchema(schema), table), table);
+        }
+
+        List<(string RegistryName, TableSchema Table)>? resolved = null;
+        for (var i = 0; i < targetTables.Count; i++)
+        {
+            var (registryName, table) = targetTables[i];
+            var key = (resolveSchema(table.Schema), table.TableName);
+            if (liveActualByKey.TryGetValue(key, out var liveTableName) &&
+                !string.Equals(liveTableName, table.TableName, StringComparison.Ordinal))
+            {
+                if (resolved is null)
+                {
+                    resolved = new List<(string RegistryName, TableSchema Table)>(targetTables.Count);
+                    for (var j = 0; j < i; j++)
+                    {
+                        resolved.Add(targetTables[j]);
+                    }
+                }
+
+                resolved.Add((registryName, new TableSchema
+                {
+                    EntityName = table.EntityName,
+                    Schema = table.Schema,
+                    TableName = liveTableName
+                }));
+            }
+            else if (resolved is not null)
+            {
+                resolved.Add((registryName, table));
+            }
+        }
+
+        return resolved ?? targetTables;
     }
 
     public async Task<OtherTableInspection?> InspectOtherTableAsync(
@@ -146,15 +230,22 @@ internal sealed class SchemaAdaptationAnalyzer
         IReadOnlyList<(string Schema, string Table)> liveTableNames,
         string? defaultSchema = null)
     {
-        var tableLookupByKey = new Dictionary<(string Schema, string Table), TableSchema>(SchemaTableKeyComparer.Instance);
+        var tableLookupByKey = new Dictionary<(string Schema, string Table), TableSchema>(TableKeyComparer);
         foreach (var (_, table) in allMappedTables)
         {
             var key = (ResolveEffectiveSchema(table.Schema, defaultSchema), table.TableName);
             tableLookupByKey.TryAdd(key, table);
         }
 
-        var liveColsByKey = ToCaseInsensitiveLookup(liveColumns);
-        var liveObjByKey = ToCaseInsensitiveLookup(liveObjects);
+        var liveColsByKey = ToCaseInsensitiveLookup(liveColumns, TableKeyComparer);
+        var liveObjByKey = ToCaseInsensitiveLookup(liveObjects, TableKeyComparer);
+        var liveTableNameByKey = new Dictionary<(string Schema, string Table), string>(
+            liveColumns.Count,
+            TableKeyComparer);
+        foreach (var (schema, tableName) in liveColumns.Keys)
+        {
+            liveTableNameByKey.TryAdd((schema, tableName), tableName);
+        }
 
         var reports = new List<AdaptedTableReport>();
         foreach (var (registryName, table) in targetTables)
@@ -165,6 +256,9 @@ internal sealed class SchemaAdaptationAnalyzer
                 // DB is the source of truth in Adapt; skip tables that do not exist in the live DB.
                 continue;
             }
+
+            var liveTableName = liveTableNameByKey.GetValueOrDefault((lookupSchema, table.TableName)) ?? table.TableName;
+            var isTableNameCaseMismatch = !string.Equals(table.TableName, liveTableName, StringComparison.Ordinal);
 
             var liveObj = liveObjByKey.GetValueOrDefault((lookupSchema, table.TableName)) ?? new LiveTableObjects();
             var colMismatches = new List<AdaptedColumnMismatch>();
@@ -185,18 +279,20 @@ internal sealed class SchemaAdaptationAnalyzer
                 table.QualifiedName,
                 colMismatches,
                 unmappedCols,
-                constraints));
+                constraints,
+                LiveTableName: liveTableName,
+                IsTableNameCaseMismatch: isTableNameCaseMismatch));
         }
 
         var otherTablesBySchema = liveTableNames
             .Where(t => !IsHistoryTable(t.Table))
             .Where(t => !tableLookupByKey.ContainsKey((ResolveEffectiveSchema(t.Schema, defaultSchema), t.Table)))
-            .GroupBy(t => ResolveEffectiveSchema(t.Schema, defaultSchema), StringComparer.OrdinalIgnoreCase)
+            .GroupBy(t => ResolveEffectiveSchema(t.Schema, defaultSchema), IdentifierComparer)
             .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
             .Select(g => new OtherSchemaTables(
                 g.Key,
                 g.Select(x => x.Table)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Distinct(IdentifierComparer)
                     .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
                     .ToList()))
             .Where(g => g.TableNames.Count > 0)
@@ -211,9 +307,14 @@ internal sealed class SchemaAdaptationAnalyzer
         List<AdaptedColumnMismatch> mismatches,
         List<AdaptedUnmappedColumn> unmapped)
     {
-        var csharpCols = table.Columns
-            .Where(c => !c.IsSystemColumn)
-            .ToDictionary(c => c.ColumnName, StringComparer.OrdinalIgnoreCase);
+        var csharpCols = new Dictionary<string, ColumnSchema>(IdentifierComparer);
+        foreach (var c in table.Columns)
+        {
+            if (!c.IsSystemColumn)
+            {
+                csharpCols.TryAdd(c.ColumnName, c);
+            }
+        }
 
         foreach (var (liveColName, liveCol) in liveCols.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
         {
@@ -223,8 +324,9 @@ internal sealed class SchemaAdaptationAnalyzer
                 var isOracleVirtualComputed = _options.Dialect == SqlDialect.Oracle &&
                                               !string.IsNullOrWhiteSpace(csharpCol.ComputedColumnSql);
                 var isNullMismatch = !isOracleVirtualComputed && liveCol.IsNullable != csharpCol.IsNullable;
+                var isNameCaseMismatch = !string.Equals(csharpCol.ColumnName, liveColName, StringComparison.Ordinal);
 
-                if (isTypeMismatch || isNullMismatch)
+                if (isTypeMismatch || isNullMismatch || isNameCaseMismatch)
                 {
                     var propName = string.IsNullOrWhiteSpace(csharpCol.PropertyName)
                         ? AdaptationSnippetGenerator.ToPascalCase(csharpCol.ColumnName)
@@ -240,6 +342,7 @@ internal sealed class SchemaAdaptationAnalyzer
                         liveCol.IsNullable,
                         includeType: isTypeMismatch,
                         includeNullability: isNullMismatch,
+                        explicitColumnName: isNameCaseMismatch ? liveColName : null,
                         dialect: _options.Dialect,
                         csharpClrTypeName: csharpCol.ClrTypeName,
                         currentProviderClrType: csharpCol.ProviderClrType,
@@ -256,7 +359,9 @@ internal sealed class SchemaAdaptationAnalyzer
                         liveCol.IsNullable,
                         isTypeMismatch,
                         isNullMismatch,
-                        snippet));
+                        snippet,
+                        LiveColumnName: liveColName,
+                        IsNameCaseMismatch: isNameCaseMismatch));
                 }
             }
             else
@@ -287,7 +392,7 @@ internal sealed class SchemaAdaptationAnalyzer
         }
     }
 
-    private static void AnalyzePrimaryKey(
+    private void AnalyzePrimaryKey(
         TableSchema table,
         LiveTableObjects liveObj,
         List<AdaptedConstraintSuggestion> suggestions)
@@ -300,7 +405,7 @@ internal sealed class SchemaAdaptationAnalyzer
 
         var csharpPk = table.PrimaryKey;
         var sameCols = csharpPk is not null &&
-                       csharpPk.ColumnNames.SequenceEqual(livePk.Columns, StringComparer.OrdinalIgnoreCase);
+                       csharpPk.ColumnNames.SequenceEqual(livePk.Columns, IdentifierComparer);
         if (sameCols)
         {
             return;
@@ -330,14 +435,14 @@ internal sealed class SchemaAdaptationAnalyzer
         List<AdaptedConstraintSuggestion> suggestions)
     {
         var colToProp = BuildColumnToPropertyMap(table);
-        var fkByName = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, StringComparer.OrdinalIgnoreCase);
-        var fkBySignature = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, StringComparer.OrdinalIgnoreCase);
+        var fkByName = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, IdentifierComparer);
+        var fkBySignature = new Dictionary<string, ForeignKeySchema>(table.ForeignKeys.Count, IdentifierComparer);
         foreach (var fk in table.ForeignKeys)
         {
             fkByName.TryAdd(fk.Name, fk);
             var sig = BuildFkSignature(
                 fk.DependentColumns,
-                _dialect.NormalizeSchemaName(fk.PrincipalSchema),
+                ResolveEffectiveSchema(fk.PrincipalSchema, defaultSchema),
                 fk.PrincipalTable,
                 fk.PrincipalColumns);
             fkBySignature.TryAdd(sig, fk);
@@ -352,7 +457,8 @@ internal sealed class SchemaAdaptationAnalyzer
                 fkBySignature.TryGetValue(liveSig, out matched);
             }
 
-            var onDeleteMatches = matched is not null && matched.OnDelete == liveFk.OnDelete;
+            var onDeleteMatches = matched is not null &&
+                                  SchemaDriftVerifier.AreReferentialActionsEquivalent(_options.Dialect, matched.OnDelete, liveFk.OnDelete);
             var validatedMatches = matched is not null && (!liveFk.IsValidated) == matched.IsNotValid;
             if (matched is not null && onDeleteMatches && validatedMatches)
             {
@@ -401,20 +507,21 @@ internal sealed class SchemaAdaptationAnalyzer
                 : $"{livePrinSchema}.{liveFk.PrincipalTable}";
             var summary = matched is null
                 ? $"FK ({string.Join(", ", liveFk.DependentColumns)}) -> {targetDisplay}({string.Join(", ", liveFk.PrincipalColumns)}), ON DELETE {liveFk.OnDelete}"
-                : $"FK '{liveFk.Name}' differs from C# (Live: ON DELETE {liveFk.OnDelete}{(liveFk.IsValidated ? "" : ", NOT VALIDATED")}).";
+                : $"FK '{liveFk.Name}' differs from C# (C#: ON DELETE {matched.OnDelete}{(matched.IsNotValid ? ", NOT VALIDATED" : "")}, Live: ON DELETE {liveFk.OnDelete}{(liveFk.IsValidated ? "" : ", NOT VALIDATED")}).";
 
             suggestions.Add(new AdaptedConstraintSuggestion("ForeignKey", liveFk.Name, summary, snippet, note));
         }
     }
 
-    private static void AnalyzeIndexes(
+    private void AnalyzeIndexes(
         TableSchema table,
         LiveTableObjects liveObj,
         List<AdaptedConstraintSuggestion> suggestions)
     {
+        var comparer = IdentifierComparer;
         var colToProp = BuildColumnToPropertyMap(table);
-        var idxByName = new Dictionary<string, IndexSchema>(table.Indexes.Count, StringComparer.OrdinalIgnoreCase);
-        var idxByCols = new Dictionary<string, IndexSchema>(table.Indexes.Count, StringComparer.OrdinalIgnoreCase);
+        var idxByName = new Dictionary<string, IndexSchema>(table.Indexes.Count, comparer);
+        var idxByCols = new Dictionary<string, IndexSchema>(table.Indexes.Count, comparer);
         foreach (var idx in table.Indexes)
         {
             idxByName.TryAdd(idx.Name, idx);
@@ -438,7 +545,19 @@ internal sealed class SchemaAdaptationAnalyzer
 
             if (matchedByName is not null && matchedByName.IsUnique == liveIdx.IsUnique)
             {
-                continue;
+                var expectedKeyDisplay = matchedByName.Keys.Select(static k => k.DisplayText).ToList();
+                var columnsMatch = matchedByName.HasExpressionKeys || liveIdx.HasExpressionKey
+                    ? SchemaDriftVerifier.AreIndexExpressionsEqual(
+                        expectedKeyDisplay,
+                        liveIdx.KeyColumns,
+                        matchedByName.HasExpressionKeys,
+                        liveIdx.HasExpressionKey)
+                    : expectedKeyDisplay.SequenceEqual(liveIdx.KeyColumns, comparer);
+
+                if (columnsMatch)
+                {
+                    continue;
+                }
             }
 
             IndexSchema? matchedByColumns = null;
@@ -472,7 +591,9 @@ internal sealed class SchemaAdaptationAnalyzer
                 : string.Join(", ", liveIdx.KeyColumns);
             var uniqueLabel = liveIdx.IsUnique ? "UNIQUE INDEX" : "INDEX";
             var summary = matchedByName is not null
-                ? $"{uniqueLabel} ({colsLabel}) uniqueness differs from C#."
+                ? matchedByName.IsUnique != liveIdx.IsUnique
+                    ? $"{uniqueLabel} ({colsLabel}) uniqueness differs from C#."
+                    : $"{uniqueLabel} ({colsLabel}) key columns or expression differ from C#."
                 : matchedByColumns is not null
                     ? matchedByColumns.IsUnique == liveIdx.IsUnique
                         ? $"{uniqueLabel} ({colsLabel}) exists in DB as '{liveIdx.Name}', but C# expects '{matchedByColumns.Name}' (add .HasDatabaseName(\"{liveIdx.Name}\"))."
@@ -483,12 +604,12 @@ internal sealed class SchemaAdaptationAnalyzer
         }
     }
 
-    private static void AnalyzeCheckConstraints(
+    private void AnalyzeCheckConstraints(
         TableSchema table,
         LiveTableObjects liveObj,
         List<AdaptedConstraintSuggestion> suggestions)
     {
-        var ckNames = new HashSet<string>(table.CheckConstraints.Count, StringComparer.OrdinalIgnoreCase);
+        var ckNames = new HashSet<string>(table.CheckConstraints.Count, IdentifierComparer);
         foreach (var ck in table.CheckConstraints)
         {
             ckNames.Add(ck.Name);
@@ -517,9 +638,9 @@ internal sealed class SchemaAdaptationAnalyzer
         IReadOnlyList<string> principalColumns) =>
         $"{string.Join('\u001F', dependentColumns)}\u001E{principalSchema ?? string.Empty}\u001E{principalTable}\u001E{string.Join('\u001F', principalColumns)}";
 
-    private static Dictionary<string, string> BuildColumnToPropertyMap(TableSchema table)
+    private Dictionary<string, string> BuildColumnToPropertyMap(TableSchema table)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, string>(IdentifierComparer);
         foreach (var col in table.Columns)
         {
             if (!col.IsSystemColumn && !string.IsNullOrWhiteSpace(col.PropertyName))
@@ -570,16 +691,18 @@ internal sealed class SchemaAdaptationAnalyzer
         SchemaDriftVerifier.GetShortEntityName(entityName);
 
     internal static IReadOnlyDictionary<(string Schema, string Table), T> ToCaseInsensitiveLookup<T>(
-        IReadOnlyDictionary<(string Schema, string Table), T> dict)
+        IReadOnlyDictionary<(string Schema, string Table), T> dict,
+        SchemaTableKeyComparer? comparer = null)
     {
+        var effectiveComparer = comparer ?? SchemaTableKeyComparer.Instance;
         if (dict.Count == 0 ||
             (dict is Dictionary<(string Schema, string Table), T> concrete &&
-             ReferenceEquals(concrete.Comparer, SchemaTableKeyComparer.Instance)))
+             ReferenceEquals(concrete.Comparer, effectiveComparer)))
         {
             return dict;
         }
 
-        var copy = new Dictionary<(string Schema, string Table), T>(dict.Count, SchemaTableKeyComparer.Instance);
+        var copy = new Dictionary<(string Schema, string Table), T>(dict.Count, effectiveComparer);
         foreach (var (key, value) in dict)
         {
             copy.TryAdd(key, value);
@@ -588,17 +711,19 @@ internal sealed class SchemaAdaptationAnalyzer
         return copy;
     }
 
-    internal sealed class SchemaTableKeyComparer : IEqualityComparer<(string Schema, string Table)>
+    internal sealed class SchemaTableKeyComparer(StringComparer comparer) : IEqualityComparer<(string Schema, string Table)>
     {
-        public static readonly SchemaTableKeyComparer Instance = new();
+        public static readonly SchemaTableKeyComparer Ordinal = new(StringComparer.Ordinal);
+        public static readonly SchemaTableKeyComparer OrdinalIgnoreCase = new(StringComparer.OrdinalIgnoreCase);
+        public static readonly SchemaTableKeyComparer Instance = OrdinalIgnoreCase;
 
         public bool Equals((string Schema, string Table) x, (string Schema, string Table) y) =>
-            string.Equals(x.Schema, y.Schema, StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(x.Table, y.Table, StringComparison.OrdinalIgnoreCase);
+            comparer.Equals(x.Schema, y.Schema) &&
+            comparer.Equals(x.Table, y.Table);
 
         public int GetHashCode((string Schema, string Table) obj) =>
             HashCode.Combine(
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Schema ?? string.Empty),
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Table ?? string.Empty));
+                comparer.GetHashCode(obj.Schema ?? string.Empty),
+                comparer.GetHashCode(obj.Table ?? string.Empty));
     }
 }

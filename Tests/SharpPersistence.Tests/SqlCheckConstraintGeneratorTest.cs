@@ -268,8 +268,8 @@ public class SqlCheckConstraintGeneratorTest
     public void EqualTo_NotEqualTo_Should_Handle_All_Types()
     {
         var gen = new SqlCheckConstraintGenerator(Rdbms.SqlServer, SqlNamingConvention.PascalCase);
-        gen.EqualTo("Col", true).ShouldContain("= TRUE");
-        gen.NotEqualTo("Col", false).ShouldContain("<> FALSE");
+        gen.EqualTo("Col", true).ShouldContain("= 1");
+        gen.NotEqualTo("Col", false).ShouldContain("<> 0");
         gen.EqualTo("Col", 5, SqlDataType.Int).ShouldContain("= 5");
         gen.NotEqualTo("Col", 7, SqlDataType.Int).ShouldContain("<> 7");
         gen.EqualTo("Col", "Val", SqlOperandType.Value).ShouldContain("= 'Val'");
@@ -396,9 +396,13 @@ public class SqlCheckConstraintGeneratorTest
     [Fact]
     public void Default_Ctor_Should_Render_True_False()
     {
-        var gen = new SqlCheckConstraintGenerator(Rdbms.SqlServer, SqlNamingConvention.PascalCase);
-        gen.EqualTo("Col", true).ShouldContain("= TRUE");
-        gen.EqualTo("Col", false).ShouldContain("= FALSE");
+        var sqlServer = new SqlCheckConstraintGenerator(Rdbms.SqlServer, SqlNamingConvention.PascalCase);
+        sqlServer.EqualTo("Col", true).ShouldContain("= 1");
+        sqlServer.EqualTo("Col", false).ShouldContain("= 0");
+
+        var postgres = new SqlCheckConstraintGenerator(Rdbms.PostgreSql, SqlNamingConvention.PascalCase);
+        postgres.EqualTo("Col", true).ShouldContain("= TRUE");
+        postgres.EqualTo("Col", false).ShouldContain("= FALSE");
     }
 
     [Fact]

@@ -674,6 +674,55 @@ public class SqlCheckConstraintBuilderTests
         ((string)entity.Column(x => x.Offset).GreaterThan(TimeSpan.FromHours(25)))
             .ShouldBe("\"offset\" > '1 01:00:00'");
     }
+
+    [Fact]
+    public void SqlCheckRenderer_TurkishLocale_UsesInvariantPascalAndCamelCase()
+    {
+        var original = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
+            var pascalBuilder = new SqlCheckConstraintBuilder
+            {
+                Dialect = SqlDialect.PostgreSql,
+                IdentifierCase = SqlIdentifierCase.PascalCase,
+                DelimitIdentifiers = true
+            };
+            var camelBuilder = new SqlCheckConstraintBuilder
+            {
+                Dialect = SqlDialect.PostgreSql,
+                IdentifierCase = SqlIdentifierCase.CamelCase,
+                DelimitIdentifiers = true
+            };
+
+            ((string)pascalBuilder.For<AppPolicy>().Column(x => x.IsActive).EqualTo(true)).ShouldBe("\"IsActive\" = TRUE");
+            ((string)camelBuilder.For<AppPolicy>().Column(x => x.IsActive).EqualTo(true)).ShouldBe("\"isActive\" = TRUE");
+#pragma warning disable CS0618
+            new SharpPersistence.Generators.SqlCheckConstraintGenerator(Rdbms.PostgreSql, SqlNamingConvention.PascalCase)
+                .EqualTo("is_active", true).ShouldBe("\"IsActive\" = TRUE");
+#pragma warning restore CS0618
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = original;
+        }
+    }
+
+    [Fact]
+    public void LegacySqlCheckConstraintGenerator_ValidatesUnquotedIdentifiers_AndUsesNumericBooleansOnOracleAndSqlServer()
+    {
+#pragma warning disable CS0618
+        var oracle = new SharpPersistence.Generators.SqlCheckConstraintGenerator(Rdbms.Oracle, SqlNamingConvention.PascalCase);
+        var sqlServer = new SharpPersistence.Generators.SqlCheckConstraintGenerator(Rdbms.SqlServer, SqlNamingConvention.PascalCase);
+
+        oracle.EqualTo("is_active", true).ShouldBe("\"IsActive\" = 1");
+        oracle.NotEqualTo("is_active", false).ShouldBe("\"IsActive\" <> 0");
+        sqlServer.EqualTo("is_active", true).ShouldBe("[IsActive] = 1");
+
+        Should.Throw<ArgumentException>(() =>
+            oracle.EqualTo("id = 1 OR 1=1 --", true, delimitLeftOperand: false));
+#pragma warning restore CS0618
+    }
 }
 
 internal static class SqlBuiltExpressionTestExtensions

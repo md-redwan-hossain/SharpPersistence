@@ -11,6 +11,9 @@ internal static class OracleLiveSchemaReader
 {
     internal const int OracleInChunkSize = 900;
     internal const int OracleInChunksPerQuery = 10;
+    internal const int CatalogCommandTimeoutSeconds = 120;
+
+    internal static void ApplyCatalogCommandTimeout(DbCommand cmd) => MigrationConnectionOpener.ApplyCatalogCommandTimeout(cmd);
 
     internal static IReadOnlyList<string> BuildIndexedInClauses(
         IReadOnlyList<string> values,
@@ -58,7 +61,7 @@ internal static class OracleLiveSchemaReader
         return batched;
     }
 
-    private static string BuildSingleBatchInPredicate(IEnumerable<string> values, string columnExpr)
+    internal static string BuildSingleBatchInPredicate(IEnumerable<string> values, string columnExpr)
     {
         var expanded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var v in values)
@@ -72,10 +75,16 @@ internal static class OracleLiveSchemaReader
             expanded.Add(v.ToUpperInvariant());
         }
 
+        return BuildExactInPredicate(expanded, columnExpr);
+    }
+
+    internal static string BuildExactInPredicate(IEnumerable<string> values, string columnExpr)
+    {
+        var list = values.Where(static v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.Ordinal).ToList();
         var clauses = new List<string>();
-        foreach (var chunk in expanded.Chunk(OracleInChunkSize))
+        foreach (var chunk in list.Chunk(OracleInChunkSize))
         {
-            clauses.Add($"{columnExpr} IN ({string.Join(", ", chunk.Select(o => $"'{EscapeLiteral(o)}'"))})");
+            clauses.Add($"{columnExpr} IN ({string.Join(", ", chunk.Select(static o => $"'{EscapeLiteral(o)}'"))})");
         }
 
         return clauses.Count switch
@@ -143,7 +152,7 @@ internal static class OracleLiveSchemaReader
         var explicitSchemas = expectedTables
             .Where(t => !string.IsNullOrWhiteSpace(t.Table.Schema))
             .Select(t => t.Table.Schema!)
-            .Distinct(StringComparer.Ordinal)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         var explicitTableSet = expectedTables
             .Where(t => !string.IsNullOrWhiteSpace(t.Table.Schema))
@@ -155,12 +164,12 @@ internal static class OracleLiveSchemaReader
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var hasUnqualified = unqualifiedTableSet.Count > 0;
 
-        var currentUser = hasUnqualified
+        var currentUser = (hasUnqualified || explicitSchemas.Count <= 1)
             ? await ReadCurrentUserAsync(conn, ct).ConfigureAwait(false)
             : string.Empty;
 
         var owners = new List<string>(explicitSchemas);
-        if (hasUnqualified && !string.IsNullOrWhiteSpace(currentUser) && !owners.Contains(currentUser, StringComparer.Ordinal))
+        if (hasUnqualified && !string.IsNullOrWhiteSpace(currentUser) && !owners.Contains(currentUser, StringComparer.OrdinalIgnoreCase))
         {
             owners.Add(currentUser);
         }
@@ -177,13 +186,22 @@ internal static class OracleLiveSchemaReader
         var constraintTableFilters = BuildIndexedInClauses(tableNames, "c.TABLE_NAME");
         var indexTableFilters = BuildIndexedInClauses(tableNames, "i.TABLE_NAME");
 
-        var ownerFilter = BuildSingleBatchInPredicate(owners, "c.OWNER");
+        var isCurrentUserOnly = owners.Count == 1 &&
+                                !string.IsNullOrWhiteSpace(currentUser) &&
+                                string.Equals(owners[0], currentUser, StringComparison.OrdinalIgnoreCase);
+
+        var ownerFilter = isCurrentUserOnly ? "1 = 1" : BuildSingleBatchInPredicate(owners, "c.OWNER");
+
+        bool IsExpectedTable(string owner, string tableName) =>
+            explicitTableSet.Contains((owner, tableName)) ||
+            (hasUnqualified &&
+             string.Equals(owner, currentUser, StringComparison.OrdinalIgnoreCase) &&
+             unqualifiedTableSet.Contains(tableName));
+
         IEnumerable<string> ResolveTargetSchemas(string owner, string tableName)
         {
-            var matched = false;
             if (explicitTableSet.Contains((owner, tableName)))
             {
-                matched = true;
                 yield return owner;
             }
 
@@ -191,13 +209,7 @@ internal static class OracleLiveSchemaReader
                 string.Equals(owner, currentUser, StringComparison.OrdinalIgnoreCase) &&
                 unqualifiedTableSet.Contains(tableName))
             {
-                matched = true;
                 yield return string.Empty;
-            }
-
-            if (!matched)
-            {
-                yield return owner;
             }
         }
 
@@ -217,19 +229,33 @@ internal static class OracleLiveSchemaReader
         foreach (var constraintTableFilter in constraintTableFilters)
         {
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"""
-                SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME
-                FROM ALL_CONSTRAINTS c
-                JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
-                WHERE c.CONSTRAINT_TYPE = 'P'
-                  AND {ownerFilter}{constraintTableFilter}
-                ORDER BY c.OWNER, c.TABLE_NAME, cc.POSITION
-                """;
+            ApplyCatalogCommandTimeout(cmd);
+            cmd.CommandText = isCurrentUserOnly
+                ? $"""
+                    SELECT USER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME
+                    FROM USER_CONSTRAINTS c
+                    JOIN USER_CONS_COLUMNS cc ON cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
+                    WHERE c.CONSTRAINT_TYPE = 'P'{constraintTableFilter}
+                    ORDER BY c.TABLE_NAME, cc.POSITION
+                    """
+                : $"""
+                    SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME
+                    FROM ALL_CONSTRAINTS c
+                    JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
+                    WHERE c.CONSTRAINT_TYPE = 'P'
+                      AND {ownerFilter}{constraintTableFilter}
+                    ORDER BY c.OWNER, c.TABLE_NAME, cc.POSITION
+                    """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
                 var owner = reader.GetString(0);
                 var tableName = reader.GetString(1);
+                if (!IsExpectedTable(owner, tableName))
+                {
+                    continue;
+                }
+
                 var constraintName = reader.GetString(2);
                 var colName = reader.GetString(3);
                 foreach (var targetSchema in ResolveTargetSchemas(owner, tableName))
@@ -254,23 +280,41 @@ internal static class OracleLiveSchemaReader
         foreach (var constraintTableFilter in constraintTableFilters)
         {
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = $"""
-                SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME,
-                       r.OWNER, r.TABLE_NAME, rcc.COLUMN_NAME,
-                       c.DELETE_RULE, c.VALIDATED
-                FROM ALL_CONSTRAINTS c
-                JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME
-                JOIN ALL_CONSTRAINTS r ON r.OWNER = c.R_OWNER AND r.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME
-                JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.POSITION = cc.POSITION
-                WHERE c.CONSTRAINT_TYPE = 'R'
-                  AND {ownerFilter}{constraintTableFilter}
-                ORDER BY c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.POSITION
-                """;
+            ApplyCatalogCommandTimeout(cmd);
+            cmd.CommandText = isCurrentUserOnly
+                ? $"""
+                    SELECT USER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME,
+                           r.OWNER, r.TABLE_NAME, rcc.COLUMN_NAME,
+                           c.DELETE_RULE, c.VALIDATED
+                    FROM USER_CONSTRAINTS c
+                    JOIN USER_CONS_COLUMNS cc ON cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
+                    JOIN ALL_CONSTRAINTS r ON r.OWNER = c.R_OWNER AND r.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME
+                    JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.TABLE_NAME = r.TABLE_NAME AND rcc.POSITION = cc.POSITION
+                    WHERE c.CONSTRAINT_TYPE = 'R'{constraintTableFilter}
+                    ORDER BY c.TABLE_NAME, c.CONSTRAINT_NAME, cc.POSITION
+                    """
+                : $"""
+                    SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.COLUMN_NAME,
+                           r.OWNER, r.TABLE_NAME, rcc.COLUMN_NAME,
+                           c.DELETE_RULE, c.VALIDATED
+                    FROM ALL_CONSTRAINTS c
+                    JOIN ALL_CONS_COLUMNS cc ON cc.OWNER = c.OWNER AND cc.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND cc.TABLE_NAME = c.TABLE_NAME
+                    JOIN ALL_CONSTRAINTS r ON r.OWNER = c.R_OWNER AND r.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME
+                    JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = r.OWNER AND rcc.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND rcc.TABLE_NAME = r.TABLE_NAME AND rcc.POSITION = cc.POSITION
+                    WHERE c.CONSTRAINT_TYPE = 'R'
+                      AND {ownerFilter}{constraintTableFilter}
+                    ORDER BY c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, cc.POSITION
+                    """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
                 var owner = reader.GetString(0);
                 var tableName = reader.GetString(1);
+                if (!IsExpectedTable(owner, tableName))
+                {
+                    continue;
+                }
+
                 var constraintName = reader.GetString(2);
                 var depCol = reader.GetString(3);
                 var prinOwner = reader.GetString(4);
@@ -306,36 +350,63 @@ internal static class OracleLiveSchemaReader
         }
 
         // 3. Indexes (excluding primary-key and LOB indexes)
-        var idxOwnerFilter = BuildSingleBatchInPredicate(owners, "i.TABLE_OWNER");
+        var idxOwnerFilter = isCurrentUserOnly ? "1 = 1" : BuildSingleBatchInPredicate(owners, "i.TABLE_OWNER");
         var idxMap = new Dictionary<(string Schema, string Table, string Name), (bool IsUnique, bool HasExpressionKey, List<string> Cols)>();
         foreach (var indexTableFilter in indexTableFilters)
         {
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             OracleCommandHelper.EnableLongFetch(cmd, 1024);
-            cmd.CommandText = $"""
-                SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION
-                FROM ALL_INDEXES i
-                JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
-                LEFT JOIN ALL_IND_EXPRESSIONS ie
-                  ON ie.INDEX_OWNER = ic.INDEX_OWNER
-                 AND ie.INDEX_NAME = ic.INDEX_NAME
-                 AND ie.COLUMN_POSITION = ic.COLUMN_POSITION
-                WHERE i.INDEX_TYPE <> 'LOB'
-                  AND {idxOwnerFilter}{indexTableFilter}
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ALL_CONSTRAINTS pk
-                      WHERE pk.OWNER = i.TABLE_OWNER
-                        AND pk.TABLE_NAME = i.TABLE_NAME
-                        AND pk.CONSTRAINT_TYPE = 'P'
-                        AND pk.INDEX_NAME = i.INDEX_NAME
-                  )
-                ORDER BY i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, ic.COLUMN_POSITION
-                """;
+            cmd.CommandText = isCurrentUserOnly
+                ? $"""
+                    SELECT USER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION
+                    FROM USER_INDEXES i
+                    JOIN USER_IND_COLUMNS ic ON ic.INDEX_NAME = i.INDEX_NAME AND ic.TABLE_NAME = i.TABLE_NAME
+                    LEFT JOIN USER_IND_EXPRESSIONS ie
+                      ON ie.INDEX_NAME = ic.INDEX_NAME
+                     AND ie.TABLE_NAME = ic.TABLE_NAME
+                     AND ie.COLUMN_POSITION = ic.COLUMN_POSITION
+                    WHERE i.INDEX_TYPE <> 'LOB'
+                      AND i.TABLE_OWNER = USER{indexTableFilter}
+                      AND NOT EXISTS (
+                          SELECT 1 FROM USER_CONSTRAINTS pk
+                          WHERE pk.TABLE_NAME = i.TABLE_NAME
+                            AND pk.CONSTRAINT_TYPE = 'P'
+                            AND pk.INDEX_NAME = i.INDEX_NAME
+                      )
+                    ORDER BY i.TABLE_NAME, i.INDEX_NAME, ic.COLUMN_POSITION
+                    """
+                : $"""
+                    SELECT i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, i.UNIQUENESS, i.INDEX_TYPE, ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION
+                    FROM ALL_INDEXES i
+                    JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME AND ic.TABLE_NAME = i.TABLE_NAME
+                    LEFT JOIN ALL_IND_EXPRESSIONS ie
+                      ON ie.INDEX_OWNER = ic.INDEX_OWNER
+                     AND ie.INDEX_NAME = ic.INDEX_NAME
+                     AND ie.TABLE_NAME = ic.TABLE_NAME
+                     AND ie.COLUMN_POSITION = ic.COLUMN_POSITION
+                    WHERE i.INDEX_TYPE <> 'LOB'
+                      AND {idxOwnerFilter}{indexTableFilter}
+                      AND NOT EXISTS (
+                          SELECT 1 FROM ALL_CONSTRAINTS pk
+                          WHERE pk.OWNER = i.TABLE_OWNER
+                            AND pk.TABLE_NAME = i.TABLE_NAME
+                            AND pk.CONSTRAINT_TYPE = 'P'
+                            AND pk.INDEX_OWNER = i.OWNER
+                            AND pk.INDEX_NAME = i.INDEX_NAME
+                      )
+                    ORDER BY i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_NAME, ic.COLUMN_POSITION
+                    """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
                 var owner = reader.GetString(0);
                 var tableName = reader.GetString(1);
+                if (!IsExpectedTable(owner, tableName))
+                {
+                    continue;
+                }
+
                 var indexName = reader.GetString(2);
                 var colName = reader.GetString(5);
                 var isDescendingSysCol =
@@ -385,17 +456,32 @@ internal static class OracleLiveSchemaReader
         foreach (var constraintTableFilter in constraintTableFilters)
         {
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             OracleCommandHelper.EnableLongFetch(cmd, 512);
-            cmd.CommandText = $"""
-                SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, c.VALIDATED, c.SEARCH_CONDITION
-                FROM ALL_CONSTRAINTS c
-                WHERE c.CONSTRAINT_TYPE = 'C'
-                  AND c.GENERATED = 'USER NAME'
-                  AND {ownerFilter}{constraintTableFilter}
-                """;
+            cmd.CommandText = isCurrentUserOnly
+                ? $"""
+                    SELECT USER, c.TABLE_NAME, c.CONSTRAINT_NAME, c.VALIDATED, c.SEARCH_CONDITION
+                    FROM USER_CONSTRAINTS c
+                    WHERE c.CONSTRAINT_TYPE = 'C'
+                      AND c.GENERATED = 'USER NAME'{constraintTableFilter}
+                    """
+                : $"""
+                    SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, c.VALIDATED, c.SEARCH_CONDITION
+                    FROM ALL_CONSTRAINTS c
+                    WHERE c.CONSTRAINT_TYPE = 'C'
+                      AND c.GENERATED = 'USER NAME'
+                      AND {ownerFilter}{constraintTableFilter}
+                    """;
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
+                var owner = reader.GetString(0);
+                var tableName = reader.GetString(1);
+                if (!IsExpectedTable(owner, tableName))
+                {
+                    continue;
+                }
+
                 var ckName = reader.GetString(2);
                 if (ckName.StartsWith("NN_", StringComparison.Ordinal) &&
                     reader.FieldCount > 4 &&
@@ -405,8 +491,6 @@ internal static class OracleLiveSchemaReader
                     continue;
                 }
 
-                var owner = reader.GetString(0);
-                var tableName = reader.GetString(1);
                 var validated = !reader.IsDBNull(3) && string.Equals(reader.GetString(3), "VALIDATED", StringComparison.OrdinalIgnoreCase);
                 foreach (var targetSchema in ResolveTargetSchemas(owner, tableName))
                 {
@@ -473,15 +557,17 @@ internal static class OracleLiveSchemaReader
             var unqualifiedTables = expectedTables
                 .Where(t => string.IsNullOrWhiteSpace(t.Table.Schema))
                 .Select(t => t.Table.TableName)
-                .Distinct(StringComparer.Ordinal)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
+            var tableFilters = BuildIndexedInClauses(unqualifiedTables, "c.TABLE_NAME");
 
-            foreach (var tableFilter in BuildIndexedInClauses(unqualifiedTables, "TABLE_NAME"))
+            foreach (var tableFilter in tableFilters)
             {
                 await using var cmd = conn.CreateCommand();
+                ApplyCatalogCommandTimeout(cmd);
                 cmd.CommandText = string.IsNullOrEmpty(tableFilter)
-                    ? "SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS"
-                    : $"SELECT TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM USER_TAB_COLUMNS WHERE 1 = 1{tableFilter}";
+                    ? "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.NULLABLE, c.DATA_TYPE, c.CHAR_LENGTH, c.DATA_PRECISION, c.DATA_SCALE, c.DATA_LENGTH FROM USER_TAB_COLUMNS c INNER JOIN USER_TABLES t ON t.TABLE_NAME = c.TABLE_NAME"
+                    : $"SELECT c.TABLE_NAME, c.COLUMN_NAME, c.NULLABLE, c.DATA_TYPE, c.CHAR_LENGTH, c.DATA_PRECISION, c.DATA_SCALE, c.DATA_LENGTH FROM USER_TAB_COLUMNS c INNER JOIN USER_TABLES t ON t.TABLE_NAME = c.TABLE_NAME WHERE 1 = 1{tableFilter}";
                 await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 while (await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
@@ -500,20 +586,22 @@ internal static class OracleLiveSchemaReader
         {
             foreach (var ownerGroup in expectedTables
                          .Where(t => !string.IsNullOrWhiteSpace(t.Table.Schema))
-                         .GroupBy(t => t.Table.Schema!, StringComparer.Ordinal))
+                         .GroupBy(t => t.Table.Schema!, StringComparer.OrdinalIgnoreCase))
             {
                 var owner = ownerGroup.Key;
                 var ownerTables = ownerGroup
                     .Select(t => t.Table.TableName)
-                    .Distinct(StringComparer.Ordinal)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
-                var ownerPredicate = BuildSingleBatchInPredicate([owner], "OWNER");
+                var ownerPredicate = BuildSingleBatchInPredicate([owner], "c.OWNER");
+                var tableFilters = BuildIndexedInClauses(ownerTables, "c.TABLE_NAME");
 
-                foreach (var tableFilter in BuildIndexedInClauses(ownerTables, "TABLE_NAME"))
+                foreach (var tableFilter in tableFilters)
                 {
                     await using var cmd = conn.CreateCommand();
+                    ApplyCatalogCommandTimeout(cmd);
                     cmd.CommandText =
-                        $"SELECT OWNER, TABLE_NAME, COLUMN_NAME, NULLABLE, DATA_TYPE, CHAR_LENGTH, DATA_PRECISION, DATA_SCALE, DATA_LENGTH FROM ALL_TAB_COLUMNS WHERE {ownerPredicate}{tableFilter}";
+                        $"SELECT c.OWNER, c.TABLE_NAME, c.COLUMN_NAME, c.NULLABLE, c.DATA_TYPE, c.CHAR_LENGTH, c.DATA_PRECISION, c.DATA_SCALE, c.DATA_LENGTH FROM ALL_TAB_COLUMNS c INNER JOIN ALL_TABLES t ON t.OWNER = c.OWNER AND t.TABLE_NAME = c.TABLE_NAME WHERE {ownerPredicate}{tableFilter}";
 
                     await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -583,6 +671,7 @@ internal static class OracleLiveSchemaReader
     public static async Task<string> ReadCurrentUserAsync(DbConnection conn, CancellationToken ct)
     {
         await using var userCmd = conn.CreateCommand();
+        ApplyCatalogCommandTimeout(userCmd);
         userCmd.CommandText = "SELECT USER FROM DUAL";
         return Convert.ToString(await userCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture) ?? string.Empty;
     }
@@ -612,6 +701,7 @@ internal static class OracleLiveSchemaReader
         if (hasUnqualified)
         {
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             cmd.CommandText = "SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
@@ -624,6 +714,7 @@ internal static class OracleLiveSchemaReader
         {
             var ownerPredicate = BuildSingleBatchInPredicate(explicitSchemas, "OWNER");
             await using var cmd = conn.CreateCommand();
+            ApplyCatalogCommandTimeout(cmd);
             cmd.CommandText = $"SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE {ownerPredicate} ORDER BY OWNER, TABLE_NAME";
             await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))

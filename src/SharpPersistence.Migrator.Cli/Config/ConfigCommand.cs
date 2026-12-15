@@ -25,7 +25,7 @@ internal sealed class ConfigSettings : CliSettingsBase
 
 internal sealed class ConfigCommand : Command<ConfigSettings>
 {
-    public override int Execute(CommandContext context, ConfigSettings settings)
+    public override int Execute(CommandContext context, ConfigSettings settings, CancellationToken cancellationToken)
     {
         if (settings.Generate)
         {
@@ -164,13 +164,21 @@ internal sealed class ConfigCommand : Command<ConfigSettings>
         }
 
         var normalizedRel = MigratorCliConfig.NormalizeRelativePath(configDir, selectedFullPath);
-        config.DefaultProject = normalizedRel;
-        if (!config.Projects.Contains(normalizedRel, StringComparer.OrdinalIgnoreCase) &&
-            !config.OtherProjects.Contains(normalizedRel, StringComparer.OrdinalIgnoreCase))
+        var inKnownProjects = config.Projects.Contains(normalizedRel, StringComparer.OrdinalIgnoreCase) ||
+                              config.OtherProjects.Contains(normalizedRel, StringComparer.OrdinalIgnoreCase);
+        if (!inKnownProjects)
         {
+            if (!SolutionProjectScanner.IsEligibleStartupProject(selectedFullPath))
+            {
+                AnsiConsole.MarkupLine(
+                    $"[red]Error:[/] '{Markup.Escape(normalizedRel)}' is not an eligible migrator project (missing SharpPersistence.Migrator reference, executable host, or IDesignTimeDbMigratorFactory).");
+                return 1;
+            }
+
             config.Projects.Add(normalizedRel);
         }
 
+        config.DefaultProject = normalizedRel;
         config.Save(configPath);
         AnsiConsole.MarkupLine($"[green]Updated defaultProject[/] -> [cyan]{Markup.Escape(normalizedRel)}[/]");
         return 0;

@@ -134,6 +134,22 @@ internal static class CodeFixSyntaxHelpers
             SyntaxFactory.SingletonSeparatedList<BaseTypeSyntax>(
                 SyntaxFactory.SimpleBaseType(SyntaxFactory.ParseTypeName(baseTypeName))));
 
+        if (classDecl.ParameterList is { } primaryParams)
+        {
+            var paramTrailing = primaryParams.CloseParenToken.TrailingTrivia;
+            var preservedParamTrailing = paramTrailing.Any(t => !t.IsKind(SyntaxKind.WhitespaceTrivia))
+                ? paramTrailing
+                : SyntaxTriviaList.Empty;
+
+            return classDecl
+                .WithParameterList(primaryParams.WithCloseParenToken(
+                    primaryParams.CloseParenToken.WithTrailingTrivia(SyntaxTriviaList.Empty)))
+                .WithBaseList(createdBaseList
+                    .WithLeadingTrivia(SyntaxFactory.Space)
+                    .WithTrailingTrivia(preservedParamTrailing))
+                .WithAdditionalAnnotations(Formatter.Annotation);
+        }
+
         var trailingTrivia = classDecl.Identifier.TrailingTrivia;
         var preservedTrailing = trailingTrivia.Any(t => !t.IsKind(SyntaxKind.WhitespaceTrivia))
             ? trailingTrivia
@@ -237,6 +253,11 @@ internal static class CodeFixSyntaxHelpers
 
     private static string StripQualifierSegments(string typeText)
     {
+        if (typeText.StartsWith("global::", StringComparison.Ordinal))
+        {
+            typeText = typeText.Substring("global::".Length);
+        }
+
         var ltIdx = typeText.IndexOf('<');
         if (ltIdx < 0)
         {
@@ -252,7 +273,37 @@ internal static class CodeFixSyntaxHelpers
 
         var outerName = StripQualifierSegments(typeText.Substring(0, ltIdx));
         var argsText = typeText.Substring(ltIdx + 1, gtIdx - ltIdx - 1);
-        var args = argsText.Split(',').Select(a => StripQualifierSegments(a.Trim()));
+        var args = SplitTopLevelGenericArgs(argsText).Select(a => StripQualifierSegments(a.Trim()));
         return $"{outerName}<{string.Join(",", args)}>";
+    }
+
+    private static List<string> SplitTopLevelGenericArgs(string argsText)
+    {
+        var result = new List<string>();
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < argsText.Length; i++)
+        {
+            var ch = argsText[i];
+            if (ch == '<')
+            {
+                depth++;
+            }
+            else if (ch == '>')
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                }
+            }
+            else if (ch == ',' && depth == 0)
+            {
+                result.Add(argsText.Substring(start, i - start));
+                start = i + 1;
+            }
+        }
+
+        result.Add(argsText.Substring(start));
+        return result;
     }
 }

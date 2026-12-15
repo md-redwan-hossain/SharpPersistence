@@ -13,7 +13,7 @@
 1. **Domain:** Mark entities with `[Entity]` (ungrouped) or `[Entity<TGroup>]` (with a `readonly record struct ... : IEntityGroup` tag).
 2. **Infrastructure:** Add `[EntityConfiguration<T>]` classes and a `sealed partial` `[EntityRegistry]` class.
 3. **Migrator console project (`AssemblyInfo.cs`):** Add `[assembly: EntityRegistryRoot]` in `AssemblyInfo.cs`, then call `.AddGeneratedEntityRegistries()` in `Program.cs`.
-4. **Build & Run:** The source generator pairs every entity with its config, wires your registries, and catches mistakes (`SPM001`–`SPM007`) at compile time.
+4. **Build & Run:** The source generator pairs every entity with its config, wires your registries, and catches mistakes (`SPM001`–`SPM017`) at compile time.
 
 ::: info Optional `Configure(IEntityRegistryBuilder)`
 For `[EntityRegistry]` and `[EntityRegistry<TGroup>]` classes, implementing `Configure(IEntityRegistryBuilder registry)` is **optional**. If your registry doesn't need a custom default schema, sequences, or registry-level conventions, declare it on a single line (`public sealed partial class BillingRegistry : IEntityRegistry;`).
@@ -241,3 +241,19 @@ builder.Property(x => x.Id)
 ```
 
 Properties without a setter (such as `public long Id { get; }`) are ignored by convention, matching EF Core. Explicitly referencing them via `HasKey(...)` or `Property(...)` includes them in the schema.
+
+### Virtual vs. Stored Computed Columns
+
+Chain `.IsStored(bool stored = true)` after `HasComputedColumnSql(...)` to control persistence. Pass `.IsStored(false)` to emit `GENERATED ALWAYS AS (...) VIRTUAL` (Oracle, PostgreSQL 18+), or `.IsStored()` / `.IsStored(true)` for `STORED`:
+
+```csharp
+builder.Property(x => x.FullName)
+    .HasComputedColumnSql("first_name || ' ' || last_name")
+    .IsStored(false); // VIRTUAL computed column
+```
+
+### Untyped `EntityBuilder` & Standalone Model Building
+
+When writing reflection-free convention callbacks in `ConfigureEntities(...)`, the non-generic `EntityBuilder` exposes string-based overloads (`FindProperty(string name)`, `Property(string name)`, and `HasIndex(params string[] propertyNames)`).
+
+To inspect or build a `DbMigratorModel` directly in tests or tooling without running the full DI container, call `DbMigratorModel.Build(Action<DbMigratorOptionsBuilder>)`.

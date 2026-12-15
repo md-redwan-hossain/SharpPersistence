@@ -1,6 +1,6 @@
 using System.ComponentModel;
 
-namespace SharpPersistence.Abstractions.Attributes;
+namespace SharpPersistence.Attributes;
 
 /// <summary>
 /// Marker interface for value-type entity group tags used with <see cref="EntityAttribute{TGroup}"/>

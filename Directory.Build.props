@@ -8,6 +8,7 @@
         <Copyright>Copyright (c) Md. Redwan Hossain</Copyright>
         <PackageProjectUrl>https://github.com/md-redwan-hossain/SharpPersistence</PackageProjectUrl>
         <RepositoryUrl>https://github.com/md-redwan-hossain/SharpPersistence</RepositoryUrl>
+        <RepositoryType>git</RepositoryType>
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
         <PackageIcon>logo.png</PackageIcon>
         <PackageReadmeFile>README.md</PackageReadmeFile>

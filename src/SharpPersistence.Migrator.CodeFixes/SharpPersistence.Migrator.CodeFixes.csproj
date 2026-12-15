@@ -17,6 +17,8 @@
                  Link="Constants\DiagnosticIds.cs" />
         <Compile Include="..\SharpPersistence.Migrator.Generators\Constants\KnownNames.cs"
                  Link="Constants\KnownNames.cs" />
+        <Compile Include="..\SharpPersistence.Migrator.Generators\Polyfills.cs"
+                 Link="Polyfills.cs" />
     </ItemGroup>
 
     <ItemGroup>

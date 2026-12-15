@@ -9,7 +9,6 @@ using SharpPersistence.Migrator.Diffing;
 using SharpPersistence.Migrator.EfCore;
 using SharpPersistence.Migrator.EfCore.PostgreSql;
 using SharpPersistence.Migrator.Models;
-using SharpPersistence.Migrator.PostgreSql;
 using SharpPersistence.Migrator.Services;
 using Shouldly;
 

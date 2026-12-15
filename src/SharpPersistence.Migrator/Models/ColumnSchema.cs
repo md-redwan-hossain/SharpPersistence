@@ -16,6 +16,9 @@ internal sealed class ColumnSchema
     public string ClrTypeName { get; set; } = string.Empty;
 
     [JsonIgnore]
+    public Type? ClrType { get; set; }
+
+    [JsonIgnore]
     public bool IsEnum { get; set; }
     public string SqlType { get; set; } = string.Empty;
 

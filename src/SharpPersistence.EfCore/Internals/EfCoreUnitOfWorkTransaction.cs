@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore.Storage;
-using SharpPersistence.Abstractions;
 
 namespace SharpPersistence.EfCore.Internals;
 

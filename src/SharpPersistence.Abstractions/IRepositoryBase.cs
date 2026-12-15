@@ -1,6 +1,6 @@
 using System.Linq.Expressions;
 
-namespace SharpPersistence.Abstractions;
+namespace SharpPersistence;
 
 [Obsolete("Use IRepositoryCore<TEntity> and Query() instead.")]
 public interface IRepositoryBase<TEntity> : IRepositoryCore<TEntity>
@@ -48,24 +48,21 @@ public interface IRepositoryBase<TEntity> : IRepositoryCore<TEntity>
         int page, int limit,
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TResult>> GetAllSortedAndPaginatedSubsetAsync<TResult, TSorter>(
         int page, int limit,
         Expression<Func<TEntity, bool>> condition,
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TResult>> GetAllSortedAndPaginatedSubsetAsync<TResult, TSorter>(
         int page, int limit,
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         bool enableTracking,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TResult>> GetAllSortedAndPaginatedSubsetAsync<TResult, TSorter>(
         int page, int limit,
@@ -73,90 +70,77 @@ public interface IRepositoryBase<TEntity> : IRepositoryCore<TEntity>
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         bool enableTracking,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
 
     Task<ICollection<TEntity>> GetAllSortedAndPaginatedAsync<TSorter>(
         int page, int limit,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TEntity>> GetAllSortedAndPaginatedAsync<TSorter>(
         int page, int limit,
         Expression<Func<TEntity, bool>> condition,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TEntity>> GetAllSortedAndPaginatedAsync<TSorter>(
         int page, int limit,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         bool enableTracking,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TEntity>> GetAllSortedAndPaginatedAsync<TSorter>(
         int page, int limit,
         Expression<Func<TEntity, bool>> condition,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         bool enableTracking,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
 
     Task<ICollection<TResult>> GetAllSortedSubsetAsync<TResult, TSorter>(
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TResult>> GetAllSortedSubsetAsync<TResult, TSorter>(
         Expression<Func<TEntity, bool>> condition,
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TResult>> GetAllSortedSubsetAsync<TResult, TSorter>(
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         bool enableTracking,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TResult>> GetAllSortedSubsetAsync<TResult, TSorter>(
         Expression<Func<TEntity, bool>> condition,
         Expression<Func<TEntity, TResult>> subsetSelector,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         bool enableTracking,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TEntity>> GetAllSortedAsync<TSorter>(
         Expression<Func<TEntity, bool>> condition,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         bool enableTracking,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TEntity>> GetAllSortedAsync<TSorter>(
         Expression<Func<TEntity, bool>> condition,
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TEntity>> GetAllSortedAsync<TSorter>(
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
         bool enableTracking,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TEntity>> GetAllSortedAsync<TSorter>(
         (Expression<Func<TEntity, TSorter>> orderBy, bool desc) sorter,
-        CancellationToken cancellationToken = default)
-        where TSorter : IComparable<TSorter>;
+        CancellationToken cancellationToken = default);
 
     Task<ICollection<TResult>> GetAllSubsetAsync<TResult>(
         Expression<Func<TEntity, bool>> condition,

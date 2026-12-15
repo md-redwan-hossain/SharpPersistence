@@ -11,14 +11,15 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
     private const string ArrowIcon = "\u2192";
     private const string DotIcon = "\u2022";
 
-    public override async Task<int> ExecuteAsync(CommandContext context, DoctorSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, DoctorSettings settings, CancellationToken cancellationToken)
     {
+        var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         LoadedMigrationContext loaded;
         try
         {
-            loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings).ConfigureAwait(false);
+            loaded = await TargetAssemblyLoader.CreateManagerContextAsync(settings, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AnsiConsole.MarkupLine("[bold]db-migrator doctor[/]");
             AnsiConsole.WriteLine();
@@ -43,7 +44,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
                         if (settings.CheckDb)
                         {
                             progress.Report("Reading applied migrations from database...");
-                            applied = await concreteManager.GetAppliedMigrationsAsync().ConfigureAwait(false);
+                            applied = await concreteManager.GetAppliedMigrationsAsync(ct).ConfigureAwait(false);
                         }
 
                         progress.Report("Validating migration runlist and script dependencies...");
@@ -95,7 +96,7 @@ internal sealed class DoctorCommand : AsyncCommand<DoctorSettings>
                     resolvedRegistry,
                     checkDatabase: settings.CheckDb,
                     progress: progress,
-                    ct: CliEnvironment.CancellationToken)).ConfigureAwait(false);
+                    ct: ct)).ConfigureAwait(false);
 
             var modeLabel = settings.CheckDb ? "Live DB" : "Offline";
             AnsiConsole.MarkupLine("[bold]db-migrator doctor[/]");
