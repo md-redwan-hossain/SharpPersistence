@@ -21,11 +21,14 @@ internal static class UiDryRunBuilder
         var totalDrops = 0;
 
         var globalSnapshotPath = Path.Combine(stateDir, "_global.json");
-        var hasGlobalSnapshot = File.Exists(globalSnapshotPath);
+        var baselineGlobalPath = MigrationScriptGenerator.ResolveBaselineSnapshotPath(stateDir, "_global");
+        var resolvedGlobalPath = File.Exists(globalSnapshotPath)
+            ? globalSnapshotPath
+            : (File.Exists(baselineGlobalPath) ? baselineGlobalPath : null);
         if (dialect.SupportsGlobalExtensionsAndEnums &&
-            (hasGlobalSnapshot || options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
+            (resolvedGlobalPath is not null || options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
         {
-            var prevGlobalJson = hasGlobalSnapshot ? File.ReadAllText(globalSnapshotPath) : null;
+            var prevGlobalJson = resolvedGlobalPath is not null ? File.ReadAllText(resolvedGlobalPath) : null;
             var globalModel = new DbMigratorModel
             {
                 Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
@@ -52,7 +55,11 @@ internal static class UiDryRunBuilder
         foreach (var (registryName, model) in scannedRegistries)
         {
             var snapshotPath = Path.Combine(stateDir, $"{registryName}.json");
-            var prevJson = File.Exists(snapshotPath) ? File.ReadAllText(snapshotPath) : null;
+            var baselinePath = MigrationScriptGenerator.ResolveBaselineSnapshotPath(stateDir, registryName);
+            var resolvedPrevPath = File.Exists(snapshotPath)
+                ? snapshotPath
+                : (File.Exists(baselinePath) ? baselinePath : null);
+            var prevJson = resolvedPrevPath is not null ? File.ReadAllText(resolvedPrevPath) : null;
 
             var diff = StandaloneSchemaDiffer.GenerateDiff(
                 model,

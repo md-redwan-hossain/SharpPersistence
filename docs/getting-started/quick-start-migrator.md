@@ -460,13 +460,13 @@ Translate existing EF Core `IEntityTypeConfiguration<T>` files (`cc.Case()`, `Ha
 
 ```powershell
 # 1. Translate EF Core IEntityTypeConfiguration<T> files
-db-migrator translate-ef-configs --source-path src/MyApp.Infrastructure
+db-migrator ef translate-configs --source-path src/MyApp.Infrastructure
 
 # 2. Translate historical EF Core migrations (in DbContext dependency order)
-db-migrator translate-ef-migrations --source-path src/MyApp.Infrastructure
+db-migrator ef translate-migrations --source-path src/MyApp.Infrastructure
 
 # 3. Sync already-applied __EFMigrationsHistory rows into __db_migrator_logs
-db-migrator sync-ef-history --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+db-migrator ef sync-history --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 ```
 
 ### CLI Diagnostics & Interactive Browser UI

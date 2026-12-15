@@ -108,7 +108,7 @@ internal static partial class StandaloneSchemaDiffer
         };
     }
 
-    private static DbMigratorModel CanonicalizeForSnapshot(DbMigratorModel schema, SqlDialect dialect)
+    internal static DbMigratorModel CanonicalizeForSnapshot(DbMigratorModel schema, SqlDialect dialect)
     {
         return new DbMigratorModel
         {

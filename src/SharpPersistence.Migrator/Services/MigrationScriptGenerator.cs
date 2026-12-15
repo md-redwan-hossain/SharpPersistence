@@ -20,12 +20,13 @@ internal sealed class MigrationScriptGenerator(
         bool interactiveRenamePrompt = true,
         bool dryRun = false,
         Func<string, bool>? confirmRename = null,
+        bool forceInitial = false,
         CancellationToken ct = default)
     {
         IReadOnlyCollection<string>? filters = string.IsNullOrWhiteSpace(registryFilter)
             ? null
             : [registryFilter];
-        return GenerateAsync(migrationName, filters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, ct);
+        return GenerateAsync(migrationName, filters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, forceInitial, ct);
     }
 
     public async Task<IReadOnlyList<GeneratedMigrationItem>> GenerateAsync(
@@ -35,6 +36,7 @@ internal sealed class MigrationScriptGenerator(
         bool interactiveRenamePrompt = true,
         bool dryRun = false,
         Func<string, bool>? confirmRename = null,
+        bool forceInitial = false,
         CancellationToken ct = default)
     {
         var stateDir = scriptStore.ResolveSnapshotDirectory();
@@ -63,21 +65,29 @@ internal sealed class MigrationScriptGenerator(
         var generatedScriptIds = new List<Guid>();
         var deferredScriptIds = new List<Guid>();
 
+        var hasTranslatedScripts = HasTranslatedScripts(sqlRootDir);
         var duplicateSimpleNames = FindDuplicateSimpleRegistryNames(sortedRegistries);
         var orphanedSnapshots = await LoadOrphanedSnapshotsAsync(stateDir, sortedRegistries, duplicateSimpleNames, ct).ConfigureAwait(false);
-        var planned = new List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, string? PreviousJson, SchemaDiffResult Diff)>(targets.Count);
+        var planned = new List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, string? PreviousJson, bool IsFromBaseline, SchemaDiffResult Diff)>(targets.Count);
 
         foreach (var (registry, currentSchema) in targets)
         {
             var registryName = GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
             var snapshotPath = Path.Combine(stateDir, $"{registryName}.json");
+            var baselineSnapshotPath = ResolveBaselineSnapshotPath(stateDir, registryName);
             string? previousJson = null;
             DbMigratorModel? previousModel = null;
             string? renamedFromPath = null;
+            var isFromBaseline = false;
 
             if (File.Exists(snapshotPath))
             {
                 previousModel = await SnapshotJsonSerializer.DeserializeSnapshotFromFileAsync(snapshotPath, options.Dialect, ct).ConfigureAwait(false);
+            }
+            else if (File.Exists(baselineSnapshotPath))
+            {
+                previousModel = await SnapshotJsonSerializer.DeserializeSnapshotFromFileAsync(baselineSnapshotPath, options.Dialect, ct).ConfigureAwait(false);
+                isFromBaseline = true;
             }
             else if (orphanedSnapshots.Count > 0)
             {
@@ -103,9 +113,18 @@ internal sealed class MigrationScriptGenerator(
                 }
             }
 
+            if (previousModel is null && hasTranslatedScripts && !forceInitial)
+            {
+                throw new InvalidOperationException(
+                    $"Registry '{registryName}' has no snapshot or baseline snapshot, while translated EF Core scripts exist under '{DbMigratorConsts.ScriptsDirectoryName}/_translated/'. " +
+                    $"Generating now would emit CREATE TABLE IF NOT EXISTS for existing tables and silently skip ALTER TABLE changes on existing databases. " +
+                    $"Run 'db-migrator ef baseline --registry {registryName}' (after verifying alignment with 'db-migrator adapt --only-issues') first, " +
+                    $"or pass --force-initial if '{registryName}' is a brand-new module with no legacy tables.");
+            }
+
             if (previousModel is not null)
             {
-                var sourcePath = renamedFromPath ?? snapshotPath;
+                var sourcePath = renamedFromPath ?? (isFromBaseline ? baselineSnapshotPath : snapshotPath);
                 if (File.Exists(sourcePath))
                 {
                     previousJson = await File.ReadAllTextAsync(sourcePath, ct).ConfigureAwait(false);
@@ -122,7 +141,7 @@ internal sealed class MigrationScriptGenerator(
                 oracleOptions: options.Oracle,
                 preloadedPreviousSchema: previousModel);
 
-            planned.Add((registryName, snapshotPath, renamedFromPath, previousJson, result));
+            planned.Add((registryName, snapshotPath, renamedFromPath, previousJson, isFromBaseline, result));
         }
 
         DetectCrossRegistryTableMoves(planned, dialect);
@@ -164,7 +183,7 @@ internal sealed class MigrationScriptGenerator(
             }
         }
 
-        foreach (var (registryName, snapshotPath, renamedFromPath, previousJson, result) in planned)
+        foreach (var (registryName, snapshotPath, renamedFromPath, previousJson, isFromBaseline, result) in planned)
         {
             if (!result.HasChanges)
             {
@@ -211,6 +230,7 @@ internal sealed class MigrationScriptGenerator(
                         emptySql,
                         updatedEmptySnapshotJson,
                         emptyRenamedFromName);
+                    if (isFromBaseline) { emptyPatch.SnapshotExistedBefore = false; }
 
                     pendingFileWrites.Add((emptySqlPath, emptySql));
                     pendingFileWrites.Add((GetUndoSqlPath(emptySqlPath), emptyUndoSql));
@@ -288,6 +308,7 @@ internal sealed class MigrationScriptGenerator(
                         forwardOperations: result.Operations,
                         preloadedPreviousModel: result.PreviousModel,
                         preloadedUpdatedModel: preloadedMainUpdated);
+                    if (isFromBaseline) { patch.SnapshotExistedBefore = false; }
 
                     pendingFileWrites.Add((mainPath, mainSql));
                     pendingFileWrites.Add((GetUndoSqlPath(mainPath), undoSql));
@@ -323,6 +344,7 @@ internal sealed class MigrationScriptGenerator(
                             renamedFromName,
                             dialect,
                             forwardOperations: result.Operations);
+                        if (isFromBaseline) { deferredPatch.SnapshotExistedBefore = false; }
                     }
                     else if (circularFkOps.Count > 0)
                     {
@@ -416,6 +438,101 @@ internal sealed class MigrationScriptGenerator(
         return generated;
     }
 
+    public async Task<IReadOnlyList<BaselineSnapshotItem>> CreateBaselineAsync(
+        IReadOnlyCollection<string>? registryFilters,
+        bool force = false,
+        bool dryRun = false,
+        CancellationToken ct = default)
+    {
+        var stateDir = scriptStore.ResolveSnapshotDirectory();
+        if (!dryRun)
+        {
+            await FileOperationJournal.RecoverIfNeededAsync(scriptStore, ct).ConfigureAwait(false);
+            MigrationUndoService.EnsureNoActiveUndoLock(scriptStore);
+        }
+
+        var sortedScanned = RegistryDependencyResolver.SortAndScanTopologically(options);
+        var sortedRegistries = sortedScanned.Select(static s => s.Registry).ToList();
+        var normalizedFilters = NormalizeRegistryFilters(registryFilters);
+        var targets = FilterTargets(sortedScanned, normalizedFilters);
+        if (targets.Count == 0) { return []; }
+
+        var duplicateSimpleNames = FindDuplicateSimpleRegistryNames(sortedRegistries);
+        var pendingWrites = new List<(string Path, string Content)>(targets.Count + 1);
+        var results = new List<BaselineSnapshotItem>(targets.Count + 1);
+
+        foreach (var (registry, currentSchema) in targets)
+        {
+            var registryName = GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
+            var activeSnapshotPath = Path.Combine(stateDir, $"{registryName}.json");
+            if (File.Exists(activeSnapshotPath))
+            {
+                throw new InvalidOperationException(
+                    $"Registry '{registryName}' already has an active migration snapshot ('{registryName}.json'). " +
+                    "Baseline snapshots can only be created before generating SharpPersistence.Migrator scripts for that registry.");
+            }
+
+            var baselinePath = ResolveBaselineSnapshotPath(stateDir, registryName);
+            var existed = File.Exists(baselinePath);
+            if (existed && !force)
+            {
+                throw new InvalidOperationException($"Baseline snapshot already exists at '{baselinePath}'. Pass --force to overwrite it.");
+            }
+
+            var canonical = StandaloneSchemaDiffer.CanonicalizeForSnapshot(currentSchema, options.Dialect);
+            pendingWrites.Add((baselinePath, SnapshotJsonSerializer.SerializeSnapshot(canonical)));
+            results.Add(new BaselineSnapshotItem(registryName, baselinePath, canonical.Tables.Count, GlobalObjectCount: 0, Overwritten: existed));
+        }
+
+        if (dialect.SupportsGlobalExtensionsAndEnums)
+        {
+            var globalSchema = new DbMigratorModel
+            {
+                Dialect = options.Dialect,
+                Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
+                Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null
+            };
+            var globalCount = (globalSchema.Extensions?.Count ?? 0) + (globalSchema.Enums?.Count ?? 0);
+            if (globalCount > 0 && !File.Exists(Path.Combine(stateDir, "_global.json")))
+            {
+                var baselineGlobalPath = ResolveBaselineSnapshotPath(stateDir, "_global");
+                var existed = File.Exists(baselineGlobalPath);
+                if (existed && !force)
+                {
+                    if (normalizedFilters.Count == 0)
+                    {
+                        throw new InvalidOperationException($"Baseline snapshot already exists at '{baselineGlobalPath}'. Pass --force to overwrite it.");
+                    }
+                }
+                else
+                {
+                    var canonicalGlobal = StandaloneSchemaDiffer.CanonicalizeForSnapshot(globalSchema, options.Dialect);
+                    pendingWrites.Add((baselineGlobalPath, SnapshotJsonSerializer.SerializeSnapshot(canonicalGlobal)));
+                    results.Add(new BaselineSnapshotItem("_global", baselineGlobalPath, TableCount: 0, GlobalObjectCount: globalCount, Overwritten: existed));
+                }
+            }
+        }
+
+        if (!dryRun && pendingWrites.Count > 0)
+        {
+            await using var trx = await FileOperationJournal.BeginAsync(scriptStore, "ef-baseline", checkUndoLock: true, ct).ConfigureAwait(false);
+            foreach (var (path, content) in pendingWrites) { await trx.WriteFileAsync(path, content, ct).ConfigureAwait(false); }
+            trx.Commit();
+        }
+
+        return results;
+    }
+
+    internal static string ResolveBaselineSnapshotPath(string stateDir, string snapshotName) =>
+        Path.Combine(stateDir, DbMigratorConsts.BaselineSnapshotsDirectoryName, $"{snapshotName}.json");
+
+    internal static bool HasTranslatedScripts(string sqlRootDir)
+    {
+        var translatedDir = Path.Combine(sqlRootDir, "_translated");
+        return Directory.Exists(translatedDir) &&
+               Directory.EnumerateFiles(translatedDir, "*.sql", SearchOption.AllDirectories).Any();
+    }
+
     private async Task<(
         GeneratedMigrationItem? GlobalItem,
         Guid GlobalScriptId,
@@ -434,9 +551,18 @@ internal sealed class MigrationScriptGenerator(
         CancellationToken ct)
     {
         var globalSnapshotPath = Path.Combine(stateDir, "_global.json");
-        var prevGlobalJson = File.Exists(globalSnapshotPath)
-            ? await File.ReadAllTextAsync(globalSnapshotPath, ct).ConfigureAwait(false)
-            : null;
+        var baselineGlobalPath = ResolveBaselineSnapshotPath(stateDir, "_global");
+        var prevGlobalIsBaseline = false;
+        string? prevGlobalJson = null;
+        if (File.Exists(globalSnapshotPath))
+        {
+            prevGlobalJson = await File.ReadAllTextAsync(globalSnapshotPath, ct).ConfigureAwait(false);
+        }
+        else if (File.Exists(baselineGlobalPath))
+        {
+            prevGlobalJson = await File.ReadAllTextAsync(baselineGlobalPath, ct).ConfigureAwait(false);
+            prevGlobalIsBaseline = true;
+        }
 
         var globalSchema = new DbMigratorModel
         {
@@ -498,6 +624,7 @@ internal sealed class MigrationScriptGenerator(
                     pairedWithOtherGlobalScript: hasBoth,
                     dialect,
                     pairedDeferredScriptId: hasBoth ? deferredDropId : null);
+                if (prevGlobalIsBaseline) { globalPatch.SnapshotExistedBefore = false; }
 
                 pendingFileWrites.Add((globalSqlPath, preRegistrySql));
                 pendingFileWrites.Add((GetUndoSqlPath(globalSqlPath), globalUndoSql));
@@ -541,6 +668,7 @@ internal sealed class MigrationScriptGenerator(
                     pairedWithOtherGlobalScript: hasBoth,
                     dialect,
                     pairedPreGlobalScriptId: hasBoth ? globalId : null);
+                if (prevGlobalIsBaseline && !hasPreRegistry) { deferredPatch.SnapshotExistedBefore = false; }
 
                 pendingFileWrites.Add((deferredSqlPath, deferredDropSql));
                 pendingFileWrites.Add((GetUndoSqlPath(deferredSqlPath), deferredUndoSql));
@@ -742,7 +870,7 @@ internal sealed class MigrationScriptGenerator(
     }
 
     private static void DetectCrossRegistryTableMoves(
-        List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, string? PreviousJson, SchemaDiffResult Diff)> planned,
+        List<(string RegistryName, string SnapshotPath, string? RenamedFromPath, string? PreviousJson, bool IsFromBaseline, SchemaDiffResult Diff)> planned,
         IMigrationDialect dialect)
     {
         var tableKeyComparer = dialect.Dialect == SqlDialect.Oracle
@@ -751,7 +879,7 @@ internal sealed class MigrationScriptGenerator(
         var droppedByTable = new Dictionary<string, string>(tableKeyComparer);
         var createdByTable = new Dictionary<string, string>(tableKeyComparer);
 
-        foreach (var (registryName, _, _, _, diff) in planned)
+        foreach (var (registryName, _, _, _, _, diff) in planned)
         {
             if (diff.Operations is null)
             {

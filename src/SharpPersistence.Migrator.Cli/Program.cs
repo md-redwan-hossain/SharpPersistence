@@ -132,21 +132,27 @@ internal static class CliAppFactory
                 .WithDescription("Check offline whether compiled entity models have un-migrated changes compared to local snapshots.")
                 .WithExample("pending-model-changes", "--no-build", "--project", "DbMigrator/DbMigrator.csproj", "--fail");
 
-            config.AddCommand<TranslateEfMigrationCommand>("translate-ef-migrations")
-                .WithDescription("Translate existing EF Core C# migrations in a folder 1-to-1 into SQL scripts.")
-                .WithExample("translate-ef-migrations", "--source-path", "WebApi/Migrations", "--project", "DbMigrator/DbMigrator.csproj");
-
-            config.AddCommand<TranslateEfConfigsCommand>("translate-ef-configs")
-                .WithDescription("Translate EF Core IEntityTypeConfiguration<T> C# files into IEntityConfiguration<T> files.")
-                .WithExample("translate-ef-configs", "--source-path", "Infrastructure/Configurations", "--dry-run")
-                .WithExample("translate-ef-configs", "--source-path", "Infrastructure/Configurations", "--output-path", "Infrastructure/MigratorConfigs");
-
             config.AddCommand<AnnotateEntitiesCommand>("annotate-entities")
                 .WithDescription("Annotate entity classes in a directory with an entity marker attribute.")
                 .WithExample("annotate-entities", "--directory", "Domain/Entities", "--dry-run");
 
-            config.AddCommand<SyncEfCoreHistoryCommand>("sync-ef-history")
-                .WithDescription("Mark _translated scripts already present in __EFMigrationsHistory as applied.");
+            config.AddBranch("ef", ef =>
+            {
+                ef.SetDescription("Migrate an existing EF Core codebase (configs, migrations, history, and baseline snapshots).");
+                ef.AddCommand<TranslateEfConfigsCommand>("translate-configs")
+                    .WithDescription("Translate EF Core IEntityTypeConfiguration<T> C# files into IEntityConfiguration<T> files.")
+                    .WithExample("ef", "translate-configs", "--source-path", "Infrastructure/Configurations", "--dry-run")
+                    .WithExample("ef", "translate-configs", "--source-path", "Infrastructure/Configurations", "--output-path", "Infrastructure/MigratorConfigs");
+                ef.AddCommand<TranslateEfMigrationCommand>("translate-migrations")
+                    .WithDescription("Translate existing EF Core C# migrations in a folder 1-to-1 into SQL scripts.")
+                    .WithExample("ef", "translate-migrations", "--source-path", "WebApi/Migrations", "--project", "DbMigrator/DbMigrator.csproj");
+                ef.AddCommand<SyncEfCoreHistoryCommand>("sync-history")
+                    .WithDescription("Mark _translated scripts already present in __EFMigrationsHistory as applied.");
+                ef.AddCommand<EfBaselineCommand>("baseline")
+                    .WithDescription("Write offline baseline snapshots under DbMigrator/Snapshots/_baseline/ for legacy EF migrations.")
+                    .WithExample("ef", "baseline", "--registry", "SalesRegistry")
+                    .WithExample("ef", "baseline", "--all");
+            });
 
             config.AddBranch("runlist", runlist =>
             {

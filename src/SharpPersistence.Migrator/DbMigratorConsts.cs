@@ -47,6 +47,11 @@ public static class DbMigratorConsts
     public const string UndoSnapshotsDirectoryName = "_undo";
 
     /// <summary>
+    /// Subdirectory name under <see cref="SnapshotsDirectoryName"/> storing offline baseline snapshots for legacy migrations.
+    /// </summary>
+    public const string BaselineSnapshotsDirectoryName = "_baseline";
+
+    /// <summary>
     /// Directory inside <see cref="BaseDirectory"/> holding transient locks, journals, and crash-recovery state.
     /// Automatically created with a self-ignoring <c>.gitignore</c> (<c>*</c>).
     /// </summary>

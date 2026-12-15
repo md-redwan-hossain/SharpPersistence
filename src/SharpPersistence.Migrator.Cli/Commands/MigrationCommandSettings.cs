@@ -55,6 +55,10 @@ internal sealed class DiffSettings : SharedSettings
     [Description("Preview generated SQL without writing files or updating snapshots.")]
     public bool DryRun { get; init; }
 
+    [CommandOption("--force-initial")]
+    [Description("Allow generating an initial CREATE TABLE migration even when legacy _translated/ scripts exist without a baseline snapshot.")]
+    public bool ForceInitial { get; init; }
+
     internal IReadOnlyList<string> GetNormalizedRegistryFilters()
     {
         if (RegistryFilters is null || RegistryFilters.Length == 0)

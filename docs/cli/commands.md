@@ -19,7 +19,7 @@ dotnet tool install --global SharpPersistence.Migrator.Cli
 | `--ignore-version-mismatch` | Bypass `CliVersionGuard` when the CLI version differs from the target project's `SharpPersistence.Migrator` package version (also via `DB_MIGRATOR_IGNORE_VERSION_MISMATCH=1`) |
 | `-n`, `--name <NAME>` | Migration or repair label name (on `generate`, `repair`) |
 | `-r`, `--registry <REGISTRY>` / `[REGISTRY]` | Target registry filter (`<REGISTRY>` required when passing `-r` on `generate` and `undo`; optional interactive picker when omitted on `doctor`, `pending-model-changes`, `repair`, `adapt`) |
-| Short flags | Command-specific short aliases include `-g` (`--generate` on `config`), `-s` (`--source-path` on `translate-ef-configs`), `-o` (`--output-path` on `translate-ef-configs`), `-f` (`--force`), `-p` (`--port` on `ui`, `--password` on `sql`), `-d` (`--dialect` on `sql`, `--directory` on `annotate-entities`), `-u` (`--user` on `sql`), and `-t` (`--tablespace` on `sql migrator-user`) |
+| Short flags | Command-specific short aliases include `-g` (`--generate` on `config`), `-s` (`--source-path` on `ef translate-configs`), `-o` (`--output-path` on `ef translate-configs`), `-f` (`--force`), `-p` (`--port` on `ui`, `--password` on `sql`), `-d` (`--dialect` on `sql`, `--directory` on `annotate-entities`), `-u` (`--user` on `sql`), and `-t` (`--tablespace` on `sql migrator-user`) |
 
 ## Commands
 
@@ -116,7 +116,8 @@ Summary: 9 passed, 0 warnings, 0 errors  (exit code 0)
 
 Compares entity configurations against your latest per-registry JSON snapshots in `DbMigrator/Snapshots/` and generates safe-to-re-run SQL scripts under `DbMigrator/Scripts/`. Reports every generated script, snapshot create/update/rename, and `db-migrator-runlist.jsonc` update (in both normal and `--dry-run` modes).
 
-- **SQL-first `camelCase` snapshots**: Each registry gets its own `DbMigrator/Snapshots/<Registry>.json` (plus `_global.json` for PostgreSQL extensions/enums) with `snapshotVersion`, `dialect`, SQL DDL state, and `entityName`/`propertyName` anchors for automatic rename detection (omitting C#/EF runtime-only metadata and `null`/`false` noise).
+- **SQL-first `camelCase` snapshots**: Each registry gets its own `DbMigrator/Snapshots/<Registry>.json` (plus `_global.json` for PostgreSQL extensions/enums) with `snapshotVersion`, `dialect`, SQL DDL state, and `entityName`/`propertyName` anchors for automatic rename detection (omitting C#/EF runtime-only metadata and `null`/`false` noise). When no active snapshot exists yet, `generate` falls back to `DbMigrator/Snapshots/_baseline/<Registry>.json` (and `_baseline/_global.json`) created by `db-migrator ef baseline`.
+- **Legacy EF guardrail**: If `DbMigrator/Scripts/_translated/` contains translated EF Core scripts and a target registry has neither an active snapshot nor a baseline snapshot, `generate` aborts with an error pointing to `db-migrator ef baseline` (pass `--force-initial` to override for a brand-new module with no legacy tables).
 - **Registry rename & cross-registry move safety**: If you rename a registry class, `generate` detects the orphaned snapshot and interactively asks to rename it (or fails fast in `--ci` mode). Moving an entity from one registry to another in the same run aborts before writing any files so data is never dropped and recreated.
 
 ```powershell
@@ -125,7 +126,7 @@ db-migrator generate --name AddOrders --registry SalesRegistry --dry-run
 db-migrator generate --name AddAuditColumns --all
 ```
 
-Options: `--name <NAME>` (required), `-r|--registry <REGISTRY>` (repeatable), `--all`, `--ci`, `--non-interactive`, `--allow-empty`, `--dry-run`.
+Options: `--name <NAME>` (required), `-r|--registry <REGISTRY>` (repeatable), `--all`, `--ci`, `--non-interactive`, `--allow-empty`, `--dry-run`, `--force-initial`.
 
 When a project has only one registered `IEntityRegistry`, it is selected automatically. When multiple registries exist and neither `--registry` nor `--all` is provided, an interactive searchable picker is shown (or an error listing available registries is returned in `--ci` / non-interactive terminals). `--allow-empty` requires a single target registry and cannot be combined with `--all` or multiple `--registry` values.
 
@@ -273,14 +274,14 @@ db-migrator pending-scripts --project DbMigrator/DbMigrator.csproj --fail
 db-migrator pending-model-changes --no-build --project DbMigrator/DbMigrator.csproj --fail
 ```
 
-### `translate-ef-configs`
+### `ef translate-configs`
 
 Translates EF Core `IEntityTypeConfiguration<T>` C# files into `IEntityConfiguration<T>` files without overwriting the originals. When `--output-path` is omitted, translated files are written into `<source-path>/TranslatedEfConfigs`. Namespaces are automatically rewritten to match the output directory (e.g., `...EntityConfigs` → `...EntityConfigs.TranslatedEfConfigs` or `...MigratorConfigs`) so translated files never collide with the original EF Core configs.
 
 ```powershell
-db-migrator translate-ef-configs --source-path Infrastructure/Configurations --dry-run
-db-migrator translate-ef-configs --source-path Infrastructure/Configurations --output-path Infrastructure/MigratorConfigs
-db-migrator translate-ef-configs --source-path Infrastructure/Configurations --namespace MyApp.Infrastructure.MigratorConfigs
+db-migrator ef translate-configs --source-path Infrastructure/Configurations --dry-run
+db-migrator ef translate-configs --source-path Infrastructure/Configurations --output-path Infrastructure/MigratorConfigs
+db-migrator ef translate-configs --source-path Infrastructure/Configurations --namespace MyApp.Infrastructure.MigratorConfigs
 ```
 
 Options: `--source-path <DIR>` (required), `--output-path <DIR>` (optional, defaults to `<source-path>/TranslatedEfConfigs`), `--namespace <NAMESPACE>` (optional root namespace override), `--no-attribute`, `--force`, `--dry-run`.
@@ -307,14 +308,26 @@ db-migrator annotate-entities --directory Modules/Sales/Domain/Entities/Ref --re
 
 Options: `--directory <DIR>` (required), `--entity-group-name <NAME>` and `--entity-group-namespace <NAMESPACE>` (optional, must be provided together), `--read-only`, `--dry-run`.
 
-### `translate-ef-migrations` & `sync-ef-history`
+### `ef translate-migrations` & `ef sync-history`
 
-`translate-ef-migrations` converts compiled EF Core `Migration` classes in `--source-path` 1-to-1 into idempotent SQL scripts under `DbMigrator/Scripts/_translated/<DbContextName>/` and appends them to `db-migrator-runlist.jsonc`. Translate legacy migrations first—and in dependency order for multi-`DbContext` solutions—then review/fix any translated `.sql` files before running `sync-ef-history` or `migrate`. `sync-ef-history` auto-discovers `__EFMigrationsHistory` and `__ef_migrations_history` tables across all user schemas (matching both `MigrationId` and `migration_id`, or targeting a specific table with `--schema <SCHEMA>` / `--ef-history-table <NAME>`) and records matching `_translated` scripts as already applied in `__db_migrator_logs` so existing databases won't re-run historical migrations.
+`ef translate-migrations` converts compiled EF Core `Migration` classes in `--source-path` 1-to-1 into idempotent SQL scripts under `DbMigrator/Scripts/_translated/<DbContextName>/` and appends them to `db-migrator-runlist.jsonc`. Translate legacy migrations first—and in dependency order for multi-`DbContext` solutions—then review/fix any translated `.sql` files before running `ef sync-history` or `migrate`. `ef sync-history` auto-discovers `__EFMigrationsHistory` and `__ef_migrations_history` tables across all user schemas (matching both `MigrationId` and `migration_id`, or targeting a specific table with `--schema <SCHEMA>` / `--ef-history-table <NAME>`) and records matching `_translated` scripts as already applied in `__db_migrator_logs` so existing databases won't re-run historical migrations.
 
 ```powershell
-db-migrator translate-ef-migrations --source-path WebApi/Migrations --project DbMigrator/DbMigrator.csproj
-db-migrator sync-ef-history --project DbMigrator/DbMigrator.csproj --dry-run
+db-migrator ef translate-migrations --source-path WebApi/Migrations --project DbMigrator/DbMigrator.csproj
+db-migrator ef sync-history --project DbMigrator/DbMigrator.csproj --dry-run
 ```
+
+### `ef baseline`
+
+Captures offline baseline snapshots under `DbMigrator/Snapshots/_baseline/<Registry>.json` (and `_baseline/_global.json` when global objects exist) for projects migrated from EF Core, without emitting fake `.sql` files or modifying `db-migrator-runlist.jsonc`. Subsequent `generate`, `pending-model-changes`, and `doctor` runs automatically fall back to `_baseline/` until a registry generates its first native migration. Undo patches for that first post-baseline migration keep `_baseline/` intact and never drop baseline tables.
+
+```powershell
+db-migrator ef baseline --registry SalesRegistry
+db-migrator ef baseline --all
+db-migrator ef baseline --all --dry-run
+```
+
+Options: `-r|--registry <REGISTRY>` (repeatable), `--all`, `--force` (overwrite existing `_baseline/*.json` files; refused if an active `Snapshots/<Registry>.json` already exists), `--dry-run`.
 
 ### `sql migrator-user` & `sql crud-user`
 

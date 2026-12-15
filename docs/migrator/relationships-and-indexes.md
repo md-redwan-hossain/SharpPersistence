@@ -64,7 +64,7 @@ builder.HasForeignKey(x => x.CustomerId)
     .HasIndex();
 ```
 
-*(When migrating from EF Core with `db-migrator translate-ef-configs`, the translator automatically emits explicit `builder.HasIndex(...)` statements for uncovered `N:1` foreign keys so your translated configs match EF Core's existing database indexes.)*
+*(When migrating from EF Core with `db-migrator ef translate-configs`, the translator automatically emits explicit `builder.HasIndex(...)` statements for uncovered `N:1` foreign keys so your translated configs match EF Core's existing database indexes.)*
 :::
 
 ```csharp

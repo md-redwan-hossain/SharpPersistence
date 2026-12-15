@@ -549,6 +549,7 @@ internal sealed class ColumnDefinition
     public Type ClrType { get; }
     public string ColumnName { get; set; }
     public string? PreviousColumnName { get; set; }
+    public int? ColumnOrder { get; set; }
     public string? ExplicitSqlType { get; set; }
     public Func<string, string, string>? TypeConversionUsingResolver { get; set; }
     public bool IsNotValid { get; set; }
