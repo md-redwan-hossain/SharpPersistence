@@ -596,4 +596,71 @@ public sealed class EfCoreBaselineFromTargetModelTests
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void EfBaselineSettings_Validate_RequiresNonEmptySourcePath()
+    {
+        var missing = new SharpPersistence.Migrator.Cli.EfBaselineSettings().Validate();
+        Assert.False(missing.Successful);
+        Assert.Contains("--source-path", missing.Message, StringComparison.Ordinal);
+
+        var blank = new SharpPersistence.Migrator.Cli.EfBaselineSettings { SourcePath = "   " }.Validate();
+        Assert.False(blank.Successful);
+        Assert.Contains("--source-path", blank.Message, StringComparison.Ordinal);
+
+        var valid = new SharpPersistence.Migrator.Cli.EfBaselineSettings { SourcePath = "Migrations" }.Validate();
+        Assert.True(valid.Successful);
+    }
+
+    [Fact]
+    public void ResolveTargetRegistries_AllowAllFalse_NonInteractive_DoesNotSuggestAllFlag()
+    {
+        var registries = new[] { typeof(ExistingItemsRegistry), typeof(BrandNewWebhookRegistry) };
+        var settings = new SharpPersistence.Migrator.Cli.DiffSettings
+        {
+            MigrationName = "baseline",
+            AllRegistries = false
+        };
+
+        var resolution = SharpPersistence.Migrator.Cli.DiffCommand.ResolveTargetRegistries(
+            registries,
+            settings,
+            isInteractive: false,
+            allowAll: false);
+
+        Assert.False(resolution.IsSuccess);
+        Assert.NotNull(resolution.ErrorMessage);
+        Assert.Contains("--registry", resolution.ErrorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("--all", resolution.ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ResolveTargetRegistries_AllowAllFalse_Interactive_OmitsAllRegistriesChoice()
+    {
+        var registries = new[] { typeof(ExistingItemsRegistry), typeof(BrandNewWebhookRegistry) };
+        var settings = new SharpPersistence.Migrator.Cli.DiffSettings
+        {
+            MigrationName = "baseline",
+            AllRegistries = false
+        };
+
+        IReadOnlyList<SharpPersistence.Migrator.Cli.DiffCommand.RegistryChoice>? capturedChoices = null;
+        var resolution = SharpPersistence.Migrator.Cli.DiffCommand.ResolveTargetRegistries(
+            registries,
+            settings,
+            isInteractive: true,
+            promptSelector: choices =>
+            {
+                capturedChoices = choices;
+                return choices[0];
+            },
+            allowAll: false);
+
+        Assert.True(resolution.IsSuccess);
+        Assert.NotNull(capturedChoices);
+        Assert.Equal(2, capturedChoices.Count);
+        Assert.DoesNotContain(capturedChoices, static c => c.IsAll);
+        Assert.NotNull(resolution.SelectedFilters);
+        Assert.Single(resolution.SelectedFilters);
+    }
 }

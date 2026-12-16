@@ -149,9 +149,9 @@ internal static class CliAppFactory
                 ef.AddCommand<SyncEfCoreHistoryCommand>("sync-history")
                     .WithDescription("Mark _translated scripts already present in __EFMigrationsHistory as applied.");
                 ef.AddCommand<EfBaselineCommand>("baseline")
-                    .WithDescription("Write offline baseline snapshots under DbMigrator/Snapshots/_baseline/ for legacy EF migrations.")
-                    .WithExample("ef", "baseline", "--registry", "SalesRegistry")
-                    .WithExample("ef", "baseline", "--all");
+                    .WithDescription("Write offline baseline snapshots under DbMigrator/Snapshots/_baseline/ from EF Core Migration.TargetModel.")
+                    .WithExample("ef", "baseline", "--source-path", "WebApi/Migrations")
+                    .WithExample("ef", "baseline", "--source-path", "Modules/Sales/Migrations", "--registry", "SalesRegistry");
             });
 
             config.AddBranch("runlist", runlist =>

@@ -1,7 +1,5 @@
 using System.ComponentModel;
 using SharpPersistence.Migrator.Cli.Translators;
-using SharpPersistence.Migrator.Models;
-using SharpPersistence.Migrator.Services;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -12,16 +10,12 @@ internal sealed class EfBaselineSettings : SharedSettings
     internal override bool IsMutatingCommand => !DryRun;
 
     [CommandOption("-s|--source-path <DIR>")]
-    [Description("Path to the EF Core Migrations folder. When set, builds the baseline from the last compiled EF Core Migration.TargetModel instead of compiled C# registries.")]
-    public string? SourcePath { get; init; }
+    [Description("Path to the EF Core Migrations folder (required). Builds the baseline offline from the last compiled EF Core Migration.TargetModel.")]
+    public string SourcePath { get; init; } = string.Empty;
 
     [CommandOption("-r|--registry <REGISTRY>")]
-    [Description("Target registry class name (repeatable). Required when multiple registries exist unless --all is specified.")]
+    [Description("Target registry class name (repeatable). Auto-selected when only one registry exists.")]
     public string[]? RegistryFilters { get; init; }
-
-    [CommandOption("--all")]
-    [Description("Create baseline snapshots across all registered entity registries.")]
-    public bool AllRegistries { get; init; }
 
     [CommandOption("--force")]
     [Description("Overwrite existing baseline snapshot files under DbMigrator/Snapshots/_baseline/.")]
@@ -33,19 +27,14 @@ internal sealed class EfBaselineSettings : SharedSettings
 
     public override ValidationResult Validate()
     {
-        if (SourcePath is not null && string.IsNullOrWhiteSpace(SourcePath))
+        if (string.IsNullOrWhiteSpace(SourcePath))
         {
-            return ValidationResult.Error("--source-path <DIR> cannot be empty.");
+            return ValidationResult.Error("--source-path <DIR> is required.");
         }
 
         if (RegistryFilters is { Length: > 0 } && RegistryFilters.Any(string.IsNullOrWhiteSpace))
         {
             return ValidationResult.Error("--registry <REGISTRY> cannot be empty.");
-        }
-
-        if (AllRegistries && RegistryFilters is { Length: > 0 })
-        {
-            return ValidationResult.Error("--registry and --all cannot be used together.");
         }
 
         return ValidationResult.Success();
@@ -57,6 +46,7 @@ internal sealed class EfBaselineCommand : AsyncCommand<EfBaselineSettings>
     public override async Task<int> ExecuteAsync(CommandContext context, EfBaselineSettings settings, CancellationToken cancellationToken)
     {
         var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
+        var sourceDir = PathGuard.EnsureReadableDirectory(settings.SourcePath, "--source-path");
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
@@ -66,44 +56,27 @@ internal sealed class EfBaselineCommand : AsyncCommand<EfBaselineSettings>
             {
                 MigrationName = "baseline",
                 RegistryFilters = settings.RegistryFilters,
-                AllRegistries = settings.AllRegistries
+                AllRegistries = false
             };
-            var resolution = DiffCommand.ResolveTargetRegistries(registryTypes, diffProxySettings, isInteractive);
+            var resolution = DiffCommand.ResolveTargetRegistries(registryTypes, diffProxySettings, isInteractive, allowAll: false);
             if (!resolution.IsSuccess)
             {
                 CliEnvironment.WriteError(resolution.ErrorMessage!);
                 return 1;
             }
 
-            IReadOnlyList<BaselineSnapshotItem> items;
-            IReadOnlyList<string> warnings = [];
-            IReadOnlyList<string> sourceMigrations = [];
+            var efResult = await CliStatus.RunAsync(
+                "Building offline baseline snapshots from EF Core TargetModel...",
+                () => manager.CreateBaselineFromEfAsync(
+                    sourceDir,
+                    resolution.SelectedFilters,
+                    force: settings.Force,
+                    dryRun: settings.DryRun,
+                    ct: ct)).ConfigureAwait(false);
 
-            if (!string.IsNullOrWhiteSpace(settings.SourcePath))
-            {
-                var efResult = await CliStatus.RunAsync(
-                    "Building offline baseline snapshots from EF Core TargetModel...",
-                    () => manager.CreateBaselineFromEfAsync(
-                        settings.SourcePath,
-                        resolution.SelectedFilters,
-                        force: settings.Force,
-                        dryRun: settings.DryRun,
-                        ct: ct)).ConfigureAwait(false);
-
-                items = efResult.Items;
-                warnings = efResult.Warnings;
-                sourceMigrations = efResult.SourceMigrations;
-            }
-            else
-            {
-                items = await CliStatus.RunAsync(
-                    "Writing offline baseline snapshots...",
-                    () => manager.CreateBaselineAsync(
-                        resolution.SelectedFilters,
-                        force: settings.Force,
-                        dryRun: settings.DryRun,
-                        ct: ct)).ConfigureAwait(false);
-            }
+            var items = efResult.Items;
+            var warnings = efResult.Warnings;
+            var sourceMigrations = efResult.SourceMigrations;
 
             if (sourceMigrations.Count > 0)
             {
@@ -132,14 +105,6 @@ internal sealed class EfBaselineCommand : AsyncCommand<EfBaselineSettings>
             foreach (var warning in warnings)
             {
                 AnsiConsole.MarkupLine($"[yellow]Warning:[/] {Markup.Escape(warning)}");
-            }
-
-            if (string.IsNullOrWhiteSpace(settings.SourcePath) &&
-                manager is DbMigrator concrete &&
-                MigrationScriptGenerator.HasTranslatedScripts(concrete.ResolveMigrationsDirectory()))
-            {
-                AnsiConsole.MarkupLine(
-                    "[grey]Tip: Baseline was built from compiled C# registries. If you have pending C# schema changes not in EF Core yet, re-run with '--source-path <EF_MIGRATIONS_DIR> --force'.[/]");
             }
 
             AnsiConsole.MarkupLine("[grey]Tip: Run 'db-migrator adapt --only-issues' to confirm legacy PK/FK/index names match your live database.[/]");
