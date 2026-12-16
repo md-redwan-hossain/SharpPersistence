@@ -54,6 +54,15 @@ public class SqlCheckConstraintBuilderTests
         public Address Address { get; set; } = new();
     }
 
+    private sealed class BillingPeriod
+    {
+        public DateOnly StartDate { get; set; }
+        public DateOnly EndDate { get; set; }
+        public DateOnly? OptionalStartDate { get; set; }
+        public DateOnly? OptionalEndDate { get; set; }
+        public bool IsPartialPeriod { get; set; }
+    }
+
     private static SqlCheckConstraintBuilder CreateBuilder(
         SqlDialect dialect = SqlDialect.PostgreSql,
         bool delimitIdentifiers = true) => new()
@@ -743,6 +752,87 @@ public class SqlCheckConstraintBuilderTests
     {
         var builder = CreateBuilder(delimitIdentifiers: false);
         Should.Throw<ArgumentException>(() => (string)builder.RawColumn<string>(identifier).IsNull());
+    }
+
+    [Theory]
+    [InlineData(SqlDialect.PostgreSql, false, "end_date - start_date < 364")]
+    [InlineData(SqlDialect.PostgreSql, true, "\"end_date\" - \"start_date\" < 364")]
+    [InlineData(SqlDialect.Oracle, false, "end_date - start_date < 364")]
+    [InlineData(SqlDialect.SqlServer, false, "DATEDIFF(day, start_date, end_date) < 364")]
+    [InlineData(SqlDialect.MySql, false, "DATEDIFF(end_date, start_date) < 364")]
+    [InlineData(SqlDialect.Sqlite, false, "(julianday(end_date) - julianday(start_date)) < 364")]
+    public void DateOnlyMinus_AllDialects_GeneratesExpectedSql(SqlDialect dialect, bool delimitIdentifiers, string expected)
+    {
+        var cc = CreateBuilder(dialect, delimitIdentifiers);
+        var e = cc.For<BillingPeriod>();
+
+        e.Column(x => x.EndDate).Minus(x => x.StartDate).LessThan(364).ShouldRender(expected);
+    }
+
+    [Fact]
+    public void DateOnlyMinus_NullableAndColumnBuilderOverloads_GenerateExpectedSql()
+    {
+        var cc = CreateBuilder(SqlDialect.PostgreSql, delimitIdentifiers: false);
+        var e = cc.For<BillingPeriod>();
+
+        e.Column(x => x.EndDate).Minus(x => x.OptionalStartDate).GreaterThanOrEqual(0)
+            .ShouldRender("end_date - optional_start_date >= 0");
+        e.Column(x => x.OptionalEndDate).Minus(x => x.StartDate).EqualTo(30)
+            .ShouldRender("optional_end_date - start_date = 30");
+        e.Column(x => x.OptionalEndDate).Minus(x => x.OptionalStartDate).Between(1, 365)
+            .ShouldRender("optional_end_date - optional_start_date BETWEEN 1 AND 365");
+
+        e.Column(x => x.EndDate).Minus(e.Column(x => x.StartDate)).EqualTo(364)
+            .ShouldRender("end_date - start_date = 364");
+        e.Column(x => x.EndDate).Minus(e.Column(x => x.OptionalStartDate)).EqualTo(364)
+            .ShouldRender("end_date - optional_start_date = 364");
+        e.Column(x => x.OptionalEndDate).Minus(e.Column(x => x.StartDate)).EqualTo(364)
+            .ShouldRender("optional_end_date - start_date = 364");
+        e.Column(x => x.OptionalEndDate).Minus(e.Column(x => x.OptionalStartDate)).EqualTo(364)
+            .ShouldRender("optional_end_date - optional_start_date = 364");
+
+        cc.RawColumn<DateOnly>("period_end").Minus(cc.RawColumn<DateOnly>("period_start")).LessThan(366)
+            .ShouldRender("period_end - period_start < 366");
+    }
+
+    [Theory]
+    [InlineData(SqlDialect.PostgreSql, "(end_date - start_date) + 1 >= 365", "(end_date - start_date) * 2 < 730")]
+    [InlineData(SqlDialect.Oracle, "(end_date - start_date) + 1 >= 365", "(end_date - start_date) * 2 < 730")]
+    [InlineData(SqlDialect.SqlServer, "DATEDIFF(day, start_date, end_date) + 1 >= 365", "DATEDIFF(day, start_date, end_date) * 2 < 730")]
+    [InlineData(SqlDialect.MySql, "DATEDIFF(end_date, start_date) + 1 >= 365", "DATEDIFF(end_date, start_date) * 2 < 730")]
+    [InlineData(SqlDialect.Sqlite, "(julianday(end_date) - julianday(start_date)) + 1 >= 365", "(julianday(end_date) - julianday(start_date)) * 2 < 730")]
+    public void DateOnlyMinus_ChainedArithmetic_WrapsOnlyWhenNeeded(
+        SqlDialect dialect,
+        string expectedPlus,
+        string expectedMultiply)
+    {
+        var cc = CreateBuilder(dialect, delimitIdentifiers: false);
+        var e = cc.For<BillingPeriod>();
+        var daySpan = e.Column(x => x.EndDate).Minus(x => x.StartDate);
+
+        daySpan.Plus(1).GreaterThanOrEqual(365).ShouldRender(expectedPlus);
+        daySpan.MultiplyBy(2).LessThan(730).ShouldRender(expectedMultiply);
+    }
+
+    [Fact]
+    public void DateOnlyMinus_ComposedInPartialPeriodConstraint_GeneratesExpectedSql()
+    {
+        var cc = CreateBuilder(SqlDialect.PostgreSql, delimitIdentifiers: false);
+        var e = cc.For<BillingPeriod>();
+        var daySpan = e.Column(x => x.EndDate).Minus(x => x.StartDate);
+
+        var sql = cc.Or(
+            cc.And(
+                e.Column(x => x.IsPartialPeriod).EqualTo(true),
+                daySpan.LessThan(364)),
+            cc.And(
+                e.Column(x => x.IsPartialPeriod).EqualTo(false),
+                cc.Or(
+                    daySpan.EqualTo(364),
+                    daySpan.EqualTo(365))));
+
+        sql.ShouldRender(
+            "((is_partial_period = TRUE AND end_date - start_date < 364) OR (is_partial_period = FALSE AND (end_date - start_date = 364 OR end_date - start_date = 365)))");
     }
 }
 

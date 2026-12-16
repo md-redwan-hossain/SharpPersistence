@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Numerics;
 using SharpPersistence.Models.Internals;
 
@@ -131,5 +132,81 @@ public static class SqlColumnBuilderExtensions
     {
         ArgumentNullException.ThrowIfNull(column);
         return new SqlColumnBuilder<TEntity, string?>(column.Node, column.Context);
+    }
+
+    public static SqlNumericExpression<TEntity> Minus<TEntity>(
+        this SqlColumnBuilder<TEntity, DateOnly> column,
+        Expression<Func<TEntity, DateOnly>> other)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        ArgumentNullException.ThrowIfNull(other);
+        var right = new SqlColumnExpression(SqlEntityScope<TEntity>.ExtractSingleMemberName(other));
+        return new SqlNumericExpression<TEntity>(new SqlDateDiffDaysExpression(column.Node, right), column.Context);
+    }
+
+    public static SqlNumericExpression<TEntity> Minus<TEntity>(
+        this SqlColumnBuilder<TEntity, DateOnly> column,
+        Expression<Func<TEntity, DateOnly?>> other)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        ArgumentNullException.ThrowIfNull(other);
+        var right = new SqlColumnExpression(SqlEntityScope<TEntity>.ExtractSingleMemberName(other));
+        return new SqlNumericExpression<TEntity>(new SqlDateDiffDaysExpression(column.Node, right), column.Context);
+    }
+
+    public static SqlNumericExpression<TEntity> Minus<TEntity>(
+        this SqlColumnBuilder<TEntity, DateOnly> column,
+        SqlColumnBuilder<TEntity, DateOnly> other)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        ArgumentNullException.ThrowIfNull(other);
+        return new SqlNumericExpression<TEntity>(new SqlDateDiffDaysExpression(column.Node, other.Node), column.Context);
+    }
+
+    public static SqlNumericExpression<TEntity> Minus<TEntity>(
+        this SqlColumnBuilder<TEntity, DateOnly> column,
+        SqlColumnBuilder<TEntity, DateOnly?> other)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        ArgumentNullException.ThrowIfNull(other);
+        return new SqlNumericExpression<TEntity>(new SqlDateDiffDaysExpression(column.Node, other.Node), column.Context);
+    }
+
+    public static SqlNumericExpression<TEntity> Minus<TEntity>(
+        this SqlColumnBuilder<TEntity, DateOnly?> column,
+        Expression<Func<TEntity, DateOnly>> other)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        ArgumentNullException.ThrowIfNull(other);
+        var right = new SqlColumnExpression(SqlEntityScope<TEntity>.ExtractSingleMemberName(other));
+        return new SqlNumericExpression<TEntity>(new SqlDateDiffDaysExpression(column.Node, right), column.Context);
+    }
+
+    public static SqlNumericExpression<TEntity> Minus<TEntity>(
+        this SqlColumnBuilder<TEntity, DateOnly?> column,
+        Expression<Func<TEntity, DateOnly?>> other)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        ArgumentNullException.ThrowIfNull(other);
+        var right = new SqlColumnExpression(SqlEntityScope<TEntity>.ExtractSingleMemberName(other));
+        return new SqlNumericExpression<TEntity>(new SqlDateDiffDaysExpression(column.Node, right), column.Context);
+    }
+
+    public static SqlNumericExpression<TEntity> Minus<TEntity>(
+        this SqlColumnBuilder<TEntity, DateOnly?> column,
+        SqlColumnBuilder<TEntity, DateOnly> other)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        ArgumentNullException.ThrowIfNull(other);
+        return new SqlNumericExpression<TEntity>(new SqlDateDiffDaysExpression(column.Node, other.Node), column.Context);
+    }
+
+    public static SqlNumericExpression<TEntity> Minus<TEntity>(
+        this SqlColumnBuilder<TEntity, DateOnly?> column,
+        SqlColumnBuilder<TEntity, DateOnly?> other)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        ArgumentNullException.ThrowIfNull(other);
+        return new SqlNumericExpression<TEntity>(new SqlDateDiffDaysExpression(column.Node, other.Node), column.Context);
     }
 }

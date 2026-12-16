@@ -12,6 +12,7 @@ internal sealed record SqlTrimExpression(SqlExpression Target) : SqlExpression;
 internal sealed record SqlCaseTransformExpression(SqlExpression Target, string FunctionName) : SqlExpression;
 
 internal sealed record SqlCoalesceExpression(SqlExpression Target, SqlExpression Fallback) : SqlExpression;
+internal sealed record SqlDateDiffDaysExpression(SqlExpression EndDate, SqlExpression StartDate) : SqlExpression;
 internal sealed record SqlBinaryExpression(SqlExpression Left, string Operator, SqlExpression Right) : SqlExpression;
 
 internal sealed record SqlLogicalExpression(string Operator, IReadOnlyList<SqlExpression> Operands) : SqlExpression;

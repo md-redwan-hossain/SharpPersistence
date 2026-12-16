@@ -75,6 +75,10 @@ builder.ToTable(t =>
     t.HasCheckConstraint("ck_order_net_total",
         order.Column(x => x.Subtotal).Math().Minus(order.Column(x => x.Discount).Coalesce(0m).Math()).GreaterThan(0));
 
+    // DateOnly day-span arithmetic (renders dialect-appropriate date diff; returns SqlNumericExpression)
+    t.HasCheckConstraint("ck_order_window",
+        order.Column(x => x.DueDate).Minus(x => x.OrderDate).Between(0, 90));
+
     t.HasCheckConstraint("ck_order_status",
         order.Column(x => x.Status).EnumAsString().In(OrderStatus.Draft, OrderStatus.Confirmed));
 
@@ -151,6 +155,7 @@ builder.HasCheckConstraint(
 | `cc.EqualTo(nameof(T.Flag), 1, SqlDataType.Int)` *(on `bool` with `0`/`1` converter)* | `entity.Column(x => x.Flag).BoolAsNumeric().EqualTo(1)` |
 | `cc.EqualTo("col", true, useIsOperator: true)` | `entity.Column(x => x.Col).EqualTo(true)` *(or `cc.RawPredicate("col IS TRUE")`)* |
 | `cc.Math([(nameof(T.A), SqlMathOperator.Add), (nameof(T.B), null)], SqlComparisonOperator.Equal, 50)` | `entity.Column(x => x.A).Math().Plus(x => x.B).EqualTo(50)` |
+| `cc.Math([(nameof(T.EndDate), SqlMathOperator.Subtract), (nameof(T.StartDate), null)], SqlComparisonOperator.LessThan, 364)` *(on `DateOnly` / `DateOnly?`)* | `entity.Column(x => x.EndDate).Minus(x => x.StartDate).LessThan(364)` *(PostgreSQL/Oracle `a - b`, SQL Server `DATEDIFF(day, b, a)`, MySQL `DATEDIFF(a, b)`, SQLite `(julianday(a) - julianday(b))`)* |
 | `cc.Case().When(cond, then).EndWithElse(1)` | `cc.If(cond).Then(then)` *(preferred for conditional rules, Oracle-safe)* or `cc.Case().When(cond).Then(then).EndWithElse(1)` |
 | `delimitLeftOperand: false` / `delimitColumnName: true` | `.WithoutDelimiter()` / `.WithDelimiter()` |
 

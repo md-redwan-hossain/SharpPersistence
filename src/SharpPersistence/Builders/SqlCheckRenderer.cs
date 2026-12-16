@@ -33,6 +33,7 @@ internal static class SqlCheckRenderer
         SqlTrimExpression trim => $"TRIM({Render(trim.Target, ctx)})",
         SqlCaseTransformExpression ct => $"{ct.FunctionName}({Render(ct.Target, ctx)})",
         SqlCoalesceExpression coal => $"COALESCE({Render(coal.Target, ctx)}, {Render(coal.Fallback, ctx)})",
+        SqlDateDiffDaysExpression diff => FormatDateDiffDays(diff, ctx),
         SqlNotExpression not => $"{SqlOperators.Not} ({Render(not.Inner, ctx)})",
         SqlNullCheckExpression nc => $"{FormatNullCheckTarget(nc.Target, ctx)} {(nc.Negated ? $"{SqlOperators.IsNot} {SqlOperators.Null}" : $"{SqlOperators.Is} {SqlOperators.Null}")}",
         SqlBetweenExpression b => $"{Render(b.Target, ctx)} {(b.Negated ? SqlOperators.NotBetween : SqlOperators.Between)} {Render(b.Lower, ctx)} {SqlOperators.And} {Render(b.Upper, ctx)}",
@@ -50,7 +51,7 @@ internal static class SqlCheckRenderer
             return $"MOD({Render(bin.Left, ctx)}, {Render(bin.Right, ctx)})";
         }
 
-        var left = ShouldWrapOperand(bin.Operator, bin.Left, isRightOperand: false)
+        var left = ShouldWrapOperand(bin.Operator, bin.Left, isRightOperand: false, ctx.Dialect)
             ? $"({Render(bin.Left, ctx)})"
             : Render(bin.Left, ctx);
 
@@ -67,7 +68,7 @@ internal static class SqlCheckRenderer
             }
         }
 
-        var right = ShouldWrapOperand(bin.Operator, bin.Right, isRightOperand: true)
+        var right = ShouldWrapOperand(bin.Operator, bin.Right, isRightOperand: true, ctx.Dialect)
             ? $"({Render(bin.Right, ctx)})"
             : Render(bin.Right, ctx);
 
@@ -176,11 +177,30 @@ internal static class SqlCheckRenderer
         return end == sql.Length || (!char.IsLetterOrDigit(sql[end]) && sql[end] != '_');
     }
 
-    private static bool ShouldWrapOperand(string parentOp, SqlExpression operand, bool isRightOperand)
+    private static string FormatDateDiffDays(SqlDateDiffDaysExpression diff, SqlRenderContext ctx)
+    {
+        var end = Render(diff.EndDate, ctx);
+        var start = Render(diff.StartDate, ctx);
+        return ctx.Dialect switch
+        {
+            SqlDialect.PostgreSql or SqlDialect.Oracle => $"{end} - {start}",
+            SqlDialect.SqlServer => $"DATEDIFF(day, {start}, {end})",
+            SqlDialect.MySql => $"DATEDIFF({end}, {start})",
+            SqlDialect.Sqlite => $"(julianday({end}) - julianday({start}))",
+            _ => throw new ArgumentOutOfRangeException(nameof(ctx), ctx.Dialect, $"Unsupported SQL dialect '{ctx.Dialect}'.")
+        };
+    }
+
+    private static bool ShouldWrapOperand(string parentOp, SqlExpression operand, bool isRightOperand, SqlDialect dialect)
     {
         if (operand is SqlCaseExpression or SqlNotExpression or SqlNullCheckExpression or SqlBetweenExpression or SqlInExpression or SqlRawExpression)
         {
             return true;
+        }
+
+        if (operand is SqlDateDiffDaysExpression)
+        {
+            return GetArithmeticPrecedence(parentOp) > 0 && dialect is SqlDialect.PostgreSql or SqlDialect.Oracle;
         }
 
         if (operand is not SqlBinaryExpression child)
