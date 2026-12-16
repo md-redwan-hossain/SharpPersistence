@@ -203,7 +203,7 @@ internal sealed class MigrationScriptGenerator(
                     continue;
                 }
 
-                var emptyId = Guid.CreateVersion7();
+                var emptyId = MigrationScriptHeader.NextScriptId();
                 var emptyDir = Path.Combine(sqlRootDir, registryName);
                 var emptySqlPath = Path.Combine(emptyDir, MigrationScriptHeader.FormatScriptFileName(emptyId, timestamp, migrationName));
                 var emptySql = dialect.FormatEmptyMigration(migrationName);
@@ -258,8 +258,8 @@ internal sealed class MigrationScriptGenerator(
             var deferredSql = result.DeferredSqlScript;
             var renamedFromName = renamedFromPath is not null ? Path.GetFileNameWithoutExtension(renamedFromPath) : null;
             var hasMainSql = !string.IsNullOrWhiteSpace(mainSql);
-            Guid? mainId = hasMainSql ? Guid.CreateVersion7() : null;
-            Guid? deferredId = !string.IsNullOrWhiteSpace(deferredSql) ? Guid.CreateVersion7() : null;
+            Guid? mainId = hasMainSql ? MigrationScriptHeader.NextScriptId() : null;
+            Guid? deferredId = !string.IsNullOrWhiteSpace(deferredSql) ? MigrationScriptHeader.NextScriptId() : null;
             var circularFkOps = (result.Operations ?? [])
                 .OfType<AddForeignKeyOp>()
                 .Where(static op => op.ForeignKey.IsCircular)
@@ -593,8 +593,8 @@ internal sealed class MigrationScriptGenerator(
         var hasDeferredDrop = !string.IsNullOrWhiteSpace(deferredDropSql);
         var hasBoth = hasPreRegistry && hasDeferredDrop;
 
-        var globalId = hasPreRegistry ? Guid.CreateVersion7() : Guid.Empty;
-        var deferredDropId = hasDeferredDrop ? Guid.CreateVersion7() : Guid.Empty;
+        var globalId = hasPreRegistry ? MigrationScriptHeader.NextScriptId() : Guid.Empty;
+        var deferredDropId = hasDeferredDrop ? MigrationScriptHeader.NextScriptId() : Guid.Empty;
         var finalGlobalScriptId = deferredDropId != Guid.Empty ? deferredDropId : globalId;
         var finalGlobalSnapshotJson = finalGlobalScriptId != Guid.Empty
             ? SnapshotJsonSerializer.WithLastScriptId(globalDiff.UpdatedSnapshotJson, finalGlobalScriptId.ToString("N"))

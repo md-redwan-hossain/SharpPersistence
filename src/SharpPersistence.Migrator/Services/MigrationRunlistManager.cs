@@ -254,7 +254,7 @@ internal sealed class MigrationRunlistManager
 
             if (!MigrationScriptHeader.TryParseIdFromFileName(fullPath, out var id))
             {
-                id = Guid.CreateVersion7();
+                id = MigrationScriptHeader.NextScriptId();
 
                 stampedCount++;
                 var dir = Path.GetDirectoryName(fullPath)!;
