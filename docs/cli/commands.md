@@ -319,15 +319,15 @@ db-migrator ef sync-history --project DbMigrator/DbMigrator.csproj --dry-run
 
 ### `ef baseline`
 
-Captures offline baseline snapshots under `DbMigrator/Snapshots/_baseline/<Registry>.json` (and `_baseline/_global.json` when global objects exist) for projects migrated from EF Core, without emitting fake `.sql` files or modifying `db-migrator-runlist.jsonc`. Pass `-s|--source-path <DIR>` pointing to your EF Core `Migrations/` folder to build the baseline from the last compiled EF Core `Migration.TargetModel` per `DbContext` so new C# tables or columns not yet in EF Core are excluded and picked up by `generate`. When `--source-path` is omitted, the baseline is built from compiled C# `IEntityRegistry` models. Subsequent `generate`, `pending-model-changes`, and `doctor` runs automatically fall back to `_baseline/` until a registry generates its first native migration. Undo patches for that first post-baseline migration keep `_baseline/` intact and never drop baseline tables.
+Captures offline baseline snapshots under `DbMigrator/Snapshots/_baseline/<Registry>.json` (and `_baseline/_global.json` when global objects exist) for projects migrated from EF Core, without emitting fake `.sql` files or modifying `db-migrator-runlist.jsonc`. Builds the baseline from the last compiled EF Core `Migration.TargetModel` per `DbContext` found under `-s|--source-path <DIR>` so new C# tables or columns not yet in EF Core are excluded and picked up by `generate`. Subsequent `generate`, `pending-model-changes`, and `doctor` runs automatically fall back to `_baseline/` until a registry generates its first native migration. Undo patches for that first post-baseline migration keep `_baseline/` intact and never drop baseline tables.
 
 ```powershell
-db-migrator ef baseline --source-path WebApi/Migrations --all
-db-migrator ef baseline --source-path WebApi/Migrations --registry SalesRegistry --force
-db-migrator ef baseline --all --dry-run
+db-migrator ef baseline --source-path WebApi/Migrations
+db-migrator ef baseline --source-path Modules/Sales/Migrations --registry SalesRegistry --force
+db-migrator ef baseline --source-path WebApi/Migrations --dry-run
 ```
 
-Options: `-s|--source-path <DIR>` (optional EF Core `Migrations/` folder; builds baseline from compiled EF Core `Migration.TargetModel`), `-r|--registry <REGISTRY>` (repeatable), `--all`, `--force` (overwrite existing `_baseline/*.json` files; refused if an active `Snapshots/<Registry>.json` already exists), `--dry-run`.
+Options: `-s|--source-path <DIR>` (required; EF Core `Migrations/` folder to build baseline from compiled EF Core `Migration.TargetModel`), `-r|--registry <REGISTRY>` (repeatable; auto-selected when only one registry exists), `--force` (overwrite existing `_baseline/*.json` files; refused if an active `Snapshots/<Registry>.json` already exists), `--dry-run`.
 
 ### `sql migrator-user` & `sql crud-user`
 

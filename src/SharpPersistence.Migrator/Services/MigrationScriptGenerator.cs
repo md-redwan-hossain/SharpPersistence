@@ -118,7 +118,7 @@ internal sealed class MigrationScriptGenerator(
                 throw new InvalidOperationException(
                     $"Registry '{registryName}' has no snapshot or baseline snapshot, while translated EF Core scripts exist under '{DbMigratorConsts.ScriptsDirectoryName}/_translated/'. " +
                     $"Generating now would emit CREATE TABLE IF NOT EXISTS for existing tables and silently skip ALTER TABLE changes on existing databases. " +
-                    $"Run 'db-migrator ef baseline --registry {registryName}' (after verifying alignment with 'db-migrator adapt --only-issues') first, " +
+                    $"Run 'db-migrator ef baseline --source-path <EF_MIGRATIONS_DIR> --registry {registryName}' (after verifying alignment with 'db-migrator adapt --only-issues') first, " +
                     $"or pass --force-initial if '{registryName}' is a brand-new module with no legacy tables.");
             }
 

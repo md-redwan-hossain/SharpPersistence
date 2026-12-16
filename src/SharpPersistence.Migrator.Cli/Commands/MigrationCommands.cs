@@ -18,7 +18,8 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
         IReadOnlyList<Type> registeredRegistryTypes,
         DiffSettings settings,
         bool isInteractive,
-        Func<IReadOnlyList<RegistryChoice>, RegistryChoice>? promptSelector = null)
+        Func<IReadOnlyList<RegistryChoice>, RegistryChoice>? promptSelector = null,
+        bool allowAll = true)
     {
         if (registeredRegistryTypes.Count == 0)
         {
@@ -66,7 +67,7 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
             return new RegistryResolutionResult(true, resolved, null);
         }
 
-        if (settings.AllRegistries)
+        if (allowAll && settings.AllRegistries)
         {
             return new RegistryResolutionResult(true, null, null);
         }
@@ -81,7 +82,9 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
         {
             var hint = settings.AllowEmpty
                 ? "Specify a single --registry <NAME>."
-                : "Specify --registry <NAME> (repeatable) or --all to target all registries.";
+                : allowAll
+                    ? "Specify --registry <NAME> (repeatable) or --all to target all registries."
+                    : "Specify --registry <NAME> (repeatable).";
             return new RegistryResolutionResult(
                 false,
                 null,
@@ -90,7 +93,7 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
 
         var promptChoices = new List<RegistryChoice>(choices.Count + 1);
         promptChoices.AddRange(choices);
-        if (!settings.AllowEmpty)
+        if (allowAll && !settings.AllowEmpty)
         {
             // Keep "All registries" at the bottom so typing a module name never accidentally pre-selects it.
             promptChoices.Add(new RegistryChoice(null, "* All registries", IsAll: true));

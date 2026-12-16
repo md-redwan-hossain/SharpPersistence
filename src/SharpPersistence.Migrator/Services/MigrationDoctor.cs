@@ -319,7 +319,7 @@ internal sealed class MigrationDoctor
                     invalidBaselinePaths.Add(bf);
                     checks.Add(new DoctorCheckItem(DoctorSeverity.Error,
                         $"Baseline snapshot '{DbMigratorConsts.BaselineSnapshotsDirectoryName}/{Path.GetFileName(bf)}' is invalid: {ex.Message}",
-                        Hint: "Re-generate the baseline snapshot with 'db-migrator ef baseline --force'."));
+                        Hint: "Re-generate the baseline snapshot with 'db-migrator ef baseline --source-path <EF_MIGRATIONS_DIR> --force'."));
                 }
             }
         }
@@ -364,7 +364,7 @@ internal sealed class MigrationDoctor
             {
                 checks.Add(new DoctorCheckItem(DoctorSeverity.Warning,
                     $"Registry '{registryName}' has no snapshot or baseline snapshot while legacy '_translated/' scripts exist",
-                    Hint: $"Run `db-migrator ef baseline --registry {registryName}` after verifying alignment with `db-migrator adapt --only-issues`"));
+                    Hint: $"Run `db-migrator ef baseline --source-path <EF_MIGRATIONS_DIR> --registry {registryName}` after verifying alignment with `db-migrator adapt --only-issues`"));
             }
 
             var currentSchema = scannedByRegistry[registry];
