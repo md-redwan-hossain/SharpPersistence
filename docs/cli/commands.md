@@ -141,9 +141,12 @@ db-migrator migrate --steps 1 --project DbMigrator/DbMigrator.csproj
 db-migrator migrate --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01 --project DbMigrator/DbMigrator.csproj
 ```
 
-Options: `--steps <COUNT>` (apply at most `COUNT` pending scripts and pause), `--to [SCRIPT_ID]` (apply pending scripts up to and including `SCRIPT_ID`; opens an interactive picker when omitted), `--dry-run`, `--sync-ef-history`, `--skip-permission-check` (bypass the automatic catalog permission preflight, e.g. in ephemeral integration-test containers), `--ci`, `--non-interactive`.
+Options: `--steps <COUNT>` (apply at most `COUNT` pending scripts and pause), `--to [SCRIPT_ID]` (apply pending scripts up to and including `SCRIPT_ID`; opens an interactive picker when omitted), `--dry-run`, `--sync-ef-history`, `--skip-permission-check` (bypass the automatic catalog permission preflight, e.g. in ephemeral integration-test containers), `--skip-data-check` (bypass the automatic live data safety preflight), `--ci`, `--non-interactive`.
 
-Before executing statement #1 (or creating `__db_migrator_logs`), `migrate` automatically runs a read-only catalog preflight against the pending scripts for both PostgreSQL and Oracle and aborts with copy-pasteable `GRANT` / `ALTER USER` hints if any required privilege is missing.
+Before executing statement #1 (or creating `__db_migrator_logs`), `migrate` automatically runs two read-only preflight checks against pending scripts for both PostgreSQL and Oracle:
+
+1. **Catalog Permission Preflight** (bypass with `--skip-permission-check`): aborts with copy-pasteable `GRANT` / `ALTER USER` hints if any required privilege is missing.
+2. **Live Data Safety Preflight** (also runs on `migrate --dry-run`; bypass with `--skip-data-check`): runs short-circuiting (`EXISTS` / `ROWNUM = 1`, 5s timeout per probe) checks before any DDL runs for: (a) `ADD COLUMN ... NOT NULL` without `DEFAULT`/`GENERATED` on a non-empty table, (b) `SET NOT NULL` / `MODIFY ... NOT NULL` when `NULL` rows exist, (c) string length shrinks (`varchar`/`char`/`VARCHAR2`/`NVARCHAR2`) when longer values exist, (d) numeric narrowing (`bigint` -> `int` -> `smallint`, `numeric`/`NUMBER(p,s)`) when out-of-range values exist, and (e) `UNIQUE` constraint or unfiltered unique index additions when duplicate non-null values exist. Probes downgrade to yellow warnings if a scan times out after 5s or if an earlier `UPDATE`/`DELETE` in pending scripts modifies the same table.
 
 #### Migration History Table Columns
 

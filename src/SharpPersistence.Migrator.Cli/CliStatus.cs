@@ -40,7 +40,8 @@ internal static class CliStatus
                     !string.Equals(message, lastReported, StringComparison.Ordinal))
                 {
                     lastReported = message;
-                    errConsole.MarkupLine($"[grey]{Markup.Escape(message)}[/]");
+                    var color = message.StartsWith("Warning:", StringComparison.OrdinalIgnoreCase) ? "yellow" : "grey";
+                    errConsole.MarkupLine($"[{color}]{Markup.Escape(message)}[/]");
                 }
             });
             return work(progress);
@@ -53,10 +54,18 @@ internal static class CliStatus
             {
                 var progress = new DirectProgress(message =>
                 {
-                    if (!string.IsNullOrWhiteSpace(message))
+                    if (string.IsNullOrWhiteSpace(message))
                     {
-                        ctx.Status(Markup.Escape(message));
+                        return;
                     }
+
+                    if (message.StartsWith("Warning:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        errConsole.MarkupLine($"[yellow]{Markup.Escape(message)}[/]");
+                        return;
+                    }
+
+                    ctx.Status(Markup.Escape(message));
                 });
                 return work(progress);
             });

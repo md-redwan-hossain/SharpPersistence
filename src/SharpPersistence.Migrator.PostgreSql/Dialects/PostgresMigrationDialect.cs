@@ -827,6 +827,12 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         CancellationToken ct) =>
         PostgresPermissionChecker.CheckAsync(conn, requirements, ct);
 
+    public Task<IReadOnlyList<DoctorCheckItem>> CheckDataPreflightAsync(
+        DbConnection conn,
+        IReadOnlyList<DataPreflightCheck> checks,
+        CancellationToken ct) =>
+        PostgresDataPreflightChecker.CheckAsync(conn, checks, ct);
+
     public async Task CleanupInvalidConcurrentIndexAsync(
         DbConnection conn,
         string statement,

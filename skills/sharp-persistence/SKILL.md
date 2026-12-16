@@ -171,5 +171,5 @@ string sql = parsedSqlStorage.GetActiveOrdersSql();
 ```
 
 - **Diagnostics (`SPSQL001`–`SPSQL005`):** Flags empty/unclosed blocks, duplicate `#end#`, duplicate tags across files, and generated C# method name collisions.
-- **Runtime parsing (`SqlParser`) & validation (`SqlCheckRenderer`):** Load tagged SQL blocks via `SqlParser.ParseFromStorage(directoryName: "sharp_persistence_sql_files", throwIfDirectoryNotExists: false)` or `SqlParser.ParseFromString(sqlContent)`. Unquoted column identifiers must match `^[A-Za-z_][A-Za-z0-9_$]*$`; null bytes (`\0`) and non-finite `Half`/`float`/`double` literals throw.
+- **Runtime parsing (`SqlParser`) & validation (`SqlCheckRenderer`):** Load tagged SQL blocks via `SqlParser.ParseFromStorage(directoryName: "sharp_persistence_sql_files", throwIfDirectoryNotExists: false)` or `SqlParser.ParseFromString(sqlContent)`. Unquoted column identifiers (including dot-qualified `table.column` / `schema.table.column`) must match `^[A-Za-z_][A-Za-z0-9_$]*$` per segment; null bytes (`\0`) and non-finite `Half`/`float`/`double` literals throw.
 - **MSBuild properties:** `<SharpPersistenceAutoCopySqlFiles>` (default `true`), `<SharpPersistenceGenerateSqlExtensions>` (default `true`), `<SharpPersistenceSqlOutputFolder>` (default `sharp_persistence_sql_files`), and `<SharpPersistenceSqlExclude>`.

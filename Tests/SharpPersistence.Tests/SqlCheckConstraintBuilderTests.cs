@@ -723,6 +723,27 @@ public class SqlCheckConstraintBuilderTests
             oracle.EqualTo("id = 1 OR 1=1 --", true, delimitLeftOperand: false));
 #pragma warning restore CS0618
     }
+
+    [Theory]
+    [InlineData("orders.updated_at_utc")]
+    [InlineData("public.orders.updated_at_utc")]
+    public void Builder_UnquotedDottedColumnIdentifiers_AreAllowed(string identifier)
+    {
+        var builder = CreateBuilder(delimitIdentifiers: false);
+        builder.RawColumn<string>(identifier).IsNull().ShouldRender($"{identifier} IS NULL");
+    }
+
+    [Theory]
+    [InlineData(".updated_at_utc")]
+    [InlineData("orders.")]
+    [InlineData("orders..updated_at_utc")]
+    [InlineData("orders.1updated_at_utc")]
+    [InlineData("orders.updated_at_utc; DROP TABLE orders")]
+    public void Builder_UnquotedMalformedDottedColumnIdentifiers_Throw(string identifier)
+    {
+        var builder = CreateBuilder(delimitIdentifiers: false);
+        Should.Throw<ArgumentException>(() => (string)builder.RawColumn<string>(identifier).IsNull());
+    }
 }
 
 internal static class SqlBuiltExpressionTestExtensions

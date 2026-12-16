@@ -184,7 +184,8 @@ internal sealed partial class DbMigrator : IDbMigrator
         IProgress<string>? progress,
         CancellationToken cancellationToken = default,
         int? steps = null,
-        Guid? toScriptId = null)
+        Guid? toScriptId = null,
+        bool skipDataCheck = false)
     {
         ValidateMigrationTarget(steps, toScriptId);
 
@@ -193,7 +194,36 @@ internal sealed partial class DbMigrator : IDbMigrator
             await FileOperationJournal.RecoverIfNeededAsync(_scriptStore, cancellationToken).ConfigureAwait(false);
             MigrationUndoService.EnsureNoActiveUndoLock(_scriptStore);
             progress?.Report("Checking pending migrations...");
-            return await GetPendingMigrationsAsync(steps, toScriptId, cancellationToken).ConfigureAwait(false);
+            if (skipDataCheck)
+            {
+                return await GetPendingMigrationsAsync(steps, toScriptId, cancellationToken).ConfigureAwait(false);
+            }
+
+            var dryScripts = _scriptStore.DiscoverScripts();
+            var dryTargetIndex = ResolveTargetScriptIndex(dryScripts, toScriptId);
+            if (dryScripts.Count == 0)
+            {
+                return [];
+            }
+
+            await using var dryConn = await _connectionOpener.OpenAsync(cancellationToken).ConfigureAwait(false);
+            var dryHistoryExists = await _historyStore.HistoryTableExistsAsync(dryConn, cancellationToken).ConfigureAwait(false);
+            var dryApplied = dryHistoryExists
+                ? await _historyStore.ReadAppliedAsync(dryConn, cancellationToken).ConfigureAwait(false)
+                : [];
+            var dryAppliedIds = dryApplied.Select(static a => a.ScriptId).ToHashSet();
+            var dryPending = dryScripts
+                .Where(s => !dryAppliedIds.Contains(s.ScriptId))
+                .Select(static s => (s.ScriptId, $"{s.RegistryName}/{s.ScriptName}", s.FullPath, string.Empty))
+                .ToList();
+            dryPending = SelectTargetPendingScripts(dryScripts, dryPending, static p => p.ScriptId, steps, dryTargetIndex);
+
+            if (dryPending.Count > 0)
+            {
+                await RunDataPreflightAsync(dryConn, dryPending, cachedPendingSql: null, progress, cancellationToken).ConfigureAwait(false);
+            }
+
+            return dryPending.Select(static p => p.Item2).ToList();
         }
 
         // Fast fail-fast before opening a DB connection; re-checked under the DB lock below.
@@ -302,6 +332,11 @@ internal sealed partial class DbMigrator : IDbMigrator
                     throw new InvalidOperationException(
                         $"Migration aborted: database user is missing required permissions:{Environment.NewLine}{details}");
                 }
+            }
+
+            if (!skipDataCheck && pendingScripts.Count > 0)
+            {
+                await RunDataPreflightAsync(conn, pendingScripts, cachedPendingSql, progress, cancellationToken).ConfigureAwait(false);
             }
 
             if (!historyExists)
@@ -1079,6 +1114,52 @@ internal sealed partial class DbMigrator : IDbMigrator
         }
 
         return sb.ToString();
+    }
+
+    private async Task RunDataPreflightAsync(
+        DbConnection conn,
+        IReadOnlyList<(Guid ScriptId, string RelativeScriptName, string FullPath, string Checksum)> pendingScripts,
+        Dictionary<Guid, string>? cachedPendingSql,
+        IProgress<string>? progress,
+        CancellationToken ct)
+    {
+        progress?.Report($"Scanning data safety for {pendingScripts.Count} pending script(s)...");
+        var scriptBodies = new List<(string ScriptName, string Sql)>(pendingScripts.Count);
+        foreach (var (scriptId, relativeScriptName, fullPath, _) in pendingScripts)
+        {
+            var sql = cachedPendingSql is not null && cachedPendingSql.TryGetValue(scriptId, out var cached)
+                ? cached
+                : await File.ReadAllTextAsync(fullPath, ct).ConfigureAwait(false);
+            scriptBodies.Add((relativeScriptName, sql));
+        }
+
+        var checks = MigrationDataPreflightAnalyzer.AnalyzeScripts(scriptBodies, _dialect);
+        if (checks.Count == 0)
+        {
+            return;
+        }
+
+        var findings = await _dialect.CheckDataPreflightAsync(conn, checks, ct).ConfigureAwait(false);
+        foreach (var warning in findings.Where(static f => f.Severity == DoctorSeverity.Warning))
+        {
+            var msg = string.IsNullOrWhiteSpace(warning.Hint)
+                ? $"Warning: {warning.Message}"
+                : $"Warning: {warning.Message} ({warning.Hint})";
+            progress?.Report(msg);
+        }
+
+        var errors = findings.Where(static f => f.Severity == DoctorSeverity.Error).ToList();
+        if (errors.Count > 0)
+        {
+            var details = string.Join(
+                Environment.NewLine,
+                errors.Select(static (e, idx) =>
+                    string.IsNullOrWhiteSpace(e.Hint)
+                        ? $"  {idx + 1}. {e.Message}"
+                        : $"  {idx + 1}. {e.Message}{Environment.NewLine}     Fix: {e.Hint}"));
+            throw new InvalidOperationException(
+                $"Data preflight failed ({errors.Count} issue(s) found, no changes applied):{Environment.NewLine}{details}{Environment.NewLine}Pass --skip-data-check to bypass this check.");
+        }
     }
 
     internal sealed class StatementExecutionException(
