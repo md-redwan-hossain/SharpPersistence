@@ -324,4 +324,38 @@ public sealed class EfBaselineAndColumnOrderTests
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task Undo_TranslatedRegistry_IsRejectedAsNonUndoable()
+    {
+        Assert.True(MigrationUndoService.IsNonUndoableRegistry("_translated"));
+        Assert.True(MigrationUndoService.IsNonUndoableRegistry("_translated/AppDbContext"));
+        Assert.True(MigrationUndoService.IsNonUndoableRegistry("_TRANSLATED\\AppDbContext"));
+        Assert.False(MigrationUndoService.IsNonUndoableRegistry("AppEntityRegistry"));
+        Assert.False(MigrationUndoService.IsNonUndoableRegistry("_global"));
+
+        var ct = TestContext.Current.CancellationToken;
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sp_undo_translated_{Guid.NewGuid():N}");
+        try
+        {
+            var builder = new DbMigratorOptionsBuilder();
+            builder.UsePostgreSql()
+                .UseRootPath(tempDir)
+                .AllowMigrationUndoIf(static _ => true)
+                .AddRegistry<BaselineRegistryV1>();
+            var migrator = new DbMigrator(builder.Build(), new EmptyServiceProvider());
+
+            var ex1 = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                migrator.PlanUndoAsync("_translated", steps: 1, cancellationToken: ct));
+            Assert.Contains("immutable historical migrations", ex1.Message, StringComparison.OrdinalIgnoreCase);
+
+            var ex2 = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                migrator.PlanUndoAsync("_translated/AppDbContext", steps: 1, cancellationToken: ct));
+            Assert.Contains("immutable historical migrations", ex2.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

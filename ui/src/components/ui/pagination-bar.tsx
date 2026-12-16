@@ -26,6 +26,10 @@ export function PaginationBar({
   itemLabel = "results",
   className,
 }: PaginationBarProps) {
+  if (offset === 0 && filteredCount <= limit) {
+    return null;
+  }
+
   const startRow = filteredCount === 0 || returnedCount === 0 ? 0 : offset + 1;
   const endRow = filteredCount === 0 ? 0 : Math.min(offset + returnedCount, filteredCount);
   const canPrev = offset > 0 && !loading;

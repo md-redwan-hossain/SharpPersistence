@@ -40,6 +40,19 @@ internal sealed partial class MigrationUndoService
     public static bool HasActiveUndoLock(MigrationScriptStore scriptStore) =>
         File.Exists(ResolveLockPath(scriptStore));
 
+    public static bool IsNonUndoableRegistry(string? registryName)
+    {
+        if (string.IsNullOrWhiteSpace(registryName))
+        {
+            return false;
+        }
+
+        var trimmed = registryName.Trim();
+        return string.Equals(trimmed, "_translated", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("_translated/", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("_translated\\", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static void EnsureNoActiveUndoLock(MigrationScriptStore scriptStore)
     {
         var lockPath = ResolveLockPath(scriptStore);
@@ -84,6 +97,13 @@ internal sealed partial class MigrationUndoService
         if (string.IsNullOrWhiteSpace(registryName))
         {
             throw new ArgumentException("A target registry name (--registry) is required for undo.", nameof(registryName));
+        }
+
+        if (IsNonUndoableRegistry(registryName))
+        {
+            throw new InvalidOperationException(
+                $"Cannot undo translated EF Core migrations ('{registryName.Trim()}'). " +
+                "Translated scripts under '_translated' are immutable historical migrations without undo snapshots.");
         }
 
         if (steps.HasValue && toScriptId.HasValue)
