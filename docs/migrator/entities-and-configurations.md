@@ -257,3 +257,7 @@ builder.Property(x => x.FullName)
 When writing reflection-free convention callbacks in `ConfigureEntities(...)`, the non-generic `EntityBuilder` exposes string-based overloads (`FindProperty(string name)`, `Property(string name)`, and `HasIndex(params string[] propertyNames)`).
 
 To inspect or build a `DbMigratorModel` directly in tests or tooling without running the full DI container, call `DbMigratorModel.Build(Action<DbMigratorOptionsBuilder>)`.
+
+### Column Ordering (`CREATE TABLE`)
+
+Columns in `CREATE TABLE` follow EF Core's deterministic order: explicit `.HasColumnOrder(int)` first, then primary key columns (in `HasKey(...)` order), then non-PK properties on the derived class in C# declaration order (with owned-navigation columns inline), then base-class properties walking up the inheritance chain, and finally shadow properties sorted alphabetically.

@@ -39,12 +39,13 @@ internal sealed partial class DbMigrator : IDbMigrator
         bool interactiveRenamePrompt = true,
         bool dryRun = false,
         Func<string, bool>? confirmRename = null,
+        bool forceInitial = false,
         CancellationToken ct = default)
     {
         IReadOnlyCollection<string>? filters = string.IsNullOrWhiteSpace(registryFilter)
             ? null
             : [registryFilter];
-        return GenerateAsync(migrationName, filters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, ct);
+        return GenerateAsync(migrationName, filters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, forceInitial, ct);
     }
 
     internal Task<IReadOnlyList<GeneratedMigrationItem>> GenerateAsync(
@@ -54,10 +55,31 @@ internal sealed partial class DbMigrator : IDbMigrator
         bool interactiveRenamePrompt = true,
         bool dryRun = false,
         Func<string, bool>? confirmRename = null,
+        bool forceInitial = false,
         CancellationToken ct = default)
     {
         var generator = new MigrationScriptGenerator(_options, _dialect, _scriptStore);
-        return generator.GenerateAsync(migrationName, registryFilters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, ct);
+        return generator.GenerateAsync(migrationName, registryFilters, allowEmpty, interactiveRenamePrompt, dryRun, confirmRename, forceInitial, ct);
+    }
+
+    public Task<IReadOnlyList<BaselineSnapshotItem>> CreateBaselineAsync(
+        string? registryFilter = null,
+        bool force = false,
+        bool dryRun = false,
+        CancellationToken ct = default)
+    {
+        IReadOnlyCollection<string>? filters = string.IsNullOrWhiteSpace(registryFilter) ? null : [registryFilter];
+        return CreateBaselineAsync(filters, force, dryRun, ct);
+    }
+
+    internal Task<IReadOnlyList<BaselineSnapshotItem>> CreateBaselineAsync(
+        IReadOnlyCollection<string>? registryFilters,
+        bool force = false,
+        bool dryRun = false,
+        CancellationToken ct = default)
+    {
+        var generator = new MigrationScriptGenerator(_options, _dialect, _scriptStore);
+        return generator.CreateBaselineAsync(registryFilters, force, dryRun, ct);
     }
 
     public async Task EnsureHistoryTableAsync(CancellationToken cancellationToken = default)

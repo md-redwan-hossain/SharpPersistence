@@ -1,3 +1,4 @@
+using System.Reflection;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Dialects;
@@ -212,12 +213,128 @@ internal static partial class SchemaFinalizer
             NestedNavigations = d.NestedNavigations.Count > 0 ? MapOwnedNavigations(d.NestedNavigations) : []
         }).ToList();
 
+    private static List<ColumnDefinition> OrderColumnsForCreateTable(TableDefinition tb)
+    {
+        var pkRankByProp = new Dictionary<string, int>(tb.PkProperties.Count, StringComparer.Ordinal);
+        for (var i = 0; i < tb.PkProperties.Count; i++)
+        {
+            pkRankByProp.TryAdd(tb.PkProperties[i], i);
+        }
+
+        var ordered = new List<(ColumnDefinition Column, int HasExplicitOrder, int ExplicitOrder, int PkRank, (int Depth, int Token)[]? DeclPath)>(tb.ColumnsByProp.Count);
+        foreach (var cb in tb.ColumnsByProp.Values)
+        {
+            var hasExplicitOrder = cb.ColumnOrder.HasValue ? 0 : 1;
+            var explicitOrder = cb.ColumnOrder ?? 0;
+            var pkRank = pkRankByProp.TryGetValue(cb.PropertyName, out var rank) ? rank : int.MaxValue;
+            var declPath = ResolveDeclarationPath(tb.EntityType, cb.PropertyName);
+            ordered.Add((cb, hasExplicitOrder, explicitOrder, pkRank, declPath));
+        }
+
+        ordered.Sort(static (a, b) =>
+        {
+            var cmp = a.HasExplicitOrder.CompareTo(b.HasExplicitOrder);
+            if (cmp != 0) return cmp;
+            cmp = a.ExplicitOrder.CompareTo(b.ExplicitOrder);
+            if (cmp != 0) return cmp;
+            cmp = a.PkRank.CompareTo(b.PkRank);
+            if (cmp != 0) return cmp;
+            cmp = CompareDeclarationPaths(a.DeclPath, b.DeclPath);
+            if (cmp != 0) return cmp;
+            return StringComparer.Ordinal.Compare(a.Column.ColumnName, b.Column.ColumnName);
+        });
+
+        var result = new List<ColumnDefinition>(ordered.Count);
+        foreach (var item in ordered)
+        {
+            result.Add(item.Column);
+        }
+
+        return result;
+    }
+
+    private static (int Depth, int Token)[]? ResolveDeclarationPath(Type rootType, string propertyPath)
+    {
+        if (string.IsNullOrEmpty(propertyPath))
+        {
+            return null;
+        }
+
+        if (!propertyPath.Contains('.', StringComparison.Ordinal))
+        {
+            return TryFindPropertyDeclaration(rootType, propertyPath, out var depth, out var token, out _)
+                ? [(depth, token)]
+                : null;
+        }
+
+        var segments = propertyPath.Split('.');
+        var path = new (int Depth, int Token)[segments.Length];
+        var currentType = rootType;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            if (!TryFindPropertyDeclaration(currentType, segments[i], out var depth, out var token, out var nextType))
+            {
+                return null;
+            }
+
+            path[i] = (depth, token);
+            currentType = Nullable.GetUnderlyingType(nextType) ?? nextType;
+        }
+
+        return path;
+    }
+
+    private static bool TryFindPropertyDeclaration(
+        Type type,
+        string propertyName,
+        out int depth,
+        out int metadataToken,
+        out Type propertyType)
+    {
+        depth = 0;
+        for (var cur = type; cur is not null && cur != typeof(object); cur = cur.BaseType, depth++)
+        {
+            var prop = cur.GetProperty(
+                propertyName,
+                BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (prop is not null)
+            {
+                metadataToken = prop.MetadataToken;
+                propertyType = prop.PropertyType;
+                return true;
+            }
+        }
+
+        depth = int.MaxValue;
+        metadataToken = int.MaxValue;
+        propertyType = typeof(object);
+        return false;
+    }
+
+    private static int CompareDeclarationPaths((int Depth, int Token)[]? a, (int Depth, int Token)[]? b)
+    {
+        if (a is null && b is null) return 0;
+        if (a is null) return 1;
+        if (b is null) return -1;
+
+        var len = Math.Min(a.Length, b.Length);
+        for (var i = 0; i < len; i++)
+        {
+            var cmp = a[i].Depth.CompareTo(b[i].Depth);
+            if (cmp != 0) return cmp;
+            cmp = a[i].Token.CompareTo(b[i].Token);
+            if (cmp != 0) return cmp;
+        }
+
+        return a.Length.CompareTo(b.Length);
+    }
+
     private static void BuildColumns(
         TableSchema table,
         TableDefinition tb,
         IReadOnlyDictionary<string, PostgresEnumSchema> enumLookup)
     {
-        foreach (var cb in tb.ColumnsByProp.Values.OrderBy(x => x.ColumnName, StringComparer.Ordinal))
+        foreach (var cb in OrderColumnsForCreateTable(tb))
         {
             if (tb.IgnoredProperties.Contains(cb.PropertyName))
             {

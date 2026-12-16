@@ -4,6 +4,22 @@ namespace SharpPersistence.Migrator.Services;
 
 internal static class MigrationScriptHeader
 {
+    private static long _lastUnixMs;
+
+    public static Guid NextScriptId()
+    {
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        while (true)
+        {
+            var last = Volatile.Read(ref _lastUnixMs);
+            var next = nowMs > last ? nowMs : last + 1;
+            if (Interlocked.CompareExchange(ref _lastUnixMs, next, last) == last)
+            {
+                return Guid.CreateVersion7(DateTimeOffset.FromUnixTimeMilliseconds(next));
+            }
+        }
+    }
+
     public static bool TryParseIdFromFileName(string fileNameOrPath, out Guid id)
     {
         id = Guid.Empty;

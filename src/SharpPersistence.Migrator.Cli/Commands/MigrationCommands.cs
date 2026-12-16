@@ -144,6 +144,7 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
                         interactiveRenamePrompt: false,
                         dryRun: settings.DryRun,
                         confirmRename: null,
+                        forceInitial: settings.ForceInitial,
                         ct: ct)).ConfigureAwait(false)
                 : await RunInteractiveGenerateAsync().ConfigureAwait(false);
 
@@ -157,6 +158,7 @@ internal sealed class DiffCommand : AsyncCommand<DiffSettings>
                     interactiveRenamePrompt: true,
                     dryRun: settings.DryRun,
                     confirmRename: confirmRename,
+                    forceInitial: settings.ForceInitial,
                     ct: ct);
             }
 

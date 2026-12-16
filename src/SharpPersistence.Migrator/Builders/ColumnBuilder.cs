@@ -20,6 +20,12 @@ public abstract class ColumnBuilderBase<TBuilder>
         return Self;
     }
 
+    public TBuilder HasColumnOrder(int order)
+    {
+        Definition.ColumnOrder = order;
+        return Self;
+    }
+
     public TBuilder HasPreviousColumnName(string previousColumnName)
     {
         Definition.PreviousColumnName = previousColumnName;
