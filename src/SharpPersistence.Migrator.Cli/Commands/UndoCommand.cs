@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Services;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -73,14 +74,17 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
 
                 var undoableRegistries = runlistEntries!
                     .Select(static e => e.RegistryName)
-                    .Where(static r => !string.IsNullOrWhiteSpace(r))
+                    .Where(static r => !string.IsNullOrWhiteSpace(r) && !MigrationUndoService.IsNonUndoableRegistry(r))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .OrderBy(static r => r, StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
                 if (undoableRegistries.Count == 0)
                 {
-                    AnsiConsole.MarkupLine("[grey]No migration scripts found in runlist to undo.[/]");
+                    var hasTranslatedOnly = runlistEntries!.Any(static e => MigrationUndoService.IsNonUndoableRegistry(e.RegistryName));
+                    AnsiConsole.MarkupLine(hasTranslatedOnly
+                        ? "[grey]No undoable migration scripts found in runlist (translated EF Core migrations under '_translated' cannot be undone).[/]"
+                        : "[grey]No migration scripts found in runlist to undo.[/]");
                     return 0;
                 }
 
@@ -106,6 +110,14 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                     return 1;
                 }
 
+                if (MigrationUndoService.IsNonUndoableRegistry(targetRegistry))
+                {
+                    CliEnvironment.WriteError(
+                        $"Cannot undo translated EF Core migrations ('{targetRegistry}'). " +
+                        "Translated scripts under '_translated' are immutable historical migrations without undo snapshots.");
+                    return 1;
+                }
+
                 var registryScripts = runlistEntries!
                     .Where(e => string.Equals(e.RegistryName, targetRegistry, StringComparison.OrdinalIgnoreCase))
                     .Reverse()
@@ -115,7 +127,7 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                 {
                     var available = runlistEntries!
                         .Select(static e => e.RegistryName)
-                        .Where(static r => !string.IsNullOrWhiteSpace(r))
+                        .Where(static r => !string.IsNullOrWhiteSpace(r) && !MigrationUndoService.IsNonUndoableRegistry(r))
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .OrderBy(static r => r, StringComparer.OrdinalIgnoreCase)
                         .ToList();
