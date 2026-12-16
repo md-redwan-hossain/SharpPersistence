@@ -87,15 +87,19 @@ Finally, run `db-migrator doctor --check-db` to confirm your translated configs,
 
 ## Step 4: Capture Offline Baseline Snapshots (`ef baseline`)
 
-After aligning your translated `IEntityConfiguration<T>` files with the legacy database (`db-migrator adapt --only-issues` or `db-migrator doctor --check-db`), capture an offline baseline snapshot for each registry before making new schema changes:
+Capture an offline baseline snapshot for each registry before running `db-migrator generate`. Pass `--source-path` (`-s`) pointing to your EF Core `Migrations/` directory so the baseline is built directly from the last compiled EF Core `Migration.TargetModel` per `DbContext` (offline, no database connection). That way, any new C# entities, tables, or columns you added during migration are excluded from `_baseline/` and immediately emitted as a delta by `db-migrator generate`:
 
 ```powershell
-# Check alignment with adapt first, then write DbMigrator/Snapshots/_baseline/<Registry>.json
-db-migrator adapt --only-issues
-db-migrator ef baseline --all
+# Recommended: build DbMigrator/Snapshots/_baseline/<Registry>.json from EF Core's last TargetModel
+db-migrator ef baseline --source-path src/WebApi/Migrations --all
 
-# Or baseline a single registry offline (no SQL script or runlist entry is created)
-db-migrator ef baseline --registry AppEntityRegistry
+# Re-baseline a single registry (use --force to overwrite an existing _baseline/<Registry>.json)
+db-migrator ef baseline --source-path src/WebApi/Migrations --registry AppEntityRegistry --force
+
+# Or omit --source-path only when your compiled C# registries already match the legacy database 1-to-1
+db-migrator ef baseline --all
 ```
 
-When you later add new entities or columns and run `db-migrator generate`, the differ automatically falls back to `DbMigrator/Snapshots/_baseline/<Registry>.json` and emits only the true delta (`ALTER TABLE`, `RENAME CONSTRAINT`, and `CREATE TABLE` for new tables). If `DbMigrator/Scripts/_translated/` exists and a registry has neither a regular snapshot nor a baseline snapshot, `db-migrator generate` stops with a guardrail error until you run `db-migrator ef baseline` (or pass `--force-initial` for a brand-new module with no legacy tables).
+In `--source-path` mode, `ef baseline` automatically merges `OwnsOne` and TPH shared tables without self-referencing ownership FKs, skips keyless/view-only types, writes a valid 0-table baseline for brand-new registries, matches renamed tables by entity name so `generate` emits `RENAME TABLE`, and prints warnings for any EF Core tables that do not match a C# registry.
+
+When you run `db-migrator generate`, the differ automatically falls back to `DbMigrator/Snapshots/_baseline/<Registry>.json` and emits only the true delta (`ALTER TABLE`, `RENAME TABLE`, `RENAME CONSTRAINT`, and `CREATE TABLE` for new tables). If `DbMigrator/Scripts/_translated/` exists and a registry has neither a regular snapshot nor a baseline snapshot, `db-migrator generate` stops with a guardrail error until you run `db-migrator ef baseline` (or pass `--force-initial` for a brand-new module with no legacy tables).

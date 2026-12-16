@@ -183,7 +183,7 @@ internal static class EfCoreMigrationManagerExtensions
         return true;
     }
 
-    private static IReadOnlyList<Assembly> ResolveRegistryAssembliesForPath(
+    internal static IReadOnlyList<Assembly> ResolveRegistryAssembliesForPath(
         DbMigrator concrete,
         string efCoreMigrationsDirectory)
     {
