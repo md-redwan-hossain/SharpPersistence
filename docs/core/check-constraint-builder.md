@@ -93,6 +93,29 @@ cc.Column(x => x.Subtotal)
     .GreaterThan(0m);
 ```
 
+### Date Difference (`DateOnly`)
+
+Available directly on `DateOnly` and `DateOnly?` columns via `.Minus(...)` (accepting a property lambda or `SqlColumnBuilder`). It returns a `SqlNumericExpression<TEntity>` representing the day difference, so you can compare it directly or chain numeric arithmetic (`.Plus(...)`, `.MultiplyBy(...)`, etc.):
+
+```csharp
+var daySpan = cc.Column(x => x.EndDate).Minus(x => x.StartDate);
+
+cc.Or(
+    cc.And(cc.Column(x => x.IsPartialPeriod).EqualTo(true), daySpan.LessThan(364)),
+    cc.And(
+        cc.Column(x => x.IsPartialPeriod).EqualTo(false),
+        cc.Or(daySpan.EqualTo(364), daySpan.EqualTo(365))
+    )
+);
+```
+
+Dialect rendering:
+
+* **PostgreSQL / Oracle**: `end_date - start_date` (parenthesized when nested inside arithmetic like `.Plus(1)`)
+* **SQL Server**: `DATEDIFF(day, start_date, end_date)`
+* **MySQL**: `DATEDIFF(end_date, start_date)`
+* **SQLite**: `(julianday(end_date) - julianday(start_date))`
+
 ### Enum & Boolean Converters
 
 ```csharp
