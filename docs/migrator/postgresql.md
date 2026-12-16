@@ -151,3 +151,15 @@ Before applying pending scripts, `db-migrator migrate` (and `db-migrator doctor 
 - **Extensions**: superuser or trusted-extension eligibility when scripts run `CREATE EXTENSION`.
 
 Pass `--skip-permission-check` to `db-migrator migrate` to opt out in ephemeral test containers.
+
+## Live Data Preflight
+
+Before applying pending scripts (and during `db-migrator migrate --dry-run`), `PostgresDataPreflightChecker` inspects `pg_catalog` and runs short-circuiting `SELECT EXISTS (...)` probes (5s timeout per probe) to catch data violations before any DDL executes:
+
+- `ADD COLUMN ... NOT NULL` without `DEFAULT`/`GENERATED` on a non-empty table.
+- `ALTER COLUMN ... SET NOT NULL` when existing rows contain `NULL`.
+- `varchar`/`char` length shrinks when existing rows exceed the new `char_length` (widenings are skipped).
+- Numeric narrowing (`bigint` -> `int`/`smallint`, `numeric(p,s)`) when out-of-range values exist.
+- `UNIQUE` constraints and unfiltered unique indexes when duplicate non-null values exist.
+
+Violations fail fast before touching the database (or emit a yellow warning when an earlier `UPDATE`/`DELETE` modifies the table or a probe times out). Pass `--skip-data-check` to bypass.

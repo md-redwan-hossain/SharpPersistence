@@ -694,4 +694,30 @@ public class SqlCheckConstraintGeneratorTest
             System.Globalization.CultureInfo.CurrentCulture = prevCulture;
         }
     }
+
+    [Theory]
+    [InlineData("orders.updated_at_utc")]
+    [InlineData("public.orders.updated_at_utc")]
+    public void UnquotedDottedIdentifiers_AreAllowed(string identifier)
+    {
+#pragma warning disable CS0618
+        var cc = new SqlCheckConstraintGenerator(Rdbms.PostgreSql, SqlNamingConvention.LowerSnakeCase, delimitString: false);
+        cc.IsNull(identifier).ShouldBe($"{identifier} IS NULL");
+        cc.IsNotNull(identifier).ShouldBe($"{identifier} IS NOT NULL");
+#pragma warning restore CS0618
+    }
+
+    [Theory]
+    [InlineData(".updated_at_utc")]
+    [InlineData("orders.")]
+    [InlineData("orders..updated_at_utc")]
+    [InlineData("orders.1updated_at_utc")]
+    [InlineData("orders.updated_at_utc; DROP TABLE orders")]
+    public void UnquotedMalformedDottedIdentifiers_Throw(string identifier)
+    {
+#pragma warning disable CS0618
+        var cc = new SqlCheckConstraintGenerator(Rdbms.PostgreSql, SqlNamingConvention.LowerSnakeCase, delimitString: false);
+        Should.Throw<ArgumentException>(() => cc.IsNull(identifier));
+#pragma warning restore CS0618
+    }
 }

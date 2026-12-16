@@ -389,6 +389,7 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
                     progress: progress,
                     steps: settings.Steps,
                     toScriptId: toScriptId,
+                    skipDataCheck: settings.SkipDataCheck,
                     cancellationToken: ct)).ConfigureAwait(false);
             if (applied.Count == 0)
             {

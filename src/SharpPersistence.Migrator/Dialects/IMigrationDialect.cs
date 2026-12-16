@@ -110,6 +110,12 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         DatabasePermissionRequirements requirements,
         CancellationToken ct);
 
+    Task<IReadOnlyList<DoctorCheckItem>> CheckDataPreflightAsync(
+        DbConnection conn,
+        IReadOnlyList<DataPreflightCheck> checks,
+        CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<DoctorCheckItem>>([]);
+
     bool SupportsInvalidRoutineCheck => false;
 
     Task<InvalidRoutineSummary> CountInvalidRoutinesAsync(

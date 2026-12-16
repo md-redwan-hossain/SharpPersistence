@@ -379,22 +379,38 @@ internal static class SqlCheckRenderer
             return false;
         }
 
-        var first = name[0];
-        if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_'))
-        {
-            return false;
-        }
+        var segmentStart = true;
 
-        for (var i = 1; i < name.Length; i++)
+        for (var i = 0; i < name.Length; i++)
         {
             var c = name[i];
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$'))
+            if (c == '.')
+            {
+                if (segmentStart || i == name.Length - 1)
+                {
+                    return false;
+                }
+
+                segmentStart = true;
+                continue;
+            }
+
+            if (segmentStart)
+            {
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'))
+                {
+                    return false;
+                }
+
+                segmentStart = false;
+            }
+            else if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$'))
             {
                 return false;
             }
         }
 
-        return true;
+        return !segmentStart;
     }
 
     private static string FormatLength(string columnSql, SqlDialect dialect)

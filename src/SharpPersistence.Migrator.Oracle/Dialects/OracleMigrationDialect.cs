@@ -383,6 +383,12 @@ internal sealed partial class OracleMigrationDialect(
         CancellationToken ct) =>
         OraclePermissionChecker.CheckAsync(conn, requirements, ct);
 
+    public Task<IReadOnlyList<DoctorCheckItem>> CheckDataPreflightAsync(
+        DbConnection conn,
+        IReadOnlyList<DataPreflightCheck> checks,
+        CancellationToken ct) =>
+        OracleDataPreflightChecker.CheckAsync(conn, checks, ct);
+
     private static async Task ReleaseLockAsync(DbConnection conn, int lockId)
     {
         try

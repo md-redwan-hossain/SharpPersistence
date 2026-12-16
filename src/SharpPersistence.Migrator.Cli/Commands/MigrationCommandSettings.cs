@@ -138,6 +138,10 @@ internal sealed class MigrateSettings : SharedSettings
     [Description("Skip pre-migration database permission verification (useful for ephemeral integration-test databases).")]
     public bool SkipPermissionCheck { get; init; }
 
+    [CommandOption("--skip-data-check")]
+    [Description("Skip pre-migration live data safety scans (NOT NULL, length shrink, numeric narrowing, and unique duplicates).")]
+    public bool SkipDataCheck { get; init; }
+
     public override ValidationResult Validate()
     {
         var hasTo = ToScriptId is { IsSet: true };
