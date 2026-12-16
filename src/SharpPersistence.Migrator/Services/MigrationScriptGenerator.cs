@@ -444,7 +444,6 @@ internal sealed class MigrationScriptGenerator(
         bool dryRun = false,
         CancellationToken ct = default)
     {
-        var stateDir = scriptStore.ResolveSnapshotDirectory();
         if (!dryRun)
         {
             await FileOperationJournal.RecoverIfNeededAsync(scriptStore, ct).ConfigureAwait(false);
@@ -458,12 +457,51 @@ internal sealed class MigrationScriptGenerator(
         if (targets.Count == 0) { return []; }
 
         var duplicateSimpleNames = FindDuplicateSimpleRegistryNames(sortedRegistries);
-        var pendingWrites = new List<(string Path, string Content)>(targets.Count + 1);
-        var results = new List<BaselineSnapshotItem>(targets.Count + 1);
-
+        var entries = new List<(string RegistryName, DbMigratorModel Schema)>(targets.Count);
         foreach (var (registry, currentSchema) in targets)
         {
-            var registryName = GetRegistryStorageName(registry.GetType(), duplicateSimpleNames);
+            entries.Add((GetRegistryStorageName(registry.GetType(), duplicateSimpleNames), currentSchema));
+        }
+
+        DbMigratorModel? globalSchema = null;
+        if (dialect.SupportsGlobalExtensionsAndEnums &&
+            (options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
+        {
+            globalSchema = new DbMigratorModel
+            {
+                Dialect = options.Dialect,
+                Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
+                Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null
+            };
+        }
+
+        return await WriteBaselineSnapshotsAsync(
+            scriptStore,
+            options.Dialect,
+            entries,
+            globalSchema,
+            hasRegistryFilters: normalizedFilters.Count > 0,
+            force: force,
+            dryRun: dryRun,
+            ct: ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<IReadOnlyList<BaselineSnapshotItem>> WriteBaselineSnapshotsAsync(
+        MigrationScriptStore scriptStore,
+        SqlDialect sqlDialect,
+        IReadOnlyList<(string RegistryName, DbMigratorModel Schema)> registrySchemas,
+        DbMigratorModel? globalSchema,
+        bool hasRegistryFilters,
+        bool force,
+        bool dryRun,
+        CancellationToken ct)
+    {
+        var stateDir = scriptStore.ResolveSnapshotDirectory();
+        var pendingWrites = new List<(string Path, string Content)>(registrySchemas.Count + 1);
+        var results = new List<BaselineSnapshotItem>(registrySchemas.Count + 1);
+
+        foreach (var (registryName, schema) in registrySchemas)
+        {
             var activeSnapshotPath = Path.Combine(stateDir, $"{registryName}.json");
             if (File.Exists(activeSnapshotPath))
             {
@@ -479,36 +517,38 @@ internal sealed class MigrationScriptGenerator(
                 throw new InvalidOperationException($"Baseline snapshot already exists at '{baselinePath}'. Pass --force to overwrite it.");
             }
 
-            var canonical = StandaloneSchemaDiffer.CanonicalizeForSnapshot(currentSchema, options.Dialect);
+            var canonical = StandaloneSchemaDiffer.CanonicalizeForSnapshot(schema, sqlDialect);
             pendingWrites.Add((baselinePath, SnapshotJsonSerializer.SerializeSnapshot(canonical)));
             results.Add(new BaselineSnapshotItem(registryName, baselinePath, canonical.Tables.Count, GlobalObjectCount: 0, Overwritten: existed));
         }
 
-        if (dialect.SupportsGlobalExtensionsAndEnums)
+        if (globalSchema is not null)
         {
-            var globalSchema = new DbMigratorModel
-            {
-                Dialect = options.Dialect,
-                Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
-                Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null
-            };
             var globalCount = (globalSchema.Extensions?.Count ?? 0) + (globalSchema.Enums?.Count ?? 0);
             if (globalCount > 0 && !File.Exists(Path.Combine(stateDir, "_global.json")))
             {
                 var baselineGlobalPath = ResolveBaselineSnapshotPath(stateDir, "_global");
                 var existed = File.Exists(baselineGlobalPath);
-                if (existed && !force)
+                if (existed && !force && !hasRegistryFilters)
                 {
-                    if (normalizedFilters.Count == 0)
-                    {
-                        throw new InvalidOperationException($"Baseline snapshot already exists at '{baselineGlobalPath}'. Pass --force to overwrite it.");
-                    }
+                    throw new InvalidOperationException($"Baseline snapshot already exists at '{baselineGlobalPath}'. Pass --force to overwrite it.");
                 }
-                else
+
+                string? existingGlobalJson = null;
+                var effectiveGlobal = globalSchema;
+                if (existed && hasRegistryFilters)
                 {
-                    var canonicalGlobal = StandaloneSchemaDiffer.CanonicalizeForSnapshot(globalSchema, options.Dialect);
-                    pendingWrites.Add((baselineGlobalPath, SnapshotJsonSerializer.SerializeSnapshot(canonicalGlobal)));
-                    results.Add(new BaselineSnapshotItem("_global", baselineGlobalPath, TableCount: 0, GlobalObjectCount: globalCount, Overwritten: existed));
+                    existingGlobalJson = await File.ReadAllTextAsync(baselineGlobalPath, ct).ConfigureAwait(false);
+                    effectiveGlobal = MergeGlobalBaseline(existingGlobalJson, globalSchema, sqlDialect);
+                }
+
+                var mergedCount = (effectiveGlobal.Extensions?.Count ?? 0) + (effectiveGlobal.Enums?.Count ?? 0);
+                var canonicalGlobal = StandaloneSchemaDiffer.CanonicalizeForSnapshot(effectiveGlobal, sqlDialect);
+                var serializedGlobal = SnapshotJsonSerializer.SerializeSnapshot(canonicalGlobal);
+                if (!existed || force || !string.Equals(existingGlobalJson, serializedGlobal, StringComparison.Ordinal))
+                {
+                    pendingWrites.Add((baselineGlobalPath, serializedGlobal));
+                    results.Add(new BaselineSnapshotItem("_global", baselineGlobalPath, TableCount: 0, GlobalObjectCount: mergedCount, Overwritten: existed));
                 }
             }
         }
@@ -521,6 +561,54 @@ internal sealed class MigrationScriptGenerator(
         }
 
         return results;
+    }
+
+    private static DbMigratorModel MergeGlobalBaseline(string existingJson, DbMigratorModel incoming, SqlDialect sqlDialect)
+    {
+        var existing = System.Text.Json.JsonSerializer.Deserialize<DbMigratorModel>(existingJson, SnapshotJsonSerializer.Options);
+        if (existing is null)
+        {
+            return incoming;
+        }
+
+        var extensionsByName = new Dictionary<string, PostgresExtensionSchema>(StringComparer.OrdinalIgnoreCase);
+        if (existing.Extensions is { Count: > 0 })
+        {
+            foreach (var ext in existing.Extensions)
+            {
+                extensionsByName[ext.Name] = ext;
+            }
+        }
+        if (incoming.Extensions is { Count: > 0 })
+        {
+            foreach (var ext in incoming.Extensions)
+            {
+                extensionsByName[ext.Name] = ext;
+            }
+        }
+
+        var enumsByKey = new Dictionary<string, PostgresEnumSchema>(StringComparer.OrdinalIgnoreCase);
+        if (existing.Enums is { Count: > 0 })
+        {
+            foreach (var pgEnum in existing.Enums)
+            {
+                enumsByKey[pgEnum.QualifiedName] = pgEnum;
+            }
+        }
+        if (incoming.Enums is { Count: > 0 })
+        {
+            foreach (var pgEnum in incoming.Enums)
+            {
+                enumsByKey[pgEnum.QualifiedName] = pgEnum;
+            }
+        }
+
+        return new DbMigratorModel
+        {
+            Dialect = sqlDialect,
+            Extensions = extensionsByName.Count > 0 ? [.. extensionsByName.Values] : null,
+            Enums = enumsByKey.Count > 0 ? [.. enumsByKey.Values] : null
+        };
     }
 
     internal static string ResolveBaselineSnapshotPath(string stateDir, string snapshotName) =>
@@ -1067,7 +1155,7 @@ internal sealed class MigrationScriptGenerator(
         return prev[m];
     }
 
-    private static IReadOnlyList<string> NormalizeRegistryFilters(IReadOnlyCollection<string>? registryFilters)
+    internal static IReadOnlyList<string> NormalizeRegistryFilters(IReadOnlyCollection<string>? registryFilters)
     {
         if (registryFilters is null || registryFilters.Count == 0)
         {
@@ -1088,7 +1176,7 @@ internal sealed class MigrationScriptGenerator(
         return normalized;
     }
 
-    private static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Schema)> FilterTargets(
+    internal static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Schema)> FilterTargets(
         IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Schema)> sortedScanned,
         IReadOnlyList<string> normalizedFilters)
     {

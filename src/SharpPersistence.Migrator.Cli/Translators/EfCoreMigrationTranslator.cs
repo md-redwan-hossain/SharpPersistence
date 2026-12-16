@@ -29,10 +29,14 @@ internal static partial class EfCoreMigrationTranslator
     [GeneratedRegex(@"\[\s*(?:[\w.]*\.)?Migration(?:Attribute)?\s*\(\s*""([^""]+)""\s*\)\s*\]", RegexOptions.CultureInvariant)]
     private static partial Regex MigrationAttrRegex();
 
-    public static IReadOnlyList<TranslatedEfCoreMigration> TranslateFromDirectory(
+    internal sealed record DiscoveredEfCoreMigration(
+        string MigrationId,
+        Type MigrationType,
+        Type MigrationBaseType,
+        string? DbContextName);
+
+    internal static IReadOnlyList<DiscoveredEfCoreMigration> DiscoverCompiledMigrations(
         string efCoreMigrationsDirectory,
-        SqlDialect sqlDialect = SqlDialect.PostgreSql,
-        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19,
         IEnumerable<Assembly>? searchAssemblies = null)
     {
         if (string.IsNullOrWhiteSpace(efCoreMigrationsDirectory))
@@ -112,42 +116,64 @@ internal static partial class EfCoreMigrationTranslator
                 $"{string.Join(", ", missing)}. Ensure the project containing these migrations is built and referenced.");
         }
 
+        return compiledById
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => new DiscoveredEfCoreMigration(
+                kv.Key,
+                kv.Value.MigrationType,
+                kv.Value.MigrationBaseType,
+                GetDbContextName(kv.Value.MigrationType)))
+            .ToList();
+    }
+
+    public static IReadOnlyList<TranslatedEfCoreMigration> TranslateFromDirectory(
+        string efCoreMigrationsDirectory,
+        SqlDialect sqlDialect = SqlDialect.PostgreSql,
+        OracleDbCompatibility oracleCompatibility = OracleDbCompatibility.Oracle19,
+        IEnumerable<Assembly>? searchAssemblies = null)
+    {
+        var discovered = DiscoverCompiledMigrations(efCoreMigrationsDirectory, searchAssemblies);
+        if (discovered.Count == 0)
+        {
+            return [];
+        }
+
         ISqlDialectGenerator dialect = sqlDialect switch
         {
             SqlDialect.PostgreSql => new PostgresDialectGenerator(),
             SqlDialect.Oracle => new OracleDialectGenerator(oracleCompatibility),
             _ => throw new NotSupportedException($"SQL dialect '{sqlDialect}' is not supported for EF Core translation.")
         };
-        var results = new List<TranslatedEfCoreMigration>(compiledById.Count);
+        var results = new List<TranslatedEfCoreMigration>(discovered.Count);
 
-        foreach (var (migrationId, (migrationType, migrationBaseType)) in compiledById.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        foreach (var entry in discovered)
         {
-            var migration = Activator.CreateInstance(migrationType, nonPublic: true)
-                            ?? throw new InvalidOperationException($"Could not instantiate EF Core migration '{migrationType.FullName}'.");
+            var migration = Activator.CreateInstance(entry.MigrationType, nonPublic: true)
+                            ?? throw new InvalidOperationException($"Could not instantiate EF Core migration '{entry.MigrationType.FullName}'.");
 
             var providerName = sqlDialect == SqlDialect.Oracle
                 ? OracleProviderName
                 : NpgsqlProviderName;
 
-            var migrationBuilderType = migrationBaseType.Assembly.GetType(EfCoreMigrationBuilderTypeName)
+            var migrationBuilderType = entry.MigrationBaseType.Assembly.GetType(EfCoreMigrationBuilderTypeName)
                 ?? throw new InvalidOperationException(
-                    $"Could not locate '{EfCoreMigrationBuilderTypeName}' in '{migrationBaseType.Assembly.FullName}'.");
+                    $"Could not locate '{EfCoreMigrationBuilderTypeName}' in '{entry.MigrationBaseType.Assembly.FullName}'.");
 
             var builder = Activator.CreateInstance(migrationBuilderType, providerName)
                 ?? throw new InvalidOperationException($"Could not instantiate '{EfCoreMigrationBuilderTypeName}'.");
 
-            var upMethod = migrationType.GetMethod(
+            var upMethod = entry.MigrationType.GetMethod(
                 "Up",
                 BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
                 null,
                 [migrationBuilderType],
-                null) ?? throw new InvalidOperationException($"Migration '{migrationId}' does not expose Up(MigrationBuilder).");
+                null) ?? throw new InvalidOperationException($"Migration '{entry.MigrationId}' does not expose Up(MigrationBuilder).");
 
             upMethod.Invoke(migration, [builder]);
 
             var operations = GetEnumerable(builder, "Operations").ToList();
-            var sql = TranslateOperations(migrationId, operations, dialect, sqlDialect);
-            results.Add(new TranslatedEfCoreMigration(migrationId, sql, GetDbContextName(migrationType)));
+            var sql = TranslateOperations(entry.MigrationId, operations, dialect, sqlDialect);
+            results.Add(new TranslatedEfCoreMigration(entry.MigrationId, sql, entry.DbContextName));
         }
 
         return results;
@@ -746,9 +772,10 @@ internal static partial class EfCoreMigrationTranslator
         };
     }
 
-    private static (IdentityGenerationStrategy? Strategy, IdentityColumnOptions? Options) ExtractIdentity(object col)
+    internal static (IdentityGenerationStrategy? Strategy, IdentityColumnOptions? Options) ExtractIdentity(object col)
     {
         var rawStrategy = GetAnnotation(col, "Npgsql:ValueGenerationStrategy")?.ToString()
+                          ?? GetAnnotation(col, "Oracle:ValueGenerationStrategy")?.ToString()
                           ?? GetAnnotation(col, "Oracle:Identity")?.ToString()
                           ?? GetAnnotation(col, "SqlServer:Identity")?.ToString();
 
@@ -788,7 +815,7 @@ internal static partial class EfCoreMigrationTranslator
         return (strategy, options);
     }
 
-    private static SequenceSchema MapSequence(
+    internal static SequenceSchema MapSequence(
         SqlDialect sqlDialect,
         string name,
         string? schema,
@@ -811,7 +838,7 @@ internal static partial class EfCoreMigrationTranslator
             IsCyclic = isCyclic
         };
 
-    private static DbReferentialAction MapReferentialAction(object? action) =>
+    internal static DbReferentialAction MapReferentialAction(object? action) =>
         action?.ToString() switch
         {
             "Restrict" => DbReferentialAction.Restrict,
@@ -1003,13 +1030,33 @@ internal static partial class EfCoreMigrationTranslator
         return list;
     }
 
-    private static object? GetAnnotation(object annotatable, string name)
+    internal static object? GetAnnotation(object annotatable, string name)
     {
-        var indexer = annotatable.GetType().GetProperty("Item", BindingFlags.Instance | BindingFlags.Public, null, null, [typeof(string)], null);
-        return indexer?.GetValue(annotatable, [name]);
+        var type = annotatable.GetType();
+        var indexer = type.GetProperty("Item", BindingFlags.Instance | BindingFlags.Public, null, null, [typeof(string)], null);
+        if (indexer is not null)
+        {
+            return indexer.GetValue(annotatable, [name]);
+        }
+
+        var findMethod = type.GetMethod("FindAnnotation", BindingFlags.Instance | BindingFlags.Public, null, [typeof(string)], null);
+        if (findMethod is null)
+        {
+            foreach (var iface in type.GetInterfaces())
+            {
+                findMethod = iface.GetMethod("FindAnnotation", BindingFlags.Instance | BindingFlags.Public, null, [typeof(string)], null);
+                if (findMethod is not null)
+                {
+                    break;
+                }
+            }
+        }
+
+        var annotation = findMethod?.Invoke(annotatable, [name]);
+        return annotation?.GetType().GetProperty("Value", BindingFlags.Instance | BindingFlags.Public)?.GetValue(annotation);
     }
 
-    private static string FormatLiteral(object? value, SqlDialect sqlDialect)
+    internal static string FormatLiteral(object? value, SqlDialect sqlDialect)
     {
         if (value is null || value is DBNull) return "NULL";
         return value switch
