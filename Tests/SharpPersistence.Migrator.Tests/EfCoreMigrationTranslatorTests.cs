@@ -220,6 +220,46 @@ public sealed class EfCoreMigrationTranslatorTests
             Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void TranslateFromDirectory_SqlOperationRenameConstraint_EmitsIdempotentGuardsOnPostgresAndOracle()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"sm_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempDir, "20260105000000_RenameConstraintSql.cs"),
+                "[Migration(\"20260105000000_RenameConstraintSql\")]");
+
+            var pg = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
+                tempDir,
+                SqlDialect.PostgreSql,
+                searchAssemblies: [typeof(SampleRenameConstraintSqlMigration).Assembly]));
+
+            Assert.Contains("pg_catalog.pg_constraint", pg.SqlScript);
+            Assert.Contains("t.relname = 'shipments' AND c.conname = 'PK_legacy_shipments'", pg.SqlScript);
+            Assert.Contains("t.relname = 'shipments' AND c.conname = 'PK_shipments'", pg.SqlScript);
+            Assert.Contains("ALTER TABLE \"shipments\" RENAME CONSTRAINT \"PK_legacy_shipments\" TO \"PK_shipments\";", pg.SqlScript);
+            Assert.Contains("t.relname = 'shipments' AND c.conname = 'ck_legacy_status'", pg.SqlScript);
+            Assert.Contains("t.relname = 'shipments' AND c.conname = 'ck_shipments_status'", pg.SqlScript);
+            Assert.Contains("ALTER TABLE \"public\".\"shipments\" RENAME CONSTRAINT \"ck_legacy_status\" TO \"ck_shipments_status\";", pg.SqlScript);
+            Assert.Contains("/* already-wrapped */", pg.SqlScript);
+
+            var oracle = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
+                tempDir,
+                SqlDialect.Oracle,
+                OracleDbCompatibility.Oracle19,
+                searchAssemblies: [typeof(SampleRenameConstraintSqlMigration).Assembly]));
+
+            Assert.Contains("ALTER TABLE \"SHIPMENTS\" RENAME CONSTRAINT \"PK_legacy_shipments\" TO \"PK_shipments\"", oracle.SqlScript);
+            Assert.Contains("ALTER TABLE \"PUBLIC\".\"SHIPMENTS\" RENAME CONSTRAINT \"CK_LEGACY_STATUS\" TO \"CK_SHIPMENTS_STATUS\"", oracle.SqlScript);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }
 
 [Migration("20260103000000_DmlAndLiterals")]
@@ -309,5 +349,18 @@ public sealed class SampleUniqueConstraintMigration : Migration
             name: "ak_users_legacy",
             schema: "public",
             table: "users");
+    }
+}
+
+[Migration("20260105000000_RenameConstraintSql")]
+public sealed class SampleRenameConstraintSqlMigration : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder)
+    {
+        migrationBuilder.Sql(
+            "ALTER TABLE shipments RENAME CONSTRAINT \"PK_legacy_shipments\" TO \"PK_shipments\";\n" +
+            "ALTER TABLE public.shipments RENAME CONSTRAINT ck_legacy_status TO ck_shipments_status;");
+
+        migrationBuilder.Sql("DO $$ BEGIN /* already-wrapped */ END $$;");
     }
 }

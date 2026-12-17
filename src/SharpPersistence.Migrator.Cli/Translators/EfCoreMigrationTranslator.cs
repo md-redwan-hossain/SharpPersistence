@@ -29,6 +29,12 @@ internal static partial class EfCoreMigrationTranslator
     [GeneratedRegex(@"\[\s*(?:[\w.]*\.)?Migration(?:Attribute)?\s*\(\s*""([^""]+)""\s*\)\s*\]", RegexOptions.CultureInvariant)]
     private static partial Regex MigrationAttrRegex();
 
+    [GeneratedRegex(
+        @"\AALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>""(?:[^""]|"""")+""|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?<table>""(?:[^""]|"""")+""|[A-Za-z_][A-Za-z0-9_$]*)\s+RENAME\s+CONSTRAINT\s+(?<old>""(?:[^""]|"""")+""|[A-Za-z_][A-Za-z0-9_$]*)\s+TO\s+(?<new>""(?:[^""]|"""")+""|[A-Za-z_][A-Za-z0-9_$]*)\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 1000)]
+    private static partial Regex RenameConstraintSqlRegex();
+
     internal sealed record DiscoveredEfCoreMigration(
         string MigrationId,
         Type MigrationType,
@@ -525,8 +531,14 @@ internal static partial class EfCoreMigrationTranslator
                     break;
 
                 case "SqlOperation":
-                    FlushSchemaOps();
                     var rawSql = GetRequiredString(op, "Sql").Trim();
+                    if (TryParseRenameConstraintOps(rawSql, sqlDialect, out var renameConstraintOps))
+                    {
+                        pendingSchemaOps.AddRange(renameConstraintOps);
+                        break;
+                    }
+
+                    FlushSchemaOps();
                     if (!string.IsNullOrWhiteSpace(rawSql))
                     {
                         if (sqlDialect == SqlDialect.Oracle)
@@ -1111,5 +1123,91 @@ internal static partial class EfCoreMigrationTranslator
         }
 
         return string.Join(Environment.NewLine, lines).Trim();
+    }
+
+    private static bool TryParseRenameConstraintOps(
+        string rawSql,
+        SqlDialect dialect,
+        out List<RenameConstraintOp> ops)
+    {
+        ops = [];
+        if (string.IsNullOrWhiteSpace(rawSql) ||
+            rawSql.Contains('\'') ||
+            rawSql.Contains("$$", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var start = 0;
+        var inDoubleQuotes = false;
+        for (var i = 0; i <= rawSql.Length; i++)
+        {
+            if (i < rawSql.Length)
+            {
+                var c = rawSql[i];
+                if (inDoubleQuotes)
+                {
+                    if (c == '"')
+                    {
+                        if (i + 1 < rawSql.Length && rawSql[i + 1] == '"')
+                        {
+                            i++;
+                        }
+                        else
+                        {
+                            inDoubleQuotes = false;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    inDoubleQuotes = true;
+                    continue;
+                }
+
+                if (c != ';')
+                {
+                    continue;
+                }
+            }
+
+            var segment = rawSql.AsSpan(start, i - start).Trim();
+            start = i + 1;
+            if (segment.IsEmpty)
+            {
+                continue;
+            }
+
+            var match = RenameConstraintSqlRegex().Match(segment.ToString());
+            if (!match.Success)
+            {
+                ops.Clear();
+                return false;
+            }
+
+            var schemaGroup = match.Groups["schema"];
+            var schema = schemaGroup.Success ? NormalizeSqlIdentifier(schemaGroup.Value, dialect) : null;
+            var table = NormalizeSqlIdentifier(match.Groups["table"].Value, dialect);
+            var oldName = NormalizeSqlIdentifier(match.Groups["old"].Value, dialect);
+            var newName = NormalizeSqlIdentifier(match.Groups["new"].Value, dialect);
+            ops.Add(new RenameConstraintOp(schema, table, oldName, newName));
+        }
+
+        return !inDoubleQuotes && ops.Count > 0;
+    }
+
+    private static string NormalizeSqlIdentifier(string rawIdentifier, SqlDialect dialect)
+    {
+        if (rawIdentifier.Length >= 2 && rawIdentifier[0] == '"' && rawIdentifier[^1] == '"')
+        {
+            return rawIdentifier[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
+        }
+
+        return dialect == SqlDialect.Oracle
+            ? rawIdentifier.ToUpperInvariant()
+            : rawIdentifier.ToLowerInvariant();
     }
 }
