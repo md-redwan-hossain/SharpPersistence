@@ -274,6 +274,10 @@ internal sealed class UndoSettings : SharedSettings
     [Description("Resume an interrupted undo operation recorded in DbMigrator/.db-migrator-runtime-state/.undo.lock.")]
     public bool Resume { get; init; }
 
+    [CommandOption("--offline")]
+    [Description("Skip database connection and undo local files, snapshots, and runlist only.")]
+    public bool Offline { get; init; }
+
     public override ValidationResult Validate()
     {
         if (!Resume)

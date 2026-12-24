@@ -106,6 +106,7 @@ internal static class CliAppFactory
             config.AddCommand<UndoCommand>("undo")
                 .WithDescription("Undo recent dev-time migrations for a target registry (DB, snapshot, files, and runlist).")
                 .WithExample("undo", "--registry", "SalesRegistry", "--steps", "1")
+                .WithExample("undo", "--registry", "SalesRegistry", "--steps", "1", "--offline")
                 .WithExample("undo", "--registry", "SalesRegistry", "--to", "019ac0e8b3a27f1d9c4e5b2a1f8d3c01")
                 .WithExample("undo", "--resume");
 

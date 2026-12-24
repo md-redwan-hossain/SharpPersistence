@@ -379,7 +379,7 @@ public sealed class ProductionAuditRegressionTests
             using var provider = services.BuildServiceProvider();
             var migrator = (DbMigrator)provider.GetRequiredService<IDbMigrator>();
 
-            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => migrator.MigrateAsync(dryRun: true, cancellationToken: ct));
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => migrator.MigrateAsync(new MigrateOptions { DryRun = true }, cancellationToken: ct));
             Assert.Contains("undo", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally

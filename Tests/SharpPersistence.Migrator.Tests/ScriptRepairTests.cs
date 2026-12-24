@@ -8,6 +8,7 @@ using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Services;
 using Shouldly;
 using Testcontainers.PostgreSql;
+using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Tests;
 
@@ -317,7 +318,7 @@ public sealed class ScriptRepairTests
             var runlist = new MigrationRunlistManager(migrator.Options, store);
             await runlist.SyncAsync(prune: false, dryRun: false, TestContext.Current.CancellationToken);
 
-            await migrator.MigrateAsync(skipPermissionCheck: true, cancellationToken: TestContext.Current.CancellationToken);
+            await migrator.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: TestContext.Current.CancellationToken);
 
             // Manually drop FK and index on the live DB
             await using (var conn = new NpgsqlConnection(cs))

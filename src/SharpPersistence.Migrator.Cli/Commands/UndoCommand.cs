@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Models;
 using SharpPersistence.Migrator.Services;
 using Spectre.Console;
 using Spectre.Console.Cli;
@@ -57,6 +58,32 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
         }
 
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
+        try
+        {
+            return await ExecuteWithManagerAsync(
+                manager,
+                settings,
+                isInteractive,
+                steps,
+                toScriptId,
+                needsInteractiveToPicker,
+                ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            await TargetAssemblyLoader.DisposeAsync(owner);
+        }
+    }
+
+    internal static async Task<int> ExecuteWithManagerAsync(
+        DbMigrator manager,
+        UndoSettings settings,
+        bool isInteractive,
+        int? steps,
+        Guid? toScriptId,
+        bool needsInteractiveToPicker,
+        CancellationToken ct)
+    {
         try
         {
             var runlistEntries = !settings.Resume && (string.IsNullOrWhiteSpace(settings.Registry) || needsInteractiveToPicker)
@@ -147,19 +174,22 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                 }
 
                 HashSet<Guid>? appliedIds = null;
-                try
+                if (!settings.Offline)
                 {
-                    var statuses = await CliStatus.RunAsync(
-                        "Checking script statuses...",
-                        () => manager.GetStatusAsync(ct)).ConfigureAwait(false);
-                    appliedIds = statuses
-                        .Where(static s => s.IsApplied)
-                        .Select(static s => s.ScriptId)
-                        .ToHashSet();
-                }
-                catch (Exception) when (!ct.IsCancellationRequested)
-                {
-                    // Best-effort: still allow picking scripts when DB is offline.
+                    try
+                    {
+                        var statuses = await CliStatus.RunAsync(
+                            "Checking script statuses...",
+                            () => manager.GetStatusAsync(ct)).ConfigureAwait(false);
+                        appliedIds = statuses
+                            .Where(static s => s.IsApplied)
+                            .Select(static s => s.ScriptId)
+                            .ToHashSet();
+                    }
+                    catch (Exception) when (!ct.IsCancellationRequested)
+                    {
+                        // Best-effort: still allow picking scripts when DB is offline.
+                    }
                 }
 
                 var scriptItems = registryScripts
@@ -172,20 +202,67 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
                 toScriptId = picked.Entry.Id;
             }
 
-            var plan = await CliStatus.RunAsync(
-                settings.Resume ? "Loading interrupted undo plan..." : "Planning migration undo...",
-                progress => manager.PlanUndoAsync(
-                    targetRegistry,
-                    steps,
-                    toScriptId,
-                    settings.Resume,
-                    progress: progress,
-                    cancellationToken: ct)).ConfigureAwait(false);
+            var useOffline = settings.Offline;
+            UndoMigrationPlan plan;
+            try
+            {
+                plan = await CliStatus.RunAsync(
+                    settings.Resume ? "Loading interrupted undo plan..." : "Planning migration undo...",
+                    progress => manager.PlanUndoAsync(
+                        targetRegistry,
+                        steps,
+                        toScriptId,
+                        settings.Resume,
+                        progress: progress,
+                        cancellationToken: ct,
+                        offline: useOffline)).ConfigureAwait(false);
+            }
+            catch (UndoDatabaseUnavailableException dbEx) when (!useOffline)
+            {
+                if (!isInteractive)
+                {
+                    CliEnvironment.WriteError(
+                        $"Database is unreachable: {dbEx.Message}. Re-run with --offline to revert local files, snapshots, and runlist only.");
+                    return 1;
+                }
+
+                AnsiConsole.MarkupLine($"[yellow]Warning:[/] Database is unreachable: {Markup.Escape(dbEx.Message)}");
+                var cancelOfflineChoice = "No, cancel";
+                var continueOfflineChoice = "Yes, continue offline (revert local files, snapshots, and runlist only)";
+                var offlineChoice = AnsiConsole.Prompt(
+                    new SelectionPrompt<string>()
+                        .Title("[yellow]Continue offline without checking or modifying the database?[/]")
+                        .HighlightStyle(new Style(Color.Cyan1))
+                        .AddChoices(cancelOfflineChoice, continueOfflineChoice));
+
+                if (string.Equals(offlineChoice, cancelOfflineChoice, StringComparison.Ordinal))
+                {
+                    AnsiConsole.MarkupLine("[grey]Undo cancelled.[/]");
+                    return 0;
+                }
+
+                useOffline = true;
+                plan = await CliStatus.RunAsync(
+                    settings.Resume ? "Loading interrupted undo plan (offline)..." : "Planning migration undo (offline)...",
+                    progress => manager.PlanUndoAsync(
+                        targetRegistry,
+                        steps,
+                        toScriptId,
+                        settings.Resume,
+                        progress: progress,
+                        cancellationToken: ct,
+                        offline: true)).ConfigureAwait(false);
+            }
 
             var header = plan.IsResume
                 ? $"[bold yellow]Resuming interrupted undo in {Markup.Escape(plan.RegistryName)}[/]"
                 : $"[bold yellow]Undo plan for {Markup.Escape(plan.RegistryName)} ({plan.Items.Count} migration(s), newest -> oldest)[/]";
             AnsiConsole.MarkupLine(header);
+
+            if (useOffline)
+            {
+                AnsiConsole.MarkupLine("[yellow]Offline mode:[/] database check skipped; reverting local files, snapshots, and runlist only.");
+            }
 
             var table = new Table()
                 .AddColumn("#")
@@ -197,9 +274,11 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
             for (var i = 0; i < plan.Items.Count; i++)
             {
                 var item = plan.Items[i];
-                var dbStatus = item.IsAppliedInDatabase
-                    ? "[yellow]Applied (will run .undo.sql)[/]"
-                    : "[grey]Unapplied (files & snapshot only)[/]";
+                var dbStatus = useOffline
+                    ? "[grey]Skipped (--offline)[/]"
+                    : item.IsAppliedInDatabase
+                        ? "[yellow]Applied (will run .undo.sql)[/]"
+                        : "[grey]Unapplied (files & snapshot only)[/]";
 
                 table.AddRow(
                     (i + 1).ToString(),
@@ -262,7 +341,7 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
 
             var result = await CliStatus.RunAsync(
                 $"Undoing {plan.Items.Count} migration(s) in {plan.RegistryName}...",
-                progress => manager.ExecuteUndoAsync(plan, progress: progress, cancellationToken: ct)).ConfigureAwait(false);
+                progress => manager.ExecuteUndoAsync(plan, progress: progress, cancellationToken: ct, offline: useOffline)).ConfigureAwait(false);
             AnsiConsole.MarkupLine($"[green]Successfully undid {result.UndoneScripts.Count} migration(s) in {Markup.Escape(result.RegistryName)}:[/]");
             foreach (var script in result.UndoneScripts)
             {
@@ -283,10 +362,6 @@ internal sealed class UndoCommand : AsyncCommand<UndoSettings>
             }
 
             return 1;
-        }
-        finally
-        {
-            await TargetAssemblyLoader.DisposeAsync(owner);
         }
     }
 }

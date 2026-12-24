@@ -446,7 +446,7 @@ internal sealed partial class MigrationUndoService
 
     private async Task<HashSet<Guid>> ReadAppliedIdsIfReachableAsync(bool allowOffline, CancellationToken ct)
     {
-        if (_options.ConnectionFactory is null)
+        if (allowOffline || _options.ConnectionFactory is null)
         {
             return [];
         }
@@ -462,9 +462,9 @@ internal sealed partial class MigrationUndoService
             var applied = await _historyStore.ReadAppliedAsync(conn, ct).ConfigureAwait(false);
             return applied.Select(a => a.ScriptId).ToHashSet();
         }
-        catch (Exception ex) when (allowOffline && ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return [];
+            throw new UndoDatabaseUnavailableException(ex.Message, ex);
         }
     }
 
@@ -776,4 +776,12 @@ internal sealed partial class MigrationUndoService
 
     [GeneratedRegex(@"ALTER\s+COLUMN\s+""?[^""\s]+""?\s+(?:SET\s+DATA\s+)?TYPE\s+(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex AlterColumnTypeRegex();
+}
+
+internal sealed class UndoDatabaseUnavailableException : InvalidOperationException
+{
+    public UndoDatabaseUnavailableException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
 }

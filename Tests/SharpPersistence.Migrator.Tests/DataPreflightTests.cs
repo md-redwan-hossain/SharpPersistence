@@ -194,7 +194,7 @@ public sealed class PostgresDataPreflightIntegrationTests(PostgresContainerFixtu
             var migrator = await CreatePgMigratorAsync(connStr, tempDir, ct);
 
             var dryEx = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => migrator.MigrateAsync(dryRun: true, skipPermissionCheck: true, progress: null, cancellationToken: ct));
+                () => migrator.MigrateAsync(new MigrateOptions { DryRun = true, SkipPermissionCheck = true }, progress: null, cancellationToken: ct));
             Assert.Contains("Data preflight failed (5 issue(s) found", dryEx.Message, StringComparison.Ordinal);
             Assert.Contains("required_col", dryEx.Message, StringComparison.Ordinal);
             Assert.Contains("code", dryEx.Message, StringComparison.Ordinal);
@@ -203,10 +203,10 @@ public sealed class PostgresDataPreflightIntegrationTests(PostgresContainerFixtu
             Assert.Contains("dup_key", dryEx.Message, StringComparison.Ordinal);
 
             var liveEx = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, progress: null, cancellationToken: ct));
+                () => migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true }, progress: null, cancellationToken: ct));
             Assert.Contains("Data preflight failed (5 issue(s) found", liveEx.Message, StringComparison.Ordinal);
 
-            var skipped = await migrator.MigrateAsync(dryRun: true, skipPermissionCheck: true, progress: null, skipDataCheck: true, cancellationToken: ct);
+            var skipped = await migrator.MigrateAsync(new MigrateOptions { DryRun = true, SkipPermissionCheck = true, SkipDataCheck = true }, progress: null, cancellationToken: ct);
             Assert.Single(skipped);
         }
         finally
@@ -252,7 +252,7 @@ public sealed class PostgresDataPreflightIntegrationTests(PostgresContainerFixtu
 
             var messages = new List<string>();
             var progress = new SyncProgress(messages);
-            var applied = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, progress: progress, cancellationToken: ct);
+            var applied = await migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true }, progress: progress, cancellationToken: ct);
             Assert.Single(applied);
             Assert.Contains(messages, static m => m.StartsWith("Warning:", StringComparison.Ordinal) && m.Contains("code", StringComparison.Ordinal));
         }

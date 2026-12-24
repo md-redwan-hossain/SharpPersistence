@@ -6,6 +6,7 @@ using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Services;
+using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Tests;
 
@@ -388,7 +389,7 @@ public sealed class OracleIntegrationTests
             Assert.False(doctorV2.HasErrors, string.Join(Environment.NewLine, doctorV2.DatabaseChecks.Select(c => $"{c.Severity}: {c.Message}")));
 
             // Step 3: Undo V2 -> drops Note column, drops functional index, deletes history row for id2
-            var undo2 = await mgr2.UndoAsync(nameof(OraUndoRegistry), steps: 1, cancellationToken: ct);
+            var undo2 = await mgr2.UndoAsync(new UndoOptions { RegistryName = nameof(OraUndoRegistry), Steps = 1 }, cancellationToken: ct);
             Assert.Single(undo2.UndoneScripts);
 
             var appliedAfterUndo2 = await mgr1.GetAppliedMigrationsAsync(ct);
@@ -396,7 +397,7 @@ public sealed class OracleIntegrationTests
             Assert.DoesNotContain(appliedAfterUndo2, a => a.ScriptId == id2);
 
             // Step 4: Undo V1 -> drops UndoTable, deletes history row for id1
-            var undo1 = await mgr1.UndoAsync(nameof(OraUndoRegistry), steps: 1, cancellationToken: ct);
+            var undo1 = await mgr1.UndoAsync(new UndoOptions { RegistryName = nameof(OraUndoRegistry), Steps = 1 }, cancellationToken: ct);
             Assert.Single(undo1.UndoneScripts);
 
             var appliedAfterUndo1 = await mgr1.GetAppliedMigrationsAsync(ct);

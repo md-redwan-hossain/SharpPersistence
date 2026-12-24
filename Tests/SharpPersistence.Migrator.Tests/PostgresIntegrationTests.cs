@@ -970,35 +970,35 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
 
             // Validation edge cases
             await Should.ThrowAsync<ArgumentException>(() =>
-                migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: 1, toScriptId: id1, cancellationToken: ct));
+                migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true, Steps = 1, ToScriptId = id1 }, cancellationToken: ct));
             await Should.ThrowAsync<ArgumentOutOfRangeException>(() =>
-                migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: 0, toScriptId: null, cancellationToken: ct));
+                migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true, Steps = 0 }, cancellationToken: ct));
             await Should.ThrowAsync<InvalidOperationException>(() =>
-                migrator.MigrateAsync(dryRun: true, skipPermissionCheck: true, steps: null, toScriptId: Guid.CreateVersion7(), cancellationToken: ct));
+                migrator.MigrateAsync(new MigrateOptions { DryRun = true, SkipPermissionCheck = true, ToScriptId = Guid.CreateVersion7() }, cancellationToken: ct));
 
             // Dry-run with --steps 1 previews only script 1
-            var dryStep1 = await migrator.MigrateAsync(dryRun: true, skipPermissionCheck: true, steps: 1, toScriptId: null, cancellationToken: ct);
+            var dryStep1 = await migrator.MigrateAsync(new MigrateOptions { DryRun = true, SkipPermissionCheck = true, Steps = 1 }, cancellationToken: ct);
             dryStep1.Count.ShouldBe(1);
             dryStep1[0].ShouldContain("step1.sql");
 
             // Apply --steps 1
-            var applied1 = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: 1, toScriptId: null, cancellationToken: ct);
+            var applied1 = await migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true, Steps = 1 }, cancellationToken: ct);
             applied1.Count.ShouldBe(1);
             applied1[0].ShouldContain("step1.sql");
             (await migrator.GetPendingMigrationsAsync(ct)).Count.ShouldBe(2);
 
             // Apply --to id1 (already applied) -> no-op
-            var alreadyApplied = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: null, toScriptId: id1, cancellationToken: ct);
+            var alreadyApplied = await migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true, ToScriptId = id1 }, cancellationToken: ct);
             alreadyApplied.ShouldBeEmpty();
 
             // Apply --to id2 -> applies only script 2, leaves script 3 pending
-            var applied2 = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, steps: null, toScriptId: id2, cancellationToken: ct);
+            var applied2 = await migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true, ToScriptId = id2 }, cancellationToken: ct);
             applied2.Count.ShouldBe(1);
             applied2[0].ShouldContain("step2.sql");
             (await migrator.GetPendingMigrationsAsync(ct)).Count.ShouldBe(1);
 
             // Resume without limit -> applies remaining script 3
-            var applied3 = await migrator.MigrateAsync(dryRun: false, skipPermissionCheck: true, cancellationToken: ct);
+            var applied3 = await migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true }, cancellationToken: ct);
             applied3.Count.ShouldBe(1);
             applied3[0].ShouldContain("step3.sql");
             (await migrator.GetPendingMigrationsAsync(ct)).ShouldBeEmpty();
