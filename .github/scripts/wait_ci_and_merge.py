@@ -7,7 +7,7 @@ from gh_cli import gh, gh_run
 
 def find_ci_run_for_commit(branch: str, commit_sha: str):
     raw = gh(
-        f'gh run list --workflow dotnet.yaml --branch "{branch}" '
+        f'gh run list --workflow dotnet-check.yaml --branch "{branch}" '
         f"--limit 20 --json headSha,status,conclusion"
     )
     runs = json.loads(raw)
@@ -29,7 +29,7 @@ def main() -> None:
 
         if run is None:
             if not dispatched:
-                gh_run(f'gh workflow run dotnet.yaml --ref "{branch}"')
+                gh_run(f'gh workflow run dotnet-check.yaml --ref "{branch}"')
                 dispatched = True
             print(f"waiting for CI on {commit_sha[:7]}")
             time.sleep(10)
