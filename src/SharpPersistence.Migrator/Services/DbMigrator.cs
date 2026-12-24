@@ -31,6 +31,8 @@ internal sealed partial class DbMigrator : IDbMigrator
     internal DbMigratorOptions Options => _options;
     internal MigrationScriptStore ScriptStore => _scriptStore;
     internal MigrationConnectionOpener ConnectionOpener => _connectionOpener;
+    internal string BuildUpdateChecksumSql(Guid scriptId, string checksumSha256) =>
+        _dialect.BuildUpdateChecksumSql(_options, scriptId, checksumSha256);
 
     public Task<IReadOnlyList<GeneratedMigrationItem>> GenerateAsync(
         string migrationName,

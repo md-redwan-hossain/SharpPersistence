@@ -663,6 +663,16 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
+    public string BuildUpdateChecksumSql(DbMigratorOptions options, Guid scriptId, string checksumSha256)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(checksumSha256);
+
+        var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
+        var escapedChecksum = EscapeLiteral(checksumSha256.Trim());
+        return $"""UPDATE {table} SET "checksum_sha256" = '{escapedChecksum}' WHERE "script_id" = '{scriptId:D}';""";
+    }
+
     public Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
         DbConnection conn,
         string? schemaFilter,

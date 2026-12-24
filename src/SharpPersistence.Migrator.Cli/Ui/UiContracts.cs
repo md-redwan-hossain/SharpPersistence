@@ -196,7 +196,10 @@ internal sealed record UiMigrationScriptStatusDto(
     DateTimeOffset? AppliedAt,
     int Order = 0,
     bool IsOverridden = false,
-    bool HasUndoSql = false);
+    bool HasUndoSql = false,
+    string? StoredChecksumSha256 = null,
+    string? CurrentChecksumSha256 = null,
+    string? UpdateChecksumSql = null);
 
 internal sealed record UiInvalidRoutineSummaryDto(
     int TotalCount,

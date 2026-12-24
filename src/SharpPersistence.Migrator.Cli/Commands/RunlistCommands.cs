@@ -1,3 +1,5 @@
+using System.Globalization;
+using SharpPersistence.Migrator.Services;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -11,45 +13,138 @@ internal sealed class RunlistShowCommand : AsyncCommand<RunlistShowSettings>
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
         try
         {
-            var runlist = manager.CreateRunlistManager();
-            var entries = runlist.ResolveEffectiveOrder();
-            if (entries.Count == 0)
-            {
-                AnsiConsole.MarkupLine("[grey]No migration scripts found.[/]");
-                return 0;
-            }
-
-            var display = settings.Recent is > 0 && settings.Recent.Value < entries.Count
-                ? entries.Skip(entries.Count - settings.Recent.Value).ToList()
-                : [.. entries];
-
-            var startIndex = entries.Count - display.Count + 1;
-
-            var table = new Table()
-                .AddColumn("#")
-                .AddColumn("Migration Script ID")
-                .AddColumn("Registry")
-                .AddColumn("Script")
-                .AddColumn("Override");
-
-            for (var i = 0; i < display.Count; i++)
-            {
-                var e = display[i];
-                table.AddRow(
-                    (startIndex + i).ToString(),
-                    $"[grey]{e.Id:N}[/]",
-                    Markup.Escape(e.RegistryName),
-                    Markup.Escape(e.ScriptName),
-                    e.IsOverridden ? "[yellow]yes[/]" : "[grey]-[/]");
-            }
-
-            AnsiConsole.Write(table);
-            return 0;
+            return await ExecuteWithManagerAsync(manager, settings, ct).ConfigureAwait(false);
         }
         finally
         {
             await TargetAssemblyLoader.DisposeAsync(owner);
         }
+    }
+
+    internal static async Task<int> ExecuteWithManagerAsync(
+        DbMigrator manager,
+        RunlistShowSettings settings,
+        CancellationToken ct,
+        IAnsiConsole? console = null)
+    {
+        var output = console ?? AnsiConsole.Console;
+        var runlist = manager.CreateRunlistManager();
+        var entries = runlist.ResolveEffectiveOrder();
+        if (entries.Count == 0)
+        {
+            output.MarkupLine("[grey]No migration scripts found.[/]");
+            return 0;
+        }
+
+        var indexed = FilterEntries(entries, settings.ScriptFilter, settings.Recent);
+        if (indexed.Count == 0 && !string.IsNullOrWhiteSpace(settings.ScriptFilter))
+        {
+            var message = $"No migration scripts matched '--script {settings.ScriptFilter.Trim()}'.";
+            if (console is null)
+            {
+                CliEnvironment.WriteError(message);
+            }
+            else
+            {
+                output.MarkupLine($"[red]Error:[/] {Markup.Escape(message)}");
+            }
+
+            return 1;
+        }
+
+        string[]? checksums = null;
+        if (settings.ShowChecksums)
+        {
+            checksums = new string[indexed.Count];
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, indexed.Count),
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
+                    CancellationToken = ct
+                },
+                async (idx, token) =>
+                {
+                    checksums[idx] = await MigrationScriptStore.ComputeFileSha256Async(indexed[idx].Entry.FullPath, token).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+        }
+
+        var table = new Table()
+            .AddColumn("#")
+            .AddColumn("Migration Script ID")
+            .AddColumn("Registry")
+            .AddColumn("Script")
+            .AddColumn("Override");
+
+        if (settings.ShowChecksums)
+        {
+            table.AddColumn("SHA-256");
+        }
+
+        for (var i = 0; i < indexed.Count; i++)
+        {
+            var (order, e) = indexed[i];
+            var cells = new List<string>(checksums is not null ? 6 : 5)
+            {
+                order.ToString(CultureInfo.InvariantCulture),
+                $"[grey]{e.Id:N}[/]",
+                Markup.Escape(e.RegistryName),
+                Markup.Escape(e.ScriptName),
+                e.IsOverridden ? "[yellow]yes[/]" : "[grey]-[/]"
+            };
+            if (checksums is not null)
+            {
+                cells.Add(Markup.Escape(checksums[i]));
+            }
+
+            table.AddRow(cells.ToArray());
+        }
+
+        output.Write(table);
+
+        if (checksums is not null && !string.IsNullOrWhiteSpace(settings.ScriptFilter))
+        {
+            output.WriteLine();
+            for (var i = 0; i < indexed.Count; i++)
+            {
+                var e = indexed[i].Entry;
+                var updateSql = manager.BuildUpdateChecksumSql(e.Id, checksums[i]);
+                output.MarkupLine($"[bold]{Markup.Escape(e.RegistryName)}/{Markup.Escape(e.ScriptName)}[/]");
+                output.MarkupLine($"  [grey]SHA-256:[/]    {Markup.Escape(checksums[i])}");
+                output.MarkupLine($"  [grey]Update SQL:[/] [cyan]{Markup.Escape(updateSql)}[/]");
+            }
+        }
+
+        return 0;
+    }
+
+    internal static List<(int Order, RunlistScriptEntry Entry)> FilterEntries(
+        IReadOnlyList<RunlistScriptEntry> entries,
+        string? scriptFilter,
+        int? recent)
+    {
+        var indexed = entries
+            .Select(static (entry, idx) => (Order: idx + 1, Entry: entry))
+            .ToList();
+
+        if (!string.IsNullOrWhiteSpace(scriptFilter))
+        {
+            var term = scriptFilter.Trim();
+            indexed = indexed
+                .Where(item =>
+                    item.Entry.Id.ToString("N").Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    item.Entry.Id.ToString("D").Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    item.Entry.ScriptName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    $"{item.Entry.RegistryName}/{item.Entry.ScriptName}".Contains(term, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        if (recent is > 0 && recent.Value < indexed.Count)
+        {
+            indexed = indexed.Skip(indexed.Count - recent.Value).ToList();
+        }
+
+        return indexed;
     }
 }
 

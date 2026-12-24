@@ -196,6 +196,13 @@ export const UiRunlistSchema = z.object({
   registryCounts: z.record(z.string(), z.number()).nullable().optional(),
 });
 
+export const UiSqlMetaSchema = z.object({
+  totalBytes: z.number(),
+  totalLines: z.number(),
+  fileName: z.string(),
+  checksumSha256: z.string().nullable().optional(),
+});
+
 export const UiMigrationScriptStatusSchema = z.object({
   id: z.string(),
   registryName: z.string(),
@@ -206,6 +213,9 @@ export const UiMigrationScriptStatusSchema = z.object({
   order: z.number().default(0),
   isOverridden: z.boolean().default(false),
   hasUndoSql: z.boolean().default(false),
+  storedChecksumSha256: z.string().nullable().optional(),
+  currentChecksumSha256: z.string().nullable().optional(),
+  updateChecksumSql: z.string().nullable().optional(),
 });
 
 export const UiMigrationStatusSchema = z.object({

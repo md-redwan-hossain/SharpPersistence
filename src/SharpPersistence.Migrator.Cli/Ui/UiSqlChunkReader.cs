@@ -8,7 +8,8 @@ namespace SharpPersistence.Migrator.Cli.Ui;
 internal sealed record UiSqlMetaDto(
     long TotalBytes,
     int TotalLines,
-    string FileName);
+    string FileName,
+    string? ChecksumSha256 = null);
 
 internal sealed record UiSqlChunkDto(
     int LineOffset,

@@ -51,15 +51,33 @@ internal sealed class MigrationScriptStore
             async (idx, token) =>
             {
                 var (scriptId, registryName, scriptName, fullPath) = discovered[idx];
+                var checksum = await ComputeFileSha256Async(fullPath, token).ConfigureAwait(false);
                 if (appliedMap.TryGetValue(scriptId, out var record))
                 {
-                    var checksum = await ComputeFileSha256Async(fullPath, token).ConfigureAwait(false);
                     var mismatch = !string.Equals(record.ChecksumSha256, checksum, StringComparison.OrdinalIgnoreCase);
-                    items[idx] = new MigrationStatusItem(scriptId, registryName, scriptName, fullPath, true, mismatch, record.AppliedAt);
+                    items[idx] = new MigrationStatusItem(
+                        scriptId,
+                        registryName,
+                        scriptName,
+                        fullPath,
+                        true,
+                        mismatch,
+                        record.AppliedAt,
+                        record.ChecksumSha256,
+                        checksum);
                 }
                 else
                 {
-                    items[idx] = new MigrationStatusItem(scriptId, registryName, scriptName, fullPath, false, false, null);
+                    items[idx] = new MigrationStatusItem(
+                        scriptId,
+                        registryName,
+                        scriptName,
+                        fullPath,
+                        false,
+                        false,
+                        null,
+                        null,
+                        checksum);
                 }
             }).ConfigureAwait(false);
 

@@ -255,8 +255,9 @@ Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jso
 ```
 
 ```powershell
-# Print effective execution order (including override flags; optionally pass --recent <N>)
+# Print effective execution order (including override flags; optionally pass --recent <N>, --checksums, or --script <ID_OR_NAME>)
 db-migrator runlist show --project DbMigrator/DbMigrator.csproj
+db-migrator runlist show --project DbMigrator/DbMigrator.csproj --checksums --script changed_tbl_name
 
 # Prefix any unprefixed .sql files with a 32-char UUIDv7 and update db-migrator-runlist.jsonc
 # (--prune also removes orphaned DbMigrator/Snapshots/_undo/<id>.undo.json files; --dry-run previews changes)
@@ -265,7 +266,7 @@ db-migrator runlist sync --project DbMigrator/DbMigrator.csproj
 
 ### `status`, `pending-scripts`, & `pending-model-changes`
 
-- **`status`** inspects applied vs. pending migration scripts against the database history table, checks applied scripts for SHA-256 checksum mismatches, and displays `Applied At (Local)` in 12-hour local PC time with each timestamp's UTC offset.
+- **`status`** inspects applied vs. pending migration scripts against the database history table, checks applied scripts for SHA-256 checksum mismatches (printing DB vs. disk hashes plus a dialect-aware `UPDATE` SQL snippet whenever a mismatch is detected; pass `--show-checksums` to show SHA-256 hashes for all scripts), and displays `Applied At (Local)` in 12-hour local PC time with each timestamp's UTC offset.
 - **`pending-scripts`** lists `.sql` scripts in the runlist that have not yet been applied to the database (pass `--fail` to return exit code `1` in deploy/CD gates).
 - **`pending-model-changes`** compares compiled C# entity registries against local `DbMigrator/Snapshots/*.json` **offline** (no database connection required) to catch forgotten `db-migrator generate` runs (pass `--fail` for PR CI gates and `--show-sql` to preview the SQL diff).
 

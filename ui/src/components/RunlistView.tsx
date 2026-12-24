@@ -5,6 +5,7 @@ import {
   fetchValidatedJson,
   UiMigrationStatusSchema,
   UiRunlistSchema,
+  UiSqlMetaSchema,
   type UiMigrationScriptStatus,
   type UiMigrationStatus,
   type UiRunlist,
@@ -15,6 +16,7 @@ import { Button } from "./ui/button";
 import { Card, CardContent } from "./ui/card";
 import { Combobox } from "./ui/combobox";
 import { Input } from "./ui/input";
+import { CopyInlineButton } from "./adapt/CopyInlineButton";
 import { ChunkedSqlViewer } from "./ChunkedSqlViewer";
 import { RunlistDdlPanel } from "./RunlistDdlPanel";
 
@@ -391,6 +393,34 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
     return rows[0] ?? null;
   }, [rows, selectedId]);
 
+  const [fetchedChecksum, setFetchedChecksum] = useState<{ id: string; sha256: string | null } | null>(null);
+  const liveChecksum = activeScript?.live?.currentChecksumSha256 ?? null;
+
+  useEffect(() => {
+    if (!activeScript || liveChecksum) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const targetId = activeScript.id;
+    fetchValidatedJson(API_ROUTES.runlistSqlMeta(targetId), UiSqlMetaSchema, controller.signal)
+      .then((meta) => {
+        if (!controller.signal.aborted) {
+          setFetchedChecksum({ id: targetId, sha256: meta.checksumSha256 ?? null });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFetchedChecksum({ id: targetId, sha256: null });
+        }
+      });
+
+    return () => controller.abort();
+  }, [activeScript, liveChecksum]);
+
+  const activeChecksum =
+    liveChecksum ?? (activeScript && fetchedChecksum?.id === activeScript.id ? fetchedChecksum.sha256 : null);
+
   const effectiveDetailTab: "up" | "undo" | "ddl" =
     detailTab === "undo" && !activeScript?.hasUndoSql ? "up" : detailTab;
 
@@ -649,9 +679,40 @@ export function RunlistView({ migrationStatus, onMigrationStatusLoaded }: Props)
                       </Badge>
                     );
                   })()}
+                  {activeChecksum && (
+                    <span className="inline-flex items-center gap-1.5" title={`SHA-256: ${activeChecksum}`}>
+                      <span className="text-[11px] font-mono text-muted-foreground">
+                        sha256:{activeChecksum.slice(0, 12)}...
+                      </span>
+                      <CopyInlineButton text={activeChecksum} label="Copy SHA-256" />
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
+            {activeScript.live?.hasChecksumMismatch && (
+              <div className="px-4 sm:px-5 py-2.5 border-b border-destructive/30 bg-destructive/10 text-xs space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-destructive inline-flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    Applied script checksum mismatch
+                  </span>
+                  {activeScript.live.updateChecksumSql && (
+                    <CopyInlineButton text={activeScript.live.updateChecksumSql} label="Copy UPDATE SQL" />
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-[11px]">
+                  <div className="truncate" title={activeScript.live.storedChecksumSha256 ?? ""}>
+                    <span className="text-muted-foreground font-sans mr-1">DB Hash:</span>
+                    <span>{activeScript.live.storedChecksumSha256 ?? "-"}</span>
+                  </div>
+                  <div className="truncate" title={activeScript.live.currentChecksumSha256 ?? ""}>
+                    <span className="text-muted-foreground font-sans mr-1">Disk Hash:</span>
+                    <span>{activeScript.live.currentChecksumSha256 ?? "-"}</span>
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="px-4 sm:px-5 py-2 border-b border-border bg-muted/20">
               <div className="inline-flex max-w-full overflow-x-auto items-center rounded-md bg-muted p-0.5 border border-border">
                 <button

@@ -82,6 +82,7 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         Guid scriptId,
         CancellationToken ct,
         DbTransaction? transaction = null);
+    string BuildUpdateChecksumSql(DbMigratorOptions options, Guid scriptId, string checksumSha256);
     Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(DbConnection conn, string? schemaFilter, string? tableFilter, CancellationToken ct);
     Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
         DbConnection conn,

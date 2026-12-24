@@ -130,6 +130,7 @@ export const API_ROUTES = {
     return qs ? `/api/runlist?${qs}` : "/api/runlist";
   },
   runlistSql: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/sql`,
+  runlistSqlMeta: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/sql/meta`,
   runlistSqlChunk: (scriptId: string, offset: number, lines: number) =>
     `/api/runlist/${encodeURIComponent(scriptId)}/sql/chunk?offset=${offset}&lines=${lines}`,
   runlistSqlRaw: (scriptId: string) => `/api/runlist/${encodeURIComponent(scriptId)}/sql/raw`,
