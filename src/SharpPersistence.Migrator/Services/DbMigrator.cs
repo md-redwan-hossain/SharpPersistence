@@ -1170,7 +1170,7 @@ internal sealed partial class DbMigrator : IDbMigrator
         public string SqlSnippet { get; } = sqlSnippet;
     }
 
-    [GeneratedRegex(@"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""(?:""""|[^""])+""|[A-Za-z_][A-Za-z0-9_$]*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"((?:""|[^"])+)"|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:""|[^"])+)"|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:"(?:""|[^"])+"|[A-Za-z_][A-Za-z0-9_$]*)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ConcurrentIndexTargetRegex();
 }
 

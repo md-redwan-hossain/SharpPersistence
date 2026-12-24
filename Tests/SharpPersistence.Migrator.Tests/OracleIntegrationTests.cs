@@ -142,7 +142,7 @@ public sealed class OracleIntegrationTests
             foreach (var table in new[] { ItemTable, CatTable })
             {
                 await using var dropCmd = conn.CreateCommand();
-                dropCmd.CommandText = $"BEGIN EXECUTE IMMEDIATE 'DROP TABLE \"{table}\" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;";
+                dropCmd.CommandText = $"""BEGIN EXECUTE IMMEDIATE 'DROP TABLE "{table}" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;""";
                 await dropCmd.ExecuteNonQueryAsync();
             }
 
@@ -150,7 +150,7 @@ public sealed class OracleIntegrationTests
             {
                 await using var delCmd = conn.CreateCommand();
                 delCmd.BindByName = true;
-                delCmd.CommandText = $"BEGIN DELETE FROM \"{DbMigratorConsts.HistoryTableName}\" WHERE \"script_id\" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;";
+                delCmd.CommandText = $"""BEGIN DELETE FROM "{DbMigratorConsts.HistoryTableName}" WHERE "script_id" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;""";
                 delCmd.Parameters.Add("id", id.ToString("N"));
                 await delCmd.ExecuteNonQueryAsync();
             }
@@ -230,7 +230,7 @@ public sealed class OracleIntegrationTests
                     $"ALTER TABLE \"{ItemTable}\" DROP CONSTRAINT \"{ItemCatFk}\"",
                     $"DROP INDEX \"{ItemCatIx}\"",
                     $"ALTER TABLE \"{ItemTable}\" DROP CONSTRAINT \"{ItemPriceCk}\"",
-                    $"ALTER TABLE \"{ItemTable}\" ADD \"DRIFT_EXTRA_COL\" VARCHAR2(50)"
+                    $"""ALTER TABLE "{ItemTable}" ADD "DRIFT_EXTRA_COL" VARCHAR2(50)"""
                 })
                 {
                     await using var cmd = conn.CreateCommand();
@@ -344,7 +344,7 @@ public sealed class OracleIntegrationTests
                 await conn.OpenAsync();
                 await using (var dropCmd = conn.CreateCommand())
                 {
-                    dropCmd.CommandText = $"BEGIN EXECUTE IMMEDIATE 'DROP TABLE \"{UndoTable}\" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;";
+                    dropCmd.CommandText = $"""BEGIN EXECUTE IMMEDIATE 'DROP TABLE "{UndoTable}" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;""";
                     await dropCmd.ExecuteNonQueryAsync();
                 }
 
@@ -352,7 +352,7 @@ public sealed class OracleIntegrationTests
                 {
                     await using var delCmd = conn.CreateCommand();
                     delCmd.BindByName = true;
-                    delCmd.CommandText = $"BEGIN DELETE FROM \"{DbMigratorConsts.HistoryTableName}\" WHERE \"script_id\" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;";
+                    delCmd.CommandText = $"""BEGIN DELETE FROM "{DbMigratorConsts.HistoryTableName}" WHERE "script_id" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;""";
                     delCmd.Parameters.Add("id", id.ToString("N"));
                     await delCmd.ExecuteNonQueryAsync();
                 }

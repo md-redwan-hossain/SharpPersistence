@@ -209,7 +209,7 @@ public sealed class ModelCreationPhaseAndReviewRegressionTests
     [Fact]
     public void ScriptRepairService_WrapOracleIdempotent_PreservesSurrogatePairAcross7500CharChunkBoundary()
     {
-        const string prefix = "CREATE TABLE \"BIG_TBL\" (\"ID\" NUMBER(10) PRIMARY KEY) /* ";
+        const string prefix = """CREATE TABLE "BIG_TBL" ("ID" NUMBER(10) PRIMARY KEY) /* """;
         var padToBoundary = new string('A', 7499 - prefix.Length);
         const string surrogatePair = "\uD83D\uDE00"; // starts at index 7499, straddling the 7500-char boundary
         var tail = new string('B', 25000) + " */";

@@ -69,7 +69,7 @@ internal sealed partial class SqlMigratorUserSettings : CliSettingsBase
 
         if (Password is not null && (Password.Contains('"') || Password.Contains('\r') || Password.Contains('\n')))
         {
-            return ValidationResult.Error("Option --password cannot contain double quotes (\") or newline characters.");
+            return ValidationResult.Error("""Option --password cannot contain double quotes (") or newline characters.""");
         }
 
         return ValidationResult.Success();
@@ -229,7 +229,7 @@ internal sealed class SqlCrudUserSettings : CliSettingsBase
 
         if (Password is not null && (Password.Contains('"') || Password.Contains('\r') || Password.Contains('\n')))
         {
-            return ValidationResult.Error("Option --password cannot contain double quotes (\") or newline characters.");
+            return ValidationResult.Error("""Option --password cannot contain double quotes (") or newline characters.""");
         }
 
         return ValidationResult.Success();

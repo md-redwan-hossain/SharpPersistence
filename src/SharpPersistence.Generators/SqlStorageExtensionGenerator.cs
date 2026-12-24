@@ -333,7 +333,7 @@ public sealed class SqlStorageExtensionGenerator : IIncrementalGenerator
                 }
 
                 sb.AppendLine($"    public static string {item.MethodName}(this global::{ParsedSqlStorageMetadataName} storage)");
-                sb.AppendLine($"        => storage[\"{escapedTagLiteral}\"];");
+                sb.AppendLine($"""        => storage["{escapedTagLiteral}"];""");
             }
 
             sb.AppendLine("}");

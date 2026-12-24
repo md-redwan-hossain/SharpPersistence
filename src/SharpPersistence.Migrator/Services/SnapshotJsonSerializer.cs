@@ -248,14 +248,14 @@ internal static class SnapshotJsonSerializer
         }
 
         var nl = snapshotJson.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        var tablesKey = $"{nl}  \"tables\":";
+        var tablesKey = $"""{nl}  "tables":""";
         var tablesIdx = snapshotJson.IndexOf(tablesKey, StringComparison.Ordinal);
         var tailStart = tablesIdx >= 0 ? Math.Max(tablesIdx, snapshotJson.Length - 256) : 0;
         if (tablesIdx >= 0 &&
             snapshotJson.AsSpan(tailStart).IndexOf("\"lastScriptId\":", StringComparison.Ordinal) < 0)
         {
             var headerSlice = snapshotJson.AsSpan(0, tablesIdx);
-            var existingKey = $"{nl}  \"lastScriptId\":";
+            var existingKey = $"""{nl}  "lastScriptId":""";
             var existingIdx = headerSlice.IndexOf(existingKey, StringComparison.Ordinal);
 
             if (existingIdx >= 0)
@@ -272,7 +272,7 @@ internal static class SnapshotJsonSerializer
                     var encoded = JsonSerializer.Serialize(lastScriptId, Options);
                     return string.Concat(
                         snapshotJson.AsSpan(0, existingIdx),
-                        $"{nl}  \"lastScriptId\": {encoded}{comma}",
+                        $"""{nl}  "lastScriptId": {encoded}{comma}""",
                         snapshotJson.AsSpan(lineEnd));
                 }
             }
@@ -287,7 +287,7 @@ internal static class SnapshotJsonSerializer
                 var encoded = JsonSerializer.Serialize(lastScriptId, Options);
                 return string.Concat(
                     snapshotJson.AsSpan(0, insertIdx),
-                    $"{nl}  \"lastScriptId\": {encoded},",
+                    $"""{nl}  "lastScriptId": {encoded},""",
                     snapshotJson.AsSpan(insertIdx));
             }
         }
@@ -305,13 +305,13 @@ internal static class SnapshotJsonSerializer
     private static int FindInsertIndexAfterLastScriptId(string snapshotJson, int tablesIdx, string nl)
     {
         var header = snapshotJson.AsSpan(0, tablesIdx);
-        var seqIdx = header.IndexOf($"{nl}  \"sequences\":", StringComparison.Ordinal);
+        var seqIdx = header.IndexOf($"""{nl}  "sequences":""", StringComparison.Ordinal);
         if (seqIdx >= 0)
         {
             return seqIdx;
         }
 
-        var verIdx = header.IndexOf($"{nl}  \"snapshotVersion\":", StringComparison.Ordinal);
+        var verIdx = header.IndexOf($"""{nl}  "snapshotVersion":""", StringComparison.Ordinal);
         if (verIdx >= 0)
         {
             return verIdx;

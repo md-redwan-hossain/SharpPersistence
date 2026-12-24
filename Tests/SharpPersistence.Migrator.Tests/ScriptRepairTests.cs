@@ -122,7 +122,7 @@ public sealed class ScriptRepairTests
         var ts = new DateTimeOffset(2026, 11, 30, 14, 25, 18, TimeSpan.Zero);
         var stmt = new UiDdlStatementDto(
             0, "CREATE", "Index", "sales", null, "ix_orders_note", "sales.ix_orders_note",
-            "CREATE INDEX IF NOT EXISTS \"ix_orders_note\" ON \"sales\".\"orders\" (\"note\");");
+            """CREATE INDEX IF NOT EXISTS "ix_orders_note" ON "sales"."orders" ("note");""");
 
         var entry = new MissingDdlEntry(
             id,
@@ -160,7 +160,7 @@ public sealed class ScriptRepairTests
     {
         var pgFk = new UiDdlStatementDto(
             0, "ADD", "Constraint", "sales", "orders", "fk_orders_customer", "fk_orders_customer",
-            "ALTER TABLE \"sales\".\"orders\" ADD CONSTRAINT \"fk_orders_customer\" FOREIGN KEY (\"customer_id\") REFERENCES \"sales\".\"customers\" (\"id\");");
+            """ALTER TABLE "sales"."orders" ADD CONSTRAINT "fk_orders_customer" FOREIGN KEY ("customer_id") REFERENCES "sales"."customers" ("id");""");
 
         var pgWrapped = ScriptRepairService.EnsureIdempotentSql(pgFk, SqlDialect.PostgreSql);
         pgWrapped.ShouldStartWith("DO $$");
@@ -169,7 +169,7 @@ public sealed class ScriptRepairTests
 
         var pgConcurrent = new UiDdlStatementDto(
             0, "CREATE", "Index", "sales", null, "ix_orders_note", "sales.ix_orders_note",
-            "CREATE INDEX CONCURRENTLY \"ix_orders_note\" ON \"sales\".\"orders\" (\"note\");");
+            """CREATE INDEX CONCURRENTLY "ix_orders_note" ON "sales"."orders" ("note");""");
 
         var pgConcurrentWrapped = ScriptRepairService.EnsureIdempotentSql(pgConcurrent, SqlDialect.PostgreSql);
         pgConcurrentWrapped.ShouldContain("CREATE INDEX CONCURRENTLY IF NOT EXISTS");
@@ -177,7 +177,7 @@ public sealed class ScriptRepairTests
 
         var oraFk = new UiDdlStatementDto(
             0, "ADD", "Constraint", "SALES", "ORDERS", "FK_ORDERS_CUSTOMER", "FK_ORDERS_CUSTOMER",
-            "ALTER TABLE \"SALES\".\"ORDERS\" ADD CONSTRAINT \"FK_ORDERS_CUSTOMER\" FOREIGN KEY (\"CUSTOMER_ID\") REFERENCES \"SALES\".\"CUSTOMERS\" (\"ID\");");
+            """ALTER TABLE "SALES"."ORDERS" ADD CONSTRAINT "FK_ORDERS_CUSTOMER" FOREIGN KEY ("CUSTOMER_ID") REFERENCES "SALES"."CUSTOMERS" ("ID");""");
 
         var oraWrapped = ScriptRepairService.EnsureIdempotentSql(oraFk, SqlDialect.Oracle);
         oraWrapped.ShouldStartWith("DECLARE");
@@ -191,7 +191,7 @@ public sealed class ScriptRepairTests
     {
         var pgPascalTable = new UiDdlStatementDto(
             0, "CREATE", "Table", "Sales", "Orders", "Orders", "Sales.Orders",
-            "CREATE TABLE \"Sales\".\"Orders\" (\"Id\" bigint PRIMARY KEY);");
+            """CREATE TABLE "Sales"."Orders" ("Id" bigint PRIMARY KEY);""");
 
         var pgTableWrapped = ScriptRepairService.EnsureIdempotentSql(pgPascalTable, SqlDialect.PostgreSql);
         pgTableWrapped.ShouldContain("table_schema IN ('Sales', 'sales')");
@@ -199,7 +199,7 @@ public sealed class ScriptRepairTests
 
         var pgFk = new UiDdlStatementDto(
             0, "ADD", "Constraint", "Sales", "Orders", "FK_Orders_Customer", "FK_Orders_Customer",
-            "ALTER TABLE \"Sales\".\"Orders\" ADD CONSTRAINT \"FK_Orders_Customer\" FOREIGN KEY (\"CustomerId\") REFERENCES \"Sales\".\"Customers\" (\"Id\");");
+            """ALTER TABLE "Sales"."Orders" ADD CONSTRAINT "FK_Orders_Customer" FOREIGN KEY ("CustomerId") REFERENCES "Sales"."Customers" ("Id");""");
 
         var pgFkWrapped = ScriptRepairService.EnsureIdempotentSql(pgFk, SqlDialect.PostgreSql);
         pgFkWrapped.ShouldContain("cl.relname IN ('Orders', 'orders')");
@@ -216,7 +216,7 @@ public sealed class ScriptRepairTests
 
         var oraLowerTable = new UiDdlStatementDto(
             0, "CREATE", "Table", "sales", "orders", "orders", "sales.orders",
-            "CREATE TABLE \"sales\".\"orders\" (\"id\" NUMBER(19) PRIMARY KEY);");
+            """CREATE TABLE "sales"."orders" ("id" NUMBER(19) PRIMARY KEY);""");
 
         var oraWrapped = ScriptRepairService.EnsureIdempotentSql(oraLowerTable, SqlDialect.Oracle);
         oraWrapped.ShouldContain("OWNER IN ('sales', 'SALES') AND TABLE_NAME IN ('orders', 'ORDERS')");
@@ -244,12 +244,12 @@ public sealed class ScriptRepairTests
             var scriptId = Guid.CreateVersion7();
             await File.WriteAllTextAsync(
                 Path.Combine(regDir, $"{scriptId:N}_20261130142518_Initial.sql"),
-                "CREATE TABLE IF NOT EXISTS \"sales\".\"orders\" (\"id\" bigint PRIMARY KEY);",
+                """CREATE TABLE IF NOT EXISTS "sales"."orders" ("id" bigint PRIMARY KEY);""",
                 TestContext.Current.CancellationToken);
 
             await File.WriteAllTextAsync(
                 Path.Combine(repairsDir, "20261201185803_RestoreFk_a1b2c3d4.sql"),
-                "CREATE INDEX IF NOT EXISTS \"ix_orders_id\" ON \"sales\".\"orders\" (\"id\");",
+                """CREATE INDEX IF NOT EXISTS "ix_orders_id" ON "sales"."orders" ("id");""",
                 TestContext.Current.CancellationToken);
 
             var options = new DbMigratorOptions();

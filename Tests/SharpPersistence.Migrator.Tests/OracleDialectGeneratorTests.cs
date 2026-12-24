@@ -63,7 +63,7 @@ public sealed class OracleDialectGeneratorTests
 
         var sql = generator.GenerateSql([new AlterColumnOp(null, "USERS", oldCol, newCol)]);
 
-        Assert.Contains("MODIFY (\"NAME\" VARCHAR2(100))", sql);
+        Assert.Contains("""MODIFY ("NAME" VARCHAR2(100))""", sql);
         Assert.DoesNotContain("NOT NULL", sql);
     }
 
@@ -119,13 +119,13 @@ public sealed class OracleDialectGeneratorTests
             generator.GenerateSql([new AlterColumnOp(null, "USERS", oldIdentity, newIdentity)]));
 
         var dropIdSql = generator.GenerateSql([new AlterColumnOp(null, "USERS", newIdentity, oldIdentity)]);
-        Assert.Contains("MODIFY (\"ID\" DROP IDENTITY)", dropIdSql);
+        Assert.Contains("""MODIFY ("ID" DROP IDENTITY)""", dropIdSql);
 
         var oldComputed = new ColumnSchema { ColumnName = "TOTAL", SqlType = "NUMBER(18,2)", IsNullable = false, ComputedColumnSql = "\"A\" + \"B\"" };
         var newComputed = new ColumnSchema { ColumnName = "TOTAL", SqlType = "NUMBER(18,2)", IsNullable = false, ComputedColumnSql = "\"A\" + \"B\" + \"C\"" };
         var compSql = generator.GenerateSql([new AlterColumnOp(null, "USERS", oldComputed, newComputed)]);
         Assert.Contains("DROP COLUMN \"TOTAL\"", compSql);
-        Assert.Contains("GENERATED ALWAYS AS (\"A\" + \"B\" + \"C\") VIRTUAL", compSql);
+        Assert.Contains("""GENERATED ALWAYS AS ("A" + "B" + "C") VIRTUAL""", compSql);
     }
 
     [Fact]
@@ -184,9 +184,9 @@ public sealed class OracleDialectGeneratorTests
         ]);
 
         Assert.DoesNotContain("DEFAULT 0", sql);
-        Assert.Contains("MODIFY (\"ID\" NUMBER(19))", sql);
+        Assert.Contains("""MODIFY ("ID" NUMBER(19))""", sql);
         Assert.DoesNotContain("DROP COLUMN \"AMOUNT\"", sql);
-        Assert.Contains("MODIFY (\"AMOUNT\" NUMBER(18,2))", sql);
+        Assert.Contains("""MODIFY ("AMOUNT" NUMBER(18,2))""", sql);
     }
 
     [Fact]
@@ -264,9 +264,9 @@ public sealed class OracleDialectGeneratorTests
             new ColumnSchema { ColumnName = "REGION", SqlType = "NVARCHAR2(50)", IsNullable = false, IsNotValid = true });
 
         var phase1Sql = generator.GenerateSql([addCheck, addFk, addNotNull]);
-        Assert.Contains("CHECK (\"AMOUNT\" > 0) ENABLE NOVALIDATE", phase1Sql);
-        Assert.Contains("REFERENCES \"CUSTOMERS\" (\"ID\") ENABLE NOVALIDATE", phase1Sql);
-        Assert.Contains("MODIFY (\"REGION\" CONSTRAINT \"NN_ORDERS_REGION\" NOT NULL ENABLE NOVALIDATE)", phase1Sql);
+        Assert.Contains("""CHECK ("AMOUNT" > 0) ENABLE NOVALIDATE""", phase1Sql);
+        Assert.Contains("""REFERENCES "CUSTOMERS" ("ID") ENABLE NOVALIDATE""", phase1Sql);
+        Assert.Contains("""MODIFY ("REGION" CONSTRAINT "NN_ORDERS_REGION" NOT NULL ENABLE NOVALIDATE)""", phase1Sql);
 
         var validateFk = new ValidateConstraintOp(null, "ORDERS", "FK_ORDERS_CUSTOMER");
         var validateNotNull = new AlterColumnOp(
@@ -276,8 +276,8 @@ public sealed class OracleDialectGeneratorTests
             new ColumnSchema { ColumnName = "REGION", SqlType = "NVARCHAR2(50)", IsNullable = false, IsNotValid = false });
 
         var phase2Sql = generator.GenerateSql([validateFk, validateNotNull]);
-        Assert.Contains("MODIFY CONSTRAINT \"FK_ORDERS_CUSTOMER\" ENABLE VALIDATE", phase2Sql);
-        Assert.Contains("MODIFY CONSTRAINT \"NN_ORDERS_REGION\" ENABLE VALIDATE", phase2Sql);
+        Assert.Contains("""MODIFY CONSTRAINT "FK_ORDERS_CUSTOMER" ENABLE VALIDATE""", phase2Sql);
+        Assert.Contains("""MODIFY CONSTRAINT "NN_ORDERS_REGION" ENABLE VALIDATE""", phase2Sql);
     }
 
     [Fact]
@@ -321,7 +321,7 @@ public sealed class OracleDialectGeneratorTests
         // VARCHAR2(50) guarded by ALL_TAB_COLUMNS + CHAR_LENGTH = 50; type + new default combined atomically into a single MODIFY
         const string codeTypeGuard = "FROM ALL_TAB_COLUMNS WHERE OWNER = 'ACM' AND TABLE_NAME = 'USERS' AND COLUMN_NAME = 'CODE' AND NOT (DATA_TYPE = 'VARCHAR2' AND CHAR_LENGTH = 50);";
         var codeGuardPos = sql.IndexOf(codeTypeGuard, StringComparison.Ordinal);
-        var modifyCodePos = sql.IndexOf("EXECUTE IMMEDIATE 'ALTER TABLE \"ACM\".\"USERS\" MODIFY (\"CODE\" VARCHAR2(50) DEFAULT ''NEW'')';", StringComparison.Ordinal);
+        var modifyCodePos = sql.IndexOf("""EXECUTE IMMEDIATE 'ALTER TABLE "ACM"."USERS" MODIFY ("CODE" VARCHAR2(50) DEFAULT ''NEW'')';""", StringComparison.Ordinal);
         Assert.True(codeGuardPos >= 0 && codeGuardPos < modifyCodePos);
 
         // VARCHAR2(50 BYTE) guarded by DATA_LENGTH + CHAR_USED = 'B'
@@ -334,11 +334,11 @@ public sealed class OracleDialectGeneratorTests
         // Bare TIMESTAMP normalized to TIMESTAMP(6) and combined atomically with DEFAULT NULL (not LONG DATA_DEFAULT)
         Assert.Contains("AND NOT (UPPER(DATA_TYPE) = 'TIMESTAMP(6)');", sql);
         Assert.DoesNotContain("DATA_DEFAULT", sql);
-        Assert.Contains("EXECUTE IMMEDIATE 'ALTER TABLE \"EVENTS\" MODIFY (\"CREATED_AT\" TIMESTAMP DEFAULT NULL)';", sql);
+        Assert.Contains("""EXECUTE IMMEDIATE 'ALTER TABLE "EVENTS" MODIFY ("CREATED_AT" TIMESTAMP DEFAULT NULL)';""", sql);
 
         // ALTER SEQUENCE guarded by ALL_SEQUENCES
         Assert.Contains("FROM ALL_SEQUENCES WHERE SEQUENCE_OWNER = 'ACM' AND SEQUENCE_NAME = 'SEQ_ORDERS';", sql);
-        Assert.Contains("EXECUTE IMMEDIATE 'ALTER SEQUENCE \"ACM\".\"SEQ_ORDERS\" INCREMENT BY 10';", sql);
+        Assert.Contains("""EXECUTE IMMEDIATE 'ALTER SEQUENCE "ACM"."SEQ_ORDERS" INCREMENT BY 10';""", sql);
     }
 
     [Fact]

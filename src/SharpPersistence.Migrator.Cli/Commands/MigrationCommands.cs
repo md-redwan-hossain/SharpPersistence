@@ -299,7 +299,7 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
                     AnsiConsole.WriteLine(
                         "        where TBuilder : ColumnBuilderBase<TBuilder> =>");
                     AnsiConsole.WriteLine(
-                        $"        builder.SetAnnotation(\"{hint.MethodName}\", {valueExpr});");
+                        $"""        builder.SetAnnotation("{hint.MethodName}", {valueExpr});""");
                 }
                 else
                 {
@@ -308,7 +308,7 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
                     AnsiConsole.WriteLine(
                         "        where TEntity : class =>");
                     AnsiConsole.WriteLine(
-                        $"        builder.SetAnnotation(\"{hint.MethodName}\", {valueExpr});");
+                        $"""        builder.SetAnnotation("{hint.MethodName}", {valueExpr});""");
                 }
             }
 

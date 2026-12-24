@@ -771,10 +771,10 @@ internal sealed partial class MigrationUndoService
     [GeneratedRegex($"""{SqlDdlPatterns.Ident}\s*\.\s*{SqlDdlPatterns.Ident}""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex QualifiedColumnRefRegex();
 
-    [GeneratedRegex(@"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?""?[^""\s]+""?\s+(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    [GeneratedRegex("""ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?"?[^"\s]+"?\s+(?:"?([^"\s.(]+)"?\s*\.\s*)?"?([^"\s.(;]+)"?""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex AddColumnTypeRegex();
 
-    [GeneratedRegex(@"ALTER\s+COLUMN\s+""?[^""\s]+""?\s+(?:SET\s+DATA\s+)?TYPE\s+(?:""?([^""\s.(]+)""?\s*\.\s*)?""?([^""\s.(;]+)""?", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    [GeneratedRegex("""ALTER\s+COLUMN\s+"?[^"\s]+"?\s+(?:SET\s+DATA\s+)?TYPE\s+(?:"?([^"\s.(]+)"?\s*\.\s*)?"?([^"\s.(;]+)"?""", RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
     private static partial Regex AlterColumnTypeRegex();
 }
 

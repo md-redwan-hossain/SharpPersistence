@@ -122,7 +122,7 @@ public sealed class AuditRegressionTests
 
         var dropIdx = diff.SqlScript.IndexOf("DROP INDEX IF EXISTS \"public\".\"ix_orders_code\"", StringComparison.Ordinal);
         var dropCk = diff.SqlScript.IndexOf("DROP CONSTRAINT IF EXISTS \"ck_orders_code\"", StringComparison.Ordinal);
-        var alterCol = diff.SqlScript.IndexOf("ALTER COLUMN \"code\" TYPE varchar(32)", StringComparison.Ordinal);
+        var alterCol = diff.SqlScript.IndexOf("""ALTER COLUMN "code" TYPE varchar(32)""", StringComparison.Ordinal);
         var createIdx = diff.SqlScript.IndexOf("CREATE INDEX IF NOT EXISTS \"ix_orders_code\"", StringComparison.Ordinal);
         var addCk = diff.SqlScript.IndexOf("ADD CONSTRAINT \"ck_orders_code\"", StringComparison.Ordinal);
 
@@ -180,13 +180,13 @@ public sealed class AuditRegressionTests
     [Fact]
     public void SqlUserSettings_RejectDoubleQuotesAndNewlinesInPassword()
     {
-        var migQuote = new SqlMigratorUserSettings { Dialect = "oracle", Password = "bad\"pass" };
+        var migQuote = new SqlMigratorUserSettings { Dialect = "oracle", Password = """bad"pass""" };
         migQuote.Validate().Successful.ShouldBeFalse();
 
         var migNewline = new SqlMigratorUserSettings { Dialect = "oracle", Password = "bad\npass" };
         migNewline.Validate().Successful.ShouldBeFalse();
 
-        var crudQuote = new SqlCrudUserSettings { Dialect = "oracle", Password = "bad\"pass" };
+        var crudQuote = new SqlCrudUserSettings { Dialect = "oracle", Password = """bad"pass""" };
         crudQuote.Validate().Successful.ShouldBeFalse();
 
         var valid = new SqlCrudUserSettings { Dialect = "oracle", Password = "GoodPass#2026" };

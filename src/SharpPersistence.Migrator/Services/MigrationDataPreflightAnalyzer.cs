@@ -30,28 +30,28 @@ internal static partial class MigrationDataPreflightAnalyzer
     [GeneratedRegex(@"^\s*(?:UPDATE\s+(?:ONLY\s+)?|DELETE\s+FROM\s+(?:ONLY\s+)?)" + QualTablePattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UpdateOrDeleteRegex();
 
-    [GeneratedRegex(@"^\s*CREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:""[^""]+""|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:""[^""]+""|[A-Za-z_][A-Za-z0-9_$]*)\s+ON\s+(?:ONLY\s+)?" + QualTablePattern + @"\s*(?:USING\s+[A-Za-z_][A-Za-z0-9_]*\s*)?\((?<cols>[^)]+)\)(?<tail>.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*CREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s+ON\s+(?:ONLY\s+)?""" + QualTablePattern + @"\s*(?:USING\s+[A-Za-z_][A-Za-z0-9_]*\s*)?\((?<cols>[^)]+)\)(?<tail>.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex CreateUniqueIndexRegex();
 
     [GeneratedRegex(@"^\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?" + QualTablePattern + @"\s+(?<rest>[\s\S]+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AlterTableHeaderRegex();
 
-    [GeneratedRegex(@"^\s*RENAME\s+TO\s+(?:""(?<nt1>[^""]+)""|(?<nt2>[A-Za-z_][A-Za-z0-9_$]*))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*RENAME\s+TO\s+(?:"(?<nt1>[^"]+)"|(?<nt2>[A-Za-z_][A-Za-z0-9_$]*))""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RenameActionRegex();
 
-    [GeneratedRegex(@"^\s*ADD\s+(?:CONSTRAINT\s+(?:""[^""]+""|[A-Za-z_][A-Za-z0-9_$]*)\s+)?UNIQUE\s*\((?<cols>[^)]+)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*ADD\s+(?:CONSTRAINT\s+(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)\s+)?UNIQUE\s*\((?<cols>[^)]+)\)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AddUniqueActionRegex();
 
     [GeneratedRegex(@"^\s*ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?<bodyStart>[\s\S]+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AddColumnActionRegex();
 
-    [GeneratedRegex(@"^\s*(?:""(?<c1>[^""]+)""|(?<c2>[A-Za-z_][A-Za-z0-9_$]*))\s+(?<def>[\s\S]+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*(?:"(?<c1>[^"]+)"|(?<c2>[A-Za-z_][A-Za-z0-9_$]*))\s+(?<def>[\s\S]+)$""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ColumnSpecRegex();
 
-    [GeneratedRegex(@"^\s*ALTER\s+(?:COLUMN\s+)?(?:""(?<c1>[^""]+)""|(?<c2>[A-Za-z_][A-Za-z0-9_$]*))\s+SET\s+NOT\s+NULL\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*ALTER\s+(?:COLUMN\s+)?(?:"(?<c1>[^"]+)"|(?<c2>[A-Za-z_][A-Za-z0-9_$]*))\s+SET\s+NOT\s+NULL\b""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PgSetNotNullActionRegex();
 
-    [GeneratedRegex(@"^\s*ALTER\s+(?:COLUMN\s+)?(?:""(?<c1>[^""]+)""|(?<c2>[A-Za-z_][A-Za-z0-9_$]*))\s+(?:SET\s+DATA\s+)?TYPE\s+(?<type>[A-Za-z0-9_\s(),]+?)(?:\s+USING\b|\s+COLLATE\b|\s*;|\s*$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*ALTER\s+(?:COLUMN\s+)?(?:"(?<c1>[^"]+)"|(?<c2>[A-Za-z_][A-Za-z0-9_$]*))\s+(?:SET\s+DATA\s+)?TYPE\s+(?<type>[A-Za-z0-9_\s(),]+?)(?:\s+USING\b|\s+COLLATE\b|\s*;|\s*$)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PgAlterTypeActionRegex();
 
     [GeneratedRegex(@"^\s*MODIFY\s*(?<bodyStart>[\s\S]+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

@@ -26,11 +26,11 @@ internal static partial class EfCoreMigrationTranslator
     private const string EfCoreMigrationBuilderTypeName = "Microsoft.EntityFrameworkCore.Migrations.MigrationBuilder";
     private const string EfCoreDbContextAttributeTypeName = "Microsoft.EntityFrameworkCore.Infrastructure.DbContextAttribute";
 
-    [GeneratedRegex(@"\[\s*(?:[\w.]*\.)?Migration(?:Attribute)?\s*\(\s*""([^""]+)""\s*\)\s*\]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""\[\s*(?:[\w.]*\.)?Migration(?:Attribute)?\s*\(\s*"([^"]+)"\s*\)\s*\]""", RegexOptions.CultureInvariant)]
     private static partial Regex MigrationAttrRegex();
 
     [GeneratedRegex(
-        @"\AALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>""(?:[^""]|"""")+""|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?<table>""(?:[^""]|"""")+""|[A-Za-z_][A-Za-z0-9_$]*)\s+RENAME\s+CONSTRAINT\s+(?<old>""(?:[^""]|"""")+""|[A-Za-z_][A-Za-z0-9_$]*)\s+TO\s+(?<new>""(?:[^""]|"""")+""|[A-Za-z_][A-Za-z0-9_$]*)\z",
+        """\AALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:(?<schema>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*)?(?<table>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s+RENAME\s+CONSTRAINT\s+(?<old>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s+TO\s+(?<new>"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\z""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 1000)]
     private static partial Regex RenameConstraintSqlRegex();

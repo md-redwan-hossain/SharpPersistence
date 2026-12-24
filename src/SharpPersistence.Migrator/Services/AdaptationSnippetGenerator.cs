@@ -215,7 +215,7 @@ internal static class AdaptationSnippetGenerator
         var calls = new List<string>();
         if (!string.IsNullOrWhiteSpace(explicitColumnName))
         {
-            calls.Add($".HasColumnName(\"{EscapeCSharp(explicitColumnName)}\")");
+            calls.Add($""".HasColumnName("{EscapeCSharp(explicitColumnName)}")""");
         }
 
         string? conv = null;
@@ -254,7 +254,7 @@ internal static class AdaptationSnippetGenerator
                 }
                 else if (conv is null || dialect is not { } d1 || !IsConversionDefaultCompatible(d1, conv, liveSqlType, oracleCompatibility))
                 {
-                    calls.Add($".HasColumnType(\"{EscapeCSharp(liveSqlType.Trim())}\")");
+                    calls.Add($""".HasColumnType("{EscapeCSharp(liveSqlType.Trim())}")""");
                     if (isOracle && baseType is "CHAR" or "CHARACTER")
                     {
                         calls.Add(".IsUnicode(false)");
@@ -271,7 +271,7 @@ internal static class AdaptationSnippetGenerator
             }
             else if (conv is null || dialect is not { } d2 || !IsConversionDefaultCompatible(d2, conv, liveSqlType, oracleCompatibility))
             {
-                calls.Add($".HasColumnType(\"{EscapeCSharp(liveSqlType.Trim())}\")");
+                calls.Add($""".HasColumnType("{EscapeCSharp(liveSqlType.Trim())}")""");
             }
         }
 
@@ -440,7 +440,7 @@ internal static class AdaptationSnippetGenerator
                 "DateTimeOffset" => "new DateTimeOffsetToStringConverter()",
                 "TimeSpan" => "new TimeSpanToStringConverter()",
                 "Guid" => "new GuidToStringConverter()",
-                "bool" => "new BoolToStringConverter(\"False\", \"True\")",
+                "bool" => """new BoolToStringConverter("False", "True")""",
                 "char" => "new CharToStringConverter()",
                 "byte[]" => "new BytesToStringConverter()",
                 "Uri" => "new UriToStringConverter()",
@@ -677,8 +677,8 @@ internal static class AdaptationSnippetGenerator
     {
         var escapedLive = EscapeCSharp(liveTableName);
         return string.IsNullOrWhiteSpace(schema)
-            ? $"builder.ToTable(\"{escapedLive}\");"
-            : $"builder.ToTable(\"{escapedLive}\", \"{EscapeCSharp(schema)}\");";
+            ? $"""builder.ToTable("{escapedLive}");"""
+            : $"""builder.ToTable("{escapedLive}", "{EscapeCSharp(schema)}");""";
     }
 
     internal static string EscapeCSharp(string value) =>

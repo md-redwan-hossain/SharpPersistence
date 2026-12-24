@@ -350,7 +350,7 @@ public sealed class SchemaAdaptationAnalyzerTests
         var oracle23Bool = AdaptationSnippetGenerator.BuildColumnConfigSnippet(
             "IsActive", "NUMBER(1)", liveIsNullable: false, includeType: true, includeNullability: false,
             dialect: SqlDialect.Oracle, csharpClrTypeName: "string", oracleCompatibility: OracleDbCompatibility.Oracle23);
-        Assert.Contains(".HasColumnType(\"NUMBER(1)\")", oracle23Bool);
+        Assert.Contains(""".HasColumnType("NUMBER(1)")""", oracle23Bool);
     }
 
     [Fact]
@@ -468,7 +468,7 @@ public sealed class SchemaAdaptationAnalyzerTests
         var idxSuggestion = Assert.Single(tbl.ConstraintSuggestions, c => c.Kind == "Index");
         Assert.Equal("IX_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID", idxSuggestion.Name);
         Assert.Contains("UQ_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID", idxSuggestion.Summary, StringComparison.Ordinal);
-        Assert.Contains(".HasDatabaseName(\"IX_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID\")", idxSuggestion.ConfigSnippet, StringComparison.Ordinal);
+        Assert.Contains(""".HasDatabaseName("IX_EMPL_PM_PLAN_RF_FISCAL_YEAR_ID_HR_EMPLOYEE_ID")""", idxSuggestion.ConfigSnippet, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -695,7 +695,7 @@ public sealed class SchemaAdaptationAnalyzerTests
         Assert.False(col.IsNullabilityMismatch);
         Assert.Equal("ID", col.ColumnName);
         Assert.Equal("Id", col.LiveColumnName);
-        Assert.Equal("builder.Property(x => x.Id).HasColumnName(\"Id\");", col.ConfigSnippet);
+        Assert.Equal("""builder.Property(x => x.Id).HasColumnName("Id");""", col.ConfigSnippet);
     }
 
     [Fact]

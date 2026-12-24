@@ -47,7 +47,7 @@ public sealed class EfCoreMigrationTranslatorTests
         {
             File.WriteAllText(
                 Path.Combine(tempDir, "20260101000000_SampleInitial.cs"),
-                "[Migration(\"20260101000000_SampleInitial\")]");
+                """[Migration("20260101000000_SampleInitial")]""");
 
             var results = EfCoreMigrationTranslator.TranslateFromDirectory(
                 tempDir,
@@ -59,7 +59,7 @@ public sealed class EfCoreMigrationTranslatorTests
             Assert.Contains("BEGIN;", item.SqlScript);
             Assert.Contains("CREATE TABLE IF NOT EXISTS \"public\".\"users\"", item.SqlScript);
             Assert.Contains("ck_users_role", item.SqlScript);
-            Assert.Contains("INSERT INTO \"public\".\"users\" (", item.SqlScript);
+            Assert.Contains("""INSERT INTO "public"."users" (""", item.SqlScript);
             Assert.Contains("VALUES (", item.SqlScript);
             Assert.Contains("CREATE INDEX IF NOT EXISTS ix_custom ON public.users (email);", item.SqlScript);
             Assert.Contains("COMMIT;", item.SqlScript);
@@ -79,7 +79,7 @@ public sealed class EfCoreMigrationTranslatorTests
         {
             File.WriteAllText(
                 Path.Combine(tempDir, "20260101000000_SampleInitial.cs"),
-                "[Migration(\"20260101000000_SampleInitial\")]");
+                """[Migration("20260101000000_SampleInitial")]""");
 
             var results = EfCoreMigrationTranslator.TranslateFromDirectory(
                 tempDir,
@@ -107,7 +107,7 @@ public sealed class EfCoreMigrationTranslatorTests
         {
             File.WriteAllText(
                 Path.Combine(tempDir, "20260102000000_UniqueConstraintChange.cs"),
-                "[Migration(\"20260102000000_UniqueConstraintChange\")]");
+                """[Migration("20260102000000_UniqueConstraintChange")]""");
 
             var pgResults = EfCoreMigrationTranslator.TranslateFromDirectory(
                 tempDir,
@@ -147,7 +147,7 @@ public sealed class EfCoreMigrationTranslatorTests
         {
             File.WriteAllText(
                 Path.Combine(tempDir, "20260103000000_DmlAndLiterals.cs"),
-                "[Migration(\"20260103000000_DmlAndLiterals\")]");
+                """[Migration("20260103000000_DmlAndLiterals")]""");
 
             var pg = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
                 tempDir,
@@ -189,7 +189,7 @@ public sealed class EfCoreMigrationTranslatorTests
         {
             File.WriteAllText(
                 Path.Combine(tempDir, "20260104000000_AlterRenameSeq.cs"),
-                "[Migration(\"20260104000000_AlterRenameSeq\")]");
+                """[Migration("20260104000000_AlterRenameSeq")]""");
 
             var pg = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
                 tempDir,
@@ -230,7 +230,7 @@ public sealed class EfCoreMigrationTranslatorTests
         {
             File.WriteAllText(
                 Path.Combine(tempDir, "20260105000000_RenameConstraintSql.cs"),
-                "[Migration(\"20260105000000_RenameConstraintSql\")]");
+                """[Migration("20260105000000_RenameConstraintSql")]""");
 
             var pg = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(
                 tempDir,
@@ -240,10 +240,10 @@ public sealed class EfCoreMigrationTranslatorTests
             Assert.Contains("pg_catalog.pg_constraint", pg.SqlScript);
             Assert.Contains("t.relname = 'shipments' AND c.conname = 'PK_legacy_shipments'", pg.SqlScript);
             Assert.Contains("t.relname = 'shipments' AND c.conname = 'PK_shipments'", pg.SqlScript);
-            Assert.Contains("ALTER TABLE \"shipments\" RENAME CONSTRAINT \"PK_legacy_shipments\" TO \"PK_shipments\";", pg.SqlScript);
+            Assert.Contains("""ALTER TABLE "shipments" RENAME CONSTRAINT "PK_legacy_shipments" TO "PK_shipments";""", pg.SqlScript);
             Assert.Contains("t.relname = 'shipments' AND c.conname = 'ck_legacy_status'", pg.SqlScript);
             Assert.Contains("t.relname = 'shipments' AND c.conname = 'ck_shipments_status'", pg.SqlScript);
-            Assert.Contains("ALTER TABLE \"public\".\"shipments\" RENAME CONSTRAINT \"ck_legacy_status\" TO \"ck_shipments_status\";", pg.SqlScript);
+            Assert.Contains("""ALTER TABLE "public"."shipments" RENAME CONSTRAINT "ck_legacy_status" TO "ck_shipments_status";""", pg.SqlScript);
             Assert.Contains("/* already-wrapped */", pg.SqlScript);
 
             var oracle = Assert.Single(EfCoreMigrationTranslator.TranslateFromDirectory(

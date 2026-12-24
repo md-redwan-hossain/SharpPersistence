@@ -269,7 +269,7 @@ public sealed class SchemaDriftVerifierTests
 
         var mismatch = Assert.Single(items);
         Assert.Equal("IndexNameMismatch", mismatch.Kind);
-        Assert.Contains(".HasDatabaseName(\"ix_empl_pm_plan_rf_fiscal_year_id_hr_employee_id\")", mismatch.Details, StringComparison.Ordinal);
+        Assert.Contains(""".HasDatabaseName("ix_empl_pm_plan_rf_fiscal_year_id_hr_employee_id")""", mismatch.Details, StringComparison.Ordinal);
         Assert.DoesNotContain(items, i => i.Kind is "MissingIndex" or "ExtraIndex");
     }
 }

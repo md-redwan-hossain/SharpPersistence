@@ -71,8 +71,8 @@ public sealed class PostgresDialectGeneratorTests
         Assert.DoesNotContain("n.nspname = 'sales' AND t.relname = 'orders'", sql);
 
         // Primary branch: rename inside old schema first, then SET SCHEMA
-        var renameIdx = sql.IndexOf("ALTER TABLE \"public\".\"orders\" RENAME TO \"customer_orders\";", StringComparison.Ordinal);
-        var moveIdx = sql.IndexOf("ALTER TABLE \"public\".\"customer_orders\" SET SCHEMA \"sales\";", StringComparison.Ordinal);
+        var renameIdx = sql.IndexOf("""ALTER TABLE "public"."orders" RENAME TO "customer_orders";""", StringComparison.Ordinal);
+        var moveIdx = sql.IndexOf("""ALTER TABLE "public"."customer_orders" SET SCHEMA "sales";""", StringComparison.Ordinal);
         Assert.True(renameIdx >= 0 && moveIdx > renameIdx);
 
         // Fallback branch when public.customer_orders already exists: rename via temp name
@@ -119,8 +119,8 @@ public sealed class PostgresDialectGeneratorTests
 
         var diff = StandaloneSchemaDiffer.GenerateDiff(schema, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        Assert.Contains("USING gin (\"email\" gin_trgm_ops);", diff.SqlScript);
-        Assert.Contains("(\"tenant_id\", \"email\" varchar_pattern_ops) INCLUDE (\"name\");", diff.SqlScript);
+        Assert.Contains("""USING gin ("email" gin_trgm_ops);""", diff.SqlScript);
+        Assert.Contains("""("tenant_id", "email" varchar_pattern_ops) INCLUDE ("name");""", diff.SqlScript);
     }
 
     private sealed class StorageRegistryV1 : IEntityRegistry
@@ -174,20 +174,20 @@ public sealed class PostgresDialectGeneratorTests
         Assert.Contains("autovacuum_enabled = true", initial.SqlScript);
         Assert.Contains("autovacuum_vacuum_scale_factor = 0.05", initial.SqlScript);
         Assert.Contains("fillfactor = 80", initial.SqlScript);
-        Assert.Contains("TABLESPACE \"fast_ssd\";", initial.SqlScript);
-        Assert.Contains("WITH (deduplicate_items = false, fillfactor = 70) TABLESPACE \"idx_disk\";", initial.SqlScript);
+        Assert.Contains("""TABLESPACE "fast_ssd";""", initial.SqlScript);
+        Assert.Contains("""WITH (deduplicate_items = false, fillfactor = 70) TABLESPACE "idx_disk";""", initial.SqlScript);
 
         var reg2 = new StorageRegistryV2();
         var schema2 = SchemaScanner.ScanRegistry(reg2, SqlDialect.PostgreSql, SqlIdentifierCase.LowerSnakeCase, [reg2]);
         var incremental = StandaloneSchemaDiffer.GenerateDiff(schema2, initial.UpdatedSnapshotJson, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        Assert.Contains("ALTER TABLE IF EXISTS \"search_users\" SET LOGGED;", incremental.SqlScript);
-        Assert.Contains("ALTER TABLE IF EXISTS \"search_users\" SET TABLESPACE \"archive_disk\";", incremental.SqlScript);
-        Assert.Contains("ALTER TABLE IF EXISTS \"search_users\" SET (fillfactor = 90);", incremental.SqlScript);
-        Assert.Contains("ALTER TABLE IF EXISTS \"search_users\" RESET (autovacuum_enabled, autovacuum_vacuum_scale_factor);", incremental.SqlScript);
-        Assert.Contains("ALTER INDEX IF EXISTS \"ix_search_users_email\" SET TABLESPACE \"idx_archive\";", incremental.SqlScript);
-        Assert.Contains("ALTER INDEX IF EXISTS \"ix_search_users_email\" SET (fillfactor = 85);", incremental.SqlScript);
-        Assert.Contains("ALTER INDEX IF EXISTS \"ix_search_users_email\" RESET (deduplicate_items);", incremental.SqlScript);
+        Assert.Contains("""ALTER TABLE IF EXISTS "search_users" SET LOGGED;""", incremental.SqlScript);
+        Assert.Contains("""ALTER TABLE IF EXISTS "search_users" SET TABLESPACE "archive_disk";""", incremental.SqlScript);
+        Assert.Contains("""ALTER TABLE IF EXISTS "search_users" SET (fillfactor = 90);""", incremental.SqlScript);
+        Assert.Contains("""ALTER TABLE IF EXISTS "search_users" RESET (autovacuum_enabled, autovacuum_vacuum_scale_factor);""", incremental.SqlScript);
+        Assert.Contains("""ALTER INDEX IF EXISTS "ix_search_users_email" SET TABLESPACE "idx_archive";""", incremental.SqlScript);
+        Assert.Contains("""ALTER INDEX IF EXISTS "ix_search_users_email" SET (fillfactor = 85);""", incremental.SqlScript);
+        Assert.Contains("""ALTER INDEX IF EXISTS "ix_search_users_email" RESET (deduplicate_items);""", incremental.SqlScript);
     }
 
     private sealed class RoomBooking
@@ -261,20 +261,20 @@ public sealed class PostgresDialectGeneratorTests
         var initial = StandaloneSchemaDiffer.GenerateDiff(schema1, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
         Assert.Contains(
-            "CONSTRAINT \"ex_bookings_no_overlap\" EXCLUDE USING gist (\"room\" WITH =, \"period\" WITH &&) INCLUDE (\"guest_name\") WITH (fillfactor = 80) USING INDEX TABLESPACE \"idx_disk\" WHERE (\"cancelled_at\" IS NULL);",
+            """CONSTRAINT "ex_bookings_no_overlap" EXCLUDE USING gist ("room" WITH =, "period" WITH &&) INCLUDE ("guest_name") WITH (fillfactor = 80) USING INDEX TABLESPACE "idx_disk" WHERE ("cancelled_at" IS NULL);""",
             initial.SqlScript);
 
         var reg2 = new BookingExclusionRegistryV2Renamed();
         var schema2 = SchemaScanner.ScanRegistry(reg2, SqlDialect.PostgreSql, SqlIdentifierCase.LowerSnakeCase, [reg2]);
         var renamed = StandaloneSchemaDiffer.GenerateDiff(schema2, initial.UpdatedSnapshotJson, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        Assert.Contains("RENAME CONSTRAINT \"ex_bookings_no_overlap\" TO \"ex_room_bookings_no_overlap\";", renamed.SqlScript);
+        Assert.Contains("""RENAME CONSTRAINT "ex_bookings_no_overlap" TO "ex_room_bookings_no_overlap";""", renamed.SqlScript);
 
         var reg3 = new BookingExclusionRegistryV3Dropped();
         var schema3 = SchemaScanner.ScanRegistry(reg3, SqlDialect.PostgreSql, SqlIdentifierCase.LowerSnakeCase, [reg3]);
         var dropped = StandaloneSchemaDiffer.GenerateDiff(schema3, renamed.UpdatedSnapshotJson, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        Assert.Contains("DROP CONSTRAINT IF EXISTS \"ex_room_bookings_no_overlap\";", dropped.SqlScript);
+        Assert.Contains("""DROP CONSTRAINT IF EXISTS "ex_room_bookings_no_overlap";""", dropped.SqlScript);
     }
 
     private enum BookingStatus
@@ -315,8 +315,8 @@ public sealed class PostgresDialectGeneratorTests
         var schema = SchemaScanner.ScanRegistry(reg, SqlDialect.PostgreSql, SqlIdentifierCase.LowerSnakeCase, [reg]);
         var diff = StandaloneSchemaDiffer.GenerateDiff(schema, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        Assert.Contains("CONSTRAINT \"pk_custom_room_bookings\" PRIMARY KEY (\"id\")", diff.SqlScript);
-        Assert.Contains("CREATE INDEX IF NOT EXISTS \"ix_active_room_bookings\" ON \"room_bookings\" (\"room\") WHERE \"cancelled_at\" IS NULL;", diff.SqlScript);
+        Assert.Contains("""CONSTRAINT "pk_custom_room_bookings" PRIMARY KEY ("id")""", diff.SqlScript);
+        Assert.Contains("""CREATE INDEX IF NOT EXISTS "ix_active_room_bookings" ON "room_bookings" ("room") WHERE "cancelled_at" IS NULL;""", diff.SqlScript);
     }
 
     private sealed class Reservation
@@ -354,7 +354,7 @@ public sealed class PostgresDialectGeneratorTests
         var diff = StandaloneSchemaDiffer.GenerateDiff(schema, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
         Assert.Contains(
-            "CONSTRAINT \"ex_reservations_no_overlap\" EXCLUDE USING gist (LOWER(\"room_code\") WITH =, tstzrange(\"start_time\", \"ends_at\", '[)') WITH &&, daterange(\"valid_from\", \"valid_to\", '[]') WITH &&);",
+            """CONSTRAINT "ex_reservations_no_overlap" EXCLUDE USING gist (LOWER("room_code") WITH =, tstzrange("start_time", "ends_at", '[)') WITH &&, daterange("valid_from", "valid_to", '[]') WITH &&);""",
             diff.SqlScript);
     }
 
@@ -385,7 +385,7 @@ public sealed class PostgresDialectGeneratorTests
         var diff = StandaloneSchemaDiffer.GenerateDiff(schema, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
         Assert.Contains(
-            "CREATE UNIQUE INDEX IF NOT EXISTS \"uq_crtp_tenant_email\" ON \"search_users\" (\"tenant_id\", \"email\" varchar_pattern_ops) INCLUDE (\"name\");",
+            """CREATE UNIQUE INDEX IF NOT EXISTS "uq_crtp_tenant_email" ON "search_users" ("tenant_id", "email" varchar_pattern_ops) INCLUDE ("name");""",
             diff.SqlScript);
     }
 
@@ -585,10 +585,10 @@ public sealed class PostgresDialectGeneratorTests
             new AlterColumnOp("public", table.TableName, new ColumnSchema { ColumnName = "is_active", SqlType = "text", IsNullable = false }, flagNew)
         ]);
 
-        Assert.Contains("ALTER COLUMN \"payload\" TYPE jsonb USING \"payload\"::jsonb;", alterSql);
-        Assert.Contains("ALTER COLUMN \"status\" TYPE integer USING COALESCE(NULLIF(TRIM(\"status\"), ''), '0')::integer;", alterSql);
-        Assert.Contains("ALTER COLUMN \"created_at\" TYPE timestamp with time zone USING to_timestamp(\"created_at\");", alterSql);
-        Assert.Contains("ALTER COLUMN \"is_active\" TYPE boolean USING CASE WHEN \"is_active\" = 'Y' THEN TRUE ELSE FALSE END;", alterSql);
+        Assert.Contains("""ALTER COLUMN "payload" TYPE jsonb USING "payload"::jsonb;""", alterSql);
+        Assert.Contains("""ALTER COLUMN "status" TYPE integer USING COALESCE(NULLIF(TRIM("status"), ''), '0')::integer;""", alterSql);
+        Assert.Contains("""ALTER COLUMN "created_at" TYPE timestamp with time zone USING to_timestamp("created_at");""", alterSql);
+        Assert.Contains("""ALTER COLUMN "is_active" TYPE boolean USING CASE WHEN "is_active" = 'Y' THEN TRUE ELSE FALSE END;""", alterSql);
     }
 
     private sealed class TypeConversionTestEntity
@@ -631,7 +631,7 @@ public sealed class PostgresDialectGeneratorTests
         });
 
         var sql = _generator.GenerateSql([uniqueNullsNotDistinct]);
-        Assert.Contains("CREATE UNIQUE INDEX IF NOT EXISTS \"ix_users_tenant_deleted\" ON \"public\".\"users\" (\"tenant_id\", \"deleted_at\") NULLS NOT DISTINCT;", sql);
+        Assert.Contains("""CREATE UNIQUE INDEX IF NOT EXISTS "ix_users_tenant_deleted" ON "public"."users" ("tenant_id", "deleted_at") NULLS NOT DISTINCT;""", sql);
 
         // Non-unique index with AreNullsDistinct(false) must fail fast
         var nonUnique = new CreateIndexOp("public", "users", new IndexSchema
@@ -669,9 +669,9 @@ public sealed class PostgresDialectGeneratorTests
             new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = true });
 
         var phase1Sql = _generator.GenerateSql([addCheck, addFk, addNotNull]);
-        Assert.Contains("CHECK (\"amount\" > 0) NOT VALID;", phase1Sql);
-        Assert.Contains("REFERENCES \"public\".\"customers\" (\"id\") NOT VALID;", phase1Sql);
-        Assert.Contains("ADD CONSTRAINT \"nn_orders_region\" NOT NULL \"region\" NOT VALID;", phase1Sql);
+        Assert.Contains("""CHECK ("amount" > 0) NOT VALID;""", phase1Sql);
+        Assert.Contains("""REFERENCES "public"."customers" ("id") NOT VALID;""", phase1Sql);
+        Assert.Contains("""ADD CONSTRAINT "nn_orders_region" NOT NULL "region" NOT VALID;""", phase1Sql);
 
         var validateCheck = new ValidateConstraintOp("public", "orders", "ck_orders_amount");
         var validateNotNull = new AlterColumnOp(
@@ -681,8 +681,8 @@ public sealed class PostgresDialectGeneratorTests
             new ColumnSchema { ColumnName = "region", SqlType = "text", IsNullable = false, IsNotValid = false });
 
         var phase2Sql = _generator.GenerateSql([validateCheck, validateNotNull]);
-        Assert.Contains("VALIDATE CONSTRAINT \"ck_orders_amount\";", phase2Sql);
-        Assert.Contains("VALIDATE CONSTRAINT \"nn_orders_region\";", phase2Sql);
+        Assert.Contains("""VALIDATE CONSTRAINT "ck_orders_amount";""", phase2Sql);
+        Assert.Contains("""VALIDATE CONSTRAINT "nn_orders_region";""", phase2Sql);
     }
 
     [Fact]
@@ -896,7 +896,7 @@ public sealed class PostgresDialectGeneratorTests
 
         Assert.Contains("FROM pg_catalog.pg_attribute a", sql);
         Assert.Contains("WHERE n.nspname = 'public' AND t.relname = 'orders' AND a.attname = 'status'", sql);
-        Assert.Contains("ALTER TABLE \"public\".\"orders\" ALTER COLUMN \"status\" SET DEFAULT ('PENDING');", sql);
+        Assert.Contains("""ALTER TABLE "public"."orders" ALTER COLUMN "status" SET DEFAULT ('PENDING');""", sql);
     }
 
     [Fact]

@@ -65,14 +65,14 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.Contains("public sealed class OrderConfiguration : IEntityConfiguration<Order>", code);
         Assert.Contains("public void Configure(EntityBuilder<Order> builder)", code);
 
-        Assert.Contains("builder.ToTable(\"orders\");", code);
-        Assert.Contains("builder.HasComment(\"Customer orders\");", code);
-        Assert.Contains("builder.HasCheckConstraint(\"ck_orders_total\", \"total >= 0\");", code);
+        Assert.Contains("""builder.ToTable("orders");""", code);
+        Assert.Contains("""builder.HasComment("Customer orders");""", code);
+        Assert.Contains("""builder.HasCheckConstraint("ck_orders_total", "total >= 0");""", code);
         Assert.Contains(".HasMethod(PostgresIndexMethod.Gin)", code);
 
         Assert.Contains("builder.HasForeignKey(x => x.UserId)", code);
         Assert.Contains(".References<User>(u => u.Id)", code);
-        Assert.Contains(".HasConstraintName(\"fk_orders_users_user_id\")", code);
+        Assert.Contains(""".HasConstraintName("fk_orders_users_user_id")""", code);
         Assert.Contains(".OnDelete(DbReferentialAction.Restrict)", code);
 
         Assert.Contains("builder.HasForeignKey(x => x.InvoiceId)", code);
@@ -161,9 +161,9 @@ public sealed class EfCoreConfigTranslatorTests
         var result = EfCoreConfigTranslator.TranslateSource(efSource, "RefProductConfiguration.cs");
 
         Assert.NotNull(result);
-        Assert.Contains("builder.ToTable(\"products\").HasSchema(\"inventory\");", result.TranslatedSource);
+        Assert.Contains("""builder.ToTable("products").HasSchema("inventory");""", result.TranslatedSource);
         Assert.Contains("builder.ExcludeFromMigrations();", result.TranslatedSource);
-        Assert.Contains("builder.HasSchema(\"sales\");", result.TranslatedSource);
+        Assert.Contains("""builder.HasSchema("sales");""", result.TranslatedSource);
     }
 
     [Fact]
@@ -189,9 +189,9 @@ public sealed class EfCoreConfigTranslatorTests
         var result = EfCoreConfigTranslator.TranslateSource(efSource, "AuditOrderConfiguration.cs");
 
         Assert.NotNull(result);
-        Assert.Contains("builder.SetAnnotation(\"Audit:TrackChanges\", true);", result.TranslatedSource);
-        Assert.Contains("builder.Property(x => x.Secret).SetAnnotation(\"Sensitive:Mask\", true);", result.TranslatedSource);
-        Assert.Contains("builder.Property(x => x.Code).SetAnnotation(\"Custom:Tag\", \"v1\");", result.TranslatedSource);
+        Assert.Contains("""builder.SetAnnotation("Audit:TrackChanges", true);""", result.TranslatedSource);
+        Assert.Contains("""builder.Property(x => x.Secret).SetAnnotation("Sensitive:Mask", true);""", result.TranslatedSource);
+        Assert.Contains("""builder.Property(x => x.Code).SetAnnotation("Custom:Tag", "v1");""", result.TranslatedSource);
     }
 
     [Fact]
@@ -426,7 +426,7 @@ public sealed class EfCoreConfigTranslatorTests
         var result = EfCoreConfigTranslator.TranslateSource(input);
 
         Assert.NotNull(result);
-        Assert.Contains(".HasOperator(k => k.PrimaryEmail, \"varchar_pattern_ops\")", result.TranslatedSource);
+        Assert.Contains(""".HasOperator(k => k.PrimaryEmail, "varchar_pattern_ops")""", result.TranslatedSource);
         Assert.Contains("// TODO(SharpPersistence.Migrator): HasOne(...) did not specify an explicit generic type;", result.TranslatedSource);
         Assert.Contains(".References</* TPrincipal */ object>(p => p.Id);", result.TranslatedSource);
     }
@@ -853,8 +853,8 @@ public sealed class EfCoreConfigTranslatorTests
             Directory.CreateDirectory(configsDir);
 
             // Multi-hop ProjectReference chain + colliding class name in another namespace.
-            File.WriteAllText(Path.Combine(sharedProjDir, "SharedKernel.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-            File.WriteAllText(Path.Combine(contractsProjDir, "Analytics.Contracts.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            File.WriteAllText(Path.Combine(sharedProjDir, "SharedKernel.csproj"), """<Project Sdk="Microsoft.NET.Sdk" />""");
+            File.WriteAllText(Path.Combine(contractsProjDir, "Analytics.Contracts.csproj"), """<Project Sdk="Microsoft.NET.Sdk" />""");
             File.WriteAllText(Path.Combine(domainProjDir, "Budgeting.Domain.csproj"), """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <ItemGroup><ProjectReference Include="..\..\..\SharedKernel\SharedKernel.csproj" /></ItemGroup>
@@ -1073,7 +1073,7 @@ public sealed class EfCoreConfigTranslatorTests
         Assert.NotNull(result);
         Assert.DoesNotContain("HasFilter", result.TranslatedSource);
         Assert.DoesNotContain("idx;", result.TranslatedSource);
-        Assert.Contains(".HasDatabaseName(\"UQ_SAMPLE_CODE\");", result.TranslatedSource);
+        Assert.Contains(""".HasDatabaseName("UQ_SAMPLE_CODE");""", result.TranslatedSource);
         Assert.Contains("builder.HasIndex(x => x.Name)", result.TranslatedSource);
         Assert.Contains(".IsUnique();", result.TranslatedSource);
         Assert.Contains("builder.HasIndex(x => new { x.Code, x.Name });", result.TranslatedSource);
@@ -1221,7 +1221,7 @@ public sealed class EfCoreConfigTranslatorTests
         var realResult = EfCoreConfigTranslator.TranslateSource(withRealFilter, "UserConfig.cs", addEntityConfigurationAttribute: true);
         Assert.NotNull(realResult);
         Assert.Contains("using SharpPersistence.Migrator.PostgreSql;", realResult.TranslatedSource);
-        Assert.Contains(".HasFilter(\"is_deleted = false\")", realResult.TranslatedSource);
+        Assert.Contains(""".HasFilter("is_deleted = false")""", realResult.TranslatedSource);
 
         var nullResult = EfCoreConfigTranslator.TranslateSource(withNullFilter, "RoleConfig.cs", addEntityConfigurationAttribute: true);
         Assert.NotNull(nullResult);

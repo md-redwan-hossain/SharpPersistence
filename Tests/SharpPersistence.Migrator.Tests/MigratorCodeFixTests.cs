@@ -167,7 +167,7 @@ public sealed class MigratorCodeFixTests
         var result = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), source, "SPM013", "OnModelCreating");
         result.ShouldContain("partial void OnModelCreatingPartial(ModelBuilder modelBuilder)");
         result.ShouldNotContain("base.OnModelCreating");
-        result.ShouldContain("modelBuilder.HasDefaultSchema(\"sales\");");
+        result.ShouldContain("""modelBuilder.HasDefaultSchema("sales");""");
     }
 
     [Fact]

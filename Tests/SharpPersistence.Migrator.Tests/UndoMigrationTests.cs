@@ -769,7 +769,7 @@ public sealed class UndoMigrationTests : IDisposable
         var deferredDir = Path.Combine(_tempDir, DbMigratorConsts.ScriptsDirectory, "_deferred");
         Directory.CreateDirectory(deferredDir);
         var deferredPath = Path.Combine(deferredDir, $"{deferredId:N}_20260101000000_CircularFk.sql");
-        await File.WriteAllTextAsync(deferredPath, "ALTER TABLE \"public\".\"sales_orders\" ADD CONSTRAINT \"fk_c\" FOREIGN KEY (\"id\") REFERENCES \"public\".\"sales_orders\" (\"id\");", ct);
+        await File.WriteAllTextAsync(deferredPath, """ALTER TABLE "public"."sales_orders" ADD CONSTRAINT "fk_c" FOREIGN KEY ("id") REFERENCES "public"."sales_orders" ("id");""", ct);
         await runlist.SyncAsync(prune: false, dryRun: false, ct: ct);
 
         var patchPath = Path.Combine(_tempDir, DbMigratorConsts.SnapshotsDirectory, DbMigratorConsts.UndoSnapshotsDirectoryName, $"{mainEntry.Id:N}.undo.json");

@@ -674,7 +674,7 @@ internal sealed class OracleDialectGenerator : ISqlDialectGenerator
         sb.AppendLine($"    IF USER <> '{escapedPrinSchema}' THEN");
         sb.AppendLine($"        SELECT COUNT(*) INTO v_cnt FROM ALL_TAB_PRIVS WHERE GRANTEE = USER AND TABLE_SCHEMA = '{escapedPrinSchema}' AND TABLE_NAME = '{escapedPrinTable}' AND PRIVILEGE = 'REFERENCES';");
         sb.AppendLine("        IF v_cnt = 0 THEN");
-        sb.AppendLine($"            EXECUTE IMMEDIATE 'GRANT REFERENCES ON {escapedTarget} TO \"' || REPLACE(USER, '\"', '\"\"') || '\"';");
+        sb.AppendLine($"""            EXECUTE IMMEDIATE 'GRANT REFERENCES ON {escapedTarget} TO "' || REPLACE(USER, '"', '""') || '"';""");
         sb.AppendLine("        END IF;");
         sb.AppendLine("    END IF;");
         sb.AppendLine("END;");

@@ -754,7 +754,7 @@ internal static partial class SqlScriptDependencyAnalyzer
     private static partial Regex AlterTableSetSchemaRegex();
 
     [GeneratedRegex(
-        @"(?:\btype\s+(?:if\s+exists\s+)?|::\s*|\bas\s+|(?:^\s*|[(,]\s*|\badd\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?)(?!constraint\b|table\b|index\b|schema\b|sequence\b|extension\b|column\b|references\b|from\b|join\b|on\b|into\b|primary\b|unique\b|foreign\b|check\b|exclude\b)(?:""[A-Za-z_][\w$]*""|[A-Za-z_][\w$]*)\s+)(?:""?(?<schema>[A-Za-z_][\w$]*)""?\s*\.\s*)?""?(?<name>[A-Za-z_][\w$]*)""?(?![\w""])",
+        """(?:\btype\s+(?:if\s+exists\s+)?|::\s*|\bas\s+|(?:^\s*|[(,]\s*|\badd\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?)(?!constraint\b|table\b|index\b|schema\b|sequence\b|extension\b|column\b|references\b|from\b|join\b|on\b|into\b|primary\b|unique\b|foreign\b|check\b|exclude\b)(?:"[A-Za-z_][\w$]*"|[A-Za-z_][\w$]*)\s+)(?:"?(?<schema>[A-Za-z_][\w$]*)"?\s*\.\s*)?"?(?<name>[A-Za-z_][\w$]*)"?(?![\w"])""",
         RegexOptions.IgnoreCase | RegexOptions.Multiline,
         matchTimeoutMilliseconds: 5000)]
     private static partial Regex TypeReferenceRegex();

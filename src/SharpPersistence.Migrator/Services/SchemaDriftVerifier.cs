@@ -270,7 +270,7 @@ internal sealed class SchemaDriftVerifier
                 table.QualifiedName,
                 null,
                 "TableNameCaseMismatch",
-                $"Table name casing differs: C# expects '{table.TableName}', live database has \"{liveTableName}\" (can cause {errCode} on queries).",
+                $"""Table name casing differs: C# expects '{table.TableName}', live database has "{liveTableName}" (can cause {errCode} on queries).""",
                 EntityName: shortEntityName,
                 Expected: table.TableName,
                 Actual: liveTableName));
@@ -350,7 +350,7 @@ internal sealed class SchemaDriftVerifier
                     table.QualifiedName,
                     col.ColumnName,
                     "ColumnNameCaseMismatch",
-                    $"Column name casing differs: C# expects '{col.ColumnName}', live database has \"{liveColName}\" (can cause {errCode} on queries).",
+                    $"""Column name casing differs: C# expects '{col.ColumnName}', live database has "{liveColName}" (can cause {errCode} on queries).""",
                     EntityName: shortEntityName,
                     Expected: col.ColumnName,
                     Actual: liveColName));
@@ -610,7 +610,7 @@ internal sealed class SchemaDriftVerifier
                     matchedLiveNames.Add(sameColumnsLiveIdx.Name);
                     var liveDesc = FormatIndexDescription(sameColumnsLiveIdx.IsUnique, sameColumnsLiveIdx.KeyColumns);
                     var msg = sameColumnsLiveIdx.IsUnique == idx.IsUnique
-                        ? $"Index '{idx.Name}' does not exist in database, but '{sameColumnsLiveIdx.Name}' already indexes the same column(s). Add .HasDatabaseName(\"{sameColumnsLiveIdx.Name}\") to match the database and avoid duplicate-index creation errors."
+                        ? $"""Index '{idx.Name}' does not exist in database, but '{sameColumnsLiveIdx.Name}' already indexes the same column(s). Add .HasDatabaseName("{sameColumnsLiveIdx.Name}") to match the database and avoid duplicate-index creation errors."""
                         : $"Index '{idx.Name}' does not exist in database, and '{sameColumnsLiveIdx.Name}' already indexes the same column(s) with different uniqueness ({liveDesc}).";
                     drift.Add(new SchemaDriftItem(
                         registryName,

@@ -104,7 +104,7 @@ public sealed class ValueConverterAndCircularFkTests
         Assert.Equal(2, statements.Count);
         Assert.StartsWith("DECLARE", statements[0]);
         Assert.EndsWith("END;", statements[0]);
-        Assert.Equal("COMMENT ON TABLE \"USERS\" IS 'User accounts'", statements[1]);
+        Assert.Equal("""COMMENT ON TABLE "USERS" IS 'User accounts'""", statements[1]);
     }
 
     [Fact]
@@ -122,7 +122,7 @@ public sealed class ValueConverterAndCircularFkTests
         Assert.Equal(2, statements.Count);
         Assert.Contains("-- keep this dash line;", statements[0]);
         Assert.Contains("It''s Line 3'", statements[0]);
-        Assert.Equal("COMMENT ON COLUMN \"USERS\".\"ID\" IS 'Primary key'", statements[1]);
+        Assert.Equal("""COMMENT ON COLUMN "USERS"."ID" IS 'Primary key'""", statements[1]);
     }
 
     [Fact]
@@ -145,7 +145,7 @@ public sealed class ValueConverterAndCircularFkTests
             """;
 
         Assert.True(dialect.TryStripOuterTransaction(singleTx, out var singleInner));
-        Assert.Equal("CREATE TABLE \"a\" (\"id\" int);", singleInner);
+        Assert.Equal("""CREATE TABLE "a" ("id" int);""", singleInner);
 
         Assert.False(dialect.TryStripOuterTransaction(multiTx, out var multiInner));
         Assert.Equal(multiTx, multiInner);

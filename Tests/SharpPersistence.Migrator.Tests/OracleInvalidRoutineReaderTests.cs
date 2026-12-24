@@ -17,7 +17,7 @@ public sealed class OracleInvalidRoutineReaderTests
         Assert.Equal("ALTER VIEW HR.V_ACTIVE_ORDERS COMPILE;", OracleInvalidRoutineReader.BuildCompileHint("HR", "VIEW", "V_ACTIVE_ORDERS", false));
 
         Assert.Equal("ALTER PROCEDURE CALC_TAX COMPILE;", OracleInvalidRoutineReader.BuildCompileHint("HR", "PROCEDURE", "CALC_TAX", true));
-        Assert.Equal("ALTER PROCEDURE \"MySchema\".\"my\"\"Proc\" COMPILE;", OracleInvalidRoutineReader.BuildCompileHint("MySchema", "PROCEDURE", "my\"Proc", false));
+        Assert.Equal("""ALTER PROCEDURE "MySchema"."my""Proc" COMPILE;""", OracleInvalidRoutineReader.BuildCompileHint("MySchema", "PROCEDURE", """my"Proc""", false));
     }
 
     [Fact]

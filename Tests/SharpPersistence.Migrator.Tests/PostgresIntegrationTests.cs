@@ -41,7 +41,7 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
         await adminConn.OpenAsync(ct);
 
         await using var cmd = adminConn.CreateCommand();
-        cmd.CommandText = $"CREATE DATABASE \"{dbName}\";";
+        cmd.CommandText = $"""CREATE DATABASE "{dbName}";""";
         await cmd.ExecuteNonQueryAsync(ct);
 
         var csb = new NpgsqlConnectionStringBuilder(ConnectionString)
@@ -103,7 +103,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 e.HasExclusionConstraint("excl_pg_bookings_room_slot")
                     .WithElement(x => x.RoomId, PostgresExclusionOperator.Equals)
                     .WithExpression(
-                        expr => expr.Raw("tstzrange(\"starts_at\", \"ends_at\", '[)')"),
+                        expr => expr.Raw("""tstzrange("starts_at", "ends_at", '[)')"""),
                         PostgresExclusionOperator.Overlaps);
                 e.HasIndex(x => x.CustomerId).HasDatabaseName("ix_pg_bookings_customer_id");
             });
@@ -133,7 +133,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 e.HasExclusionConstraint("excl_pg_bookings_room_slot")
                     .WithElement(x => x.RoomId, PostgresExclusionOperator.Equals)
                     .WithExpression(
-                        expr => expr.Raw("tstzrange(\"starts_at\", \"ends_at\", '[)')"),
+                        expr => expr.Raw("""tstzrange("starts_at", "ends_at", '[)')"""),
                         PostgresExclusionOperator.Overlaps);
                 e.HasIndex(x => x.CustomerId).HasDatabaseName("ix_pg_bookings_customer_id");
             });
@@ -188,7 +188,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             var customerId = Guid.NewGuid();
             await using (var insertCustomer = conn.CreateCommand())
             {
-                insertCustomer.CommandText = "INSERT INTO \"pg_customers\" (\"id\", \"full_name\") VALUES (@id, 'Alice');";
+                insertCustomer.CommandText = """INSERT INTO "pg_customers" ("id", "full_name") VALUES (@id, 'Alice');""";
                 insertCustomer.Parameters.AddWithValue("@id", customerId);
                 await insertCustomer.ExecuteNonQueryAsync(ct);
             }
@@ -329,7 +329,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             {
                 await tamperConn.OpenAsync(ct);
                 await using var alterCmd = tamperConn.CreateCommand();
-                alterCmd.CommandText = "ALTER TABLE \"pg_customers\" ADD COLUMN \"manual_extra\" text;";
+                alterCmd.CommandText = """ALTER TABLE "pg_customers" ADD COLUMN "manual_extra" text;""";
                 await alterCmd.ExecuteNonQueryAsync(ct);
             }
 
@@ -483,7 +483,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             {
                 await verifyConn.OpenAsync(ct);
                 await using var checkCmd = verifyConn.CreateCommand();
-                checkCmd.CommandText = "SELECT to_regclass('\"public\".\"__db_migrator_logs\"') IS NOT NULL;";
+                checkCmd.CommandText = """SELECT to_regclass('"public"."__db_migrator_logs"') IS NOT NULL;""";
                 (await checkCmd.ExecuteScalarAsync(ct)).ShouldBe(false);
             }
 
@@ -610,7 +610,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
 
             await using (var cmd = verifyConn.CreateCommand())
             {
-                cmd.CommandText = "SELECT to_regclass('\"public\".\"ix_zd_items_old_code\"') IS NULL;";
+                cmd.CommandText = """SELECT to_regclass('"public"."ix_zd_items_old_code"') IS NULL;""";
                 (await cmd.ExecuteScalarAsync(ct)).ShouldBe(true);
             }
 

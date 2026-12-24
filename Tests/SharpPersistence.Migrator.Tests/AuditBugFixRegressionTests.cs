@@ -125,7 +125,7 @@ public sealed class AuditBugFixRegressionTests
             "AppRegistry",
             prevJson,
             nextJson,
-            "CREATE TABLE \"public\".\"User\" ();",
+            """CREATE TABLE "public"."User" ();""",
             renamedFromSnapshot: null,
             dialect);
 
@@ -151,7 +151,7 @@ public sealed class AuditBugFixRegressionTests
             preId,
             modelJson,
             modelJson,
-            "CREATE EXTENSION IF NOT EXISTS \"pgcrypto\";",
+            """CREATE EXTENSION IF NOT EXISTS "pgcrypto";""",
             isDeferredDropScript: false,
             pairedWithOtherGlobalScript: true,
             dialect,
@@ -180,9 +180,9 @@ public sealed class AuditBugFixRegressionTests
 
         var (preSql, deferredDropSql) = generator.PartitionGlobalSql(mixedGlobalSql);
 
-        Assert.Contains("CREATE EXTENSION IF NOT EXISTS \"pgcrypto\";", preSql);
-        Assert.Contains("ALTER TYPE \"public\".\"order_status\" ADD VALUE IF NOT EXISTS 'archived';", preSql);
-        Assert.Contains("DROP TYPE IF EXISTS \"public\".\"legacy_status\";", deferredDropSql);
+        Assert.Contains("""CREATE EXTENSION IF NOT EXISTS "pgcrypto";""", preSql);
+        Assert.Contains("""ALTER TYPE "public"."order_status" ADD VALUE IF NOT EXISTS 'archived';""", preSql);
+        Assert.Contains("""DROP TYPE IF EXISTS "public"."legacy_status";""", deferredDropSql);
 
         var commitIdx = preSql.LastIndexOf("COMMIT;", StringComparison.OrdinalIgnoreCase);
         var alterIdx = preSql.IndexOf("ALTER TYPE", StringComparison.OrdinalIgnoreCase);
@@ -583,7 +583,7 @@ public sealed class AuditBugFixRegressionTests
     [Fact]
     public void SqlDdlPatterns_GrantObjectPrivilege_MatchesValidAndDoesNotStallOnMalformedInput()
     {
-        var valid = SqlDdlPatterns.GrantObjectPrivilege().Match("GRANT SELECT, INSERT, UPDATE ON \"APP\".\"ORDERS\" TO \"APP_USER\";");
+        var valid = SqlDdlPatterns.GrantObjectPrivilege().Match("""GRANT SELECT, INSERT, UPDATE ON "APP"."ORDERS" TO "APP_USER";""");
         Assert.True(valid.Success);
 
         var malformed = "GRANT " + new string('A', 200) + new string(' ', 200) + "NO_ON_CLAUSE";
@@ -854,7 +854,7 @@ public sealed class AuditBugFixRegressionTests
         var tableEntry = Assert.Single(surviving, e => e.Statement.ObjectType == "Table");
         Assert.Contains("\"event_date\" date NOT NULL", tableEntry.Statement.Sql, StringComparison.Ordinal);
         Assert.Contains("\"created_date\" date NOT NULL", tableEntry.Statement.Sql, StringComparison.Ordinal);
-        Assert.Contains("CHECK (\"event_date\" IS NOT NULL)", tableEntry.Statement.Sql, StringComparison.Ordinal);
+        Assert.Contains("""CHECK ("event_date" IS NOT NULL)""", tableEntry.Statement.Sql, StringComparison.Ordinal);
         Assert.DoesNotContain("event_date NOT NULL", tableEntry.Statement.Sql, StringComparison.Ordinal);
     }
 }
