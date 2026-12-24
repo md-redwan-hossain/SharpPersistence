@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Cli;
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Cli.Ui;
 
@@ -22,7 +23,7 @@ public sealed class UiDdlCatalogCheckerTests
             DROP TABLE IF EXISTS "sales"."legacy_orders";
             """;
 
-        var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, SqlDialect.PostgreSql);
+        var stmts = SqlDdlScriptParser.ParseScriptDdls(sql, SqlDialect.PostgreSql);
 
         Assert.Contains(stmts, s => s.ObjectType == "Table" && s.Action == "CREATE" && s.Target.Contains("orders", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(stmts, s => s.ObjectType == "Column" && s.Action == "ADD" && s.Target.Contains("notes", StringComparison.OrdinalIgnoreCase));
@@ -55,7 +56,7 @@ public sealed class UiDdlCatalogCheckerTests
             /
             """;
 
-        var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, SqlDialect.Oracle);
+        var stmts = SqlDdlScriptParser.ParseScriptDdls(sql, SqlDialect.Oracle);
 
         Assert.Contains(stmts, s => s.ObjectType == "Table" && s.Action == "CREATE" && s.Target.Contains("ORDERS", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(stmts, s => s.ObjectType == "Index" && s.Action == "CREATE" && s.Target.Contains("IX_ORDERS_ID", StringComparison.OrdinalIgnoreCase));
@@ -69,7 +70,7 @@ public sealed class UiDdlCatalogCheckerTests
             CREATE TYPE sales.order_type AS OBJECT (id NUMBER);
             """;
 
-        var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, SqlDialect.Oracle);
+        var stmts = SqlDdlScriptParser.ParseScriptDdls(sql, SqlDialect.Oracle);
 
         Assert.Contains(stmts, s => s.ObjectType == "Table" && s.Schema == "SALES" && s.ObjectName == "mixedCaseTbl");
         Assert.Contains(stmts, s => s.ObjectType == "Type" && s.Schema == "SALES" && s.ObjectName == "ORDER_TYPE");
@@ -94,7 +95,7 @@ public sealed class UiDdlCatalogCheckerTests
             $$;
             """;
 
-        var stmts = UiDdlCatalogChecker.ParseScriptDdls(sql, SqlDialect.PostgreSql);
+        var stmts = SqlDdlScriptParser.ParseScriptDdls(sql, SqlDialect.PostgreSql);
 
         Assert.Contains(stmts, s => s.ObjectType == "Table" && s.Action == "CREATE" && s.ObjectName == "then_events");
     }

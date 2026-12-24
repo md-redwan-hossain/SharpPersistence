@@ -20,8 +20,6 @@ internal static class PostgresLiveSchemaReader
 
     private const int TableBatchSize = 2000;
 
-    private const int CatalogCommandTimeoutSeconds = 120;
-
 
 
     private static void ApplyCatalogCommandTimeout(DbCommand cmd) => MigrationConnectionOpener.ApplyCatalogCommandTimeout(cmd);

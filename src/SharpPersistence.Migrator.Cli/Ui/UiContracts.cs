@@ -583,3 +583,30 @@ internal sealed record UiAdaptOtherTableInspectionDto(
     IReadOnlyList<UiAdaptOtherTableForeignKeyDto> ForeignKeys,
     IReadOnlyList<UiAdaptOtherTableIndexDto> Indexes,
     IReadOnlyList<UiAdaptOtherTableCheckDto> CheckConstraints);
+
+internal sealed record UiSqlIdempotentRequestDto
+{
+    public required string Sql { get; init; }
+    public string? Dialect { get; init; }
+}
+
+internal sealed record UiSqlIdempotentStatementDto
+{
+    public required int Index { get; init; }
+    public required string Action { get; init; }
+    public required string ObjectType { get; init; }
+    public required string Target { get; init; }
+    public required string Status { get; init; }
+    public required string? Reason { get; init; }
+}
+
+internal sealed record UiSqlIdempotentResponseDto
+{
+    public required string Dialect { get; init; }
+    public required string OutputSql { get; init; }
+    public required IReadOnlyList<UiSqlIdempotentStatementDto> Statements { get; init; }
+    public required IReadOnlyList<string> Warnings { get; init; }
+    public required int ConvertedCount { get; init; }
+    public required int AlreadyIdempotentCount { get; init; }
+    public required int ManualReviewCount { get; init; }
+}

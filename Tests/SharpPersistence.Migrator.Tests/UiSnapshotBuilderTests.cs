@@ -218,7 +218,7 @@ public sealed class UiSnapshotBuilderTests
             CREATE INDEX "ix_orders_notes" ON "billing"."orders" ("notes");
             """;
 
-        var pgDdls = UiDdlCatalogChecker.ParseScriptDdls(pgSql, SqlDialect.PostgreSql);
+        var pgDdls = SqlDdlScriptParser.ParseScriptDdls(pgSql, SqlDialect.PostgreSql);
         Assert.DoesNotContain(pgDdls, d => d.ObjectName is "ignored_comment_table" or "ignored_literal_table" or "PRIMARY");
         Assert.Contains(pgDdls, d => d.ObjectType == "Constraint" && d.ObjectName == "ck_orders_total");
         Assert.Contains(pgDdls, d => d.ObjectType == "Column" && d.ObjectName == "notes");
@@ -229,7 +229,7 @@ public sealed class UiSnapshotBuilderTests
                 EXECUTE IMMEDIATE 'CREATE INDEX "MYSCHEMA"."IX_ORDERS_TOTAL" ON "OTHERSCHEMA"."ORDERS" ("TOTAL")';
             END;
             """;
-        var oracleDdls = UiDdlCatalogChecker.ParseScriptDdls(oracleSql, SqlDialect.Oracle);
+        var oracleDdls = SqlDdlScriptParser.ParseScriptDdls(oracleSql, SqlDialect.Oracle);
         var oracleIx = Assert.Single(oracleDdls);
         Assert.Equal("Index", oracleIx.ObjectType);
         Assert.Equal("MYSCHEMA", oracleIx.Schema);

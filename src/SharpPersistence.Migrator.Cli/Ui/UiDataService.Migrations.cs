@@ -608,7 +608,7 @@ internal sealed partial class UiDataService
         else
         {
             var sql = File.ReadAllText(filePath);
-            allStmts = UiDdlCatalogChecker.ParseScriptDdls(sql, _loaded.Manager.Options.Dialect);
+            allStmts = SqlDdlScriptParser.ParseScriptDdls(sql, _loaded.Manager.Options.Dialect);
             _parsedDdlCache[filePath] = (lastWriteTimeUtc, nowTicks, allStmts);
             EvictExcessParsedDdlEntries(filePath);
         }

@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Cli;
 using System.Collections;
 using System.Data;
 using System.Data.Common;
@@ -212,7 +213,7 @@ public sealed class UiCatalogReaderAndCacheTests
             CREATE INDEX "ix_orders_id" ON "public"."orders" ("id");
             """;
 
-        var ddls = UiDdlCatalogChecker.ParseScriptDdls(sql, SqlDialect.PostgreSql);
+        var ddls = SqlDdlScriptParser.ParseScriptDdls(sql, SqlDialect.PostgreSql);
 
         Assert.Equal(2, ddls.Count);
         Assert.Equal("Table", ddls[0].ObjectType);

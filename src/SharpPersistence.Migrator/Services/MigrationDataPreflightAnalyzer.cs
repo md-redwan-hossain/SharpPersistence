@@ -12,11 +12,6 @@ internal static partial class MigrationDataPreflightAnalyzer
     private const string QualTablePattern =
         """(?:(?:"(?<s1>[^"]+)"|(?<s2>[A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:"(?<t1>[^"]+)"|(?<t2>[A-Za-z_][A-Za-z0-9_$]*))""";
 
-    [GeneratedRegex(@"/\*[\s\S]*?\*/", RegexOptions.CultureInvariant)]
-    private static partial Regex BlockCommentRegex();
-
-    [GeneratedRegex(@"--[^\r\n]*", RegexOptions.CultureInvariant)]
-    private static partial Regex LineCommentRegex();
 
     [GeneratedRegex(@"^\s*DO\s+\$(?<tag>[A-Za-z0-9_]*)\$(?<body>[\s\S]*?)\$\k<tag>\$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PgDoBlockRegex();
@@ -104,7 +99,7 @@ internal static partial class MigrationDataPreflightAnalyzer
             foreach (var rawStmt in statements)
             {
                 stmtNum++;
-                var cleaned = StripComments(rawStmt).Trim();
+                var cleaned = SqlDdlPatterns.StripComments(rawStmt).Trim();
                 if (cleaned.Length == 0)
                 {
                     continue;
@@ -835,9 +830,4 @@ internal static partial class MigrationDataPreflightAnalyzer
     private static string MakeTableKey(string? schema, string table) =>
         string.IsNullOrEmpty(schema) ? table : $"{schema}.{table}";
 
-    private static string StripComments(string sql)
-    {
-        var noBlock = BlockCommentRegex().Replace(sql, " ");
-        return LineCommentRegex().Replace(noBlock, " ");
-    }
 }

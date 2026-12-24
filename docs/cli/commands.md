@@ -321,6 +321,7 @@ Options: `--directory <DIR>` (required), `--entity-group-name <NAME>` and `--ent
 
 ```powershell
 db-migrator ef translate-migrations --source-path WebApi/Migrations --project DbMigrator/DbMigrator.csproj
+db-migrator ef translate-migrations --source-path WebApi/Migrations --project DbMigrator/DbMigrator.csproj --idempotent
 db-migrator ef sync-history --project DbMigrator/DbMigrator.csproj --dry-run
 ```
 
@@ -354,3 +355,18 @@ db-migrator sql crud-user --dialect oracle --user APP_USER
 Options: `-d|--dialect <DIALECT>` (required; currently only `oracle` is supported), `-u|--user <USER>` (optional; defaults to `DB_MIGRATOR` for `migrator-user` and `APP_USER` for `crud-user`), `-p|--password <PASSWORD>` (optional; generates a random 24-character secure password when omitted), `-t|--tablespace <TABLESPACE>` (`migrator-user` only; Oracle default: `USERS`).
 
 Validation rules: `--user` and `--tablespace` must be valid unquoted SQL identifiers (letters, digits, `_`, `$`, `#`, starting with a letter, max 128 characters), and `--password` cannot contain double quotes (`"`), control characters, or newlines so emitted Oracle `IDENTIFIED BY "..."` statements remain injection-safe.
+
+### `sql idempotent`
+
+Converts non-idempotent DDL statements (`CREATE`, `ADD`, `RENAME`, `DROP`) in a `.sql` file into idempotent PostgreSQL or Oracle SQL while preserving leading header comments, outer `BEGIN; ... COMMIT;` blocks, already-idempotent statements, and DML statements (flagged as manual review). Useful for hand-written `--allow-empty` scripts and legacy SQL files.
+
+```powershell
+# Print idempotent SQL to stdout
+db-migrator sql idempotent --file DbMigrator/Scripts/Sales/01a2_custom.sql --dialect postgresql
+
+# Write to a new file or overwrite an unapplied script in place
+db-migrator sql idempotent --file script.sql --dialect oracle --output script.idempotent.sql
+db-migrator sql idempotent --file DbMigrator/Scripts/Sales/01a2_custom.sql --dialect postgresql --in-place
+```
+
+Options: `-f|--file <PATH>` (required), `-d|--dialect <DIALECT>` (`postgresql` or `oracle`; default: `postgresql`), `-o|--output <PATH>` (write to file instead of stdout), `--in-place` (overwrite the input file directly; use only for pending/unapplied scripts). Also available in the browser UI under **Migrations -> Idempotent SQL**.

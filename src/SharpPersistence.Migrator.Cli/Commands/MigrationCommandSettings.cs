@@ -187,6 +187,10 @@ internal sealed class TranslateEfSettings : SharedSettings
     [Description("Preview translated SQL scripts without writing files.")]
     public bool DryRun { get; init; }
 
+    [CommandOption("--idempotent")]
+    [Description("Wrap non-idempotent translated DDL statements with idempotent existence guards.")]
+    public bool Idempotent { get; init; }
+
     public override ValidationResult Validate() =>
         string.IsNullOrWhiteSpace(SourcePath)
             ? ValidationResult.Error("Missing required option: --source-path <DIR>.")

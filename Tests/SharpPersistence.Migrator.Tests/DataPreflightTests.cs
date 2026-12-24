@@ -280,4 +280,19 @@ public sealed class PostgresDataPreflightIntegrationTests(PostgresContainerFixtu
         await migrator.CreateRunlistManager().SyncAsync(ct: ct);
         return migrator;
     }
+
+    [Fact]
+    public void AnalyzeScripts_PreservesStringLiteralsContainingCommentTokens()
+    {
+        var dialect = new PostgresMigrationDialect();
+        const string sql = """
+            ALTER TABLE "orders" ADD COLUMN "sep" varchar(10) DEFAULT '--', ADD COLUMN "customer_id" uuid NOT NULL;
+            ALTER TABLE "orders" ADD COLUMN "note" varchar(20) DEFAULT '/* keep */', ADD COLUMN "tenant_id" uuid NOT NULL;
+            """;
+
+        var checks = MigrationDataPreflightAnalyzer.AnalyzeScripts([("01_comments_in_strings.sql", sql)], dialect);
+
+        Assert.Contains(checks, static c => c.Kind == DataPreflightCheckKind.AddNotNullColumnWithoutDefault && c.ColumnNames[0] == "customer_id");
+        Assert.Contains(checks, static c => c.Kind == DataPreflightCheckKind.AddNotNullColumnWithoutDefault && c.ColumnNames[0] == "tenant_id");
+    }
 }

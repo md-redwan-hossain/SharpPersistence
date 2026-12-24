@@ -1,4 +1,5 @@
-﻿using System.Data.Common;
+using SharpPersistence.Migrator.Services;
+using System.Data.Common;
 
 namespace SharpPersistence.Migrator.Cli.Ui;
 
@@ -16,43 +17,43 @@ internal static class PostgresDdlCatalogReader
         {
             case "Schema":
                 cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = @n)";
-                UiDdlCatalogChecker.AddParam(cmd, "@n", req.ObjectName);
+                DataPreflightHelper.AddParam(cmd, "@n", req.ObjectName);
                 break;
             case "Table":
                 cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = @s AND c.relname = @n AND c.relkind IN ('r','p'))";
-                UiDdlCatalogChecker.AddParam(cmd, "@s", schema);
-                UiDdlCatalogChecker.AddParam(cmd, "@n", req.ObjectName);
+                DataPreflightHelper.AddParam(cmd, "@s", schema);
+                DataPreflightHelper.AddParam(cmd, "@n", req.ObjectName);
                 break;
             case "Column":
                 cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = @s AND c.relname = @t AND a.attname = @n AND a.attnum > 0 AND NOT a.attisdropped)";
-                UiDdlCatalogChecker.AddParam(cmd, "@s", schema);
-                UiDdlCatalogChecker.AddParam(cmd, "@t", req.TableName ?? string.Empty);
-                UiDdlCatalogChecker.AddParam(cmd, "@n", req.ObjectName);
+                DataPreflightHelper.AddParam(cmd, "@s", schema);
+                DataPreflightHelper.AddParam(cmd, "@t", req.TableName ?? string.Empty);
+                DataPreflightHelper.AddParam(cmd, "@n", req.ObjectName);
                 break;
             case "Index":
                 cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = @s AND c.relname = @n AND c.relkind IN ('i','I'))";
-                UiDdlCatalogChecker.AddParam(cmd, "@s", schema);
-                UiDdlCatalogChecker.AddParam(cmd, "@n", req.ObjectName);
+                DataPreflightHelper.AddParam(cmd, "@s", schema);
+                DataPreflightHelper.AddParam(cmd, "@n", req.ObjectName);
                 break;
             case "Constraint":
                 cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint con JOIN pg_catalog.pg_class c ON c.oid = con.conrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = @s AND c.relname = @t AND con.conname = @n)";
-                UiDdlCatalogChecker.AddParam(cmd, "@s", schema);
-                UiDdlCatalogChecker.AddParam(cmd, "@t", req.TableName ?? string.Empty);
-                UiDdlCatalogChecker.AddParam(cmd, "@n", req.ObjectName);
+                DataPreflightHelper.AddParam(cmd, "@s", schema);
+                DataPreflightHelper.AddParam(cmd, "@t", req.TableName ?? string.Empty);
+                DataPreflightHelper.AddParam(cmd, "@n", req.ObjectName);
                 break;
             case "Sequence":
                 cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = @s AND c.relname = @n AND c.relkind = 'S')";
-                UiDdlCatalogChecker.AddParam(cmd, "@s", schema);
-                UiDdlCatalogChecker.AddParam(cmd, "@n", req.ObjectName);
+                DataPreflightHelper.AddParam(cmd, "@s", schema);
+                DataPreflightHelper.AddParam(cmd, "@n", req.ObjectName);
                 break;
             case "Extension":
                 cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = @n)";
-                UiDdlCatalogChecker.AddParam(cmd, "@n", req.ObjectName);
+                DataPreflightHelper.AddParam(cmd, "@n", req.ObjectName);
                 break;
             case "Type":
                 cmd.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = @s AND t.typname = @n)";
-                UiDdlCatalogChecker.AddParam(cmd, "@s", schema);
-                UiDdlCatalogChecker.AddParam(cmd, "@n", req.ObjectName);
+                DataPreflightHelper.AddParam(cmd, "@s", schema);
+                DataPreflightHelper.AddParam(cmd, "@n", req.ObjectName);
                 break;
             default:
                 return false;
@@ -82,7 +83,7 @@ internal static class PostgresDdlCatalogReader
         {
             await using var cmd = conn.CreateCommand();
             UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
-            UiDdlCatalogChecker.AddParam(cmd, "@sn", chunk);
+            DataPreflightHelper.AddParam(cmd, "@sn", chunk);
             cmd.CommandText = "SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname = ANY(@sn)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingSchemas.Add(r.GetString(0));
@@ -97,8 +98,8 @@ internal static class PostgresDdlCatalogReader
         {
             await using var cmd = conn.CreateCommand();
             UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
-            UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
-            UiDdlCatalogChecker.AddParam(cmd, "@rl", chunk.Select(p => p.Name).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@rl", chunk.Select(p => p.Name).ToArray());
             cmd.CommandText = """
                 SELECT n.nspname, c.relname, c.relkind::text
                 FROM unnest(@sc::text[], @rl::text[]) AS q(nspname, relname)
@@ -119,9 +120,9 @@ internal static class PostgresDdlCatalogReader
         {
             await using var cmd = conn.CreateCommand();
             UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
-            UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
-            UiDdlCatalogChecker.AddParam(cmd, "@tb", chunk.Select(p => p.Table).ToArray());
-            UiDdlCatalogChecker.AddParam(cmd, "@cl", chunk.Select(p => p.Col).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@tb", chunk.Select(p => p.Table).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@cl", chunk.Select(p => p.Col).ToArray());
             cmd.CommandText = """
                 SELECT n.nspname, c.relname, a.attname
                 FROM unnest(@sc::text[], @tb::text[], @cl::text[]) AS q(nspname, relname, attname)
@@ -143,9 +144,9 @@ internal static class PostgresDdlCatalogReader
         {
             await using var cmd = conn.CreateCommand();
             UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
-            UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
-            UiDdlCatalogChecker.AddParam(cmd, "@tb", chunk.Select(p => p.Table).ToArray());
-            UiDdlCatalogChecker.AddParam(cmd, "@cn", chunk.Select(p => p.Name).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@tb", chunk.Select(p => p.Table).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@cn", chunk.Select(p => p.Name).ToArray());
             cmd.CommandText = """
                 SELECT n.nspname, c.relname, con.conname
                 FROM unnest(@sc::text[], @tb::text[], @cn::text[]) AS q(nspname, relname, conname)
@@ -162,7 +163,7 @@ internal static class PostgresDdlCatalogReader
         {
             await using var cmd = conn.CreateCommand();
             UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
-            UiDdlCatalogChecker.AddParam(cmd, "@ex", chunk);
+            DataPreflightHelper.AddParam(cmd, "@ex", chunk);
             cmd.CommandText = "SELECT extname FROM pg_catalog.pg_extension WHERE extname = ANY(@ex)";
             await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await r.ReadAsync(ct).ConfigureAwait(false)) existingExtensions.Add(r.GetString(0));
@@ -177,8 +178,8 @@ internal static class PostgresDdlCatalogReader
         {
             await using var cmd = conn.CreateCommand();
             UiDdlCatalogChecker.ApplyCatalogCommandTimeout(cmd);
-            UiDdlCatalogChecker.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
-            UiDdlCatalogChecker.AddParam(cmd, "@ty", chunk.Select(p => p.Name).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@sc", chunk.Select(p => p.Schema).ToArray());
+            DataPreflightHelper.AddParam(cmd, "@ty", chunk.Select(p => p.Name).ToArray());
             cmd.CommandText = """
                 SELECT n.nspname, t.typname
                 FROM unnest(@sc::text[], @ty::text[]) AS q(nspname, typname)

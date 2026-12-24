@@ -410,6 +410,22 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                 return Results.Json(result, UiDataService.JsonOptions);
             });
 
+            app.MapPost("/api/sql/idempotent", async (HttpRequest httpRequest, CancellationToken ct) =>
+            {
+                UiSqlIdempotentRequestDto? req;
+                try
+                {
+                    req = await httpRequest.ReadFromJsonAsync<UiSqlIdempotentRequestDto>(UiDataService.JsonOptions, ct);
+                }
+                catch (System.Text.Json.JsonException)
+                {
+                    return Results.BadRequest(new { error = "Malformed JSON in SQL idempotency request." });
+                }
+
+                var (statusCode, payload) = HandleSqlIdempotentRequest(req, loaded.Manager.Options.Dialect);
+                return Results.Json(payload, UiDataService.JsonOptions, statusCode: statusCode);
+            });
+
             app.MapGet("/api/doctor", async (bool? checkDb, CancellationToken ct) =>
             {
                 var doctor = await dataService.BuildDoctorAsync(checkDb ?? false, ct);
@@ -730,5 +746,46 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
                            HttpMethods.IsHead(method) ||
                            HttpMethods.IsOptions(method);
         return isSafeMethod || hasValidOrigin || hasSameOriginFetchSite;
+    }
+
+    internal static (int StatusCode, object Payload) HandleSqlIdempotentRequest(
+        UiSqlIdempotentRequestDto? req,
+        SharpPersistence.Enums.SqlDialect defaultDialect)
+    {
+        if (req is null || string.IsNullOrWhiteSpace(req.Sql))
+        {
+            return (StatusCodes.Status400BadRequest, new { error = "SQL input is required." });
+        }
+
+        var dialect = defaultDialect;
+        if (!string.IsNullOrWhiteSpace(req.Dialect) &&
+            !SqlIdempotentSettings.TryParseDialect(req.Dialect, out dialect))
+        {
+            return (StatusCodes.Status400BadRequest, new { error = $"Unsupported dialect '{req.Dialect}'. Use 'postgresql' or 'oracle'." });
+        }
+
+        var converted = SqlIdempotencyConverter.Convert(req.Sql, dialect);
+        var response = new UiSqlIdempotentResponseDto
+        {
+            Dialect = dialect.ToString(),
+            OutputSql = converted.OutputSql,
+            Statements = converted.Statements
+                .Select(static s => new UiSqlIdempotentStatementDto
+                {
+                    Index = s.Index,
+                    Action = s.Action,
+                    ObjectType = s.ObjectType,
+                    Target = s.Target,
+                    Status = s.Status.ToString(),
+                    Reason = s.Reason
+                })
+                .ToList(),
+            Warnings = converted.Warnings,
+            ConvertedCount = converted.ConvertedCount,
+            AlreadyIdempotentCount = converted.AlreadyIdempotentCount,
+            ManualReviewCount = converted.ManualReviewCount
+        };
+
+        return (StatusCodes.Status200OK, response);
     }
 }

@@ -1,3 +1,4 @@
+using SharpPersistence.Migrator.Services;
 using System.Data.Common;
 using System.Globalization;
 using SharpPersistence.Migrator.Dialects;
@@ -11,12 +12,12 @@ internal static class OracleDdlCatalogReader
         var upper = value.ToUpperInvariant();
         if (string.Equals(value, upper, StringComparison.Ordinal))
         {
-            UiDdlCatalogChecker.AddParam(cmd, paramPrefix, value);
+            DataPreflightHelper.AddParam(cmd, paramPrefix, value);
             return $"{columnExpr} = :{paramPrefix}";
         }
 
-        UiDdlCatalogChecker.AddParam(cmd, $"{paramPrefix}_raw", value);
-        UiDdlCatalogChecker.AddParam(cmd, $"{paramPrefix}_up", upper);
+        DataPreflightHelper.AddParam(cmd, $"{paramPrefix}_raw", value);
+        DataPreflightHelper.AddParam(cmd, $"{paramPrefix}_up", upper);
         return $"{columnExpr} IN (:{paramPrefix}_raw, :{paramPrefix}_up)";
     }
 
@@ -84,7 +85,7 @@ internal static class OracleDdlCatalogReader
             for (var i = 0; i < values.Count; i++)
             {
                 var pName = $"{prefix}{i}";
-                UiDdlCatalogChecker.AddParam(cmd, pName, values[i]);
+                DataPreflightHelper.AddParam(cmd, pName, values[i]);
                 names.Add($":{pName}");
             }
 
@@ -187,8 +188,8 @@ internal static class OracleDdlCatalogReader
                 var tuples = new List<string>(chunk.Length);
                 for (var i = 0; i < chunk.Length; i++)
                 {
-                    UiDdlCatalogChecker.AddParam(cmd, $"k1_{i}", chunk[i].K1);
-                    UiDdlCatalogChecker.AddParam(cmd, $"k2_{i}", chunk[i].K2);
+                    DataPreflightHelper.AddParam(cmd, $"k1_{i}", chunk[i].K1);
+                    DataPreflightHelper.AddParam(cmd, $"k2_{i}", chunk[i].K2);
                     tuples.Add($"(:k1_{i}, :k2_{i})");
                 }
 
@@ -212,9 +213,9 @@ internal static class OracleDdlCatalogReader
                 var tuples = new List<string>(chunk.Length);
                 for (var i = 0; i < chunk.Length; i++)
                 {
-                    UiDdlCatalogChecker.AddParam(cmd, $"k1_{i}", chunk[i].K1);
-                    UiDdlCatalogChecker.AddParam(cmd, $"k2_{i}", chunk[i].K2);
-                    UiDdlCatalogChecker.AddParam(cmd, $"k3_{i}", chunk[i].K3);
+                    DataPreflightHelper.AddParam(cmd, $"k1_{i}", chunk[i].K1);
+                    DataPreflightHelper.AddParam(cmd, $"k2_{i}", chunk[i].K2);
+                    DataPreflightHelper.AddParam(cmd, $"k3_{i}", chunk[i].K3);
                     tuples.Add($"(:k1_{i}, :k2_{i}, :k3_{i})");
                 }
 

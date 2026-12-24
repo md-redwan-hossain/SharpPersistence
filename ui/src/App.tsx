@@ -497,6 +497,7 @@ export function App() {
       {visitedTabs.has("migrations") && (
         <div className={tab === "migrations" ? "flex-1 flex flex-col min-h-0" : "hidden"}>
           <MigrationsView
+            defaultDialect={overview.dialect}
             runlistCount={overview.runlistScriptCount}
             registries={overview.registries.map((r) => r.name)}
             migrationStatus={migrationStatus}

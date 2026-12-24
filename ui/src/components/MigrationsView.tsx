@@ -1,15 +1,17 @@
 import { useState } from "react";
-import { Database, FileCode2, GitCompareArrows, Wrench } from "lucide-react";
+import { Database, FileCode2, GitCompareArrows, Wand2, Wrench } from "lucide-react";
 import type { UiAdaptReport, UiDryRun, UiMigrationStatus, UiRepairScan } from "../schemas/apiSchemas";
 import { Badge } from "./ui/badge";
 import { RunlistView } from "./RunlistView";
 import { DryRunView } from "./DryRunView";
 import { RepairView } from "./RepairView";
 import { AdaptView } from "./AdaptView";
+import { IdempotencyView } from "./IdempotencyView";
 
-type SubTab = "runlist" | "dry-run" | "repair" | "adapt";
+type SubTab = "runlist" | "dry-run" | "repair" | "adapt" | "idempotent";
 
 interface Props {
+  defaultDialect: string;
   runlistCount: number;
   registries: string[];
   migrationStatus: UiMigrationStatus | null;
@@ -24,6 +26,7 @@ interface Props {
 }
 
 export function MigrationsView({
+  defaultDialect,
   runlistCount,
   registries,
   migrationStatus,
@@ -42,6 +45,7 @@ export function MigrationsView({
     "dry-run": false,
     repair: false,
     adapt: false,
+    idempotent: false,
   });
 
   const selectSubTab = (next: SubTab) => {
@@ -141,6 +145,18 @@ export function MigrationsView({
               </Badge>
             )}
           </button>
+
+          <button
+            onClick={() => selectSubTab("idempotent")}
+            className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+              subTab === "idempotent"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            Idempotent SQL
+          </button>
         </div>
 
         <span className="text-[11px] text-muted-foreground hidden sm:inline">
@@ -150,7 +166,9 @@ export function MigrationsView({
               ? "Read-only preview of pending changes vs. DbMigrator/Snapshots"
               : subTab === "repair"
                 ? "Read-only live scan for missing objects from applied scripts"
-                : "Read-only DB to C# model adaptation report (live DB as source of truth)"}
+                : subTab === "adapt"
+                  ? "Read-only DB to C# model adaptation report (live DB as source of truth)"
+                  : "Convert raw DDL or --allow-empty scripts to idempotent SQL"}
         </span>
       </div>
 
@@ -180,6 +198,11 @@ export function MigrationsView({
             scannedRegistry={adaptScannedRegistry}
             onReportLoaded={onAdaptReportLoaded}
           />
+        )}
+      </div>
+      <div className={subTab === "idempotent" ? "" : "hidden"}>
+        {visitedTabs.idempotent && (
+          <IdempotencyView defaultDialect={defaultDialect} />
         )}
       </div>
     </div>

@@ -113,6 +113,7 @@ internal sealed partial class OracleMigrationDialect(
         if (string.IsNullOrWhiteSpace(lockScope))
         {
             await using var userCmd = conn.CreateCommand();
+            userCmd.CommandTimeout = options.CommandTimeoutSeconds;
             userCmd.CommandText = "SELECT USER FROM DUAL";
             lockScope = Convert.ToString(await userCmd.ExecuteScalarAsync(ct).ConfigureAwait(false), CultureInfo.InvariantCulture);
         }
@@ -127,6 +128,7 @@ internal sealed partial class OracleMigrationDialect(
             ct.ThrowIfCancellationRequested();
 
             await using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = options.CommandTimeoutSeconds;
             OracleCommandHelper.EnableBindByName(cmd);
             cmd.CommandText = """
                 DECLARE
@@ -178,7 +180,7 @@ internal sealed partial class OracleMigrationDialect(
             switch (res)
             {
                 case 0:
-                    return new MigrationDialectRegistry.AsyncDisposableLock(() => ReleaseLockAsync(conn, lockId));
+                    return new MigrationDialectRegistry.AsyncDisposableLock(() => ReleaseLockAsync(conn, lockId, options.CommandTimeoutSeconds));
                 case 4:
                     TryClearPool(conn);
                     throw new InvalidOperationException(
@@ -400,11 +402,12 @@ internal sealed partial class OracleMigrationDialect(
         CancellationToken ct) =>
         OracleDataPreflightChecker.CheckAsync(conn, checks, ct);
 
-    private static async Task ReleaseLockAsync(DbConnection conn, int lockId)
+    private static async Task ReleaseLockAsync(DbConnection conn, int lockId, int commandTimeoutSeconds)
     {
         try
         {
             await using var cmd = conn.CreateCommand();
+            cmd.CommandTimeout = commandTimeoutSeconds;
             OracleCommandHelper.EnableBindByName(cmd);
             cmd.CommandText = """
                 DECLARE

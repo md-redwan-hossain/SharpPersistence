@@ -203,6 +203,27 @@ export const UiSqlMetaSchema = z.object({
   checksumSha256: z.string().nullable().optional(),
 });
 
+export const UiSqlIdempotentStatementSchema = z.object({
+  index: z.number(),
+  action: z.string(),
+  objectType: z.string(),
+  target: z.string(),
+  status: z.string(),
+  reason: z.string().nullable().optional(),
+});
+
+export const UiSqlIdempotentResponseSchema = z.object({
+  dialect: z.string(),
+  outputSql: z.string(),
+  statements: z.array(UiSqlIdempotentStatementSchema),
+  warnings: z.array(z.string()),
+  convertedCount: z.number(),
+  alreadyIdempotentCount: z.number(),
+  manualReviewCount: z.number(),
+});
+
+export type UiSqlIdempotentResponse = z.infer<typeof UiSqlIdempotentResponseSchema>;
+
 export const UiMigrationScriptStatusSchema = z.object({
   id: z.string(),
   registryName: z.string(),

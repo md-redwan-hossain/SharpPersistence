@@ -661,7 +661,7 @@ internal sealed class TranslateEfMigrationCommand : AsyncCommand<TranslateEfSett
         {
             var translated = await CliStatus.RunAsync(
                 "Translating EF Core migrations...",
-                () => manager.TranslateEfCoreMigrationsAsync(dir, dryRun: settings.DryRun, ct: ct)).ConfigureAwait(false);
+                () => manager.TranslateEfCoreMigrationsAsync(dir, dryRun: settings.DryRun, idempotent: settings.Idempotent, ct: ct)).ConfigureAwait(false);
             if (translated.Count == 0)
             {
                 AnsiConsole.MarkupLine($"[grey]No EF Core migrations found in: {Markup.Escape(dir)}[/]");

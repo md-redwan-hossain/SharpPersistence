@@ -94,12 +94,14 @@ internal static partial class ScriptRepairService
         }
     }
 
-    private static bool IsAlreadyIdempotent(string sql, SqlDialect dialect)
+    internal static bool IsAlreadyIdempotent(string sql, SqlDialect dialect)
     {
         var sanitized = SqlDdlPatterns.StripCommentsAndLiterals(sql, stripDollarQuoted: dialect != SqlDialect.PostgreSql).TrimStart();
         if (dialect == SqlDialect.PostgreSql)
         {
-            if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
+            if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase) ||
+                PgDropIfExistsRx().IsMatch(sanitized) ||
+                PgNamedIdempotentArgRx().IsMatch(sanitized))
             {
                 return true;
             }
@@ -115,7 +117,8 @@ internal static partial class ScriptRepairService
             return false;
         }
 
-        if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase))
+        if (sanitized.Contains("IF NOT EXISTS", StringComparison.OrdinalIgnoreCase) ||
+            PgDropIfExistsRx().IsMatch(sanitized))
         {
             return true;
         }
@@ -177,61 +180,14 @@ internal static partial class ScriptRepairService
             }
         }
 
-        static string PgMatch(string column, string rawValue)
-        {
-            var trimmed = rawValue.Trim();
-            var lower = trimmed.ToLowerInvariant();
-            if (string.Equals(trimmed, lower, StringComparison.Ordinal))
-            {
-                return $"{column} = '{EscapeSqlLiteral(trimmed)}'";
-            }
-
-            return $"{column} IN ('{EscapeSqlLiteral(trimmed)}', '{EscapeSqlLiteral(lower)}')";
-        }
-
-        var rawSchema = string.IsNullOrWhiteSpace(stmt.Schema) ? "public" : stmt.Schema.Trim();
-        var rawTable = (stmt.TableName ?? string.Empty).Trim();
-        var rawObj = stmt.ObjectName.Trim();
-
-        var existsQuery = stmt.ObjectType switch
-        {
-            "Schema" =>
-                $"SELECT 1 FROM information_schema.schemata WHERE {PgMatch("schema_name", rawObj)}",
-            "Extension" =>
-                $"SELECT 1 FROM pg_extension WHERE {PgMatch("extname", rawObj)}",
-            "Table" =>
-                $"SELECT 1 FROM information_schema.tables WHERE {PgMatch("table_schema", rawSchema)} AND {PgMatch("table_name", rawObj)}",
-            "Column" =>
-                $"SELECT 1 FROM information_schema.columns WHERE {PgMatch("table_schema", rawSchema)} AND {PgMatch("table_name", rawTable)} AND {PgMatch("column_name", rawObj)}",
-            "Constraint" => string.IsNullOrEmpty(rawTable)
-                ? $"SELECT 1 FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("c.conname", rawObj)}"
-                : $"SELECT 1 FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("cl.relname", rawTable)} AND {PgMatch("c.conname", rawObj)}",
-            "Index" =>
-                $"SELECT 1 FROM pg_indexes WHERE {PgMatch("schemaname", rawSchema)} AND {PgMatch("indexname", rawObj)}",
-            "Sequence" =>
-                $"SELECT 1 FROM information_schema.sequences WHERE {PgMatch("sequence_schema", rawSchema)} AND {PgMatch("sequence_name", rawObj)}",
-            "Type" =>
-                $"SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("t.typname", rawObj)}",
-            _ => null,
-        };
-
+        var existsQuery = BuildPostgresExistsQuery(stmt.ObjectType, stmt.Schema, stmt.TableName, stmt.ObjectName);
         if (existsQuery is null)
         {
             return terminated;
         }
 
         var indented = IndentLines(terminated, "        ");
-        var tag = "$$";
-        if (indented.Contains(tag, StringComparison.Ordinal) || existsQuery.Contains(tag, StringComparison.Ordinal))
-        {
-            var suffix = 0;
-            do
-            {
-                tag = suffix == 0 ? "$sp_repair$" : $"$sp_repair_{suffix}$";
-                suffix++;
-            }
-            while (indented.Contains(tag, StringComparison.Ordinal) || existsQuery.Contains(tag, StringComparison.Ordinal));
-        }
+        var tag = ChooseDollarTag("sp_repair", indented, existsQuery);
 
         return $$"""
             DO {{tag}}
@@ -257,46 +213,8 @@ internal static partial class ScriptRepairService
                 : trimmed)
             : trimmed.TrimEnd(';').TrimEnd();
         var escapedInner = EscapeSqlLiteral(inner);
-        static string OracleMatch(string column, string rawValue)
-        {
-            var trimmed = rawValue.Trim();
-            var upper = trimmed.ToUpperInvariant();
-            if (string.Equals(trimmed, upper, StringComparison.Ordinal))
-            {
-                return $"{column} = '{EscapeSqlLiteral(trimmed)}'";
-            }
 
-            return $"{column} IN ('{EscapeSqlLiteral(trimmed)}', '{EscapeSqlLiteral(upper)}')";
-        }
-
-        var rawSchema = stmt.Schema?.Trim() ?? string.Empty;
-        var rawTable = stmt.TableName?.Trim() ?? string.Empty;
-        var rawObj = stmt.ObjectName.Trim();
-
-        var ownerClause = string.IsNullOrEmpty(rawSchema)
-            ? "OWNER = USER"
-            : OracleMatch("OWNER", rawSchema);
-        var seqOwnerClause = string.IsNullOrEmpty(rawSchema)
-            ? "SEQUENCE_OWNER = USER"
-            : OracleMatch("SEQUENCE_OWNER", rawSchema);
-
-        var countQuery = stmt.ObjectType switch
-        {
-            "Table" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TABLES WHERE {ownerClause} AND {OracleMatch("TABLE_NAME", rawObj)}",
-            "Column" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TAB_COLUMNS WHERE {ownerClause} AND {OracleMatch("TABLE_NAME", rawTable)} AND {OracleMatch("COLUMN_NAME", rawObj)}",
-            "Constraint" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_CONSTRAINTS WHERE {ownerClause} AND {OracleMatch("CONSTRAINT_NAME", rawObj)}",
-            "Index" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_INDEXES WHERE {ownerClause} AND {OracleMatch("INDEX_NAME", rawObj)}",
-            "Sequence" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_SEQUENCES WHERE {seqOwnerClause} AND {OracleMatch("SEQUENCE_NAME", rawObj)}",
-            "Type" =>
-                $"SELECT COUNT(*) INTO v_count FROM ALL_TYPES WHERE {ownerClause} AND {OracleMatch("TYPE_NAME", rawObj)}",
-            _ => null,
-        };
-
+        var countQuery = BuildOracleCountQuery(stmt.ObjectType, stmt.Schema, stmt.TableName, stmt.ObjectName, "v_count");
         if (countQuery is null)
         {
             return EnsureTerminator(rawSql, SqlDialect.Oracle);
@@ -416,10 +334,97 @@ internal static partial class ScriptRepairService
         return cleaned;
     }
 
-    private static string EscapeSqlLiteral(string value) =>
+    internal static string EscapeSqlLiteral(string value) =>
         Dialects.SqlFormatHelper.EscapeLiteral(value);
 
-    private static string IndentLines(string text, string indent)
+    internal static string? BuildPostgresExistsQuery(string objectType, string? schema, string? tableName, string objectName)
+    {
+        static string PgMatch(string column, string rawValue)
+        {
+            var trimmed = rawValue.Trim();
+            var lower = trimmed.ToLowerInvariant();
+            return string.Equals(trimmed, lower, StringComparison.Ordinal)
+                ? $"{column} = '{EscapeSqlLiteral(trimmed)}'"
+                : $"{column} IN ('{EscapeSqlLiteral(trimmed)}', '{EscapeSqlLiteral(lower)}')";
+        }
+
+        var rawSchema = string.IsNullOrWhiteSpace(schema) ? "public" : schema.Trim();
+        var rawTable = (tableName ?? string.Empty).Trim();
+        var rawObj = objectName.Trim();
+
+        return objectType switch
+        {
+            "Schema" =>
+                $"SELECT 1 FROM information_schema.schemata WHERE {PgMatch("schema_name", rawObj)}",
+            "Extension" =>
+                $"SELECT 1 FROM pg_extension WHERE {PgMatch("extname", rawObj)}",
+            "Table" =>
+                $"SELECT 1 FROM information_schema.tables WHERE {PgMatch("table_schema", rawSchema)} AND {PgMatch("table_name", rawObj)}",
+            "Column" =>
+                $"SELECT 1 FROM information_schema.columns WHERE {PgMatch("table_schema", rawSchema)} AND {PgMatch("table_name", rawTable)} AND {PgMatch("column_name", rawObj)}",
+            "Constraint" => string.IsNullOrEmpty(rawTable)
+                ? $"SELECT 1 FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("c.conname", rawObj)}"
+                : $"SELECT 1 FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("cl.relname", rawTable)} AND {PgMatch("c.conname", rawObj)}",
+            "Index" =>
+                $"SELECT 1 FROM pg_indexes WHERE {PgMatch("schemaname", rawSchema)} AND {PgMatch("indexname", rawObj)}",
+            "Sequence" =>
+                $"SELECT 1 FROM information_schema.sequences WHERE {PgMatch("sequence_schema", rawSchema)} AND {PgMatch("sequence_name", rawObj)}",
+            "Type" =>
+                $"SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE {PgMatch("n.nspname", rawSchema)} AND {PgMatch("t.typname", rawObj)}",
+            _ => null,
+        };
+    }
+
+    internal static string? BuildOracleCountQuery(string objectType, string? schema, string? tableName, string objectName, string targetVar = "v_count")
+    {
+        static string OracleMatch(string column, string rawValue)
+        {
+            var trimmed = rawValue.Trim();
+            var upper = trimmed.ToUpperInvariant();
+            return string.Equals(trimmed, upper, StringComparison.Ordinal)
+                ? $"{column} = '{EscapeSqlLiteral(trimmed)}'"
+                : $"{column} IN ('{EscapeSqlLiteral(trimmed)}', '{EscapeSqlLiteral(upper)}')";
+        }
+
+        var rawSchema = schema?.Trim() ?? string.Empty;
+        var rawTable = tableName?.Trim() ?? string.Empty;
+        var rawObj = objectName.Trim();
+
+        var ownerClause = string.IsNullOrEmpty(rawSchema) ? "OWNER = USER" : OracleMatch("OWNER", rawSchema);
+        var seqOwnerClause = string.IsNullOrEmpty(rawSchema) ? "SEQUENCE_OWNER = USER" : OracleMatch("SEQUENCE_OWNER", rawSchema);
+
+        return objectType switch
+        {
+            "Table" =>
+                $"SELECT COUNT(*) INTO {targetVar} FROM ALL_TABLES WHERE {ownerClause} AND {OracleMatch("TABLE_NAME", rawObj)}",
+            "Column" =>
+                $"SELECT COUNT(*) INTO {targetVar} FROM ALL_TAB_COLUMNS WHERE {ownerClause} AND {OracleMatch("TABLE_NAME", rawTable)} AND {OracleMatch("COLUMN_NAME", rawObj)}",
+            "Constraint" =>
+                $"SELECT COUNT(*) INTO {targetVar} FROM ALL_CONSTRAINTS WHERE {ownerClause} AND {OracleMatch("CONSTRAINT_NAME", rawObj)}",
+            "Index" =>
+                $"SELECT COUNT(*) INTO {targetVar} FROM ALL_INDEXES WHERE {ownerClause} AND {OracleMatch("INDEX_NAME", rawObj)}",
+            "Sequence" =>
+                $"SELECT COUNT(*) INTO {targetVar} FROM ALL_SEQUENCES WHERE {seqOwnerClause} AND {OracleMatch("SEQUENCE_NAME", rawObj)}",
+            "Type" =>
+                $"SELECT COUNT(*) INTO {targetVar} FROM ALL_TYPES WHERE {ownerClause} AND {OracleMatch("TYPE_NAME", rawObj)}",
+            _ => null,
+        };
+    }
+
+    internal static string ChooseDollarTag(string prefix, params string[] contents)
+    {
+        var tag = "$$";
+        var suffix = 0;
+        while (contents.Any(c => c.Contains(tag, StringComparison.Ordinal)))
+        {
+            tag = suffix == 0 ? $"${prefix}$" : $"${prefix}_{suffix}$";
+            suffix++;
+        }
+
+        return tag;
+    }
+
+    internal static string IndentLines(string text, string indent)
     {
         var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         return string.Join('\n', lines.Select(l => l.Length == 0 ? l : indent + l));
@@ -427,6 +432,12 @@ internal static partial class ScriptRepairService
 
     [GeneratedRegex(@"\A(?:\s|--[^\r\n]*(?:\r?\n|$)|/\*[\s\S]*?\*/)*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+", RegexOptions.IgnoreCase)]
     private static partial Regex CreateIndexConcurrentlyRx();
+
+    [GeneratedRegex(@"\bDROP\s+(?:TABLE|INDEX(?:\s+CONCURRENTLY)?|SEQUENCE|TYPE|EXTENSION|SCHEMA|COLUMN|CONSTRAINT)\s+IF\s+EXISTS\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PgDropIfExistsRx();
+
+    [GeneratedRegex(@"\b(?:if_not_exists|if_exists)\s*=>\s*TRUE\b", RegexOptions.IgnoreCase)]
+    private static partial Regex PgNamedIdempotentArgRx();
 
     [GeneratedRegex(@"[^a-zA-Z0-9_\-]+")]
     private static partial Regex InvalidFileCharsRx();

@@ -177,6 +177,10 @@ internal static class CliAppFactory
                     .WithDescription("Print one-time bootstrap SQL to create and grant a dedicated global CRUD runtime user (zero DDL).")
                     .WithExample("sql", "crud-user", "--dialect", "oracle")
                     .WithExample("sql", "crud-user", "--dialect", "oracle", "--user", "APP_USER", "--password", "StrongPass#2026");
+                sql.AddCommand<SqlIdempotentCommand>("idempotent")
+                    .WithDescription("Convert non-idempotent DDL statements in a .sql file to idempotent PostgreSQL or Oracle SQL.")
+                    .WithExample("sql", "idempotent", "--file", "script.sql", "--dialect", "postgresql")
+                    .WithExample("sql", "idempotent", "--file", "script.sql", "--dialect", "postgresql", "--in-place");
             });
 
             config.AddCommand<DoctorCommand>("doctor")

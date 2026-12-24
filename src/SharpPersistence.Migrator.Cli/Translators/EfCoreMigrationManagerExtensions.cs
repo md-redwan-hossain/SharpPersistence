@@ -12,6 +12,7 @@ internal static class EfCoreMigrationManagerExtensions
         this IDbMigrator manager,
         string efCoreMigrationsDirectory,
         bool dryRun = false,
+        bool idempotent = false,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(manager);
@@ -59,16 +60,19 @@ internal static class EfCoreMigrationManagerExtensions
             var scriptId = scriptIds[i];
             var normalizedName = MigrationScriptHeader.NormalizeScriptName(item.MigrationId);
             var scriptPath = Path.Combine(targetDir, $"{scriptId:N}_{normalizedName}.sql");
+            var finalSql = idempotent
+                ? SqlIdempotencyConverter.Convert(item.SqlScript, concrete.Options.Dialect).OutputSql
+                : item.SqlScript;
             if (!dryRun)
             {
-                pendingWrites.Add((scriptPath, item.SqlScript));
+                pendingWrites.Add((scriptPath, finalSql));
             }
 
             items.Add(new GeneratedMigrationItem(
                 $"_translated/{groupFolder}",
                 scriptPath,
                 null,
-                item.SqlScript,
+                finalSql,
                 string.Empty,
                 false));
         }

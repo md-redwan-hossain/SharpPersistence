@@ -11,8 +11,6 @@ internal static class OracleLiveSchemaReader
 {
     internal const int OracleInChunkSize = 900;
     internal const int OracleInChunksPerQuery = 10;
-    internal const int CatalogCommandTimeoutSeconds = 120;
-
     internal static void ApplyCatalogCommandTimeout(DbCommand cmd) => MigrationConnectionOpener.ApplyCatalogCommandTimeout(cmd);
 
     internal static IReadOnlyList<string> BuildIndexedInClauses(

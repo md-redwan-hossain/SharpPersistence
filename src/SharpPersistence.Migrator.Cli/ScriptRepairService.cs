@@ -302,7 +302,7 @@ internal static partial class ScriptRepairService
         SqlDialect dialect,
         ref int order)
     {
-        var statements = UiDdlCatalogChecker.ParseScriptDdls(sql, dialect, includeRenames: true);
+        var statements = SqlDdlScriptParser.ParseScriptDdls(sql, dialect, includeRenames: true);
         foreach (var stmt in statements)
         {
             var key = BuildObjectKey(stmt, dialect);

@@ -39,7 +39,7 @@ internal sealed partial class UiDataService
             else
             {
                 var cts = new CancellationTokenSource();
-                var task = ExecuteBuildDoctorCoreAsync(checkDatabase, cts);
+                var task = Task.Run(() => ExecuteBuildDoctorCoreAsync(checkDatabase, cts), CancellationToken.None);
                 run = new InFlightDoctorRun(task, cts);
                 if (!task.IsCompleted)
                 {
