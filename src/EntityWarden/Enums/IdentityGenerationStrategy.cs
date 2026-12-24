@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace EntityWarden.Enums;
+namespace EntityWarden;
 
 [JsonConverter(typeof(JsonStringEnumConverter<IdentityGenerationStrategy>))]
 internal enum IdentityGenerationStrategy

@@ -1,8 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
-using EntityWarden.Enums;
-using EntityWarden.Models;
+using EntityWarden;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;

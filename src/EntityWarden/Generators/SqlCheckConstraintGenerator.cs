@@ -2,11 +2,9 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Numerics;
 using System.Text;
-using EntityWarden.Builders;
-using EntityWarden.Enums;
 using EntityWarden.Models.Internals;
 
-namespace EntityWarden.Generators;
+namespace EntityWarden;
 
 /// <summary>
 /// <c>SqlCheckConstraintGenerator</c> is a utility class for generating raw sql code for check-constraints in a type-safe manner.

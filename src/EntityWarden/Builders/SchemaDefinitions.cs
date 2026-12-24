@@ -1,12 +1,9 @@
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Reflection;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 internal delegate string SqlExpressionRenderDelegate(
     SqlDialect dialect,

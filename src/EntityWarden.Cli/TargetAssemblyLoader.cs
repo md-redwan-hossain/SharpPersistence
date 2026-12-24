@@ -6,9 +6,8 @@ using System.Runtime.Loader;
 using System.Xml.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using EntityWarden.Abstractions;
+using EntityWarden;
 using EntityWarden.Cli.Config;
-using EntityWarden.Configuration;
 using EntityWarden.Services;
 using Spectre.Console;
 
@@ -434,7 +433,7 @@ internal static class TargetAssemblyLoader
     }
 
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunDotnetProcessAsync(
-        IReadOnlyList<string> arguments,
+        List<string> arguments,
         CancellationToken ct)
     {
         var psi = new ProcessStartInfo("dotnet")

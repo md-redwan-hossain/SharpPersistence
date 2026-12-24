@@ -1,4 +1,4 @@
-namespace EntityWarden.Enums;
+namespace EntityWarden;
 
 public enum SqlOperandType : byte
 {

@@ -2,10 +2,8 @@ using System.Collections;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;
@@ -848,10 +846,10 @@ public sealed class DatabasePermissionCheckerTests
             c.Message.Contains("cannot install PostgreSQL extension 'pg_trgm'", StringComparison.Ordinal));
     }
 
-    private sealed class DummyRegistry : EntityWarden.Abstractions.IEntityRegistry
+    private sealed class DummyRegistry : EntityWarden.IEntityRegistry
     {
         public string Name => "Dummy";
-        public void Configure(EntityWarden.Abstractions.IEntityRegistryBuilder builder) { }
+        public void Configure(EntityWarden.IEntityRegistryBuilder builder) { }
     }
 
     private sealed class FakeOracleConnection(Func<string, List<object[]>> queryHandler, string serverVersion = "19.0") : DbConnection

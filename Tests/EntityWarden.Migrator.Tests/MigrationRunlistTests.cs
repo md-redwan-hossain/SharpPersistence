@@ -1,6 +1,4 @@
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
-using EntityWarden.Models;
+using EntityWarden;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;
@@ -524,7 +522,7 @@ public sealed class MigrationRunlistTests : IDisposable
         var model = new DbMigratorModel
         {
             SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
-            Dialect = EntityWarden.Enums.SqlDialect.PostgreSql,
+            Dialect = EntityWarden.SqlDialect.PostgreSql,
             Tables =
             [
                 new TableSchema { EntityName = "Order", TableName = "orders", Schema = "public" }
@@ -602,7 +600,7 @@ public sealed class MigrationRunlistTests : IDisposable
         Assert.Equal(first.Id.ToString("N"), patch.PreviousLastScriptId);
         Assert.Equal(SnapshotJsonSerializer.ComputeSha256(await File.ReadAllTextAsync(snapshotPath, ct)), patch.PostSnapshotChecksum);
 
-        var restoredJson = UndoSnapshotPatchBuilder.ApplyPatchInMemory(patch, await File.ReadAllTextAsync(snapshotPath, ct), EntityWarden.Dialects.MigrationDialectRegistry.Get(EntityWarden.Enums.SqlDialect.PostgreSql));
+        var restoredJson = UndoSnapshotPatchBuilder.ApplyPatchInMemory(patch, await File.ReadAllTextAsync(snapshotPath, ct), EntityWarden.Dialects.MigrationDialectRegistry.Get(EntityWarden.SqlDialect.PostgreSql));
         Assert.Equal(first.Id.ToString("N"), SnapshotJsonSerializer.TryReadLastScriptId(restoredJson));
     }
 
@@ -679,7 +677,7 @@ public sealed class MigrationRunlistTests : IDisposable
         var bigModel = new DbMigratorModel
         {
             SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
-            Dialect = EntityWarden.Enums.SqlDialect.PostgreSql,
+            Dialect = EntityWarden.SqlDialect.PostgreSql,
             LastScriptId = id1,
             Enums = Enumerable.Range(0, 120)
                 .Select(i => new PostgresEnumSchema { Schema = "public", Name = $"status_enum_{i:D3}", Labels = ["a", "b", "c"] })
@@ -721,18 +719,18 @@ public sealed class MigrationRunlistTests : IDisposable
         var s0 = Guid.CreateVersion7().ToString("N");
         var globalId = Guid.CreateVersion7();
         var deferredDropId = Guid.CreateVersion7();
-        var dialect = EntityWarden.Dialects.MigrationDialectRegistry.Get(EntityWarden.Enums.SqlDialect.PostgreSql);
+        var dialect = EntityWarden.Dialects.MigrationDialectRegistry.Get(EntityWarden.SqlDialect.PostgreSql);
         var prevGlobalJson = SnapshotJsonSerializer.SerializeSnapshot(new DbMigratorModel
         {
             SnapshotVersion = 1,
-            Dialect = EntityWarden.Enums.SqlDialect.PostgreSql,
+            Dialect = EntityWarden.SqlDialect.PostgreSql,
             LastScriptId = s0,
             Enums = [new PostgresEnumSchema { Schema = "public", Name = "old_enum", Labels = ["x"] }]
         });
         var nextGlobalJson = SnapshotJsonSerializer.SerializeSnapshot(new DbMigratorModel
         {
             SnapshotVersion = 1,
-            Dialect = EntityWarden.Enums.SqlDialect.PostgreSql,
+            Dialect = EntityWarden.SqlDialect.PostgreSql,
             LastScriptId = deferredDropId.ToString("N"),
             Enums = [new PostgresEnumSchema { Schema = "public", Name = "new_enum", Labels = ["y"] }]
         });
@@ -853,7 +851,7 @@ public sealed class MigrationRunlistTests : IDisposable
         var prevModel = new DbMigratorModel
         {
             SnapshotVersion = 1,
-            Dialect = EntityWarden.Enums.SqlDialect.Oracle,
+            Dialect = EntityWarden.SqlDialect.Oracle,
             Tables =
             [
                 new TableSchema { EntityName = "Spec", TableName = "SPEC_TBL", Schema = "SMM", Columns = [oldCol] }
@@ -862,7 +860,7 @@ public sealed class MigrationRunlistTests : IDisposable
         var nextModel = new DbMigratorModel
         {
             SnapshotVersion = 1,
-            Dialect = EntityWarden.Enums.SqlDialect.Oracle,
+            Dialect = EntityWarden.SqlDialect.Oracle,
             Tables =
             [
                 new TableSchema { EntityName = "Spec", TableName = "SPEC_TBL", Schema = "SMM", Columns = [newCol, notesCol] }
@@ -871,15 +869,15 @@ public sealed class MigrationRunlistTests : IDisposable
 
         var prevJson = SnapshotJsonSerializer.SerializeSnapshot(prevModel);
         var forwardDiff = EntityWarden.Diffing.StandaloneSchemaDiffer.GenerateDiff(
-            nextModel, prevJson, EntityWarden.Enums.SqlDialect.Oracle, interactiveRenamePrompt: false);
+            nextModel, prevJson, EntityWarden.SqlDialect.Oracle, interactiveRenamePrompt: false);
 
         Assert.True(forwardDiff.HasChanges);
         var (undoSql, annotatedUpSql) = UndoSnapshotPatchBuilder.BuildUndoSqlWithCorrelation(
             prevJson,
             forwardDiff.UpdatedSnapshotJson,
             forwardDiff.SqlScript,
-            EntityWarden.Enums.SqlDialect.Oracle,
-            EntityWarden.Enums.OracleDbCompatibility.Oracle19,
+            EntityWarden.SqlDialect.Oracle,
+            EntityWarden.OracleDbCompatibility.Oracle19,
             forwardDiff.Operations);
 
         // Reversible op (DROP COLUMN "NOTES") is preserved
@@ -993,7 +991,7 @@ public sealed class MigrationRunlistTests : IDisposable
     [Fact]
     public void PostgresDialectGenerator_LeadingComments_PreservesSingleTransactionBlock()
     {
-        var pg = EntityWarden.Dialects.MigrationDialectRegistry.Get(EntityWarden.Enums.SqlDialect.PostgreSql).CreateDdlGenerator();
+        var pg = EntityWarden.Dialects.MigrationDialectRegistry.Get(EntityWarden.SqlDialect.PostgreSql).CreateDdlGenerator();
         var op1 = new EntityWarden.Diffing.AddColumnOp("public", "orders", new ColumnSchema { PropertyName = "A", ColumnName = "a", SqlType = "text", IsNullable = true });
         var op2 = new EntityWarden.Diffing.AddColumnOp("public", "orders", new ColumnSchema { PropertyName = "B", ColumnName = "b", SqlType = "text", IsNullable = true });
         var comments = new Dictionary<EntityWarden.Diffing.SchemaOperation, string>(ReferenceEqualityComparer.Instance)

@@ -1,6 +1,5 @@
-using EntityWarden.Configuration;
 
-namespace EntityWarden.Abstractions;
+namespace EntityWarden;
 
 public interface IDesignTimeDbMigratorFactory
 {

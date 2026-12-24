@@ -1,8 +1,7 @@
 using System.Data.Common;
 
-using EntityWarden.Models;
+using EntityWarden;
 
-using EntityWarden.Enums;
 
 using EntityWarden.Services;
 

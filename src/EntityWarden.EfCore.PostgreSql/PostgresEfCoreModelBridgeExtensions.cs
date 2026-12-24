@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.Models;
+using EntityWarden;
 
-namespace EntityWarden.EfCore.PostgreSql;
+namespace EntityWarden.EfCore;
 
 public static class PostgresEfCoreModelBridgeExtensions
 {

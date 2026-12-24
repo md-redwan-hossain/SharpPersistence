@@ -1,7 +1,7 @@
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using EntityWarden.Attributes;
+using EntityWarden;
 using EntityWarden.EfCore;
 using Shouldly;
 

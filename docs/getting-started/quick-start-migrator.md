@@ -43,7 +43,7 @@ Use `[Entity]` for single-registry solutions, or `[Entity<TGroup>]` when each mo
 ::: code-group
 
 ```csharp [Single App - Entity]
-using EntityWarden.Attributes;
+using EntityWarden;
 
 namespace MyApp.Domain;
 
@@ -65,7 +65,6 @@ public sealed class TodoItem
 ```
 
 ```csharp [Modular Monolith - Entity&lt;TGroup&gt;]
-using EntityWarden.Attributes;
 
 namespace MyApp.Sales.Domain;
 
@@ -90,10 +89,6 @@ In `MyApp.Infrastructure`, create `IEntityConfiguration<T>` classes and a `seale
 ::: code-group
 
 ```csharp [Single Registry - EntityRegistry]
-using EntityWarden.Abstractions;
-using EntityWarden.Attributes;
-using EntityWarden.Builders;
-using EntityWarden.Enums;
 
 namespace MyApp.Infrastructure.Persistence;
 
@@ -122,9 +117,6 @@ public sealed partial class AppEntityRegistry : IEntityRegistry;
 
 ```csharp [Modular Registry - EntityRegistry&lt;TGroup&gt;]
 using MyApp.Sales.Domain;
-using EntityWarden.Abstractions;
-using EntityWarden.Attributes;
-using EntityWarden.Builders;
 
 namespace MyApp.Sales.Infrastructure.Persistence;
 
@@ -155,7 +147,6 @@ public sealed partial class SalesEntityRegistry : IEntityRegistry
 In `MyApp.DbMigrator/AssemblyInfo.cs`, mark the assembly as the migrator root so `AddGeneratedEntityRegistries()` discovers all local and referenced registries at compile time:
 
 ```csharp
-using EntityWarden.Attributes;
 
 [assembly: EntityRegistryRoot]
 ```
@@ -168,8 +159,6 @@ In `MyApp.DbMigrator/Program.cs`, register `AddDbMigrator(...)` with your databa
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
 using EntityWarden.Generated;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -190,9 +179,6 @@ using var host = builder.Build();
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Oracle.ManagedDataAccess.Client;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
-using EntityWarden.Enums;
 using EntityWarden.Generated;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -447,7 +433,7 @@ opt.UseOracle(() => new OracleConnection(cs))
 Bind your generated `DbMigratorModel` directly to EF Core `DbContext` classes via `[BindEntityRegistry<TRegistry>]` so EF Core queries use the exact same table, column, FK, and filter metadata with zero duplicated `IEntityTypeConfiguration<T>` code. See [Runtime Model Bridge](/migrator-efcore/model-bridge).
 
 ```csharp
-using EntityWarden.EfCore.Attributes;
+using EntityWarden.EfCore;
 
 // Source generator emits DbSet<T> properties, constructor, and OnModelCreating automatically
 [BindEntityRegistry<SalesEntityRegistry>]

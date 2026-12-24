@@ -48,7 +48,7 @@ internal static class RoslynSymbolHelper
             var attrClass = attr.AttributeClass;
             if (attrClass is not null &&
                 string.Equals(attrClass.Name, "EntityAttribute", StringComparison.Ordinal) &&
-                NamespaceEquals(attrClass.ContainingNamespace, "EntityWarden.Attributes"))
+                NamespaceEquals(attrClass.ContainingNamespace, "EntityWarden"))
             {
                 hasEntityAttr = true;
                 if (!GetNamedBool(attr, KnownNames.AttributeProperties.ReadOnly, out _))
@@ -100,14 +100,14 @@ internal static class RoslynSymbolHelper
         INamedTypeSymbol groupSym)
     {
         var isDefaultGroup = groupSym.Name is "EntityAttribute" or "DefaultEntityGroup" &&
-                             NamespaceEquals(groupSym.ContainingNamespace, "EntityWarden.Attributes");
+                             NamespaceEquals(groupSym.ContainingNamespace, "EntityWarden");
 
         foreach (var attr in entitySym.GetAttributes())
         {
             var attrClass = attr.AttributeClass;
             if (attrClass is null ||
                 !string.Equals(attrClass.Name, "EntityAttribute", StringComparison.Ordinal) ||
-                !NamespaceEquals(attrClass.ContainingNamespace, "EntityWarden.Attributes"))
+                !NamespaceEquals(attrClass.ContainingNamespace, "EntityWarden"))
             {
                 continue;
             }

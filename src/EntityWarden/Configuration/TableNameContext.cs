@@ -1,6 +1,5 @@
-using EntityWarden.Enums;
 
-namespace EntityWarden.Configuration;
+namespace EntityWarden;
 
 public sealed class TableNameContext
 {

@@ -1,9 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
-using EntityWarden.Enums;
+using EntityWarden;
 using EntityWarden.Cli;
-using EntityWarden.Configuration;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 using EntityWarden.Services;
 using Shouldly;
 using Spectre.Console;

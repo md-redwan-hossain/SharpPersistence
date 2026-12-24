@@ -1,8 +1,5 @@
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 
 namespace EntityWarden.Services;
 
@@ -132,7 +129,7 @@ internal static class RegistryDependencyResolver
 
     internal static void ValidateNoCycles(
         IReadOnlyList<IEntityRegistry> registries,
-        IReadOnlyDictionary<Type, (string RegistryName, Builders.TableDefinition Table)> allTables,
+        IReadOnlyDictionary<Type, (string RegistryName, TableDefinition Table)> allTables,
         IReadOnlyDictionary<Type, Type>? entityReplacements,
         SqlDialect dialect)
     {
@@ -284,7 +281,7 @@ internal static class RegistryDependencyResolver
     }
 
     private static List<string> SortNamesByGraph(
-        IReadOnlyCollection<string> registryNames,
+        List<string> registryNames,
         IEnumerable<(string PrincipalName, string DependentName)> edges)
     {
         var dependents = registryNames.ToDictionary(

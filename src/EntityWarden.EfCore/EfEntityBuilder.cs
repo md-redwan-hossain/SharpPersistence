@@ -1,5 +1,5 @@
 using System.Linq.Expressions;
-using EntityWarden.Builders;
+using EntityWarden;
 
 namespace EntityWarden.EfCore;
 

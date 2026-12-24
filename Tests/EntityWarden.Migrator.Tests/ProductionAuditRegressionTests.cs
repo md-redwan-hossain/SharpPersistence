@@ -1,14 +1,9 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
 using EntityWarden.Diffing;
 using EntityWarden.EfCore;
-using EntityWarden.EfCore.PostgreSql;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
 namespace DuplicateRegNsA

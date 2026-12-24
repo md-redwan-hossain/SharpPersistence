@@ -414,7 +414,7 @@ internal static class ManifestDiscoveryCache
         foreach (var entryAttr in manifestType.GetAttributes())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityIndexAttribute", "EntityWarden.Attributes") ||
+            if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityIndexAttribute", "EntityWarden") ||
                 entryAttr.ConstructorArguments.Length < 2 ||
                 entryAttr.ConstructorArguments[0].Value is not INamedTypeSymbol groupSym ||
                 groupSym.TypeKind == TypeKind.Error)
@@ -468,7 +468,7 @@ internal static class ManifestDiscoveryCache
         foreach (var entryAttr in aggType.GetAttributes())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityRegistryIndexAttribute", "EntityWarden.Attributes") ||
+            if (!IsAttributeMetadataName(entryAttr.AttributeClass, "EntityRegistryIndexAttribute", "EntityWarden") ||
                 entryAttr.ConstructorArguments.Length < 1)
             {
                 continue;
@@ -503,7 +503,7 @@ internal static class ManifestDiscoveryCache
         foreach (var attr in regSym.GetAttributes())
         {
             if (attr.AttributeClass is not { IsGenericType: true, TypeArguments.Length: 2 } ac ||
-                !IsAttributeMetadataName(ac, "ReplaceEntityAttribute", "EntityWarden.Attributes") ||
+                !IsAttributeMetadataName(ac, "ReplaceEntityAttribute", "EntityWarden") ||
                 ac.TypeArguments[0] is not INamedTypeSymbol stubSym ||
                 ac.TypeArguments[1] is not INamedTypeSymbol ownerSym ||
                 stubSym.TypeKind == TypeKind.Error ||

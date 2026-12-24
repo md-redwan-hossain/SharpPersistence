@@ -461,7 +461,7 @@ internal static class EfCoreCheckConstraintTranslator
 
     private static string FormatCombinator(
         string methodName,
-        IReadOnlyList<string> children,
+        List<string> children,
         string childIndent,
         string newline)
     {

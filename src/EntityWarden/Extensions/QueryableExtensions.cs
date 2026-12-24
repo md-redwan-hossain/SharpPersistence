@@ -1,4 +1,4 @@
-namespace EntityWarden.Extensions;
+namespace EntityWarden;
 
 public static class QueryableExtensions
 {

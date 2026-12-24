@@ -1,6 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using EntityWarden.Models;
+using EntityWarden;
 
 namespace EntityWarden.EfCore;
 
@@ -12,5 +12,5 @@ internal interface IEfCoreProviderBridge
 
     void ConfigureIdentity(PropertyBuilder propertyBuilder, ColumnSchema column);
 
-    void ConfigureIndex(IndexBuilder indexBuilder, IndexSchema index) { }
+    void ConfigureIndex(Microsoft.EntityFrameworkCore.Metadata.Builders.IndexBuilder indexBuilder, IndexSchema index) { }
 }

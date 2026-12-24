@@ -1,9 +1,6 @@
-using EntityWarden.PostgreSql;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
+using EntityWarden;
 using EntityWarden.Dialects;
 using EntityWarden.Diffing;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;
@@ -307,7 +304,7 @@ public sealed class StandaloneSchemaDifferTests
 
     private sealed class DualIndexEntityConfig : IEntityConfiguration<DualIndexEntity>
     {
-        public void Configure(Builders.EntityBuilder<DualIndexEntity> b)
+        public void Configure(EntityBuilder<DualIndexEntity> b)
         {
             b.ToTable("dual_index_entities");
             b.HasIndex(x => x.Email);

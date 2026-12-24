@@ -1,7 +1,6 @@
 using System.Globalization;
-using EntityWarden.Builders;
 
-namespace EntityWarden.PostgreSql;
+namespace EntityWarden;
 
 public static class PostgreSqlEntityBuilderExtensions
 {

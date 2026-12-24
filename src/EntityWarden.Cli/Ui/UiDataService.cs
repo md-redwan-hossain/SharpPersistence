@@ -1,8 +1,6 @@
-using EntityWarden.Enums;
+using EntityWarden;
 using System.Collections.Concurrent;
 using System.Text.Json;
-using EntityWarden.Models;
-using EntityWarden.Builders;
 using EntityWarden.Services;
 
 namespace EntityWarden.Cli.Ui;
@@ -26,7 +24,7 @@ internal sealed partial class UiDataService : IDisposable
     }
 
     private readonly string? _scanError;
-    private readonly IReadOnlyList<(string RegistryName, DbMigratorModel Model)> _scannedRegistries;
+    private readonly List<(string RegistryName, DbMigratorModel Model)> _scannedRegistries;
     private readonly Dictionary<string, (string RegistryName, IReadOnlyList<(TableSchema Table, string ShortEntityName)> Tables)> _sortedRegistryTables;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);

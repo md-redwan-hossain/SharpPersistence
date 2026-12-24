@@ -1,10 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
-using EntityWarden.PostgreSql;
 using EntityWarden.Services;
 using Xunit;
 

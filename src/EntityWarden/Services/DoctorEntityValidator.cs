@@ -1,8 +1,5 @@
-using EntityWarden.Enums;
-using EntityWarden.Builders;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 
 namespace EntityWarden.Services;
 
@@ -162,7 +159,7 @@ internal sealed class DoctorEntityValidator(
     private static List<IndexSchema>? ValidateIndexes(
         TableDefinition tb,
         string entityName,
-        IReadOnlyDictionary<string, string> resolvedSqlTypes,
+        Dictionary<string, string> resolvedSqlTypes,
         List<DoctorCheckItem> items)
     {
         var resolvedIndexes = tb.ExcludeFromMigrations ? null : new List<IndexSchema>(tb.Indexes.Count);

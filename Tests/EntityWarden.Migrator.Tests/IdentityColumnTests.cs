@@ -3,16 +3,11 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 using Oracle.EntityFrameworkCore.Metadata;
-using EntityWarden.EfCore.Oracle;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
+using EntityWarden.EfCore;
+using EntityWarden;
 using EntityWarden.Cli.Translators;
-using EntityWarden.Configuration;
 using EntityWarden.Dialects;
 using EntityWarden.Diffing;
-using EntityWarden.EfCore.PostgreSql;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;

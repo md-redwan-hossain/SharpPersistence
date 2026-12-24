@@ -2,12 +2,10 @@ using Microsoft.Extensions.DependencyInjection;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
-using EntityWarden.Enums;
+using EntityWarden;
 using EntityWarden.Cli;
 using EntityWarden.Cli.Ui;
-using EntityWarden.Configuration;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;

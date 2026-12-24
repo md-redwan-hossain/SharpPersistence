@@ -1,6 +1,6 @@
 using System.ComponentModel;
 
-namespace EntityWarden.Attributes;
+namespace EntityWarden;
 
 /// <summary>
 /// Marker interface for value-type entity group tags used with <see cref="EntityAttribute{TGroup}"/>

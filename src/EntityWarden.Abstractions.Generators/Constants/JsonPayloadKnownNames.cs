@@ -8,22 +8,22 @@ internal static class JsonPayloadKnownNames
     public const string JsonPayloadIndexPrefix = "JsonPayloadIndex_";
 
     public const string JsonPayloadAttributeMetadataName =
-        "EntityWarden.Attributes.JsonPayloadAttribute";
+        "EntityWarden.JsonPayloadAttribute";
 
     public const string RegisterJsonPayloadAttributeMetadataName =
-        "EntityWarden.Attributes.RegisterJsonPayloadAttribute`1";
+        "EntityWarden.RegisterJsonPayloadAttribute`1";
 
     public const string GenerateJsonPayloadBindingsAttributeMetadataName =
-        "EntityWarden.Attributes.GenerateJsonPayloadBindingsAttribute";
+        "EntityWarden.GenerateJsonPayloadBindingsAttribute";
 
     public const string GenericGenerateJsonPayloadBindingsAttributeMetadataName =
-        "EntityWarden.Attributes.GenerateJsonPayloadBindingsAttribute`1";
+        "EntityWarden.GenerateJsonPayloadBindingsAttribute`1";
 
     public const string DisableJsonPayloadDiscoveryAttributeMetadataName =
-        "EntityWarden.Attributes.DisableJsonPayloadDiscoveryAttribute";
+        "EntityWarden.DisableJsonPayloadDiscoveryAttribute";
 
     public const string JsonPayloadIndexAttributeMetadataName =
-        "EntityWarden.Attributes.JsonPayloadIndexAttribute";
+        "EntityWarden.JsonPayloadIndexAttribute";
 
     public const string BindMethodName = "Bind";
     public const string BindAllMethodName = "BindAll";

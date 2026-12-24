@@ -1,6 +1,5 @@
-using EntityWarden.Builders;
 
-namespace EntityWarden.Abstractions;
+namespace EntityWarden;
 
 public interface IEntityConfiguration<TEntity> where TEntity : class
 {

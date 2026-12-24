@@ -1,10 +1,7 @@
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
-using EntityWarden.Models;
+using EntityWarden;
 using EntityWarden.Services;
 
 namespace EntityWarden.Cli.Translators;
@@ -813,7 +810,7 @@ internal static class EfCoreBaselineSnapshotBuilder
         return (string.IsNullOrWhiteSpace(schema) ? null : schema, name);
     }
 
-    private static IReadOnlyDictionary<string, PostgresEnumSchema>? BuildEnumLookup(DbMigratorOptions options)
+    private static Dictionary<string, PostgresEnumSchema>? BuildEnumLookup(DbMigratorOptions options)
     {
         if (options.Dialect != SqlDialect.PostgreSql || options.PostgreSql.Enums.Count == 0)
         {

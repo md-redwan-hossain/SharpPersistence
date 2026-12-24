@@ -1,4 +1,4 @@
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 internal readonly record struct QualifiedObjectName(string? Schema, string Name);
 

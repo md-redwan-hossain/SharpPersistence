@@ -1,6 +1,5 @@
 using System.Linq.Expressions;
 using System.Numerics;
-using EntityWarden.Builders;
 using EntityWarden.Models.Internals;
 
 #pragma warning disable IDE0130
@@ -812,7 +811,7 @@ internal sealed class SqlCheckCaseBuilder :
 
     private void EnsureScalarCaseValue(SqlExpression value)
     {
-        if (_context.Dialect is EntityWarden.Enums.SqlDialect.Oracle or EntityWarden.Enums.SqlDialect.SqlServer && IsPredicateExpression(value))
+        if (_context.Dialect is EntityWarden.SqlDialect.Oracle or EntityWarden.SqlDialect.SqlServer && IsPredicateExpression(value))
         {
             throw new InvalidOperationException(
                 "Boolean predicates cannot be used directly as CASE THEN or ELSE scalar values in Oracle or SQL Server. Use scalar expressions (such as 1 or 0) instead.");

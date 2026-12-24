@@ -3,7 +3,7 @@
 `EntityWarden.PostgreSql` provides first-class PostgreSQL DDL support.
 
 ```csharp
-using EntityWarden.PostgreSql;
+using EntityWarden;
 ```
 
 ## Extensions & Native Enums

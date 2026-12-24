@@ -1,4 +1,4 @@
-namespace EntityWarden.ValueObjects;
+namespace EntityWarden;
 
 public readonly ref struct SqlLine
 {

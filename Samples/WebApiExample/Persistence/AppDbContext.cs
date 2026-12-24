@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.EfCore.Attributes;
+using EntityWarden.EfCore;
 
 namespace WebApiExample.Persistence;
 

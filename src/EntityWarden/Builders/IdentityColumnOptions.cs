@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 public sealed record IdentityColumnOptions
 {

@@ -1,3 +1,3 @@
-using EntityWarden.Attributes;
+using EntityWarden;
 
 [assembly: EntityRegistryRoot]

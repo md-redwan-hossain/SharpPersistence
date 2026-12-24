@@ -1,10 +1,8 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
 using EntityWarden.Diffing;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;
@@ -631,8 +629,8 @@ public sealed class AuditBugFixRegressionTests
         {
             System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
 
-            Assert.Equal("IdTrCheck", NamingFormatter.Format("id_tr_check", EntityWarden.Enums.SqlIdentifierCase.PascalCase));
-            Assert.Equal("itemIdTrCheck", NamingFormatter.Format("ItemIdTrCheck", EntityWarden.Enums.SqlIdentifierCase.CamelCase));
+            Assert.Equal("IdTrCheck", NamingFormatter.Format("id_tr_check", EntityWarden.SqlIdentifierCase.PascalCase));
+            Assert.Equal("itemIdTrCheck", NamingFormatter.Format("ItemIdTrCheck", EntityWarden.SqlIdentifierCase.CamelCase));
         }
         finally
         {
@@ -850,7 +848,7 @@ public sealed class AuditBugFixRegressionTests
 
         var surviving = EntityWarden.Cli.ScriptRepairService.ComputeSurvivingStatements(
             scripts,
-            EntityWarden.Enums.SqlDialect.PostgreSql);
+            EntityWarden.SqlDialect.PostgreSql);
         var tableEntry = Assert.Single(surviving, e => e.Statement.ObjectType == "Table");
         Assert.Contains("\"event_date\" date NOT NULL", tableEntry.Statement.Sql, StringComparison.Ordinal);
         Assert.Contains("\"created_date\" date NOT NULL", tableEntry.Statement.Sql, StringComparison.Ordinal);

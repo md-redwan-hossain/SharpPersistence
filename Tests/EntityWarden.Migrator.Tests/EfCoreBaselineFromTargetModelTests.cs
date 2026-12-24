@@ -1,12 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
+using EntityWarden;
 using EntityWarden.Cli.Translators;
-using EntityWarden.Configuration;
-using EntityWarden.PostgreSql;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;
@@ -431,7 +427,7 @@ public sealed class EfCoreBaselineFromTargetModelTests
         var idCol = Assert.Single(table.Columns, static c => c.ColumnName == "id");
         Assert.Null(idCol.DefaultValueSql);
         Assert.Equal("IdentityByDefaultColumn", EfCoreMigrationTranslator.GetAnnotation(migration.TargetModel, "Npgsql:ValueGenerationStrategy")?.ToString());
-        Assert.Equal(EntityWarden.Enums.IdentityGenerationStrategy.ByDefault, idCol.IdentityStrategy);
+        Assert.Equal(EntityWarden.IdentityGenerationStrategy.ByDefault, idCol.IdentityStrategy);
 
         Assert.NotNull(model.Enums);
         var pgEnum = Assert.Single(model.Enums);

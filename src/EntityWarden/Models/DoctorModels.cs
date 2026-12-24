@@ -1,6 +1,5 @@
-using EntityWarden.Enums;
 
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 internal enum DoctorSeverity
 {

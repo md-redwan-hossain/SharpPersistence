@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
 using EntityWarden.Services;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 public abstract class IndexBuilderBase<TBuilder>
     where TBuilder : IndexBuilderBase<TBuilder>

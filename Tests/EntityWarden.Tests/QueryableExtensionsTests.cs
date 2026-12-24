@@ -1,7 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using EntityWarden.Extensions;
+using EntityWarden;
 using EntityWarden.Tests.TestDependencyFiles;
 using Shouldly;
 

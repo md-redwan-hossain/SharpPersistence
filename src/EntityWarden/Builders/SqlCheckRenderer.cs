@@ -1,9 +1,8 @@
 using System.Globalization;
 using System.Text;
-using EntityWarden.Enums;
 using EntityWarden.Models.Internals;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 internal static class SqlCheckRenderer
 {

@@ -60,7 +60,7 @@ public sealed class EntityAnnotatorTests
             Assert.Contains(first.Items, i => i.EntityName == "Order");
 
             var customerUpdated = File.ReadAllText(customerPath);
-            Assert.Contains("using EntityWarden.Attributes;", customerUpdated);
+            Assert.Contains("using EntityWarden;", customerUpdated);
             Assert.Contains("[Entity]", customerUpdated);
             Assert.DoesNotContain("[Entity]\r\n    public sealed class NestedHelper", customerUpdated);
             Assert.DoesNotContain("[Entity]\n    public sealed class NestedHelper", customerUpdated);
@@ -122,7 +122,7 @@ public sealed class EntityAnnotatorTests
 
             Assert.Single(applied.Items, i => i.EntityName == "RefUser" && i.Modified);
             var updated = File.ReadAllText(refUserPath);
-            Assert.Contains("using EntityWarden.Attributes;", updated);
+            Assert.Contains("using EntityWarden;", updated);
             Assert.Contains("using Demo.Sales.Groups;", updated);
             Assert.Contains("[Entity<SalesGroup>(ReadOnly = true)]", updated);
         }
@@ -176,10 +176,10 @@ public sealed class EntityAnnotatorTests
             var part1 = File.ReadAllText(part1Path);
             var part2 = File.ReadAllText(part2Path);
             Assert.Equal(1, (part1.Contains("[Entity]") ? 1 : 0) + (part2.Contains("[Entity]") ? 1 : 0));
-            if (part1.Contains("using EntityWarden.Attributes;"))
+            if (part1.Contains("using EntityWarden;"))
             {
                 Assert.True(part1.IndexOf("#nullable enable", StringComparison.Ordinal) <
-                            part1.IndexOf("using EntityWarden.Attributes;", StringComparison.Ordinal));
+                            part1.IndexOf("using EntityWarden;", StringComparison.Ordinal));
             }
         }
         finally

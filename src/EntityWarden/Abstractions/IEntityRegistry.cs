@@ -1,4 +1,4 @@
-namespace EntityWarden.Abstractions;
+namespace EntityWarden;
 
 public interface IEntityRegistry
 {

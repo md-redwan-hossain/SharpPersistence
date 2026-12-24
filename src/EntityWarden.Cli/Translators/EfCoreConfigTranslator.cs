@@ -522,8 +522,7 @@ internal static partial class EfCoreConfigTranslator
 
         var requiredUsings = new List<string>
         {
-            "EntityWarden.Abstractions",
-            "EntityWarden.Builders"
+            "EntityWarden"
         };
 
         if (extraUsings is { Count: > 0 })
@@ -531,29 +530,9 @@ internal static partial class EfCoreConfigTranslator
             requiredUsings.AddRange(extraUsings);
         }
 
-        if (state.UsesAttributes)
-        {
-            requiredUsings.Add("EntityWarden.Attributes");
-        }
-
-        if (state.UsesEnums)
-        {
-            requiredUsings.Add("EntityWarden.Enums");
-        }
-
         if (state.UsesEfCoreExtensions)
         {
             requiredUsings.Add("EntityWarden.EfCore");
-        }
-
-        if (state.UsesPostgresExtensions)
-        {
-            requiredUsings.Add("EntityWarden.PostgreSql");
-        }
-
-        if (state.UsesSqlColumnExtensions)
-        {
-            requiredUsings.Add("EntityWarden");
         }
 
         foreach (var req in requiredUsings)

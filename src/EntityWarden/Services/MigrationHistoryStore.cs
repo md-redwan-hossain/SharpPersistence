@@ -1,8 +1,7 @@
 using System.Data.Common;
 using System.Globalization;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 using static EntityWarden.Dialects.SqlFormatHelper;
 
 namespace EntityWarden.Services;

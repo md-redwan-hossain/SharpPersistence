@@ -1,5 +1,5 @@
 using EntityWarden.Cli.Translators;
-using EntityWarden.Models;
+using EntityWarden;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -281,7 +281,7 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
         {
             AnsiConsole.WriteLine();
             AnsiConsole.MarkupLine("[yellow]Hint:[/] Custom .Metadata.* calls were stripped. Add these extension method(s) in your project:");
-            AnsiConsole.WriteLine("using EntityWarden.Builders;");
+            AnsiConsole.WriteLine("using EntityWarden;");
             AnsiConsole.WriteLine();
             AnsiConsole.WriteLine("public static class MigratorBuilderExtensions");
             AnsiConsole.WriteLine("{");
@@ -462,7 +462,7 @@ internal sealed class StatusCommand : AsyncCommand<StatusSettings>
     }
 
     internal static int RenderStatus(
-        IReadOnlyList<EntityWarden.Models.MigrationStatusItem> statuses,
+        IReadOnlyList<EntityWarden.MigrationStatusItem> statuses,
         Func<Guid, string, string> buildUpdateChecksumSql,
         bool showChecksums,
         IAnsiConsole? console = null)

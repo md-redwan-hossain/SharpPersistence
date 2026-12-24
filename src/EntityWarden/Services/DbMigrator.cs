@@ -1,9 +1,7 @@
 using System.Data.Common;
 using System.Text.RegularExpressions;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 
 namespace EntityWarden.Services;
 
@@ -422,7 +420,7 @@ internal sealed partial class DbMigrator : IDbMigrator
     }
 
     private static int? ResolveTargetScriptIndex(
-        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)> discoveredScripts,
+        List<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)> discoveredScripts,
         Guid? toScriptId)
     {
         if (!toScriptId.HasValue)
@@ -443,7 +441,7 @@ internal sealed partial class DbMigrator : IDbMigrator
     }
 
     private static List<T> SelectTargetPendingScripts<T>(
-        IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)> discoveredScripts,
+        List<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)> discoveredScripts,
         List<T> pendingScripts,
         Func<T, Guid> getId,
         int? steps,
@@ -1070,7 +1068,7 @@ internal sealed partial class DbMigrator : IDbMigrator
         new(_options, _serviceProvider, _dialect, _scriptStore, _historyStore, ExecuteScriptWithHistoryActionAsync);
 
     internal static IEnumerable<string> SplitOracleStatements(string sql) =>
-        MigrationDialectRegistry.Get(EntityWarden.Enums.SqlDialect.Oracle).SplitScriptStatements(sql);
+        MigrationDialectRegistry.Get(EntityWarden.SqlDialect.Oracle).SplitScriptStatements(sql);
 
     internal static string FormatSqlSnippet(string sql, int maxLength = 4000)
     {

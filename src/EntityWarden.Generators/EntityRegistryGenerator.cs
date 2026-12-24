@@ -849,7 +849,7 @@ public sealed partial class EntityRegistryGenerator : IIncrementalGenerator
             var ac = attr.AttributeClass;
             if (ac is not null &&
                 string.Equals(ac.Name, "EntityRegistryAttribute", StringComparison.Ordinal) &&
-                RoslynSymbolHelper.NamespaceEquals(ac.ContainingNamespace, "EntityWarden.Attributes"))
+                RoslynSymbolHelper.NamespaceEquals(ac.ContainingNamespace, "EntityWarden"))
             {
                 registryAttrCount++;
             }

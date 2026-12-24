@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Humanizer;
-using EntityWarden.Enums;
+using EntityWarden;
 
 namespace EntityWarden.Services;
 

@@ -23,11 +23,7 @@ internal static partial class EfCoreConfigTranslator
         private readonly List<List<string>> _uniqueKeyOrIndexSequences = [];
 
         public string? PrimaryEntityTypeName { get; private set; }
-        public bool UsesAttributes { get; private set; }
-        public bool UsesEnums { get; private set; }
         public bool UsesEfCoreExtensions { get; private set; }
-        public bool UsesPostgresExtensions { get; private set; }
-        public bool UsesSqlColumnExtensions { get; private set; }
         public List<string> Warnings { get; } = [];
 
         public override SyntaxNode? VisitClassDeclaration(ClassDeclarationSyntax node)
@@ -102,7 +98,6 @@ internal static partial class EfCoreConfigTranslator
                 !updated.AttributeLists.SelectMany(l => l.Attributes)
                     .Any(a => a.Name.ToString().Contains("EntityConfiguration", StringComparison.Ordinal)))
             {
-                UsesAttributes = true;
                 var originalLeadingTrivia = updated.GetLeadingTrivia();
                 var indentTrivia = GetIndentationTrivia(updated);
 
@@ -409,30 +404,14 @@ internal static partial class EfCoreConfigTranslator
                     lit.IsKind(SyntaxKind.StringLiteralExpression) &&
                     PgMethodMap.TryGetValue(lit.Token.ValueText, out var pgEnumExpr))
                 {
-                    UsesPostgresExtensions = true;
                     var arg = SyntaxFactory.Argument(SyntaxFactory.ParseExpression(pgEnumExpr));
                     return visited.WithArgumentList(SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(arg)));
-                }
-
-                // Detect PostgreSQL extension methods that require using EntityWarden.PostgreSql;
-                if (string.Equals(methodName, "AreNullsDistinct", StringComparison.Ordinal) ||
-                    string.Equals(methodName, "IsCreatedConcurrently", StringComparison.Ordinal) ||
-                    string.Equals(methodName, "IsDroppedConcurrently", StringComparison.Ordinal) ||
-                    string.Equals(methodName, "UseConcurrentIndexDropStrategy", StringComparison.Ordinal) ||
-                    string.Equals(methodName, "HasStorageParameter", StringComparison.Ordinal) ||
-                    string.Equals(methodName, "HasExclusionConstraint", StringComparison.Ordinal) ||
-                    string.Equals(methodName, "IsUnlogged", StringComparison.Ordinal) ||
-                    string.Equals(methodName, "OnAlterCastDirectly", StringComparison.Ordinal) ||
-                    string.Equals(methodName, "OnAlterCastUsing", StringComparison.Ordinal))
-                {
-                    UsesPostgresExtensions = true;
                 }
 
                 // Rewrite Npgsql HasOperators(...) -> HasOperator(...)
                 if (string.Equals(methodName, "HasOperators", StringComparison.Ordinal) &&
                     TryRewriteHasOperators(visited, member, out var rewrittenOperators))
                 {
-                    UsesPostgresExtensions = true;
                     return rewrittenOperators;
                 }
 
@@ -445,12 +424,6 @@ internal static partial class EfCoreConfigTranslator
                     IsNullOrEmptyFilterArgument(visited.ArgumentList.Arguments[0].Expression))
                 {
                     return member.Expression.WithTrailingTrivia(visited.GetTrailingTrivia());
-                }
-
-                // Remaining HasFilter(...) calls are PostgreSQL-only extension methods.
-                if (string.Equals(methodName, "HasFilter", StringComparison.Ordinal))
-                {
-                    UsesPostgresExtensions = true;
                 }
 
                 // Rewrite HasFilter($"{colLocal} IS NULL") -> HasFilter(expr => expr.Column(x => x.Prop).IsNull())
@@ -489,7 +462,7 @@ internal static partial class EfCoreConfigTranslator
                         newline,
                         out var checkLambda,
                         out var checkConsumedLocals,
-                        out var usesSqlColumnExt,
+                        out _,
                         entityPropertyTypes,
                         candidateNamespaces) &&
                     checkLambda is not null)
@@ -497,11 +470,6 @@ internal static partial class EfCoreConfigTranslator
                     foreach (var local in checkConsumedLocals)
                     {
                         _consumedLocals.Add(local);
-                    }
-
-                    if (usesSqlColumnExt)
-                    {
-                        UsesSqlColumnExtensions = true;
                     }
 
                     var origArg1 = visited.ArgumentList.Arguments[1];
@@ -524,7 +492,6 @@ internal static partial class EfCoreConfigTranslator
             if (string.Equals(exprText, "DeleteBehavior", StringComparison.Ordinal) ||
                 exprText.EndsWith(".DeleteBehavior", StringComparison.Ordinal))
             {
-                UsesEnums = true;
                 var mapped = visited.Name.Identifier.ValueText switch
                 {
                     "Cascade" or "ClientCascade" => "Cascade",

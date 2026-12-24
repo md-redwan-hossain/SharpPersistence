@@ -1,10 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
-using EntityWarden.Models;
-using EntityWarden.PostgreSql;
+using EntityWarden;
 using EntityWarden.Services;
 using Testcontainers.PostgreSql;
 

@@ -1,6 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
-using EntityWarden.Models;
+using EntityWarden;
 using EntityWarden.Services;
 
 namespace EntityWarden.Dialects;

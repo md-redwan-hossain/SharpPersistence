@@ -9,10 +9,10 @@ internal static class EntityIndexGeneratorConstants
     public const string GeneratedNamespace = "EntityWarden.Generated";
     public const string EntityIndexPrefix = "EntityIndex_";
 
-    public const string DefaultEntityAttributeMetadataName = "EntityWarden.Attributes.EntityAttribute";
-    public const string GenericEntityAttributeMetadataName = "EntityWarden.Attributes.EntityAttribute`1";
-    public const string DisableEntityDiscoveryAttributeMetadataName = "EntityWarden.Attributes.DisableEntityDiscoveryAttribute";
-    public const string EntityIndexAttributeMetadataName = "EntityWarden.Attributes.EntityIndexAttribute";
+    public const string DefaultEntityAttributeMetadataName = "EntityWarden.EntityAttribute";
+    public const string GenericEntityAttributeMetadataName = "EntityWarden.EntityAttribute`1";
+    public const string DisableEntityDiscoveryAttributeMetadataName = "EntityWarden.DisableEntityDiscoveryAttribute";
+    public const string EntityIndexAttributeMetadataName = "EntityWarden.EntityIndexAttribute";
 
     public const string DiagnosticCategory = "EntityWarden";
 

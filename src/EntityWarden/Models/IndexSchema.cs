@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 internal sealed class IndexKeySchema
 {

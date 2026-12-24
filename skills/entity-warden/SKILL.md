@@ -8,7 +8,7 @@ description: >-
 
 # EntityWarden Check Constraints (`SqlCheckConstraintBuilder`)
 
-Use `SqlCheckConstraintBuilder` (`using EntityWarden;` + `using EntityWarden.Enums;`).
+Use `SqlCheckConstraintBuilder` (`using EntityWarden;`).
 Never use the obsolete `SqlCheckConstraintGenerator`, `Rdbms`, or `SqlNamingConvention`.
 
 ## Setup
@@ -196,14 +196,11 @@ Use `EntityWarden.PostgreSql` or `EntityWarden.Oracle` (which transitively inclu
 
 ```csharp
 // AssemblyInfo.cs (place assembly-level attributes in AssemblyInfo.cs, not Program.cs)
-using EntityWarden.Attributes;
+using EntityWarden;
 [assembly: EntityRegistryRoot]
 
 // Program.cs
 using Npgsql;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
-using EntityWarden.Enums;
 using EntityWarden.Generated;
 
 builder.Services.AddDbMigrator(opt =>

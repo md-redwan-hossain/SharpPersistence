@@ -248,7 +248,7 @@ internal static partial class WorkspaceEntityPropertyIndex
     }
 
     private static void AddOrMarkAmbiguous(
-        IDictionary<(string EntityName, string PropertyName), string> output,
+        Dictionary<(string EntityName, string PropertyName), string> output,
         (string EntityName, string PropertyName) key,
         string declaredType)
     {
@@ -347,7 +347,7 @@ internal static partial class WorkspaceEntityPropertyIndex
     private static void PropagateInheritedProperties(
         IReadOnlyCollection<string> targetTypes,
         IDictionary<(string EntityName, string PropertyName), string> map,
-        IReadOnlyDictionary<string, IEnumerable<string>> baseTypeMap)
+        Dictionary<string, IEnumerable<string>> baseTypeMap)
     {
         if (baseTypeMap.Count == 0)
         {
@@ -423,7 +423,7 @@ internal static partial class WorkspaceEntityPropertyIndex
         };
     }
 
-    private static IReadOnlyList<string> ResolveSearchRoots(string startDirectory)
+    private static List<string> ResolveSearchRoots(string startDirectory)
     {
         var fullStart = Path.GetFullPath(startDirectory);
         var nearestProjects = FindNearestProjectFiles(fullStart);

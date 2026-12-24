@@ -1,9 +1,5 @@
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
-using EntityWarden.PostgreSql;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;
@@ -70,7 +66,7 @@ public sealed class EntityConventionTests
 
     private sealed class AuditLogConfig : IEntityConfiguration<AuditLog>
     {
-        public void Configure(Builders.EntityBuilder<AuditLog> builder)
+        public void Configure(EntityBuilder<AuditLog> builder)
         {
             // Override global ICreateTracking Restrict convention for AuditLog only
             builder.HasForeignKey(x => x.CreatedByUserId)
@@ -81,7 +77,7 @@ public sealed class EntityConventionTests
 
     private sealed class CurrencyConfig : IEntityConfiguration<Currency>
     {
-        public void Configure(Builders.EntityBuilder<Currency> builder)
+        public void Configure(EntityBuilder<Currency> builder)
         {
             // Customize conventional index name without creating a duplicate index
             builder.HasIndex(x => x.Title).HasDatabaseName("uq_custom_currency_title");
@@ -206,12 +202,12 @@ public sealed class EntityConventionTests
 
     private sealed class ExcludedViewConfig : IEntityConfiguration<ExcludedView>
     {
-        public void Configure(Builders.EntityBuilder<ExcludedView> builder) => builder.ExcludeFromMigrations();
+        public void Configure(EntityBuilder<ExcludedView> builder) => builder.ExcludeFromMigrations();
     }
 
     private sealed class BrokenComputedEntityConfig : IEntityConfiguration<BrokenComputedEntity>
     {
-        public void Configure(Builders.EntityBuilder<BrokenComputedEntity> builder)
+        public void Configure(EntityBuilder<BrokenComputedEntity> builder)
         {
             builder.Property(x => x.Total)
                 .HasComputedColumnSql(_ => throw new InvalidOperationException("broken computed expr"));
@@ -241,7 +237,7 @@ public sealed class EntityConventionTests
 
         var excludedDef = SchemaScanner.BuildSingleTableDefinition(
             typeof(ExcludedView),
-            Builders.MappedEntityRegistration.Create<ExcludedView>(new ExcludedViewConfig()),
+            MappedEntityRegistration.Create<ExcludedView>(new ExcludedViewConfig()),
             null,
             options.Dialect,
             options.IdentifierCase,
@@ -250,14 +246,14 @@ public sealed class EntityConventionTests
 
         var brokenDef = SchemaScanner.BuildSingleTableDefinition(
             typeof(BrokenComputedEntity),
-            Builders.MappedEntityRegistration.Create<BrokenComputedEntity>(new BrokenComputedEntityConfig()),
+            MappedEntityRegistration.Create<BrokenComputedEntity>(new BrokenComputedEntityConfig()),
             null,
             options.Dialect,
             options.IdentifierCase,
             options.PropertyConventions,
             options.SqlExpressionOptions);
 
-        var allTables = new Dictionary<Type, (string, Builders.TableDefinition)>
+        var allTables = new Dictionary<Type, (string, TableDefinition)>
         {
             [typeof(ExcludedView)] = (nameof(DoctorTestRegistry), excludedDef),
             [typeof(BrokenComputedEntity)] = (nameof(DoctorTestRegistry), brokenDef)
@@ -292,7 +288,7 @@ public sealed class EntityConventionTests
 
     private sealed class ProductSkippingCodeIndexConfig : IEntityConfiguration<ProductSkippingCodeIndex>
     {
-        public void Configure(Builders.EntityBuilder<ProductSkippingCodeIndex> builder)
+        public void Configure(EntityBuilder<ProductSkippingCodeIndex> builder)
         {
             builder.Property(x => x.Code).SetAnnotation("SkipAutomatedIndexCreation", true);
         }
@@ -635,10 +631,10 @@ public sealed class EntityConventionTests
 
     private sealed class DirectMappedEntityConfig : IEntityConfiguration<DirectMappedEntity>
     {
-        public void Configure(Builders.EntityBuilder<DirectMappedEntity> builder) => builder.ToTable("direct_mapped");
+        public void Configure(EntityBuilder<DirectMappedEntity> builder) => builder.ToTable("direct_mapped");
     }
 
-    [EntityWarden.Attributes.Entity(ReadOnly = true)]
+    [EntityWarden.Entity(ReadOnly = true)]
     private sealed class HandWrittenReadOnlyEntity { public int Id { get; set; } }
 
     private sealed class DirectMapRegistry : IEntityRegistry
@@ -683,7 +679,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void Map_ExplicitIsReadOnlyTrue_IsPreservedAcrossSubsequentConfigMappingAndNullConfigThrows()
     {
-        var builder = new Builders.EntityRegistryBuilder();
+        var builder = new EntityRegistryBuilder();
         Assert.Throws<ArgumentNullException>(() => builder.Map<DirectMappedEntity>(configClass: null!));
         builder.Map<DirectMappedEntity>(configClass: new DirectMappedEntityConfig(), isReadOnly: false);
         builder.Map<DirectMappedEntity>(isReadOnly: true);

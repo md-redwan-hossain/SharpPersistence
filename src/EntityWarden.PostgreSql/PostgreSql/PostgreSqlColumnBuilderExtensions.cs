@@ -1,6 +1,5 @@
-using EntityWarden.Builders;
 
-namespace EntityWarden.PostgreSql;
+namespace EntityWarden;
 
 public static class PostgreSqlColumnBuilderExtensions
 {

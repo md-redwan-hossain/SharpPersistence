@@ -26,8 +26,8 @@ dotnet add package EntityWarden.EfCore.Oracle
 
 ```csharp [PostgreSQL]
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.EfCore.PostgreSql;
-using EntityWarden.Models;
+using EntityWarden.EfCore;
+using EntityWarden;
 
 public sealed class AppDbContext(
     DbContextOptions<AppDbContext> options,
@@ -46,8 +46,6 @@ public sealed class AppDbContext(
 
 ```csharp [Oracle]
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.EfCore.Oracle;
-using EntityWarden.Models;
 
 public sealed class AppDbContext(
     DbContextOptions<AppDbContext> options,
@@ -88,7 +86,6 @@ The Roslyn generator automatically inspects your referenced provider bridge pack
 
 ```csharp
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.EfCore.Attributes;
 
 [BindEntityRegistry<SalesRegistry>]
 [BindEntityRegistry<IdentityRegistry>(ReadOnly = true)] // emits IQueryable<User> Users => Set<User>().AsNoTracking();
@@ -117,7 +114,6 @@ public sealed partial class SalesDbContext : DbContext
 
 ```csharp
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
-using EntityWarden.EfCore;
 
 // 1. Provider-type conversion (built into EntityWarden, e.g. enum -> string)
 builder.Property(x => x.Status)

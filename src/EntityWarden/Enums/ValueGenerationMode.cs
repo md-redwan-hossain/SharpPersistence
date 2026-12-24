@@ -1,4 +1,4 @@
-namespace EntityWarden.Enums;
+namespace EntityWarden;
 
 internal enum ValueGenerationMode : byte
 {

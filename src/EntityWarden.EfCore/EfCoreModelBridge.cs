@@ -3,8 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
-using EntityWarden.Enums;
-using EntityWarden.Models;
+using EntityWarden;
 
 namespace EntityWarden.EfCore;
 
@@ -338,7 +337,7 @@ internal static class EfCoreModelBridge
     private static void IgnoreUnboundNavigations(
         EntityTypeBuilder entity,
         IReadOnlyDictionary<string, PropertyInfo> propsByName,
-        IReadOnlyCollection<string> ignoredProperties,
+        List<string> ignoredProperties,
         HashSet<string>? skipPropertyNames,
         IReadOnlyDictionary<Type, TableSchema> allTablesByClrType,
         IReadOnlyDictionary<Type, Type> entityReplacements,
@@ -597,7 +596,7 @@ internal static class EfCoreModelBridge
         ModelBuilder modelBuilder,
         Type clrType,
         TableSchema table,
-        IReadOnlyDictionary<string, Type> clrTypeByEntityName,
+        Dictionary<string, Type> clrTypeByEntityName,
         HashSet<Type>? includedSet,
         Dictionary<Type, Type>? replacedPrincipalMap)
     {
@@ -964,7 +963,7 @@ internal static class EfCoreModelBridge
         }
     }
 
-    private static void ApplyIndexFacets(IndexBuilder ixBuilder, IndexSchema ix, IEfCoreProviderBridge providerBridge)
+    private static void ApplyIndexFacets(Microsoft.EntityFrameworkCore.Metadata.Builders.IndexBuilder ixBuilder, IndexSchema ix, IEfCoreProviderBridge providerBridge)
     {
         ixBuilder.HasDatabaseName(ix.Name)
             .IsUnique(ix.IsUnique);

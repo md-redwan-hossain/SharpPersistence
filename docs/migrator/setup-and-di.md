@@ -16,8 +16,7 @@
 
 ```csharp [PostgreSQL]
 using Npgsql;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Generated;
 
 builder.Services.AddDbMigrator(opt =>
@@ -34,9 +33,6 @@ builder.Services.AddDbMigrator(opt =>
 
 ```csharp [Oracle]
 using Oracle.ManagedDataAccess.Client;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
-using EntityWarden.Enums;
 using EntityWarden.Generated;
 
 builder.Services.AddDbMigrator(opt =>
@@ -166,8 +162,6 @@ If your migrations live in a class library without `Program.cs`, implement `IDes
 
 ```csharp
 using Npgsql;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
 
 public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory
 {
@@ -248,8 +242,6 @@ services.AddDbMigrator(opt =>
 Inject `IDbMigrator` to check status or apply migrations on startup:
 
 ```csharp
-using EntityWarden;
-using EntityWarden.Abstractions;
 
 await using var scope = app.Services.CreateAsyncScope();
 var migrator = scope.ServiceProvider.GetRequiredService<IDbMigrator>();
@@ -285,7 +277,7 @@ Bind one or more `[EntityRegistry]` classes directly to a `sealed partial` `DbCo
 
 ```csharp
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.EfCore.Attributes;
+using EntityWarden.EfCore;
 
 [BindEntityRegistry<BillingRegistry>]
 [BindEntityRegistry<LookupDataRegistry>(ReadOnly = true)]

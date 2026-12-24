@@ -1,6 +1,5 @@
 using System.Reflection;
-using EntityWarden.Configuration;
-using EntityWarden.Models;
+using EntityWarden;
 
 namespace EntityWarden.Services;
 

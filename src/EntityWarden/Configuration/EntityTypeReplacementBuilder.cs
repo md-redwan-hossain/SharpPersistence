@@ -1,4 +1,4 @@
-namespace EntityWarden.Configuration;
+namespace EntityWarden;
 
 public sealed class EntityTypeReplacementBuilder
 {

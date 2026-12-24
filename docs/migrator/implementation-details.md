@@ -25,7 +25,7 @@ When a Domain project compiles, `EntityIndexGenerator` emits `EntityWarden.Entit
 ```csharp
 namespace EntityWarden.Generated;
 
-[global::EntityWarden.Attributes.EntityIndexAttribute(
+[global::EntityWarden.EntityIndexAttribute(
     typeof(global::MyApp.Billing.Domain.BillingGroup),
     typeof(global::MyApp.Billing.Domain.Entities.Invoice),
     typeof(global::MyApp.Billing.Domain.Entities.InvoiceLine))]
@@ -44,7 +44,7 @@ When an Infrastructure project compiles, `EntityRegistryGenerator` performs one 
 ```csharp
 namespace EntityWarden.Generated;
 
-[global::EntityWarden.Attributes.EntityRegistryIndexAttribute(
+[global::EntityWarden.EntityRegistryIndexAttribute(
     typeof(global::MyApp.Billing.Infrastructure.Persistence.BillingRegistry))]
 public static class EntityRegistryIndex_MyApp_Billing_Infrastructure_e5f60718
 {
@@ -70,8 +70,8 @@ Every `entity-warden generate` emits side-by-side idempotent `*.undo.sql` script
 ```csharp
 partial class BillingRegistry
 {
-    void global::EntityWarden.Abstractions.IEntityRegistry.Configure(
-        global::EntityWarden.Abstractions.IEntityRegistryBuilder registry)
+    void global::EntityWarden.IEntityRegistry.Configure(
+        global::EntityWarden.IEntityRegistryBuilder registry)
     {
         registry.Map<global::MyApp.Billing.Domain.Entities.Invoice>();
         // Emitted only if BillingRegistry declares its own Configure(IEntityRegistryBuilder) method:

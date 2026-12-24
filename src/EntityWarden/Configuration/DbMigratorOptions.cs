@@ -1,11 +1,7 @@
 using System.Data.Common;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
-namespace EntityWarden.Configuration;
+namespace EntityWarden;
 
 internal sealed record PropertyConventionRule(ModelCreationPhase Phase, Type TargetClrType, Action<ColumnBuilder> Configure);
 

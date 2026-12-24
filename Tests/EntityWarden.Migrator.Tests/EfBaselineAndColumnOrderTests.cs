@@ -1,7 +1,4 @@
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;
@@ -302,21 +299,21 @@ public sealed class EfBaselineAndColumnOrderTests
 
             var before = await migrator.DiagnoseAsync(checkDatabase: false, ct: ct);
             Assert.Contains(before.MigrationCoverageChecks, c =>
-                c.Severity == EntityWarden.Models.DoctorSeverity.Warning &&
+                c.Severity == EntityWarden.DoctorSeverity.Warning &&
                 c.Message.Contains("no snapshot or baseline snapshot", StringComparison.Ordinal));
 
             var written = await migrator.CreateBaselineAsync(ct: ct);
             var after = await migrator.DiagnoseAsync(checkDatabase: false, ct: ct);
             Assert.DoesNotContain(after.MigrationCoverageChecks, c =>
-                c.Severity == EntityWarden.Models.DoctorSeverity.Error);
+                c.Severity == EntityWarden.DoctorSeverity.Error);
             Assert.Contains(after.MigrationCoverageChecks, c =>
-                c.Severity == EntityWarden.Models.DoctorSeverity.Pass &&
+                c.Severity == EntityWarden.DoctorSeverity.Pass &&
                 c.Message.Contains("All entity changes are covered", StringComparison.Ordinal));
 
             await File.WriteAllTextAsync(written[0].SnapshotPath, "{ not valid json", ct);
             var corrupt = await migrator.DiagnoseAsync(checkDatabase: false, ct: ct);
             Assert.Contains(corrupt.MigrationCoverageChecks, c =>
-                c.Severity == EntityWarden.Models.DoctorSeverity.Error &&
+                c.Severity == EntityWarden.DoctorSeverity.Error &&
                 c.Message.Contains("Baseline snapshot", StringComparison.Ordinal));
         }
         finally

@@ -1,6 +1,4 @@
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
-using EntityWarden.Enums;
+using EntityWarden;
 
 namespace EntityWarden.Migrator.Tests;
 

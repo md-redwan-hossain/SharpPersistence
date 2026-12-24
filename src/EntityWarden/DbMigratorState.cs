@@ -1,7 +1,7 @@
 namespace EntityWarden;
 
 /// <summary>
-/// Ambient execution state for <see cref="Abstractions.IDbMigrator"/>.
+/// Ambient execution state for <see cref="IDbMigrator"/>.
 /// </summary>
 public static class DbMigratorState
 {

@@ -1,10 +1,8 @@
 using System.Data.Common;
 using System.Runtime.CompilerServices;
-using EntityWarden.Enums;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 
-namespace EntityWarden.Configuration;
+namespace EntityWarden;
 
 internal static class PostgresDialectModuleInitializer
 {

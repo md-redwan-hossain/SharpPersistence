@@ -131,7 +131,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
 
         query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var (skip, normalizedLimit) = EntityWarden.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = EntityWarden.PaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
             .Skip(skip)
@@ -154,7 +154,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
 
         query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var (skip, normalizedLimit) = EntityWarden.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = EntityWarden.PaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
             .Skip(skip)
@@ -188,7 +188,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
 
         query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var (skip, normalizedLimit) = EntityWarden.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = EntityWarden.PaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
             .Skip(skip)
@@ -209,7 +209,7 @@ public abstract class RepositoryBase<TEntity, TDbContext> : RepositoryCore<TEnti
 
         query = enableTracking ? query.AsTracking() : query.AsNoTracking();
 
-        var (skip, normalizedLimit) = EntityWarden.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = EntityWarden.PaginationHelper.ComputeSkipAndLimit(page, limit);
 
         return await query
             .Skip(skip)

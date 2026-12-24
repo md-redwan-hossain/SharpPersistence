@@ -1,6 +1,5 @@
 #pragma warning disable CS0618
-using EntityWarden.Enums;
-using EntityWarden.Generators;
+using EntityWarden;
 using EntityWarden.Tests.TestDependencyFiles;
 using Shouldly;
 

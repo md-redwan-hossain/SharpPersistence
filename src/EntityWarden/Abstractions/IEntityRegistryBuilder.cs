@@ -1,7 +1,5 @@
-using EntityWarden.Builders;
-using EntityWarden.Enums;
 
-namespace EntityWarden.Abstractions;
+namespace EntityWarden;
 
 public interface IEntityRegistryBuilder
 {

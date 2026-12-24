@@ -64,7 +64,6 @@ You do **not** need to configure `Directory.Build.props` or set `CopyToOutputDir
 
 ```csharp
 using EntityWarden;
-using EntityWarden.Parsers;
 
 var parser = new SqlParser();
 

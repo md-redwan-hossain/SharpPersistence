@@ -1,17 +1,16 @@
 using System.ComponentModel;
-using EntityWarden.Attributes;
 
-namespace EntityWarden.Attributes;
+namespace EntityWarden;
 
 /// <summary>
-/// Marks a <c>sealed partial</c> <see cref="Abstractions.IEntityRegistry"/> class for compile-time entity discovery
+/// Marks a <c>sealed partial</c> <see cref="IEntityRegistry"/> class for compile-time entity discovery
 /// using the built-in <see cref="EntityAttribute"/> marker.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
 public sealed class EntityRegistryAttribute : Attribute;
 
 /// <summary>
-/// Marks a <c>sealed partial</c> <see cref="Abstractions.IEntityRegistry"/> class for compile-time entity discovery
+/// Marks a <c>sealed partial</c> <see cref="IEntityRegistry"/> class for compile-time entity discovery
 /// targeting entities marked with <see cref="EntityAttribute{TGroup}"/>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
@@ -19,7 +18,7 @@ public sealed class EntityRegistryAttribute<TGroup> : Attribute
     where TGroup : struct, IEntityGroup;
 
 /// <summary>
-/// Marks a <c>sealed</c> <see cref="Abstractions.IEntityConfiguration{TEntity}"/> class for compile-time pairing
+/// Marks a <c>sealed</c> <see cref="IEntityConfiguration{TEntity}"/> class for compile-time pairing
 /// with <typeparamref name="TEntity"/>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
@@ -28,7 +27,7 @@ public sealed class EntityConfigurationAttribute<TEntity> : Attribute
 
 /// <summary>
 /// Marks the startup/root assembly so the generator emits <c>AddGeneratedEntityRegistries()</c>
-/// aggregating all discovered <see cref="Abstractions.IEntityRegistry"/> classes across referenced assemblies.
+/// aggregating all discovered <see cref="IEntityRegistry"/> classes across referenced assemblies.
 /// </summary>
 [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = false)]
 public sealed class EntityRegistryRootAttribute : Attribute;

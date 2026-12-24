@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using EntityWarden.Attributes;
+using EntityWarden;
 using EntityWarden.Abstractions.Generators;
 using Shouldly;
 
@@ -57,8 +57,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var source = """
             using System;
-            using EntityWarden.Attributes;
-            using EntityWarden.ValueObjects;
+            using EntityWarden;
 
             [assembly: RegisterJsonPayload<DateOnly>]
             [assembly: RegisterJsonPayload<KeyData<long, string>>]
@@ -88,7 +87,7 @@ public sealed class JsonPayloadGeneratorTests
         generated.ShouldContain("typeof(global::Demo.RecordPayload)");
         generated.ShouldContain("typeof(global::Demo.RecordStructPayload)");
         generated.ShouldContain("typeof(global::System.DateOnly)");
-        generated.ShouldContain("typeof(global::EntityWarden.ValueObjects.KeyData<long, string>)");
+        generated.ShouldContain("typeof(global::EntityWarden.KeyData<long, string>)");
     }
 
     [Fact]
@@ -96,7 +95,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var moduleSource = """
             using System;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: RegisterJsonPayload<DateOnly>]
 
@@ -111,7 +110,7 @@ public sealed class JsonPayloadGeneratorTests
 
         var hostSource = """
             using System;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: RegisterJsonPayload<DateOnly>]
 
@@ -153,7 +152,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var source = """
             using System.Collections.Generic;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -183,7 +182,7 @@ public sealed class JsonPayloadGeneratorTests
     public void Reports_EWJP001_For_NonPublic_Abstract_And_OpenGeneric_Payload_Types()
     {
         var source = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace Demo;
 
@@ -206,7 +205,7 @@ public sealed class JsonPayloadGeneratorTests
     public async Task Analyzer_Reports_EWJP002_When_Binder_Not_Static_Partial()
     {
         var source = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -225,7 +224,7 @@ public sealed class JsonPayloadGeneratorTests
     public async Task Analyzer_Reports_EWJP003_When_Bind_Method_Missing_Or_Constrained()
     {
         var missingSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -237,7 +236,7 @@ public sealed class JsonPayloadGeneratorTests
         missingDiags.ShouldContain(d => d.Id == "EWJP003");
 
         var constrainedSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -257,14 +256,14 @@ public sealed class JsonPayloadGeneratorTests
     {
         var ct = TestContext.Current.CancellationToken;
         var (refComp, _) = RunGenerator("""
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace RefModule;
             [JsonPayload]
             public sealed record RemotePayload(string Code);
             """, assemblyName: "RefModule");
 
         var appTree = CSharpSyntaxTree.ParseText("""
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace AppRoot;
             [JsonPayload]
             public sealed record LocalPayload(int Id);
@@ -310,7 +309,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var ct = TestContext.Current.CancellationToken;
         var tree = CSharpSyntaxTree.ParseText("""
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: RegisterJsonPayload<byte[]>]
             [assembly: RegisterJsonPayload<(int, string)>]
@@ -354,7 +353,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var ct = TestContext.Current.CancellationToken;
         var tree = CSharpSyntaxTree.ParseText("""
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace App;
 
@@ -384,7 +383,7 @@ public sealed class JsonPayloadGeneratorTests
     {
         var ct = TestContext.Current.CancellationToken;
         var refTree = CSharpSyntaxTree.ParseText("""
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: RegisterJsonPayload<RefModule.RemoteDto[]>]
             [assembly: RegisterJsonPayload<(int, string)>]
@@ -406,7 +405,7 @@ public sealed class JsonPayloadGeneratorTests
         refOutputComp.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
 
         var appTree = CSharpSyntaxTree.ParseText("""
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 

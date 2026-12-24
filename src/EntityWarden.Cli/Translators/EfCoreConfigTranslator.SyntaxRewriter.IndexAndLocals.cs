@@ -74,7 +74,7 @@ internal static partial class EfCoreConfigTranslator
             }
         }
 
-        private bool IsUniquelyCoveredByExistingKeyOrIndex(IReadOnlyList<string> fkProps)
+        private bool IsUniquelyCoveredByExistingKeyOrIndex(List<string> fkProps)
         {
             foreach (var seq in _uniqueKeyOrIndexSequences)
             {
@@ -102,7 +102,7 @@ internal static partial class EfCoreConfigTranslator
             return false;
         }
 
-        private bool IsCoveredByExistingIndex(IReadOnlyList<string> fkProps)
+        private bool IsCoveredByExistingIndex(List<string> fkProps)
         {
             foreach (var seq in _coveredIndexKeySequences)
             {

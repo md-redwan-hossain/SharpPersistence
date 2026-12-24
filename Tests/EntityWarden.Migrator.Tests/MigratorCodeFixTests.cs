@@ -57,7 +57,7 @@ public sealed class MigratorCodeFixTests
 
         var result = await ApplyCodeFixAsync(new EntityRegistryCodeFixProvider(), source, "EW001", "SalesRegistry");
         result.ShouldContain("public sealed partial class SalesRegistry : IEntityRegistry");
-        result.ShouldContain("using EntityWarden.Abstractions;");
+        result.ShouldContain("using EntityWarden;");
     }
 
     [Fact]
@@ -147,7 +147,7 @@ public sealed class MigratorCodeFixTests
     {
         const string source = """
             namespace Microsoft.EntityFrameworkCore { public class DbContext { } public class ModelBuilder { public void HasDefaultSchema(string schema) { } } }
-            namespace EntityWarden.EfCore.PostgreSql { public static class PostgresEfCoreModelBridgeExtensions { } }
+            namespace EntityWarden.EfCore { public static class PostgresEfCoreModelBridgeExtensions { } }
             namespace App
             {
                 using Microsoft.EntityFrameworkCore;
@@ -245,7 +245,7 @@ public sealed class MigratorCodeFixTests
     public async Task Spm001_DocCommentAboveAttribute_DoesNotDuplicateTrivia()
     {
         const string source = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             /// <summary>Sales registry docs.</summary>
             [EntityRegistry]
@@ -261,9 +261,7 @@ public sealed class MigratorCodeFixTests
     public async Task Spm002_NonSealedConfigWithDefaultConstructor_DoesNotInjectEmptyConstructor()
     {
         const string source = """
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Builders;
+            using EntityWarden;
 
             public sealed class Order { }
 

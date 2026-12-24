@@ -1,8 +1,7 @@
 using System.Linq.Expressions;
-using EntityWarden.Enums;
 using EntityWarden.Services;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 public sealed class ForeignKeyReferenceBuilder<TDependent>
     where TDependent : class

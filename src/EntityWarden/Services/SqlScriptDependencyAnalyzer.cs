@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
-using EntityWarden.Abstractions;
-using EntityWarden.Models;
+using EntityWarden;
 
 namespace EntityWarden.Services;
 
@@ -642,7 +641,7 @@ internal static partial class SqlScriptDependencyAnalyzer
         Dictionary<Guid, ScriptDdlProfile> profiles,
         IReadOnlyList<RunlistScriptEntry> orderedScripts,
         HashSet<string> allCreatedObjects,
-        IReadOnlyDictionary<Guid, string> sanitizedByScript)
+        Dictionary<Guid, string> sanitizedByScript)
     {
         var keysByShortName = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var obj in allCreatedObjects)

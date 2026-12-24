@@ -1,4 +1,4 @@
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 public enum DataPreflightCheckKind
 {

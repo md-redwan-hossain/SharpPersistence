@@ -2,7 +2,7 @@ using System.Collections;
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
-using EntityWarden.ValueObjects;
+using EntityWarden;
 
 namespace EntityWarden.Parsers.Internals;
 

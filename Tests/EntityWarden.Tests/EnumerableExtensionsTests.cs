@@ -1,4 +1,4 @@
-using EntityWarden.Extensions;
+using EntityWarden;
 using Shouldly;
 
 namespace EntityWarden.Tests;

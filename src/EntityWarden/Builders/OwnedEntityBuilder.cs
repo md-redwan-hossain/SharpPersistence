@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
 using EntityWarden.Services;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 public sealed class OwnedEntityBuilder<TOwner, TOwned>
     where TOwner : class

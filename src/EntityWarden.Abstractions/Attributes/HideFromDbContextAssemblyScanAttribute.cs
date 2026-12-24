@@ -1,4 +1,4 @@
-namespace EntityWarden.Attributes;
+namespace EntityWarden;
 
 /// <summary>
 /// Excludes an EF Core <c>IEntityTypeConfiguration&lt;T&gt;</c> class from assembly scanning when using

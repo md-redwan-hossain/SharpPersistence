@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using EntityWarden.Enums;
+using EntityWarden;
 using EntityWarden.Dialects;
 
 namespace EntityWarden.Services;
@@ -299,7 +299,7 @@ internal static class AdaptationSnippetGenerator
         return primary;
     }
 
-    private static string FormatPropertyChain(string propertyName, IReadOnlyList<string> calls, string linePrefix)
+    private static string FormatPropertyChain(string propertyName, List<string> calls, string linePrefix)
     {
         if (calls.Count == 1)
         {

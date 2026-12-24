@@ -1,6 +1,6 @@
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.Attributes;
+using EntityWarden;
 
 namespace EntityWarden.EfCore;
 

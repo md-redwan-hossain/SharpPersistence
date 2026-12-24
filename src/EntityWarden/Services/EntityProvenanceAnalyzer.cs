@@ -1,10 +1,6 @@
 using System.Reflection;
 using Humanizer;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
-using EntityWarden.Configuration;
-using EntityWarden.Enums;
-using EntityWarden.Models;
+using EntityWarden;
 
 namespace EntityWarden.Services;
 
@@ -189,7 +185,7 @@ internal static class EntityProvenanceAnalyzer
     }
 
     private static void ApplyPropertyRulesToSubset(
-        IReadOnlyList<ColumnDefinition> columns,
+        List<ColumnDefinition> columns,
         IReadOnlyList<PropertyConventionRule>? rules,
         ModelCreationPhase phase,
         string scope,

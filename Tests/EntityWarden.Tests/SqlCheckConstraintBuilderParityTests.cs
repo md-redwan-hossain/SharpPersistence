@@ -1,4 +1,4 @@
-using EntityWarden.Enums;
+using EntityWarden;
 using EntityWarden.Tests.TestDependencyFiles;
 using Shouldly;
 

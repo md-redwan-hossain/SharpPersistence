@@ -1,8 +1,6 @@
 using System.Text.Json.Serialization;
-using EntityWarden.Builders;
-using EntityWarden.Enums;
 
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 internal sealed class ColumnSchema
 {

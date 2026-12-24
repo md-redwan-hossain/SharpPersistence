@@ -750,7 +750,7 @@ internal sealed class UiCommand : AsyncCommand<UiSettings>
 
     internal static (int StatusCode, object Payload) HandleSqlIdempotentRequest(
         UiSqlIdempotentRequestDto? req,
-        EntityWarden.Enums.SqlDialect defaultDialect)
+        EntityWarden.SqlDialect defaultDialect)
     {
         if (req is null || string.IsNullOrWhiteSpace(req.Sql))
         {

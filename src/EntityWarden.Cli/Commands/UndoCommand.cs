@@ -1,4 +1,4 @@
-using EntityWarden.Models;
+using EntityWarden;
 using EntityWarden.Services;
 using Spectre.Console;
 using Spectre.Console.Cli;

@@ -1,5 +1,4 @@
-using EntityWarden.Abstractions;
-using EntityWarden.Attributes;
+using EntityWarden;
 
 namespace WebApiExample.Persistence;
 

@@ -2,7 +2,7 @@ using System.Collections;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
 
 namespace EntityWarden.Migrator.Tests;

@@ -3,9 +3,8 @@ using System.Collections;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
-using EntityWarden.Enums;
+using EntityWarden;
 using EntityWarden.Cli.Ui;
-using EntityWarden.Configuration;
 
 namespace EntityWarden.Migrator.Tests;
 

@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace EntityWarden.Generators;
+namespace EntityWarden;
 
 /// <summary>
 /// CASE expression started; at least one WHEN branch is required.

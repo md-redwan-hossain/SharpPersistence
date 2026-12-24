@@ -1,8 +1,6 @@
 using System.Text.Json.Serialization;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
 
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 public sealed class DbMigratorModel
 {

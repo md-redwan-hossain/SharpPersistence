@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore.Migrations;
-using EntityWarden.Enums;
+using EntityWarden;
 using EfCoreMigrationTranslator = EntityWarden.Cli.Translators.EfCoreMigrationTranslator;
 
 namespace EntityWarden.Migrator.Tests;

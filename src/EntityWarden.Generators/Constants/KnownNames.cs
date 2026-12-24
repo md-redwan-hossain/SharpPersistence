@@ -47,10 +47,8 @@ internal static class KnownNames
 
     internal static class Namespaces
     {
-        internal const string MigratorAbstractions = "EntityWarden.Abstractions";
-        internal const string MigratorModels = "EntityWarden.Models";
-        internal const string MigratorEfCorePostgreSql = "EntityWarden.EfCore.PostgreSql";
-        internal const string MigratorEfCoreOracle = "EntityWarden.EfCore.Oracle";
+        internal const string EntityWarden = "EntityWarden";
+        internal const string EntityWardenEfCore = "EntityWarden.EfCore";
         internal const string EntityFrameworkCore = "Microsoft.EntityFrameworkCore";
     }
 }

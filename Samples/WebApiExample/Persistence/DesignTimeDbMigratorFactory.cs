@@ -1,9 +1,5 @@
 using Npgsql;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Attributes;
-using EntityWarden.Builders;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Generated;
 using Testcontainers.PostgreSql;
 using WebApiExample.Entities;

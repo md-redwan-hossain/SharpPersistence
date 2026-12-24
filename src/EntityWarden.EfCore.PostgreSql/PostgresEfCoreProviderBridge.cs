@@ -1,9 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using EntityWarden.Enums;
-using EntityWarden.Models;
+using EntityWarden;
 
-namespace EntityWarden.EfCore.PostgreSql;
+namespace EntityWarden.EfCore;
 
 internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
 {
@@ -78,7 +77,7 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
         }
     }
 
-    public void ConfigureIndex(IndexBuilder indexBuilder, IndexSchema index)
+    public void ConfigureIndex(Microsoft.EntityFrameworkCore.Metadata.Builders.IndexBuilder indexBuilder, IndexSchema index)
     {
         if (index.IncludedPropertyNames is { Count: > 0 })
         {

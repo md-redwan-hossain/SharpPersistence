@@ -1,12 +1,8 @@
-using EntityWarden.Enums;
+using EntityWarden;
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
-using EntityWarden.Configuration;
 using EntityWarden.Dialects;
 using EntityWarden.Diffing;
-using EntityWarden.EfCore.PostgreSql;
-using EntityWarden.Models;
+using EntityWarden.EfCore;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;

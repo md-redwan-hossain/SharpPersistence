@@ -2,14 +2,9 @@ using System.Collections;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
-using EntityWarden.Builders;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
 using EntityWarden.Diffing;
-using EntityWarden.Models;
-using EntityWarden.PostgreSql;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;

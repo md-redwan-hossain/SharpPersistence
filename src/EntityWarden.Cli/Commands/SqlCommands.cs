@@ -289,20 +289,20 @@ internal sealed class SqlIdempotentSettings : CliSettingsBase
         return ValidationResult.Success();
     }
 
-    internal static bool TryParseDialect(string? raw, out EntityWarden.Enums.SqlDialect dialect)
+    internal static bool TryParseDialect(string? raw, out EntityWarden.SqlDialect dialect)
     {
         var normalized = (raw ?? string.Empty).Trim();
         if (normalized.Equals("postgresql", StringComparison.OrdinalIgnoreCase) ||
             normalized.Equals("postgres", StringComparison.OrdinalIgnoreCase) ||
             normalized.Equals("pg", StringComparison.OrdinalIgnoreCase))
         {
-            dialect = EntityWarden.Enums.SqlDialect.PostgreSql;
+            dialect = EntityWarden.SqlDialect.PostgreSql;
             return true;
         }
 
         if (normalized.Equals("oracle", StringComparison.OrdinalIgnoreCase))
         {
-            dialect = EntityWarden.Enums.SqlDialect.Oracle;
+            dialect = EntityWarden.SqlDialect.Oracle;
             return true;
         }
 

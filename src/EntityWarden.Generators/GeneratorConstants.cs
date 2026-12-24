@@ -12,38 +12,38 @@ internal static class GeneratorConstants
     public const string EntityIndexPrefix = "EntityIndex_";
     public const string EntityRegistryIndexPrefix = "EntityRegistryIndex_";
 
-    public const string DefaultEntityAttributeMetadataName = "EntityWarden.Attributes.EntityAttribute";
-    public const string GenericEntityAttributeMetadataName = "EntityWarden.Attributes.EntityAttribute`1";
-    public const string DisableEntityDiscoveryAttributeMetadataName = "EntityWarden.Attributes.DisableEntityDiscoveryAttribute";
-    public const string EntityIndexAttributeMetadataName = "EntityWarden.Attributes.EntityIndexAttribute";
+    public const string DefaultEntityAttributeMetadataName = "EntityWarden.EntityAttribute";
+    public const string GenericEntityAttributeMetadataName = "EntityWarden.EntityAttribute`1";
+    public const string DisableEntityDiscoveryAttributeMetadataName = "EntityWarden.DisableEntityDiscoveryAttribute";
+    public const string EntityIndexAttributeMetadataName = "EntityWarden.EntityIndexAttribute";
 
-    public const string EntityRegistryAttributeMetadataName = "EntityWarden.Attributes.EntityRegistryAttribute";
-    public const string GenericEntityRegistryAttributeMetadataName = "EntityWarden.Attributes.EntityRegistryAttribute`1";
-    public const string EntityConfigurationAttributeMetadataName = "EntityWarden.Attributes.EntityConfigurationAttribute`1";
-    public const string EntityRegistryRootAttributeMetadataName = "EntityWarden.Attributes.EntityRegistryRootAttribute";
-    public const string ReplaceEntityAttributeMetadataName = "EntityWarden.Attributes.ReplaceEntityAttribute`2";
-    public const string EntityRegistryIndexAttributeMetadataName = "EntityWarden.Attributes.EntityRegistryIndexAttribute";
+    public const string EntityRegistryAttributeMetadataName = "EntityWarden.EntityRegistryAttribute";
+    public const string GenericEntityRegistryAttributeMetadataName = "EntityWarden.EntityRegistryAttribute`1";
+    public const string EntityConfigurationAttributeMetadataName = "EntityWarden.EntityConfigurationAttribute`1";
+    public const string EntityRegistryRootAttributeMetadataName = "EntityWarden.EntityRegistryRootAttribute";
+    public const string ReplaceEntityAttributeMetadataName = "EntityWarden.ReplaceEntityAttribute`2";
+    public const string EntityRegistryIndexAttributeMetadataName = "EntityWarden.EntityRegistryIndexAttribute";
 
-    public const string IEntityRegistryMetadataName = "EntityWarden.Abstractions.IEntityRegistry";
-    public const string IEntityRegistryBuilderMetadataName = "EntityWarden.Abstractions.IEntityRegistryBuilder";
-    public const string IEntityConfigurationMetadataName = "EntityWarden.Abstractions.IEntityConfiguration`1";
+    public const string IEntityRegistryMetadataName = "EntityWarden.IEntityRegistry";
+    public const string IEntityRegistryBuilderMetadataName = "EntityWarden.IEntityRegistryBuilder";
+    public const string IEntityConfigurationMetadataName = "EntityWarden.IEntityConfiguration`1";
 
-    public const string BindEntityRegistryAttributeMetadataName = "EntityWarden.EfCore.Attributes.BindEntityRegistryAttribute`1";
-    public const string EntityRegistryItemAttributeMetadataName = "EntityWarden.EfCore.Attributes.EntityRegistryItemAttribute`1";
-    public const string PostgresEfCoreModelBridgeMetadataName = "EntityWarden.EfCore.PostgreSql.PostgresEfCoreModelBridgeExtensions";
-    public const string OracleEfCoreModelBridgeMetadataName = "EntityWarden.EfCore.Oracle.OracleEfCoreModelBridgeExtensions";
-    public const string DatabaseModelMetadataName = "EntityWarden.Models.DbMigratorModel";
+    public const string BindEntityRegistryAttributeMetadataName = "EntityWarden.EfCore.BindEntityRegistryAttribute`1";
+    public const string EntityRegistryItemAttributeMetadataName = "EntityWarden.EfCore.EntityRegistryItemAttribute`1";
+    public const string PostgresEfCoreModelBridgeMetadataName = "EntityWarden.EfCore.PostgresEfCoreModelBridgeExtensions";
+    public const string OracleEfCoreModelBridgeMetadataName = "EntityWarden.EfCore.OracleEfCoreModelBridgeExtensions";
+    public const string DatabaseModelMetadataName = "EntityWarden.DbMigratorModel";
     public const string EfCoreDbContextMetadataName = "Microsoft.EntityFrameworkCore.DbContext";
     public const string EfCoreDbContextOptionsMetadataName = "Microsoft.EntityFrameworkCore.DbContextOptions";
     public const string EfCoreGenericDbContextOptionsMetadataName = "Microsoft.EntityFrameworkCore.DbContextOptions`1";
     public const string EfCoreDbSetMetadataName = "Microsoft.EntityFrameworkCore.DbSet`1";
     public const string EfCoreModelBuilderMetadataName = "Microsoft.EntityFrameworkCore.ModelBuilder";
     public const string SystemQueryableMetadataName = "System.Linq.IQueryable`1";
-    public const string EntityTypeReplacementBuilderMetadataName = "EntityWarden.Configuration.EntityTypeReplacementBuilder";
-    public const string NonGenericEntityBuilderMetadataName = "EntityWarden.Builders.EntityBuilder";
-    public const string EntityBuilderMetadataName = "EntityWarden.Builders.EntityBuilder`1";
-    public const string OwnedEntityBuilderMetadataName = "EntityWarden.Builders.OwnedEntityBuilder`2";
-    public const string ColumnBuilderBaseMetadataName = "EntityWarden.Builders.ColumnBuilderBase`1";
+    public const string EntityTypeReplacementBuilderMetadataName = "EntityWarden.EntityTypeReplacementBuilder";
+    public const string NonGenericEntityBuilderMetadataName = "EntityWarden.EntityBuilder";
+    public const string EntityBuilderMetadataName = "EntityWarden.EntityBuilder`1";
+    public const string OwnedEntityBuilderMetadataName = "EntityWarden.OwnedEntityBuilder`2";
+    public const string ColumnBuilderBaseMetadataName = "EntityWarden.ColumnBuilderBase`1";
 
     public const string DiagnosticCategory = "EntityWarden";
 

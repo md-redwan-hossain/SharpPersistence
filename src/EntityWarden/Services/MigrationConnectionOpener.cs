@@ -1,6 +1,6 @@
 using System.Data;
 using System.Data.Common;
-using EntityWarden.Configuration;
+using EntityWarden;
 
 namespace EntityWarden.Services;
 

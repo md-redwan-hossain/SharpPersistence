@@ -1,10 +1,6 @@
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
-namespace EntityWarden.Configuration;
+namespace EntityWarden;
 
 public class DbMigratorOptionsBuilder
 {

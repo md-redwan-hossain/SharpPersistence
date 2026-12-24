@@ -1,9 +1,8 @@
 using System.Globalization;
 using System.Linq.Expressions;
-using EntityWarden.Builders;
 using EntityWarden.Services;
 
-namespace EntityWarden.PostgreSql;
+namespace EntityWarden;
 
 public static class PostgreSqlIndexBuilderExtensions
 {

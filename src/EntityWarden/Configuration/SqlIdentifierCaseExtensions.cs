@@ -1,6 +1,6 @@
 using EntityWarden.Services;
 
-namespace EntityWarden.Enums;
+namespace EntityWarden;
 
 public static class SqlIdentifierCaseExtensions
 {

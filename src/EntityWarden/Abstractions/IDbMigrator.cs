@@ -1,6 +1,5 @@
-using EntityWarden.Models;
 
-namespace EntityWarden.Abstractions;
+namespace EntityWarden;
 
 public interface IDbMigrator
 {

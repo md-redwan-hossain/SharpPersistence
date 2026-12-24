@@ -1,6 +1,6 @@
 using System.ComponentModel;
 
-namespace EntityWarden.Attributes;
+namespace EntityWarden;
 
 /// <summary>
 /// Marks a type for compile-time JSON payload discovery.

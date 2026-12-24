@@ -1,4 +1,4 @@
-using EntityWarden.Builders;
+using EntityWarden;
 
 namespace EntityWarden.EfCore;
 

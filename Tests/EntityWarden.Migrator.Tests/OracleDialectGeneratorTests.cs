@@ -1,8 +1,6 @@
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
 using EntityWarden.Diffing;
-using EntityWarden.Models;
 
 namespace EntityWarden.Migrator.Tests;
 
@@ -199,7 +197,7 @@ public sealed class OracleDialectGeneratorTests
             IsNullable = false,
             IsIdentity = true,
             IdentityStrategy = IdentityGenerationStrategy.ByDefault,
-            IdentityOptions = new EntityWarden.Builders.IdentityColumnOptions { StartValue = 1, IncrementBy = 1 }
+            IdentityOptions = new EntityWarden.IdentityColumnOptions { StartValue = 1, IncrementBy = 1 }
         };
         var newId = new ColumnSchema
         {
@@ -208,7 +206,7 @@ public sealed class OracleDialectGeneratorTests
             IsNullable = false,
             IsIdentity = true,
             IdentityStrategy = IdentityGenerationStrategy.Always,
-            IdentityOptions = new EntityWarden.Builders.IdentityColumnOptions { StartValue = 1, IncrementBy = 2, NumbersToCache = 20 }
+            IdentityOptions = new EntityWarden.IdentityColumnOptions { StartValue = 1, IncrementBy = 2, NumbersToCache = 20 }
         };
         var dropOld = new ColumnSchema { ColumnName = "LEGACY_ID", SqlType = "NUMBER(10)", IsNullable = false, IsIdentity = true };
         var dropNew = new ColumnSchema { ColumnName = "LEGACY_ID", SqlType = "NUMBER(10)", IsNullable = false, IsIdentity = false };

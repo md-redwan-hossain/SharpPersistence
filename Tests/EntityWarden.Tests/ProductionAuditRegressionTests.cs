@@ -9,10 +9,8 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using EntityWarden.Abstractions.CodeFixes;
 using EntityWarden.Abstractions.Generators;
-using EntityWarden.Attributes;
+using EntityWarden;
 using EntityWarden.EfCore;
-using EntityWarden.Enums;
-using EntityWarden.Parsers;
 using Shouldly;
 
 namespace EntityWarden.Tests;
@@ -146,7 +144,7 @@ public sealed class ProductionAuditRegressionTests
     {
         var ct = TestContext.Current.CancellationToken;
         const string source = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace TestApp;
 
             [GenerateJsonPayloadBindings]
@@ -171,7 +169,7 @@ public sealed class ProductionAuditRegressionTests
         var ct = TestContext.Current.CancellationToken;
         const string source = """
             #nullable enable
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace TestApp;
 
             public sealed class MyContext;
@@ -208,7 +206,7 @@ public sealed class ProductionAuditRegressionTests
     {
         var ct = TestContext.Current.CancellationToken;
         const string partialSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace TestApp;
 
             [GenerateJsonPayloadBindings]
@@ -224,7 +222,7 @@ public sealed class ProductionAuditRegressionTests
         fixedPartial.ShouldContain("void Bind<T>()");
 
         const string unsafeExprSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace TestApp;
 
             [GenerateJsonPayloadBindings]
@@ -245,7 +243,7 @@ public sealed class ProductionAuditRegressionTests
     {
         var ct = TestContext.Current.CancellationToken;
         const string source = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace TestApp;
 
             public sealed class CtxA;
@@ -301,7 +299,7 @@ public sealed class ProductionAuditRegressionTests
     [Fact]
     public void JsonPayloadIndexAttribute_AllowsMultipleChunks()
     {
-        var usage = typeof(EntityWarden.Attributes.JsonPayloadIndexAttribute)
+        var usage = typeof(EntityWarden.JsonPayloadIndexAttribute)
             .GetCustomAttributes(typeof(AttributeUsageAttribute), inherit: false)
             .OfType<AttributeUsageAttribute>()
             .Single();
@@ -316,7 +314,7 @@ public sealed class ProductionAuditRegressionTests
     public void SqlParser_RejectsUnclosedConstructAtEof(string sql)
     {
         var ex = Should.Throw<Exception>(() =>
-            new EntityWarden.Parsers.SqlParser().ParseFromString(sql));
+            new EntityWarden.SqlParser().ParseFromString(sql));
         ex.Message.ShouldContain("Unclosed");
     }
 
@@ -328,9 +326,9 @@ public sealed class ProductionAuditRegressionTests
         {
             System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("fi-FI");
 #pragma warning disable CS0618
-            var gen = new EntityWarden.Generators.SqlCheckConstraintGenerator(
-                EntityWarden.Enums.Rdbms.PostgreSql,
-                EntityWarden.Enums.SqlNamingConvention.LowerSnakeCase);
+            var gen = new EntityWarden.SqlCheckConstraintGenerator(
+                EntityWarden.Rdbms.PostgreSql,
+                EntityWarden.SqlNamingConvention.LowerSnakeCase);
             var sqlBetween = gen.Between("Balance", -100, -10);
             var sqlIn = gen.In("Code", [-5, -1, 0]);
 #pragma warning restore CS0618

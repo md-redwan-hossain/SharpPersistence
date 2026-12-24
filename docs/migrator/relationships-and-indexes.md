@@ -5,7 +5,7 @@
 Define foreign keys fluently with `HasForeignKey(...).References<TPrincipal>(...)`:
 
 ```csharp
-using EntityWarden.Enums;
+using EntityWarden;
 
 // Standard many-to-one foreign key
 builder.HasForeignKey(x => x.AssignedUserId)

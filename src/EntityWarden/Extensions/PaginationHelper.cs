@@ -1,4 +1,4 @@
-namespace EntityWarden.Extensions;
+namespace EntityWarden;
 
 internal static class PaginationHelper
 {

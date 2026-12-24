@@ -16,7 +16,6 @@ dotnet add package EntityWarden
 
 ```csharp
 using EntityWarden;
-using EntityWarden.Enums;
 
 var cc = new SqlCheckConstraintBuilder<Order>
 {

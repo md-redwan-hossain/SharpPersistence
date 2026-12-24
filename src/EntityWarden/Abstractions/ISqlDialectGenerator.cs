@@ -1,6 +1,6 @@
 using EntityWarden.Diffing;
 
-namespace EntityWarden.Abstractions;
+namespace EntityWarden;
 
 internal interface ISqlDialectGenerator
 {

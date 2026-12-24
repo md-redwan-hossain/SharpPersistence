@@ -1,7 +1,7 @@
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.Models;
+using EntityWarden;
 
-namespace EntityWarden.EfCore.Oracle;
+namespace EntityWarden.EfCore;
 
 public static class OracleEfCoreModelBridgeExtensions
 {

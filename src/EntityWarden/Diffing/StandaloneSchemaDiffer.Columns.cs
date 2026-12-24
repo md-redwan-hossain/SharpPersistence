@@ -1,5 +1,4 @@
-using EntityWarden.Enums;
-using EntityWarden.Models;
+using EntityWarden;
 using EntityWarden.Services;
 
 namespace EntityWarden.Diffing;
@@ -292,7 +291,7 @@ internal static partial class StandaloneSchemaDiffer
     private static void DiffColumns(
         TableSchema newTable,
         ColumnPlan plan,
-        IReadOnlySet<string> recreatedComputedCols,
+        HashSet<string> recreatedComputedCols,
         bool supportsComputedStorageMode,
         SqlDialect sqlDialect,
         List<SchemaOperation> ops)
@@ -478,7 +477,7 @@ internal static partial class StandaloneSchemaDiffer
 
     private static bool ExclusionConstraintReferencesAnyColumn(
         ExclusionConstraintSchema ex,
-        IReadOnlySet<string> columnNames)
+        HashSet<string> columnNames)
     {
         if (ex.IncludedColumnNames is { Count: > 0 })
         {
@@ -514,7 +513,7 @@ internal static partial class StandaloneSchemaDiffer
 
     private static bool IndexReferencesAnyColumn(
         IndexSchema index,
-        IReadOnlySet<string> columnNames)
+        HashSet<string> columnNames)
     {
         foreach (var key in index.Keys)
         {
@@ -546,7 +545,7 @@ internal static partial class StandaloneSchemaDiffer
                ExpressionReferencesAnyColumn(index.FilterSql, columnNames);
     }
 
-    private static bool ExpressionReferencesAnyColumn(string? sql, IReadOnlySet<string> columnNames)
+    private static bool ExpressionReferencesAnyColumn(string? sql, HashSet<string> columnNames)
     {
         if (string.IsNullOrWhiteSpace(sql) || columnNames.Count == 0)
         {
@@ -561,7 +560,7 @@ internal static partial class StandaloneSchemaDiffer
         return false;
     }
 
-    private static IEnumerable<string> EnumerateReferencedIdentifiers(string sql, IReadOnlySet<string> candidates)
+    private static IEnumerable<string> EnumerateReferencedIdentifiers(string sql, HashSet<string> candidates)
     {
         var stripped = SqlDdlPatterns.StripCommentsAndLiterals(sql);
         var i = 0;

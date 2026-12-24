@@ -1,8 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using EntityWarden.Configuration;
-using EntityWarden.Models;
+using EntityWarden;
 
 namespace EntityWarden.Services;
 
@@ -332,7 +331,7 @@ internal sealed class MigrationRunlistManager
         }
 
         var untracked = allEntries.Where(e => !preservedSet.Contains(e.Id)).ToList();
-        IReadOnlyList<RunlistScriptEntry> sortedUntracked;
+        List<RunlistScriptEntry> sortedUntracked;
         if (untracked.Count > 1)
         {
             var sortedRegistries = RegistryDependencyResolver.SortTopologically(_options);
@@ -460,7 +459,7 @@ internal sealed class MigrationRunlistManager
         return $"{registryLabel} [{stem}]";
     }
 
-    private List<Guid> FindStaleOverrideIds(IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
+    private List<Guid> FindStaleOverrideIds(Dictionary<Guid, RunlistScriptEntry> scriptsById)
     {
         string? overridesPath = null;
         try
@@ -669,8 +668,8 @@ internal sealed class MigrationRunlistManager
     }
 
     private List<DoctorCheckItem> ValidateSnapshotLastScriptIds(
-        IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById,
-        IReadOnlyList<Guid> baseRunlistIds,
+        Dictionary<Guid, RunlistScriptEntry> scriptsById,
+        List<Guid> baseRunlistIds,
         HashSet<Guid> listedSet)
     {
         var results = new List<DoctorCheckItem>();
@@ -745,7 +744,7 @@ internal sealed class MigrationRunlistManager
         return results;
     }
 
-    private IReadOnlyList<string>? FindDanglingSnapshotLastScriptIds(HashSet<Guid>? prunedIds)
+    private List<string>? FindDanglingSnapshotLastScriptIds(HashSet<Guid>? prunedIds)
     {
         if (prunedIds is not { Count: > 0 })
         {
@@ -913,7 +912,7 @@ internal sealed class MigrationRunlistManager
         return rawSequences is not null;
     }
 
-    private List<List<Guid>> ReadAndValidateOverrides(IReadOnlyDictionary<Guid, RunlistScriptEntry> scriptsById)
+    private List<List<Guid>> ReadAndValidateOverrides(Dictionary<Guid, RunlistScriptEntry> scriptsById)
     {
         if (!TryReadRawOverrideSequences(out var overridesPath, out var rawSequences))
         {
@@ -971,8 +970,8 @@ internal sealed class MigrationRunlistManager
     }
 
     private static List<RunlistScriptEntry> ApplyOverrides(
-        IReadOnlyList<RunlistScriptEntry> baseOrder,
-        IReadOnlyList<List<Guid>> overrides)
+        List<RunlistScriptEntry> baseOrder,
+        List<List<Guid>> overrides)
     {
         if (overrides.Count == 0 || baseOrder.Count <= 1)
         {

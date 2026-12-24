@@ -3,9 +3,8 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using EntityWarden.Attributes;
+using EntityWarden;
 using EntityWarden.Abstractions.Generators;
-using EntityWarden.Abstractions;
 using EntityWarden.Generators;
 
 namespace EntityWarden.Migrator.Tests;
@@ -84,10 +83,7 @@ public sealed class EntityRegistryGeneratorTests
     public void BuiltInEntityAttribute_SingleProject_GeneratesExplicitInterfaceConfigureAndPairsConfig()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Builders;
+            using EntityWarden;
 
             namespace DemoApp;
 
@@ -128,7 +124,7 @@ public sealed class EntityRegistryGeneratorTests
             .Single(t => t.FilePath.EndsWith("DemoApp_AppRegistry.g.cs", StringComparison.Ordinal));
         var registryGen = registryTree.GetText(TestContext.Current.CancellationToken).ToString();
 
-        Assert.Contains("void global::EntityWarden.Abstractions.IEntityRegistry.Configure(", registryGen);
+        Assert.Contains("void global::EntityWarden.IEntityRegistry.Configure(", registryGen);
         Assert.Contains("registry.Map<global::DemoApp.Role>(configClass: new global::DemoApp.RoleConfiguration(), isReadOnly: false);", registryGen);
         Assert.Contains("registry.Map<global::DemoApp.UserRole>(isReadOnly: false);", registryGen);
         Assert.Contains("Configure(registry);", registryGen);
@@ -138,7 +134,7 @@ public sealed class EntityRegistryGeneratorTests
     public void CrossAssembly_CustomMarker_DomainToInfrastructureToRoot_IsolatesModulesAndEmitsRootExtension()
     {
         const string aclDomainSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AccessControl.Domain;
 
@@ -152,7 +148,7 @@ public sealed class EntityRegistryGeneratorTests
             """;
 
         const string billingDomainSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace Billing.Domain;
 
@@ -174,9 +170,7 @@ public sealed class EntityRegistryGeneratorTests
         // and must only pick up AccessControlEntityAttribute entities.
         const string aclInfraSource = """
             using AccessControl.Domain;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Builders;
+            using EntityWarden;
 
             namespace AccessControl.Infrastructure;
 
@@ -215,7 +209,7 @@ public sealed class EntityRegistryGeneratorTests
 
         // Root startup project via type-safe [assembly: EntityRegistryRoot]
         const string rootSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: EntityRegistryRoot]
 
@@ -244,10 +238,7 @@ public sealed class EntityRegistryGeneratorTests
     public void Diagnostics_ReportsSpm001ThroughSpm005()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Builders;
+            using EntityWarden;
 
             namespace DiagDemo;
 
@@ -316,10 +307,7 @@ public sealed class EntityRegistryGeneratorTests
     public void Diagnostics_ReportsSpm006ForNonPublicEntityAndSpm007ForOrphanConfig()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Builders;
+            using EntityWarden;
 
             namespace DiagExtra;
 
@@ -355,9 +343,7 @@ public sealed class EntityRegistryGeneratorTests
     public void DisableEntityDiscovery_AssemblyAttributeAndMsBuildProp_SkipsAllGeneration()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace DisabledDemo;
 
@@ -384,9 +370,7 @@ public sealed class EntityRegistryGeneratorTests
         Assert.Empty(propResult.GeneratedTrees);
 
         const string attrDisabledSource = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: DisableEntityDiscovery]
             [assembly: EntityRegistryRoot]
@@ -413,7 +397,7 @@ public sealed class EntityRegistryGeneratorTests
     {
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         const string entitySource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace CacheDemo;
 
@@ -424,8 +408,7 @@ public sealed class EntityRegistryGeneratorTests
             """;
 
         const string registrySource = """
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace CacheDemo;
 
@@ -487,9 +470,7 @@ public sealed class EntityRegistryGeneratorTests
     public void OneLineEntityRegistry_WithoutConfigureMethod_CompilesCleanlyAndMapsEntities()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace OneLineDemo;
 
@@ -522,17 +503,14 @@ public sealed class EntityRegistryGeneratorTests
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
 
         const string groupsSource = """
-            using EntityWarden.Abstractions;
+            using EntityWarden;
             namespace SplitCacheDemo;
             public readonly record struct SalesGroup : IEntityGroup;
             public readonly record struct BillingGroup : IEntityGroup;
             """;
 
         const string salesSource = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Configuration;
+            using EntityWarden;
             namespace SplitCacheDemo;
 
             [Entity<SalesGroup>]
@@ -549,9 +527,7 @@ public sealed class EntityRegistryGeneratorTests
             """;
 
         const string billingSource = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace SplitCacheDemo;
 
             [Entity<BillingGroup>]
@@ -610,10 +586,7 @@ public sealed class EntityRegistryGeneratorTests
     public void FileLocalEntityConfiguration_IsSkippedByGenerator()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Configuration;
+            using EntityWarden;
             namespace FileConfigDemo;
 
             public sealed class GroupA;
@@ -652,9 +625,7 @@ public sealed class EntityRegistryGeneratorTests
     public void EntityRegistryRoot_MultipleReplaceEntityAttributes_GeneratesCompilableBlock()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
+            using EntityWarden;
             [assembly: EntityRegistryRoot]
             namespace MultiReplaceDemo;
             public readonly struct StubGroup : IEntityGroup;
@@ -685,10 +656,7 @@ public sealed class EntityRegistryGeneratorTests
     public void EntityRegistryGenerator_EmitsExplicitIsReadOnly_MatchingAllEntityAttributesSemantics()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Builders;
+            using EntityWarden;
 
             namespace ReadOnlyEmitDemo;
 
@@ -737,7 +705,7 @@ public sealed class EntityRegistryGeneratorTests
         var parseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
 
         var entityTree = CSharpSyntaxTree.ParseText("""
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace IndexCacheDemo;
             public readonly struct BillingGroup : IEntityGroup;
             [Entity<BillingGroup>]
@@ -762,7 +730,7 @@ public sealed class EntityRegistryGeneratorTests
         var shiftedEntityTree = CSharpSyntaxTree.ParseText("""
 
 
-            using EntityWarden.Attributes;
+            using EntityWarden;
             namespace IndexCacheDemo;
             public readonly struct BillingGroup : IEntityGroup;
             [Entity<BillingGroup>]

@@ -1,6 +1,5 @@
-using EntityWarden.Enums;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 public abstract class ColumnBuilderBase<TBuilder>
     where TBuilder : ColumnBuilderBase<TBuilder>

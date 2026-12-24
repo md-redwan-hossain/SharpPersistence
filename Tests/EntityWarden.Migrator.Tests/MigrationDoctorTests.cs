@@ -1,10 +1,6 @@
 using System.Data.Common;
 using Microsoft.Extensions.DependencyInjection;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
-using EntityWarden.Models;
-using EntityWarden.PostgreSql;
+using EntityWarden;
 using EntityWarden.Services;
 using Shouldly;
 
@@ -383,7 +379,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class DuplicateSameColDifferentNameConfig : IEntityConfiguration<DupIndexColEntity>
     {
-        public void Configure(Builders.EntityBuilder<DupIndexColEntity> e)
+        public void Configure(EntityBuilder<DupIndexColEntity> e)
         {
             e.ToTable("dup_idx_items");
             e.HasKey(x => x.Id);
@@ -400,7 +396,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class DuplicatePartialSameFilterConfig : IEntityConfiguration<DupIndexColEntity>
     {
-        public void Configure(Builders.EntityBuilder<DupIndexColEntity> e)
+        public void Configure(EntityBuilder<DupIndexColEntity> e)
         {
             e.ToTable("dup_partial_items");
             e.HasKey(x => x.Id);
@@ -417,7 +413,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class DuplicatePkIndexConfig : IEntityConfiguration<DupIndexColEntity>
     {
-        public void Configure(Builders.EntityBuilder<DupIndexColEntity> e)
+        public void Configure(EntityBuilder<DupIndexColEntity> e)
         {
             e.ToTable("dup_pk_items");
             e.HasKey(x => x.Id);
@@ -433,7 +429,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class ValidDistinctIndexesSameColConfig : IEntityConfiguration<DupIndexColEntity>
     {
-        public void Configure(Builders.EntityBuilder<DupIndexColEntity> e)
+        public void Configure(EntityBuilder<DupIndexColEntity> e)
         {
             e.ToTable("valid_distinct_idx_items");
             e.HasKey(x => x.Id);
@@ -567,7 +563,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class ParentRefConfig : IEntityConfiguration<ParentRefEntity>
     {
-        public void Configure(Builders.EntityBuilder<ParentRefEntity> e)
+        public void Configure(EntityBuilder<ParentRefEntity> e)
         {
             e.ToTable("parent_ref_items");
             e.HasKey(x => x.Id);
@@ -576,7 +572,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class DuplicateFkConfig : IEntityConfiguration<ChildConstraintEntity>
     {
-        public void Configure(Builders.EntityBuilder<ChildConstraintEntity> e)
+        public void Configure(EntityBuilder<ChildConstraintEntity> e)
         {
             e.ToTable("child_dup_fk");
             e.HasKey(x => x.Id);
@@ -597,7 +593,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class DuplicateCheckSqlConfig : IEntityConfiguration<ChildConstraintEntity>
     {
-        public void Configure(Builders.EntityBuilder<ChildConstraintEntity> e)
+        public void Configure(EntityBuilder<ChildConstraintEntity> e)
         {
             e.ToTable("child_dup_ck");
             e.HasKey(x => x.Id);
@@ -614,7 +610,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class DuplicateColumnNameConfig : IEntityConfiguration<ChildConstraintEntity>
     {
-        public void Configure(Builders.EntityBuilder<ChildConstraintEntity> e)
+        public void Configure(EntityBuilder<ChildConstraintEntity> e)
         {
             e.ToTable("child_dup_col");
             e.HasKey(x => x.Id);
@@ -631,18 +627,18 @@ public sealed class MigrationDoctorTests
 
     private sealed class UnindexedAndMultipleCascadeFkConfig : IEntityConfiguration<ChildConstraintEntity>
     {
-        public void Configure(Builders.EntityBuilder<ChildConstraintEntity> e)
+        public void Configure(EntityBuilder<ChildConstraintEntity> e)
         {
             e.ToTable("child_unindexed_fk");
             e.HasKey(x => x.Id);
             e.HasForeignKey(x => x.ParentId)
                 .References<ParentRefEntity>(p => p.Id)
                 .HasConstraintName("fk_unindexed_parent")
-                .OnDelete(Enums.DbReferentialAction.Cascade);
+                .OnDelete(DbReferentialAction.Cascade);
             e.HasForeignKey(x => x.SecondParentId)
                 .References<ParentRefEntity>(p => p.Id)
                 .HasConstraintName("fk_indexed_second_parent")
-                .OnDelete(Enums.DbReferentialAction.Cascade);
+                .OnDelete(DbReferentialAction.Cascade);
             e.HasIndex(x => x.SecondParentId);
         }
     }
@@ -751,7 +747,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class DuplicateExclusionConfig : IEntityConfiguration<ChildConstraintEntity>
     {
-        public void Configure(Builders.EntityBuilder<ChildConstraintEntity> e)
+        public void Configure(EntityBuilder<ChildConstraintEntity> e)
         {
             e.ToTable("child_dup_excl");
             e.HasKey(x => x.Id);
@@ -802,7 +798,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class OracleClobIndexConfig : IEntityConfiguration<LobIndexEntity>
     {
-        public void Configure(Builders.EntityBuilder<LobIndexEntity> e)
+        public void Configure(EntityBuilder<LobIndexEntity> e)
         {
             e.ToTable("WORKFLOW_ACTIONS");
             e.HasKey(x => x.Id);
@@ -818,7 +814,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class OracleBlobPkAndIndexConfig : IEntityConfiguration<LobIndexEntity>
     {
-        public void Configure(Builders.EntityBuilder<LobIndexEntity> e)
+        public void Configure(EntityBuilder<LobIndexEntity> e)
         {
             e.ToTable("BLOB_ENTITY");
             e.HasKey(x => x.Payload);
@@ -834,7 +830,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class PgTextAndByteaIndexConfig : IEntityConfiguration<LobIndexEntity>
     {
-        public void Configure(Builders.EntityBuilder<LobIndexEntity> e)
+        public void Configure(EntityBuilder<LobIndexEntity> e)
         {
             e.ToTable("pg_text_bytea");
             e.HasKey(x => x.Id);
@@ -853,7 +849,7 @@ public sealed class MigrationDoctorTests
 
     private sealed class PgJsonAndXmlBtreeConfig : IEntityConfiguration<LobIndexEntity>
     {
-        public void Configure(Builders.EntityBuilder<LobIndexEntity> e)
+        public void Configure(EntityBuilder<LobIndexEntity> e)
         {
             e.ToTable("pg_json_xml");
             e.HasKey(x => x.Id);

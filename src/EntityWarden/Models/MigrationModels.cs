@@ -1,4 +1,4 @@
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 public sealed record AppliedMigrationRecord(
     Guid ScriptId,

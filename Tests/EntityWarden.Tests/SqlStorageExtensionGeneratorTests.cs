@@ -1,10 +1,11 @@
+using EntityWarden.Generators;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
-using EntityWarden.Generators;
+using EntityWarden;
 
 namespace EntityWarden.Tests;
 

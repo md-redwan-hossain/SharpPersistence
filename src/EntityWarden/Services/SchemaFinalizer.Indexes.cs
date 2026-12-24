@@ -1,7 +1,5 @@
-using EntityWarden.Enums;
-using EntityWarden.Builders;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 
 namespace EntityWarden.Services;
 
@@ -251,7 +249,7 @@ internal static partial class SchemaFinalizer
             };
     }
 
-    private static bool ResolveDescendingAt(IReadOnlyList<bool>? isDescending, int idx) =>
+    private static bool ResolveDescendingAt(List<bool>? isDescending, int idx) =>
         isDescending is not null &&
         (isDescending.Count == 1
             ? isDescending[0]
@@ -587,7 +585,7 @@ internal static partial class SchemaFinalizer
         return $"Duplicate index definition on table '{tableQualifiedName}': '{collision.ConflictingName}' and '{collision.IndexName}' both index ({collision.KeyDisplay}).";
     }
 
-    private static string BuildIndexKeySignature(IReadOnlyList<IndexKeySchema> keys, bool caseSensitiveColumns)
+    private static string BuildIndexKeySignature(List<IndexKeySchema> keys, bool caseSensitiveColumns)
     {
         var parts = new string[keys.Count];
         for (var i = 0; i < keys.Count; i++)

@@ -1,8 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
-using EntityWarden.Abstractions;
 using EntityWarden.Services;
 
-namespace EntityWarden.Configuration;
+namespace EntityWarden;
 
 public static class DbMigratorServiceCollectionExtensions
 {

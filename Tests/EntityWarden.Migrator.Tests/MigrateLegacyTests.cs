@@ -126,7 +126,7 @@ public sealed class MigrateLegacyTests : IDisposable
         var cs = File.ReadAllText(Path.Combine(_tempRoot, "Program.cs"));
         cs.Split("using EntityWarden;").Length.ShouldBe(2);
         cs.Split("using EntityWarden.EfCore;").Length.ShouldBe(2);
-        cs.ShouldContain("using EntityWarden.PostgreSql;");
+        cs.ShouldNotContain("using EntityWarden.PostgreSql;");
         cs.ShouldContain("EW007");
         cs.ShouldContain("EWJP001");
         cs.ShouldContain("EWSQL001");

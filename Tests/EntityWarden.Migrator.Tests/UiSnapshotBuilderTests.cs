@@ -1,9 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
+using EntityWarden;
 using EntityWarden.Cli;
 using EntityWarden.Cli.Ui;
-using EntityWarden.Configuration;
 using EntityWarden.Services;
 
 namespace EntityWarden.Migrator.Tests;

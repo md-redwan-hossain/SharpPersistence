@@ -1,5 +1,4 @@
 using System.Linq.Expressions;
-using EntityWarden.Enums;
 using EntityWarden.Models.Internals;
 
 #pragma warning disable IDE0130

@@ -21,7 +21,7 @@ internal static class ExpressionHelper
         return ExtractFromBody(expr.Body);
     }
 
-    private static IReadOnlyList<string> ExtractFromBody(Expression body)
+    private static List<string> ExtractFromBody(Expression body)
     {
         if (body is UnaryExpression unary && unary.NodeType == ExpressionType.Convert)
         {

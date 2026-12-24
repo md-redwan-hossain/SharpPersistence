@@ -125,7 +125,7 @@ var saved = await orderRepo.Query().Where(x => x.Id == order.Id).GetFirstOrDefau
 - Value objects: `EntityKey<TKey>` (`Key`), `KeyData<TKey, TData>` (`Key`, `Data`), and `PagedData<T>` (`Payload`, `TotalCount`).
 
 ```csharp
-using EntityWarden.Attributes;
+using EntityWarden;
 
 // Group tag in Billing.Domain
 public readonly record struct BillingGroup : IEntityGroup;
@@ -158,8 +158,6 @@ Replace runtime reflection scanning for JSON column type handlers (e.g., Dapper 
 using System.Data;
 using System.Text.Json;
 using Dapper;
-using EntityWarden.Attributes;
-using EntityWarden.ValueObjects;
 
 // 1. Mark domain payloads in Domain projects (zero Dapper dependency)
 [JsonPayload]

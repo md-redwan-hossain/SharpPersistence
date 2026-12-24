@@ -1,5 +1,5 @@
 using System.Text.RegularExpressions;
-using EntityWarden.Models;
+using EntityWarden;
 using EntityWarden.Services;
 
 namespace EntityWarden.Cli.Ui;

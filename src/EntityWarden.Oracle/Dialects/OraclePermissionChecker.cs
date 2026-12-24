@@ -1,5 +1,5 @@
 using System.Data.Common;
-using EntityWarden.Models;
+using EntityWarden;
 
 namespace EntityWarden.Dialects;
 

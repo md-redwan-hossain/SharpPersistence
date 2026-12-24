@@ -1,6 +1,6 @@
-using EntityWarden.Abstractions;
+using EntityWarden;
 
-namespace EntityWarden.EfCore.Attributes;
+namespace EntityWarden.EfCore;
 
 /// <summary>
 /// Binds an <see cref="IEntityRegistry"/> to a <c>sealed partial</c> EF Core <c>DbContext</c>,

@@ -1,7 +1,6 @@
 using EntityWarden.Parsers.Internals;
-using EntityWarden.ValueObjects;
 
-namespace EntityWarden.Parsers;
+namespace EntityWarden;
 
 public class SqlParser
 {
@@ -80,8 +79,8 @@ public class SqlParser
     }
 
     private static void ThrowExceptionIfErrorsExist(
-        IReadOnlyList<string> validationErrors,
-        IReadOnlyList<string> parserErrors)
+        List<string> validationErrors,
+        List<string> parserErrors)
     {
         List<string> allErrors = [];
 

@@ -1,4 +1,4 @@
-namespace EntityWarden.Enums;
+namespace EntityWarden;
 
 /// <summary>
 /// Controls whether a <c>ConfigureEntities</c> or <c>ConfigureProperties</c> callback runs before or after per-entity <c>IEntityConfiguration&lt;T&gt;</c> classes.

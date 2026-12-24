@@ -55,11 +55,11 @@ public sealed class EfCoreConfigTranslatorTests
 
         var code = result.TranslatedSource;
         Assert.DoesNotContain("Microsoft.EntityFrameworkCore", code);
-        Assert.Contains("using EntityWarden.Abstractions;", code);
-        Assert.Contains("using EntityWarden.Builders;", code);
-        Assert.Contains("using EntityWarden.Attributes;", code);
-        Assert.Contains("using EntityWarden.Enums;", code);
-        Assert.Contains("using EntityWarden.PostgreSql;", code);
+        Assert.Contains("using EntityWarden;", code);
+        Assert.Contains("using EntityWarden;", code);
+        Assert.Contains("using EntityWarden;", code);
+        Assert.Contains("using EntityWarden;", code);
+        Assert.Contains("using EntityWarden;", code);
 
         Assert.Contains("[EntityConfiguration<Order>]", code);
         Assert.Contains("public sealed class OrderConfiguration : IEntityConfiguration<Order>", code);
@@ -381,7 +381,7 @@ public sealed class EfCoreConfigTranslatorTests
         var result = EfCoreConfigTranslator.TranslateSource(input);
 
         Assert.NotNull(result);
-        Assert.Contains("using EntityWarden.PostgreSql;", result.TranslatedSource);
+        Assert.Contains("using EntityWarden;", result.TranslatedSource);
         Assert.Contains("builder.Property(x => x.NormalizedName).SkipAutomatedIndexCreation();", result.TranslatedSource);
         Assert.DoesNotContain(".Metadata.SkipAutomatedIndexCreation()", result.TranslatedSource);
         Assert.Single(result.CustomMetadataHints!, h => h.MethodName == "SkipAutomatedIndexCreation" && h.IsColumnTarget && h.ArgumentCount == 0);
@@ -574,7 +574,7 @@ public sealed class EfCoreConfigTranslatorTests
 
         Assert.NotNull(result);
         Assert.Contains("using EntityWarden;", result.TranslatedSource);
-        Assert.DoesNotContain("using EntityWarden.Extensions;", result.TranslatedSource);
+        Assert.DoesNotContain("EntityWarden.Generators", result.TranslatedSource);
         Assert.DoesNotContain("new SqlCheckConstraintGenerator", result.TranslatedSource);
         Assert.Contains("""builder.HasCheckConstraint("ck_code_len", expr => expr.Column(x => x.Code).Length().GreaterThan(3));""", result.TranslatedSource);
         Assert.Contains("""builder.HasCheckConstraint("ck_dates", expr => expr.Column(x => x.EndDate).GreaterThanOrEqual(x => x.StartDate));""", result.TranslatedSource);
@@ -665,7 +665,7 @@ public sealed class EfCoreConfigTranslatorTests
         var result = EfCoreConfigTranslator.TranslateSource(input);
 
         Assert.NotNull(result);
-        Assert.Contains("using EntityWarden.PostgreSql;", result.TranslatedSource);
+        Assert.Contains("using EntityWarden;", result.TranslatedSource);
         Assert.Contains(".AreNullsDistinct(false);", result.TranslatedSource);
     }
 
@@ -675,8 +675,7 @@ public sealed class EfCoreConfigTranslatorTests
         const string input = """
             using Microsoft.EntityFrameworkCore;
             using Microsoft.EntityFrameworkCore.Metadata.Builders;
-            using EntityWarden.Enums;
-            using EntityWarden.Generators;
+            using EntityWarden;
 
             namespace Demo.Configs;
 
@@ -732,8 +731,6 @@ public sealed class EfCoreConfigTranslatorTests
         const string input = """
             using Microsoft.EntityFrameworkCore;
             using Microsoft.EntityFrameworkCore.Metadata.Builders;
-            using EntityWarden.Enums;
-            using EntityWarden.Generators;
 
             namespace Demo.Configs;
 
@@ -785,8 +782,6 @@ public sealed class EfCoreConfigTranslatorTests
         const string input = """
             using Microsoft.EntityFrameworkCore;
             using Microsoft.EntityFrameworkCore.Metadata.Builders;
-            using EntityWarden.Enums;
-            using EntityWarden.Generators;
 
             namespace Demo.Configs;
 
@@ -895,8 +890,7 @@ public sealed class EfCoreConfigTranslatorTests
                 using Budgeting.Domain.Entities;
                 using Microsoft.EntityFrameworkCore;
                 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-                using EntityWarden.Enums;
-                using EntityWarden.Generators;
+                using EntityWarden;
 
                 namespace Budgeting.Infrastructure.Persistence.EfCore.Configurations;
 
@@ -922,8 +916,6 @@ public sealed class EfCoreConfigTranslatorTests
                 using Budgeting.Domain.Entities;
                 using Microsoft.EntityFrameworkCore;
                 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-                using EntityWarden.Enums;
-                using EntityWarden.Generators;
 
                 namespace Budgeting.Infrastructure.Persistence.EfCore.Configurations;
 
@@ -995,8 +987,6 @@ public sealed class EfCoreConfigTranslatorTests
             File.WriteAllText(Path.Combine(appDir, "Configs.cs"), """
                 using Microsoft.EntityFrameworkCore;
                 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-                using EntityWarden.Enums;
-                using EntityWarden.Generators;
 
                 public class LocalEntityConfig : IEntityTypeConfiguration<LocalEntity>
                 {
@@ -1220,12 +1210,13 @@ public sealed class EfCoreConfigTranslatorTests
 
         var realResult = EfCoreConfigTranslator.TranslateSource(withRealFilter, "UserConfig.cs", addEntityConfigurationAttribute: true);
         Assert.NotNull(realResult);
-        Assert.Contains("using EntityWarden.PostgreSql;", realResult.TranslatedSource);
+        Assert.Contains("using EntityWarden;", realResult.TranslatedSource);
         Assert.Contains(""".HasFilter("is_deleted = false")""", realResult.TranslatedSource);
 
         var nullResult = EfCoreConfigTranslator.TranslateSource(withNullFilter, "RoleConfig.cs", addEntityConfigurationAttribute: true);
         Assert.NotNull(nullResult);
-        Assert.DoesNotContain("using EntityWarden.PostgreSql;", nullResult.TranslatedSource);
+        Assert.Contains("using EntityWarden;", nullResult.TranslatedSource);
+        Assert.DoesNotContain("EntityWarden.PostgreSql", nullResult.TranslatedSource);
         Assert.DoesNotContain(".HasFilter(", nullResult.TranslatedSource);
     }
 

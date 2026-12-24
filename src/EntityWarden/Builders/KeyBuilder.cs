@@ -1,4 +1,4 @@
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 public sealed class KeyBuilder<TEntity> where TEntity : class
 {

@@ -2,12 +2,9 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.EntityFrameworkCore;
-using EntityWarden.Attributes;
+using EntityWarden;
 using EntityWarden.Abstractions.Generators;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.EfCore.Attributes;
-using EntityWarden.EfCore.PostgreSql;
+using EntityWarden.EfCore;
 using EntityWarden.Generators;
 using EntityWarden.Services;
 
@@ -93,10 +90,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
 
             namespace Billing;
 
@@ -159,9 +154,9 @@ public sealed class DbContextBindingGeneratorTests
 
         // Generated single non-nullable constructor + scoped OnModelCreating + OnModelCreatingPartial
         Assert.Contains("public BillingDbContext(", generated);
-        Assert.Contains("using EntityWarden.EfCore.PostgreSql;", generated);
-        Assert.Contains("private readonly global::EntityWarden.Models.DbMigratorModel ____dbModel;", generated);
-        Assert.Contains("global::EntityWarden.Models.DbMigratorModel dbModel)", generated);
+        Assert.Contains("using EntityWarden.EfCore;", generated);
+        Assert.Contains("private readonly global::EntityWarden.DbMigratorModel ____dbModel;", generated);
+        Assert.Contains("global::EntityWarden.DbMigratorModel dbModel)", generated);
         Assert.Contains(": base(options)", generated);
         Assert.Contains("global::System.ArgumentNullException.ThrowIfNull(dbModel);", generated);
         Assert.DoesNotContain(": this(options)", generated);
@@ -191,11 +186,9 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
-            using EntityWarden.Models;
+            using EntityWarden;
+            using EntityWarden.EfCore;
+            using EntityWarden;
 
             namespace CustomCtorDemo;
 
@@ -241,10 +234,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
 
             namespace DiagDbContext;
 
@@ -332,13 +323,9 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
+            using EntityWarden;
             using EntityWarden.EfCore;
-            using EntityWarden.EfCore.Attributes;
-            using EntityWarden.EfCore.PostgreSql;
-            using EntityWarden.Models;
+            using EntityWarden;
 
             namespace BaseCtxDemo;
 
@@ -378,10 +365,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
 
             namespace MissingBridgeDemo;
 
@@ -407,13 +392,11 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
-            using EntityWarden.Models;
+            using EntityWarden;
+            using EntityWarden.EfCore;
+            using EntityWarden;
 
-            namespace EntityWarden.EfCore.Oracle
+            namespace EntityWarden.EfCore
             {
                 public static class OracleEfCoreModelBridgeExtensions
                 {
@@ -450,7 +433,7 @@ public sealed class DbContextBindingGeneratorTests
             .Single(t => t.FilePath.EndsWith("OracleBridgeDemo_AppDbContext.DbContextBinding.g.cs", StringComparison.Ordinal));
         var generated = bindingTree.GetText(TestContext.Current.CancellationToken).ToString();
 
-        Assert.Contains("using EntityWarden.EfCore.Oracle;", generated);
+        Assert.Contains("using EntityWarden.EfCore;", generated);
         Assert.Contains("modelBuilder.ApplyDatabaseModelForOracle(____dbModel, ____boundEntityTypes);", generated);
     }
 
@@ -459,13 +442,11 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
-            using EntityWarden.Models;
+            using EntityWarden;
+            using EntityWarden.EfCore;
+            using EntityWarden;
 
-            namespace EntityWarden.EfCore.Oracle
+            namespace EntityWarden.EfCore
             {
                 public static class OracleEfCoreModelBridgeExtensions
                 {
@@ -501,12 +482,9 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
-            using EntityWarden.EfCore.PostgreSql;
-            using EntityWarden.Models;
+            using EntityWarden;
+            using EntityWarden.EfCore;
+            using EntityWarden;
 
             namespace MyApp.@event
             {
@@ -579,10 +557,8 @@ public sealed class DbContextBindingGeneratorTests
 
         const string dbContextSource = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
 
             namespace DbCacheDemo;
 
@@ -642,10 +618,8 @@ public sealed class DbContextBindingGeneratorTests
         const string source = """
             using System.Linq;
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
 
             namespace ManualTwinDemo;
 
@@ -703,10 +677,7 @@ public sealed class DbContextBindingGeneratorTests
         const string source = """
             using Microsoft.EntityFrameworkCore;
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden.EfCore;
 
             [assembly: EntityRegistryRoot]
 
@@ -788,10 +759,7 @@ public sealed class DbContextBindingGeneratorTests
         const string source = """
             using Microsoft.EntityFrameworkCore;
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden.EfCore;
 
             namespace ExcludeOwnerDemo
             {
@@ -835,9 +803,6 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
 
             namespace InvalidReplaceDemo
             {
@@ -875,9 +840,6 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
 
             namespace InternalReplaceDemo
             {
@@ -905,7 +867,6 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string sharedSource = """
             using EntityWarden;
-            using EntityWarden.Attributes;
 
             namespace SharedStubs
             {
@@ -922,9 +883,6 @@ public sealed class DbContextBindingGeneratorTests
 
         const string modASource = """
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
             using SharedStubs;
 
             namespace ModuleA
@@ -946,9 +904,6 @@ public sealed class DbContextBindingGeneratorTests
 
         const string modBSource = """
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
             using SharedStubs;
 
             namespace ModuleB
@@ -970,8 +925,8 @@ public sealed class DbContextBindingGeneratorTests
 
         const string rootSource = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
             using ModuleA;
             using ModuleB;
 
@@ -998,10 +953,7 @@ public sealed class DbContextBindingGeneratorTests
         const string source = """
             using Microsoft.EntityFrameworkCore;
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden.EfCore;
 
             namespace ManualOwnerDemo
             {
@@ -1043,7 +995,6 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string domainSource = """
             using EntityWarden;
-            using EntityWarden.Attributes;
 
             namespace OwnerCheckDomain
             {
@@ -1066,9 +1017,6 @@ public sealed class DbContextBindingGeneratorTests
 
         const string infraSource = """
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
             using OwnerCheckDomain;
 
             namespace OwnerCheckInfra
@@ -1106,12 +1054,8 @@ public sealed class DbContextBindingGeneratorTests
         const string source = """
             using Microsoft.EntityFrameworkCore;
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
             using EntityWarden.EfCore;
-            using EntityWarden.EfCore.Attributes;
-            using EntityWarden.Models;
+            using EntityWarden;
 
             namespace PoolingSample
             {
@@ -1148,9 +1092,6 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using EntityWarden;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
 
             namespace MultiGroupReplaceDemo
             {
@@ -1180,10 +1121,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
 
             namespace AcronymDemo
             {
@@ -1211,12 +1150,9 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
-            using EntityWarden.EfCore.PostgreSql;
-            using EntityWarden.Models;
+            using EntityWarden;
+            using EntityWarden.EfCore;
+            using EntityWarden;
 
             namespace HelperDelegateDemo
             {
@@ -1259,10 +1195,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
 
             namespace CustomBaseCtorDemo
             {
@@ -1294,8 +1228,8 @@ public sealed class DbContextBindingGeneratorTests
     {
         const string source = """
             using Microsoft.EntityFrameworkCore;
-            using EntityWarden.Abstractions;
-            using EntityWarden.EfCore.Attributes;
+            using EntityWarden;
+            using EntityWarden.EfCore;
 
             namespace ManualRegistryDemo
             {

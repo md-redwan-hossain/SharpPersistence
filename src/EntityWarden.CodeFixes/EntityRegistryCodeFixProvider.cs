@@ -92,7 +92,7 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
         updated = (ClassDeclarationSyntax)EnsurePublicParameterlessConstructor(updated);
 
         var newRoot = CodeFixSyntaxHelpers.ReplaceWithPartialAncestors(root, classDecl, updated);
-        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorAbstractions);
+        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.EntityWarden);
         return document.WithSyntaxRoot(newRoot);
     }
 
@@ -148,7 +148,7 @@ public sealed class EntityRegistryCodeFixProvider : CodeFixProvider
         updated = EnsurePublicParameterlessConstructor(updated);
 
         var newRoot = root.ReplaceNode(typeDecl, updated);
-        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorAbstractions);
+        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.EntityWarden);
         return document.WithSyntaxRoot(newRoot);
     }
 

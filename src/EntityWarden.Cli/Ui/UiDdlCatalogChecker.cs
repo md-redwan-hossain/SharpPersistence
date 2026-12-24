@@ -1,8 +1,7 @@
 using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
 using EntityWarden.Services;
 

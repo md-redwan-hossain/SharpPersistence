@@ -10,7 +10,6 @@ Every predicate and built expression implicitly converts to `string`—no `.Buil
 
 ```csharp [Entity-Scoped (Recommended)]
 using EntityWarden;
-using EntityWarden.Enums;
 
 var cc = new SqlCheckConstraintBuilder<Order>
 {

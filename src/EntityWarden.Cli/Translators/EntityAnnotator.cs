@@ -28,7 +28,7 @@ internal sealed record EntityAnnotationResult(
 internal static class EntityAnnotator
 {
     public const string DefaultAttributeName = "Entity";
-    public const string DefaultAttributeNamespace = "EntityWarden.Attributes";
+    public const string DefaultAttributeNamespace = "EntityWarden";
 
     public static ResolvedMarkerAttribute ResolveMarkerAttribute(
         string? entityGroupName,

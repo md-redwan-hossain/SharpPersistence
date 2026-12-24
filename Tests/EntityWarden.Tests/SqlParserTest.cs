@@ -1,5 +1,5 @@
 using System.Reflection;
-using EntityWarden.Parsers;
+using EntityWarden;
 using Shouldly;
 
 namespace EntityWarden.Tests;

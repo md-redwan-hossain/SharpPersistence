@@ -1,4 +1,4 @@
-using EntityWarden.Models;
+using EntityWarden;
 
 namespace EntityWarden.Diffing;
 

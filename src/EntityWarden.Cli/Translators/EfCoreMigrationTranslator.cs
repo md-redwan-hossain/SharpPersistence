@@ -3,12 +3,9 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
+using EntityWarden;
 using EntityWarden.Dialects;
 using EntityWarden.Diffing;
-using EntityWarden.Models;
 using EntityWarden.Services;
 using static EntityWarden.Dialects.SqlFormatHelper;
 
@@ -1022,7 +1019,7 @@ internal static partial class EfCoreMigrationTranslator
     private static string[] GetStringArray(object instance, string propertyName) =>
         GetProp<string[]>(instance, propertyName) ?? [];
 
-    private static IEnumerable<object> GetEnumerable(object instance, string propertyName)
+    private static List<object> GetEnumerable(object instance, string propertyName)
     {
         var value = instance.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public)?.GetValue(instance);
         if (value is not IEnumerable enumerable)

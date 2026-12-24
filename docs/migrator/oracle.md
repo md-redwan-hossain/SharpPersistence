@@ -6,8 +6,7 @@
 
 ```csharp
 using Oracle.ManagedDataAccess.Client;
-using EntityWarden.Configuration;
-using EntityWarden.Enums;
+using EntityWarden;
 
 builder.Services.AddDbMigrator(opt =>
 {

@@ -1,5 +1,5 @@
 using EntityWarden.Cli;
-using EntityWarden.Enums;
+using EntityWarden;
 using EntityWarden.Cli.Ui;
 
 namespace EntityWarden.Migrator.Tests;

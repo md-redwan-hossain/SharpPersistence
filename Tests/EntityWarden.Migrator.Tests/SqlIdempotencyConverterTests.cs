@@ -1,10 +1,9 @@
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
-using EntityWarden.Enums;
+using EntityWarden;
 using EntityWarden.Cli;
 using EntityWarden.Cli.Translators;
 using EntityWarden.Cli.Ui;
-using EntityWarden.Configuration;
 using EntityWarden.Services;
 using Shouldly;
 using Spectre.Console;
@@ -246,9 +245,9 @@ public sealed class SqlIdempotencyConverterTests : IDisposable
         translated[0].SqlScript.ShouldContain("ALTER TABLE orders ADD COLUMN notes VARCHAR(100);");
     }
 
-    private sealed class EmptyTestRegistry : EntityWarden.Abstractions.IEntityRegistry
+    private sealed class EmptyTestRegistry : EntityWarden.IEntityRegistry
     {
-        public void Configure(EntityWarden.Abstractions.IEntityRegistryBuilder registry)
+        public void Configure(EntityWarden.IEntityRegistryBuilder registry)
         {
         }
     }

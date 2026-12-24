@@ -1,10 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
-using EntityWarden.Enums;
 using EntityWarden;
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
 using EntityWarden.Generated;
 using Testcontainers.PostgreSql;
 using WebApiExample.Endpoints;

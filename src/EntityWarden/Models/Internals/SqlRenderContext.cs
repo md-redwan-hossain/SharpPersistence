@@ -1,4 +1,4 @@
-using EntityWarden.Enums;
+using EntityWarden;
 
 namespace EntityWarden.Models.Internals;
 

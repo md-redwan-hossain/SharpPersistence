@@ -36,7 +36,7 @@ internal sealed class OrderedEntityProjectedQuery<T>(IOrderedQueryable<T> query)
 
     public IPaginatedEntityQuery<T> OffsetPaginate(int page, int limit)
     {
-        var (skip, normalizedLimit) = EntityWarden.Extensions.PaginationHelper.ComputeSkipAndLimit(page, limit);
+        var (skip, normalizedLimit) = EntityWarden.PaginationHelper.ComputeSkipAndLimit(page, limit);
         return new PaginatedEntityQuery<T>(_orderedQuery.Skip(skip).Take(normalizedLimit));
     }
 }

@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
-using EntityWarden.Attributes;
+using EntityWarden;
 using EntityWarden.Abstractions.CodeFixes;
 using EntityWarden.Abstractions.Generators;
 using Shouldly;
@@ -71,7 +71,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
         var source = """
             using System;
             using System.Collections.Generic;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: RegisterJsonPayload<DateOnly>]
 
@@ -123,7 +123,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     public async Task CodeFix_Adds_Bind_Method_To_Semicolon_And_Context_Binders()
     {
         var semicolonSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -139,7 +139,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
 
         var contextSource = """
             using System.Collections.Generic;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -160,7 +160,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     public async Task CodeFix_Fixes_Invalid_Bind_InPlace_Without_Adding_Duplicate()
     {
         var constrainedSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -185,7 +185,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     {
         var source = """
             using System.Collections.Generic;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -230,7 +230,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
         var ct = TestContext.Current.CancellationToken;
         var arraySource = """
             using System;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: RegisterJsonPayload<int[]>]
             [assembly: RegisterJsonPayload<IDisposable[]>]
@@ -248,7 +248,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
         arrayDiagnostics.Count(d => d.Id == "EWJP001").ShouldBe(1);
 
         var disabledSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             [assembly: DisableJsonPayloadDiscovery]
 
@@ -286,7 +286,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
     {
         var ct = TestContext.Current.CancellationToken;
         var internalSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -313,7 +313,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
         output.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error).ShouldBeEmpty();
 
         var fileSource = """
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 
@@ -343,7 +343,7 @@ public sealed class JsonPayloadCodeFixAndEdgeCaseTests
         var ct = TestContext.Current.CancellationToken;
         var source = """
             using System;
-            using EntityWarden.Attributes;
+            using EntityWarden;
 
             namespace AppRoot;
 

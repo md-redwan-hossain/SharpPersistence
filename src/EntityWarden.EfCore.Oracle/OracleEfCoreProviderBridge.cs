@@ -1,8 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
-using EntityWarden.Models;
+using EntityWarden;
 
-namespace EntityWarden.EfCore.Oracle;
+namespace EntityWarden.EfCore;
 
 internal sealed class OracleEfCoreProviderBridge : IEfCoreProviderBridge
 {

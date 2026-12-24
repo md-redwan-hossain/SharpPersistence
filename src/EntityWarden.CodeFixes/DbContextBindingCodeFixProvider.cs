@@ -426,7 +426,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         }
 
         var newRoot = root.ReplaceNode(classDecl, updated.WithAdditionalAnnotations(Formatter.Annotation));
-        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.MigratorModels);
+        newRoot = CodeFixSyntaxHelpers.EnsureUsing(newRoot, KnownNames.Namespaces.EntityWarden);
         return document.WithSyntaxRoot(newRoot);
     }
 
@@ -442,8 +442,8 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         var compilation = semanticModel.Compilation;
 
         // Auto-generating OnModelCreating requires exactly one EF Core provider bridge package.
-        var hasPostgresBridge = compilation.GetTypeByMetadataName("EntityWarden.EfCore.PostgreSql.PostgresEfCoreModelBridgeExtensions") is not null;
-        var hasOracleBridge = compilation.GetTypeByMetadataName("EntityWarden.EfCore.Oracle.OracleEfCoreModelBridgeExtensions") is not null;
+        var hasPostgresBridge = compilation.GetTypeByMetadataName("EntityWarden.EfCore.PostgresEfCoreModelBridgeExtensions") is not null;
+        var hasOracleBridge = compilation.GetTypeByMetadataName("EntityWarden.EfCore.OracleEfCoreModelBridgeExtensions") is not null;
         if (hasPostgresBridge == hasOracleBridge)
         {
             return false;
@@ -459,7 +459,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         }
 
         var dbModelSymbol = compilation.GetTypeByMetadataName(
-            $"{KnownNames.Namespaces.MigratorModels}.{KnownNames.Types.DbMigratorModel}");
+            $"{KnownNames.Namespaces.EntityWarden}.{KnownNames.Types.DbMigratorModel}");
         if (dbModelSymbol is null)
         {
             return false;

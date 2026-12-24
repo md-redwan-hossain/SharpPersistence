@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using EntityWarden.Models;
+using EntityWarden;
 using EntityWarden.Services;
 
 namespace EntityWarden.Cli.Ui;

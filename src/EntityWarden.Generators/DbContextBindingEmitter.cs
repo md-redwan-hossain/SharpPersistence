@@ -13,18 +13,10 @@ internal static class DbContextBindingEmitter
         sb.AppendLine();
         sb.AppendLine("using System.Linq;");
         sb.AppendLine("using Microsoft.EntityFrameworkCore;");
-        if (model.GenerateOnModelCreating)
+        if (model.GenerateOnModelCreating &&
+            model.ProviderKind is EfCoreProviderKind.PostgreSql or EfCoreProviderKind.Oracle)
         {
-            var providerNamespace = model.ProviderKind switch
-            {
-                EfCoreProviderKind.PostgreSql => KnownNames.Namespaces.MigratorEfCorePostgreSql,
-                EfCoreProviderKind.Oracle => KnownNames.Namespaces.MigratorEfCoreOracle,
-                _ => null
-            };
-            if (providerNamespace is not null)
-            {
-                sb.AppendLine($"using {providerNamespace};");
-            }
+            sb.AppendLine($"using {KnownNames.Namespaces.EntityWardenEfCore};");
         }
         sb.AppendLine();
 

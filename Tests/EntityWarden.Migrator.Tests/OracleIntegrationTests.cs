@@ -1,11 +1,7 @@
 using DotNetEnv;
 using Oracle.ManagedDataAccess.Client;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
-using EntityWarden.Builders;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Services;
-using EntityWarden.Models;
 
 namespace EntityWarden.Migrator.Tests;
 
@@ -460,7 +456,7 @@ public sealed class OracleIntegrationTests
                 new EntityWarden.Diffing.AddForeignKeyOp(
                     "PUBLIC",
                     "DUMMY_CHILD",
-                    new EntityWarden.Models.ForeignKeySchema
+                    new EntityWarden.ForeignKeySchema
                     {
                         Name = "FK_DUMMY_REF_TEST",
                         DependentColumns = ["PARENT_ID"],

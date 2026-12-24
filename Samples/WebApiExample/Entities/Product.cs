@@ -1,4 +1,4 @@
-using EntityWarden.Attributes;
+using EntityWarden;
 
 namespace WebApiExample.Entities;
 

@@ -1,4 +1,4 @@
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 internal sealed class PrimaryKeySchema
 {

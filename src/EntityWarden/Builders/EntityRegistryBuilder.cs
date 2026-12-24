@@ -1,8 +1,5 @@
-using EntityWarden.Abstractions;
-using EntityWarden.Configuration;
-using EntityWarden.Enums;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 internal interface IEntityConfigInvoker
 {

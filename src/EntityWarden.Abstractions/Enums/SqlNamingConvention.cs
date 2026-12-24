@@ -1,6 +1,6 @@
-namespace EntityWarden.Enums;
+namespace EntityWarden;
 
-[Obsolete("Use EntityWarden.Enums.SqlIdentifierCase instead.")]
+[Obsolete("Use EntityWarden.SqlIdentifierCase instead.")]
 public enum SqlNamingConvention : byte
 {
     PascalCase,

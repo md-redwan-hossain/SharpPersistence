@@ -1,6 +1,6 @@
-namespace EntityWarden.Enums;
+namespace EntityWarden;
 
-[Obsolete("Use EntityWarden.Enums.SqlDialect instead.")]
+[Obsolete("Use EntityWarden.SqlDialect instead.")]
 public enum Rdbms : byte
 {
     PostgreSql = 1,

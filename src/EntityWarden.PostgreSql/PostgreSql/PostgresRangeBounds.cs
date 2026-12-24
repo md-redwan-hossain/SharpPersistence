@@ -1,4 +1,4 @@
-namespace EntityWarden.PostgreSql;
+namespace EntityWarden;
 
 public enum PostgresRangeBounds
 {

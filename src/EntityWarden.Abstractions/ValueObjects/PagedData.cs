@@ -1,4 +1,4 @@
-namespace EntityWarden.ValueObjects;
+namespace EntityWarden;
 
 public record PagedData<T>(ICollection<T> Payload, long TotalCount)
 {

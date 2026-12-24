@@ -1,8 +1,6 @@
 using System.Text.Json;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 using EntityWarden.Services;
 
 namespace EntityWarden.Diffing;
@@ -173,7 +171,7 @@ internal static partial class StandaloneSchemaDiffer
         };
     }
 
-    private static Dictionary<string, string>? SortDictionary(IReadOnlyDictionary<string, string>? dict)
+    private static Dictionary<string, string>? SortDictionary(Dictionary<string, string>? dict)
     {
         if (dict is null or { Count: 0 })
         {

@@ -1,4 +1,4 @@
-namespace EntityWarden.Configuration;
+namespace EntityWarden;
 
 internal sealed class SqlExpressionBuilderOptions
 {

@@ -1,7 +1,7 @@
-namespace EntityWarden.Models;
+namespace EntityWarden;
 
 /// <summary>
-/// Options controlling <see cref="Abstractions.IDbMigrator.MigrateAsync"/> execution.
+/// Options controlling <see cref="IDbMigrator.MigrateAsync"/> execution.
 /// </summary>
 public sealed class MigrateOptions
 {
@@ -17,7 +17,7 @@ public sealed class MigrateOptions
 }
 
 /// <summary>
-/// Options controlling <see cref="Abstractions.IDbMigrator.UndoAsync"/> execution.
+/// Options controlling <see cref="IDbMigrator.UndoAsync"/> execution.
 /// </summary>
 public sealed class UndoOptions
 {

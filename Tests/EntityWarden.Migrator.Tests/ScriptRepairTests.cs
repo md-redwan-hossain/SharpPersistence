@@ -1,14 +1,11 @@
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using EntityWarden.Enums;
-using EntityWarden.Abstractions;
+using EntityWarden;
 using EntityWarden.Cli;
 using EntityWarden.Cli.Ui;
-using EntityWarden.Configuration;
 using EntityWarden.Services;
 using Shouldly;
 using Testcontainers.PostgreSql;
-using EntityWarden.Models;
 
 namespace EntityWarden.Migrator.Tests;
 
@@ -373,7 +370,7 @@ public sealed class ScriptRepairTests
                 await conn.OpenAsync(TestContext.Current.CancellationToken);
                 var verifier = new SchemaDriftVerifier(migrator.Options);
 
-                var missingTable = new EntityWarden.Models.TableSchema
+                var missingTable = new EntityWarden.TableSchema
                 {
                     EntityName = "MissingEntity",
                     Schema = "sales",
@@ -384,14 +381,14 @@ public sealed class ScriptRepairTests
                 missingExists.ShouldBeFalse();
                 missingItems.ShouldContain(i => i.Kind == "MissingTable");
 
-                var customersTable = new EntityWarden.Models.TableSchema
+                var customersTable = new EntityWarden.TableSchema
                 {
                     EntityName = "Customer",
                     Schema = "sales",
                     TableName = "customers",
                     Columns =
                     [
-                        new EntityWarden.Models.ColumnSchema
+                        new EntityWarden.ColumnSchema
                         {
                             PropertyName = "Id",
                             ColumnName = "id",
@@ -399,7 +396,7 @@ public sealed class ScriptRepairTests
                             IsNullable = false,
                         },
                     ],
-                    PrimaryKey = new EntityWarden.Models.PrimaryKeySchema
+                    PrimaryKey = new EntityWarden.PrimaryKeySchema
                     {
                         Name = "customers_pkey",
                         ColumnNames = ["id"],

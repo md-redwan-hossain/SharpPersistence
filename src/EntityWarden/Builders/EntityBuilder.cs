@@ -1,9 +1,7 @@
 using System.Linq.Expressions;
-using EntityWarden.Enums;
-using EntityWarden.Configuration;
 using EntityWarden.Services;
 
-namespace EntityWarden.Builders;
+namespace EntityWarden;
 
 public sealed class EntityBuilder<TEntity> where TEntity : class
 {

@@ -1,8 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
-using EntityWarden.Attributes;
-using EntityWarden.Abstractions;
+using EntityWarden;
 using EntityWarden.Generators;
 
 namespace EntityWarden.Migrator.Tests;
@@ -53,8 +52,7 @@ public sealed class MigratorUsageAnalyzerTests
     public async Task Spm014_FlagsIsRequiredInsideOptionalOwnsOne_AndAllowsRequiredOwnsOne()
     {
         const string source = """
-            using EntityWarden.Abstractions;
-            using EntityWarden.Builders;
+            using EntityWarden;
 
             namespace OwnsOneDemo;
 
@@ -113,8 +111,7 @@ public sealed class MigratorUsageAnalyzerTests
     public async Task Spm014_FlagsIsRequiredInsideMultiSegmentChainWithNullableOuterNavigation()
     {
         const string source = """
-            using EntityWarden.Abstractions;
-            using EntityWarden.Builders;
+            using EntityWarden;
 
             namespace MultiSegDemo;
 
@@ -158,8 +155,7 @@ public sealed class MigratorUsageAnalyzerTests
     public async Task Spm015_FlagsSelfReplacedAndReadOnlyTargetInReplaceEntityTypes()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Configuration;
+            using EntityWarden;
 
             namespace ReplacementDemo;
 
@@ -198,10 +194,7 @@ public sealed class MigratorUsageAnalyzerTests
     public async Task Spm016_FlagsForeignConcreteEntityInRegistryConfigure_AllowsInterfacesAndOwnedEntities()
     {
         const string source = """
-            using EntityWarden.Attributes;
-            using EntityWarden.Abstractions;
-            using EntityWarden.Attributes;
-            using EntityWarden.Enums;
+            using EntityWarden;
 
             namespace RegistryScopeDemo;
 

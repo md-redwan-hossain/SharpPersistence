@@ -1,6 +1,6 @@
 using EntityWarden.Dialects;
 
-namespace EntityWarden.PostgreSql;
+namespace EntityWarden;
 
 public sealed class PostgresTypeConversionBuilder
 {

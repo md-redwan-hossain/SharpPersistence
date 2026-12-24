@@ -1,6 +1,5 @@
-using EntityWarden.Enums;
+using EntityWarden;
 using EntityWarden.Dialects;
-using EntityWarden.Models;
 
 namespace EntityWarden.Diffing;
 
@@ -124,7 +123,7 @@ internal static partial class StandaloneSchemaDiffer
         TableSchema oldTable,
         TableSchema newTable,
         List<SchemaOperation> ops,
-        IReadOnlyDictionary<string, string> renamedTableMap,
+        Dictionary<string, string> renamedTableMap,
         IReadOnlyDictionary<string, string> depColRenameMap,
         IReadOnlySet<string> depTypeChangedCols,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> principalColRenamesByOldTable,
@@ -315,7 +314,7 @@ internal static partial class StandaloneSchemaDiffer
     private static List<CheckConstraintSchema> DiffCheckConstraintsDropAndRename(
         TableSchema oldTable,
         TableSchema newTable,
-        IReadOnlySet<string> recreatedComputedCols,
+        HashSet<string> recreatedComputedCols,
         List<SchemaOperation> ops,
         List<RenameConstraintOp> pendingConstraintRenames,
         List<ValidateConstraintOp> pendingConstraintValidates,
@@ -355,7 +354,7 @@ internal static partial class StandaloneSchemaDiffer
         TableSchema oldTable,
         TableSchema newTable,
         IReadOnlyDictionary<string, string> colRenameMap,
-        IReadOnlySet<string> recreatedComputedCols,
+        HashSet<string> recreatedComputedCols,
         List<SchemaOperation> ops,
         List<RenameConstraintOp> pendingConstraintRenames,
         StringComparer idComparer)
@@ -390,7 +389,7 @@ internal static partial class StandaloneSchemaDiffer
         TableSchema oldTable,
         TableSchema newTable,
         IReadOnlyDictionary<string, string> colRenameMap,
-        IReadOnlySet<string> recreatedComputedCols,
+        HashSet<string> recreatedComputedCols,
         List<SchemaOperation> ops,
         SqlDialect sqlDialect)
     {
@@ -632,8 +631,8 @@ internal static partial class StandaloneSchemaDiffer
     }
 
     private static bool NullableDictionaryEqual(
-        IReadOnlyDictionary<string, string>? a,
-        IReadOnlyDictionary<string, string>? b,
+        Dictionary<string, string>? a,
+        Dictionary<string, string>? b,
         StringComparer? keyComparer = null)
     {
         if (a is null or { Count: 0 } && b is null or { Count: 0 })
@@ -672,7 +671,7 @@ internal static partial class StandaloneSchemaDiffer
     private static bool ForeignKeyEquals(
         ForeignKeySchema a,
         ForeignKeySchema b,
-        IReadOnlyDictionary<string, string> renamedTableMap,
+        Dictionary<string, string> renamedTableMap,
         IReadOnlyDictionary<string, string> depColRenameMap,
         IReadOnlySet<string> depTypeChangedCols,
         IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> principalColRenamesByOldTable,
