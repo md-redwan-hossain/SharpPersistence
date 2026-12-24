@@ -785,7 +785,7 @@ internal static partial class DbContextBindingAnalyzer
                     DiagnosticIds.DbContextMissingSchemaWiring,
                     typeLocation,
                     dbContextSymbol.Name,
-                    "inherits a base DbContext without an accessible 1-parameter DbContextOptions constructor, so constructor auto-wiring was skipped; declare a constructor accepting DbMigratorModel and wire OnModelCreating",
+                    "inherits a base DbContext without an accessible 1-parameter DbContextOptions constructor, so constructor auto-wiring was skipped; declare a constructor accepting EntityWardenModel and wire OnModelCreating",
                     ReasonCode: "MissingBaseOptionsCtor"));
                 return new WiringResult
                 {
@@ -825,7 +825,7 @@ internal static partial class DbContextBindingAnalyzer
                 DiagnosticIds.DbContextMissingSchemaWiring,
                 typeLocation,
                 dbContextSymbol.Name,
-                "declares a custom constructor without a DbMigratorModel field or property, so OnModelCreating was not auto-generated; override OnModelCreating and call modelBuilder.ApplyDatabaseModelForPostgreSql(schema) or modelBuilder.ApplyDatabaseModelForOracle(schema)",
+                "declares a custom constructor without a EntityWardenModel field or property, so OnModelCreating was not auto-generated; override OnModelCreating and call modelBuilder.ApplyDatabaseModelForPostgreSql(schema) or modelBuilder.ApplyDatabaseModelForOracle(schema)",
                 ReasonCode: "MissingModel"));
             return new WiringResult
             {

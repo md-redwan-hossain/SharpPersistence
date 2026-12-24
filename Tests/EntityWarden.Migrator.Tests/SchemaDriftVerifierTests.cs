@@ -6,7 +6,7 @@ namespace EntityWarden.Migrator.Tests;
 
 public sealed class SchemaDriftVerifierTests
 {
-    private static DbMigratorOptions CreatePostgresOptions() =>
+    private static EntityWardenOptions CreatePostgresOptions() =>
         new()
         {
             Dialect = SqlDialect.PostgreSql,
@@ -176,7 +176,7 @@ public sealed class SchemaDriftVerifierTests
     [Fact]
     public void VerifyCore_Oracle_DetectsQuotedMixedCaseColumnAndTableDrift()
     {
-        var verifier = new SchemaDriftVerifier(new DbMigratorOptions
+        var verifier = new SchemaDriftVerifier(new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             IdentifierCase = SqlIdentifierCase.UpperSnakeCase

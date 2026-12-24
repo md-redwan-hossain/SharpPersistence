@@ -6,7 +6,7 @@ namespace EntityWarden.EfCore;
 
 internal interface IEfCoreProviderBridge
 {
-    void ConfigureModel(ModelBuilder modelBuilder, DbMigratorModel schema) { }
+    void ConfigureModel(ModelBuilder modelBuilder, EntityWardenModel schema) { }
 
     void ConfigureTable(EntityTypeBuilder entityBuilder, TableBuilder tableBuilder, TableSchema table) { }
 

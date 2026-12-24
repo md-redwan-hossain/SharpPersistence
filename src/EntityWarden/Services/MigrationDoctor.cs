@@ -7,7 +7,7 @@ namespace EntityWarden.Services;
 
 internal sealed class MigrationDoctor
 {
-    private readonly DbMigratorOptions _options;
+    private readonly EntityWardenOptions _options;
     private readonly MigrationScriptStore _scriptStore;
     private readonly DoctorWiringValidator _wiringValidator;
     private readonly DoctorEntityValidator _entityValidator;
@@ -15,7 +15,7 @@ internal sealed class MigrationDoctor
     private readonly DoctorDatabaseValidator _databaseValidator;
 
     public MigrationDoctor(
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         IMigrationDialect dialect,
         MigrationConnectionOpener connectionOpener,
         MigrationScriptStore scriptStore,
@@ -134,7 +134,7 @@ internal sealed class MigrationDoctor
         var hasSchemaErrors = anyEvaluatedErrors ||
                               crossRegistryChecks.Any(c => c.Severity == DoctorSeverity.Error);
 
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels = null;
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)>? preScannedModels = null;
         if (!hasSchemaErrors && evaluatedRegistries.Count > 0)
         {
             var buildersByType = allTableDefinitions.ToDictionary(kv => kv.Key, kv => kv.Value.Table);
@@ -293,7 +293,7 @@ internal sealed class MigrationDoctor
 
     private async Task RunMigrationCoverageChecksAsync(
         IReadOnlyList<IEntityRegistry> targetRegistries,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> preScannedModels,
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> preScannedModels,
         bool checkGlobal,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
@@ -329,7 +329,7 @@ internal sealed class MigrationDoctor
             if (prevGlobalPath is null || !invalidBaselinePaths.Contains(prevGlobalPath))
             {
                 var prevGlobalJson = prevGlobalPath is not null ? await File.ReadAllTextAsync(prevGlobalPath, ct).ConfigureAwait(false) : null;
-                var globalSchema = new DbMigratorModel
+                var globalSchema = new EntityWardenModel
                 {
                     Extensions = _options.PostgreSql.Extensions.Count > 0 ? [.. _options.PostgreSql.Extensions] : null,
                     Enums = _options.PostgreSql.Enums.Count > 0 ? [.. _options.PostgreSql.Enums] : null

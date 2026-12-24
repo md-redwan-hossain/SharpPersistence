@@ -8,7 +8,7 @@
 using Oracle.ManagedDataAccess.Client;
 using EntityWarden;
 
-builder.Services.AddDbMigrator(opt =>
+builder.Services.AddEntityWarden(opt =>
 {
     // Requires package: EntityWarden.Oracle
     opt.UseOracle(() => new OracleConnection(connectionString))

@@ -267,7 +267,7 @@ public sealed class PostgresDataPreflightIntegrationTests(PostgresContainerFixtu
     private static async Task<DbMigrator> CreatePgMigratorAsync(string connStr, string tempDir, CancellationToken ct)
     {
         var services = new ServiceCollection();
-        services.AddDbMigrator(b =>
+        services.AddEntityWarden(b =>
         {
             b.UsePostgreSql(() => new NpgsqlConnection(connStr));
             b.UseRootPath(tempDir);

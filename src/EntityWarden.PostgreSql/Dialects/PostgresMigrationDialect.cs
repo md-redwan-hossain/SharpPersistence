@@ -493,7 +493,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public async Task<IAsyncDisposable?> AcquireLockAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         CancellationToken ct)
     {
         var lockId = ComputeLockId(options);
@@ -527,7 +527,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public async Task EnsureHistoryTableAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(options.HistorySchema))
@@ -597,7 +597,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public async Task<string?> ResolveHistoryTableNameAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         CancellationToken ct)
     {
         var table = Qualify(options.HistorySchema, DbMigratorConsts.HistoryTableName);
@@ -617,13 +617,13 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public async Task<bool> HistoryTableExistsAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         CancellationToken ct) =>
         await ResolveHistoryTableNameAsync(conn, options, ct).ConfigureAwait(false) is not null;
 
     public async Task RecordAppliedAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         Guid scriptId,
         string scriptName,
         string checksum,
@@ -660,7 +660,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public async Task DeleteAppliedAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         Guid scriptId,
         CancellationToken ct,
         DbTransaction? transaction = null)
@@ -682,7 +682,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public string BuildUpdateChecksumSql(DbMigratorOptions options, Guid scriptId, string checksumSha256)
+    public string BuildUpdateChecksumSql(EntityWardenOptions options, Guid scriptId, string checksumSha256)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(checksumSha256);
@@ -703,7 +703,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
         IReadOnlyList<(string RegistryName, TableSchema Table)> expectedTables,
         CancellationToken ct) =>
         PostgresLiveSchemaReader.ReadLiveColumnsAsync(conn, expectedTables, ct);
-    private static long ComputeLockId(DbMigratorOptions options)
+    private static long ComputeLockId(EntityWardenOptions options)
     {
         var schema = string.IsNullOrWhiteSpace(options.HistorySchema)
             ? "public"
@@ -1085,7 +1085,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
 
     public IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(
         string? serverVersion,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models)
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> models)
     {
         if (!TryParseMajorVersion(serverVersion, out var major))
         {

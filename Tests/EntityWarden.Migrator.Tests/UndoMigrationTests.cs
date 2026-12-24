@@ -127,11 +127,11 @@ public sealed class UndoMigrationTests : IDisposable
     }
 
     private DbMigrator CreateManager(
-        Action<DbMigratorOptionsBuilder> configure,
+        Action<EntityWardenOptionsBuilder> configure,
         string? connectionString = null)
     {
         var services = new ServiceCollection();
-        services.AddDbMigrator(opt =>
+        services.AddEntityWarden(opt =>
         {
             if (connectionString is not null)
             {
@@ -369,7 +369,7 @@ public sealed class UndoMigrationTests : IDisposable
         {
             currentPhase = phase;
             var services = new ServiceCollection();
-            services.AddDbMigrator(opt =>
+            services.AddEntityWarden(opt =>
             {
                 opt.UsePostgreSql(() => new NpgsqlConnection(cs));
                 opt.UseRootPath(step2Dir);
@@ -428,7 +428,7 @@ public sealed class UndoMigrationTests : IDisposable
             Assert.DoesNotContain("code", cols);
 
             await using var histCmd = conn.CreateCommand();
-            histCmd.CommandText = "SELECT COUNT(*) FROM \"public\".\"__entity_warden_logs\"";
+            histCmd.CommandText = "SELECT COUNT(*) FROM \"public\".\"__entity_warden_migrations\"";
             var histCount = Convert.ToInt64(await histCmd.ExecuteScalarAsync(ct));
             Assert.Equal(1L, histCount);
         }
@@ -634,7 +634,7 @@ public sealed class UndoMigrationTests : IDisposable
         var circDir = Path.Combine(_tempDir, "circular");
         Directory.CreateDirectory(circDir);
         var circServices = new ServiceCollection();
-        circServices.AddDbMigrator(opt =>
+        circServices.AddEntityWarden(opt =>
         {
             opt.UsePostgreSql(() => new NpgsqlConnection(cs));
             opt.UseRootPath(circDir);
@@ -659,7 +659,7 @@ public sealed class UndoMigrationTests : IDisposable
         DbMigrator BuildGlobalMgr(bool includeV2, bool dropEnum)
         {
             var services = new ServiceCollection();
-            services.AddDbMigrator(opt =>
+            services.AddEntityWarden(opt =>
             {
                 var pgOpt = opt.UsePostgreSql(() => new NpgsqlConnection(cs));
                 if (!dropEnum)
@@ -710,7 +710,7 @@ public sealed class UndoMigrationTests : IDisposable
         var renameDir = Path.Combine(_tempDir, "rename");
         Directory.CreateDirectory(renameDir);
         var r1Services = new ServiceCollection();
-        r1Services.AddDbMigrator(opt =>
+        r1Services.AddEntityWarden(opt =>
         {
             opt.UsePostgreSql(() => new NpgsqlConnection(cs));
             opt.UseRootPath(renameDir);
@@ -724,7 +724,7 @@ public sealed class UndoMigrationTests : IDisposable
 
         await Task.Delay(1100, ct);
         var r2Services = new ServiceCollection();
-        r2Services.AddDbMigrator(opt =>
+        r2Services.AddEntityWarden(opt =>
         {
             opt.UsePostgreSql(() => new NpgsqlConnection(cs));
             opt.UseRootPath(renameDir);

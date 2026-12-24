@@ -56,12 +56,12 @@ public sealed class ProductConfiguration : IEntityConfiguration<Product>
     }
 }
 
-public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory, IAsyncDisposable
+public sealed class DesignTimeDbMigratorFactory : IDesignTimeEntityWardenFactory, IAsyncDisposable
 {
     private PostgreSqlContainer? _pgContainer;
 
     public async ValueTask ConfigureAsync(
-        DbMigratorOptionsBuilder options,
+        EntityWardenOptionsBuilder options,
         string[] args,
         CancellationToken cancellationToken = default)
     {

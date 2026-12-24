@@ -5,7 +5,7 @@ namespace EntityWarden.Cli.Ui;
 internal static class UiSchemaSearcher
 {
     public static UiSearchResponseDto Search(
-        IReadOnlyList<(string RegistryName, DbMigratorModel Model)> scannedRegistries,
+        IReadOnlyList<(string RegistryName, EntityWardenModel Model)> scannedRegistries,
         string? query,
         int limit = 40)
     {

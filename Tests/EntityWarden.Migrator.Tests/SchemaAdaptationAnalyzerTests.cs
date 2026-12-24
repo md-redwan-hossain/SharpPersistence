@@ -6,7 +6,7 @@ namespace EntityWarden.Migrator.Tests;
 
 public sealed class SchemaAdaptationAnalyzerTests
 {
-    private static DbMigratorOptions CreatePostgresOptions() =>
+    private static EntityWardenOptions CreatePostgresOptions() =>
         new()
         {
             Dialect = SqlDialect.PostgreSql,
@@ -64,7 +64,7 @@ public sealed class SchemaAdaptationAnalyzerTests
             allMapped,
             liveCols,
             new Dictionary<(string, string), LiveTableObjects>(),
-            [("access_control", "users"), ("access_control", "user_audit_logs"), ("access_control", "__entity_warden_logs")]);
+            [("access_control", "users"), ("access_control", "user_audit_logs"), ("access_control", "__entity_warden_migrations")]);
 
         // Only tables that exist in DB appear
         Assert.Single(report.Tables);
@@ -174,7 +174,7 @@ public sealed class SchemaAdaptationAnalyzerTests
     [Fact]
     public void AnalyzeCore_OracleMixedDefaultAndExplicitSchemas_DoesNotReportMappedTablesAsOtherTables()
     {
-        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        var analyzer = new SchemaAdaptationAnalyzer(new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             IdentifierCase = SqlIdentifierCase.UpperSnakeCase
@@ -225,7 +225,7 @@ public sealed class SchemaAdaptationAnalyzerTests
     [Fact]
     public void AnalyzeCore_And_DriftVerifier_HandleCaseOnlyDuplicateLiveTableKeysWithoutThrowing()
     {
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             IdentifierCase = SqlIdentifierCase.UpperSnakeCase
@@ -448,7 +448,7 @@ public sealed class SchemaAdaptationAnalyzerTests
             [("KPI", "EMPL_PM_PLAN")] = liveObjects
         };
 
-        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        var analyzer = new SchemaAdaptationAnalyzer(new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             IdentifierCase = SqlIdentifierCase.UpperSnakeCase
@@ -534,7 +534,7 @@ public sealed class SchemaAdaptationAnalyzerTests
             [("ACM", "USER_SESSIONS")] = liveObjects
         };
 
-        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        var analyzer = new SchemaAdaptationAnalyzer(new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             IdentifierCase = SqlIdentifierCase.UpperSnakeCase
@@ -618,7 +618,7 @@ public sealed class SchemaAdaptationAnalyzerTests
             [("ACM", "USER_SESSIONS")] = liveObjects
         };
 
-        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        var analyzer = new SchemaAdaptationAnalyzer(new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             IdentifierCase = SqlIdentifierCase.UpperSnakeCase
@@ -670,7 +670,7 @@ public sealed class SchemaAdaptationAnalyzerTests
             }
         };
 
-        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        var analyzer = new SchemaAdaptationAnalyzer(new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             IdentifierCase = SqlIdentifierCase.UpperSnakeCase
@@ -728,7 +728,7 @@ public sealed class SchemaAdaptationAnalyzerTests
             }
         };
 
-        var analyzer = new SchemaAdaptationAnalyzer(new DbMigratorOptions
+        var analyzer = new SchemaAdaptationAnalyzer(new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             IdentifierCase = SqlIdentifierCase.UpperSnakeCase

@@ -17,7 +17,7 @@ internal static class PostgresDialectModuleInitializer
     }
 }
 
-public sealed class PostgreSqlOptionsBuilder : DbMigratorOptionsBuilder
+public sealed class PostgreSqlOptionsBuilder : EntityWardenOptionsBuilder
 {
     internal PostgreSqlOptionsBuilder(BuilderState state) : base(state)
     {
@@ -43,7 +43,7 @@ public sealed class PostgreSqlOptionsBuilder : DbMigratorOptionsBuilder
 public static class PostgreSqlMigratorOptionsExtensions
 {
     public static PostgreSqlOptionsBuilder UsePostgreSql(
-        this DbMigratorOptionsBuilder builder,
+        this EntityWardenOptionsBuilder builder,
         Func<DbConnection> connectionFactory)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -53,7 +53,7 @@ public static class PostgreSqlMigratorOptionsExtensions
     }
 
     public static PostgreSqlOptionsBuilder UsePostgreSql(
-        this DbMigratorOptionsBuilder builder,
+        this EntityWardenOptionsBuilder builder,
         Func<IServiceProvider, DbConnection> connectionFactory)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -62,14 +62,14 @@ public static class PostgreSqlMigratorOptionsExtensions
         return ConfigureDefaults(builder);
     }
 
-    internal static PostgreSqlOptionsBuilder UsePostgreSql(this DbMigratorOptionsBuilder builder)
+    internal static PostgreSqlOptionsBuilder UsePostgreSql(this EntityWardenOptionsBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         builder.State.Options.ConnectionFactory = null;
         return ConfigureDefaults(builder);
     }
 
-    private static PostgreSqlOptionsBuilder ConfigureDefaults(DbMigratorOptionsBuilder builder)
+    private static PostgreSqlOptionsBuilder ConfigureDefaults(EntityWardenOptionsBuilder builder)
     {
         PostgresDialectModuleInitializer.Register();
         builder.State.Options.Dialect = SqlDialect.PostgreSql;

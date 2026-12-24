@@ -102,7 +102,7 @@ internal sealed partial class OracleMigrationDialect(
 
     public async Task<IAsyncDisposable?> AcquireLockAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         CancellationToken ct)
     {
         var lockScope = options.HistorySchema;
@@ -199,7 +199,7 @@ internal sealed partial class OracleMigrationDialect(
 
     public async Task EnsureHistoryTableAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         CancellationToken ct)
     {
         var schema = NormalizeSchemaName(options.HistorySchema);
@@ -238,7 +238,7 @@ internal sealed partial class OracleMigrationDialect(
 
     public async Task<string?> ResolveHistoryTableNameAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         CancellationToken ct)
     {
         var schema = NormalizeSchemaName(options.HistorySchema);
@@ -260,13 +260,13 @@ internal sealed partial class OracleMigrationDialect(
 
     public async Task<bool> HistoryTableExistsAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         CancellationToken ct) =>
         await ResolveHistoryTableNameAsync(conn, options, ct).ConfigureAwait(false) is not null;
 
     public async Task RecordAppliedAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         Guid scriptId,
         string scriptName,
         string checksum,
@@ -307,7 +307,7 @@ internal sealed partial class OracleMigrationDialect(
 
     public async Task DeleteAppliedAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         Guid scriptId,
         CancellationToken ct,
         DbTransaction? transaction = null)
@@ -331,7 +331,7 @@ internal sealed partial class OracleMigrationDialect(
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    public string BuildUpdateChecksumSql(DbMigratorOptions options, Guid scriptId, string checksumSha256)
+    public string BuildUpdateChecksumSql(EntityWardenOptions options, Guid scriptId, string checksumSha256)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(checksumSha256);

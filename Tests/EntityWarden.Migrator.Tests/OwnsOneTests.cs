@@ -64,7 +64,7 @@ public sealed class OwnsOneTests
     [Fact]
     public void OwnsOne_MapsDualAndNestedColumns_Nullability_Conventions_AndSql()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -166,7 +166,7 @@ public sealed class OwnsOneTests
         Assert.Contains("ShippingAddress.City", ex.Message);
         Assert.Contains("must be nullable", ex.Message);
 
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .AddRegistry<InvalidOptionalOwnedRegistry>();
@@ -196,7 +196,7 @@ public sealed class OwnsOneTests
             i.Message.Contains("must be nullable"));
     }
 
-    private sealed class TestOwnsOneDbContext(DbContextOptions<TestOwnsOneDbContext> options, DbMigratorModel model)
+    private sealed class TestOwnsOneDbContext(DbContextOptions<TestOwnsOneDbContext> options, EntityWardenModel model)
         : DbContext(options)
     {
         public DbSet<Order> Orders => Set<Order>();
@@ -275,7 +275,7 @@ public sealed class OwnsOneTests
         }
     }
 
-    private sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options, DbMigratorModel model)
+    private sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options, EntityWardenModel model)
         : DbContext(options)
     {
         public DbSet<LedgerAccount> Accounts => Set<LedgerAccount>();
@@ -339,7 +339,7 @@ public sealed class OwnsOneTests
         }
     }
 
-    private sealed class IncludedSubsetDbContext(DbContextOptions<IncludedSubsetDbContext> options, DbMigratorModel model)
+    private sealed class IncludedSubsetDbContext(DbContextOptions<IncludedSubsetDbContext> options, EntityWardenModel model)
         : DbContext(options)
     {
         public DbSet<OwnerWithIncludedIndexAndExcludedNav> Owners => Set<OwnerWithIncludedIndexAndExcludedNav>();

@@ -34,7 +34,7 @@ opt.ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c =>
 
 ## Entity Rules (`ConfigureEntities`)
 
-Use `ConfigureEntities(ModelCreationPhase, Action<EntityBuilder>)` on either `DbMigratorOptionsBuilder` (global) or `IEntityRegistryBuilder` (scoped to one registry, enforced at compile time by `EW016`). Narrow inside the callback via `m.Entity<T>(...)` or inspect properties directly via `m.FindProperty(...)`:
+Use `ConfigureEntities(ModelCreationPhase, Action<EntityBuilder>)` on either `EntityWardenOptionsBuilder` (global) or `IEntityRegistryBuilder` (scoped to one registry, enforced at compile time by `EW016`). Narrow inside the callback via `m.Entity<T>(...)` or inspect properties directly via `m.FindProperty(...)`:
 
 ```csharp
 using EntityWarden;
@@ -119,7 +119,7 @@ builder.HasForeignKey(x => x.ApprovedByUserId)
     .OnDelete(DbReferentialAction.SetNull);
 
 // MyApp.DbMigrator: replace Ref* types with owning entities once
-builder.Services.AddDbMigrator(opt =>
+builder.Services.AddEntityWarden(opt =>
 {
     opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
         .HasPostgresExtension("pg_trgm");

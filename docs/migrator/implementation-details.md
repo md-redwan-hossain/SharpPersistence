@@ -91,7 +91,7 @@ Manual registries without `[EntityRegistry]` receive no generated partial and co
 
 ## Schema Scanning Precedence & Single-Pass Resolution
 
-`RegistryDependencyResolver.SortAndScanTopologically(...)` evaluates all registries and builds table definitions **once** (O(E) rather than O(R × E)), returning the topologically sorted `(IEntityRegistry, DbMigratorModel)` list directly to `entity-warden generate` and `entity-warden ui`.
+`RegistryDependencyResolver.SortAndScanTopologically(...)` evaluates all registries and builds table definitions **once** (O(E) rather than O(R × E)), returning the topologically sorted `(IEntityRegistry, EntityWardenModel)` list directly to `entity-warden generate` and `entity-warden ui`.
 
 For each entity, configuration executes in deterministic order (later steps override earlier defaults):
 
@@ -107,9 +107,9 @@ For each entity, configuration executes in deterministic order (later steps over
 When `IDbMigrator.MigrateAsync(...)` (or `entity-warden migrate`) runs:
 
 1. **Distributed Lock:** Acquires a database-level lock (`pg_advisory_lock` on PostgreSQL, `DBMS_LOCK` on Oracle) before inspecting history or executing DDL. `SyncEfCoreHistoryAsync` acquires the same lock when not in `--dry-run` mode.
-2. **Checksum Verification:** Normalizes line endings (`\r\n` / `\r` → `\n`) and strips UTF-8 BOMs, then compares SHA-256 hashes of all previously applied scripts against `__entity_warden_logs.checksum_sha256`. Any mismatch aborts before pending DDL runs.
+2. **Checksum Verification:** Normalizes line endings (`\r\n` / `\r` → `\n`) and strips UTF-8 BOMs, then compares SHA-256 hashes of all previously applied scripts against `__entity_warden_migrations.checksum_sha256`. Any mismatch aborts before pending DDL runs.
 3. **Permission Preflight:** Parses pending SQL scripts and verifies required database privileges read-only before executing statement #1 (unless `new MigrateOptions { SkipPermissionCheck = true }`).
-4. **Execution & Command Timeout:** Applies each statement with `CommandTimeoutSeconds` (default `300` seconds; configurable via `UseCommandTimeout(seconds)`). PostgreSQL scripts execute inside a per-script transaction together with the `__entity_warden_logs` insert; Oracle executes statements sequentially because Oracle DDL auto-commits.
+4. **Execution & Command Timeout:** Applies each statement with `CommandTimeoutSeconds` (default `300` seconds; configurable via `UseCommandTimeout(seconds)`). PostgreSQL scripts execute inside a per-script transaction together with the `__entity_warden_migrations` insert; Oracle executes statements sequentially because Oracle DDL auto-commits.
 
 ## See Also
 

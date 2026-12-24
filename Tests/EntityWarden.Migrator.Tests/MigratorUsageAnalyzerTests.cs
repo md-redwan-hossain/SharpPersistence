@@ -170,7 +170,7 @@ public sealed class MigratorUsageAnalyzerTests
 
             public static class Wiring
             {
-                public static void Setup(DbMigratorOptionsBuilder opt)
+                public static void Setup(EntityWardenOptionsBuilder opt)
                 {
                     opt.ReplaceEntityTypes(r =>
                     {

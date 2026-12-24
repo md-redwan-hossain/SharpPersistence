@@ -6,7 +6,7 @@ namespace EntityWarden.Services;
 
 internal sealed class SchemaAdaptationAnalyzer
 {
-    private readonly DbMigratorOptions _options;
+    private readonly EntityWardenOptions _options;
     private readonly IMigrationDialect _dialect;
 
     private bool UseCaseSensitiveIdentifiers =>
@@ -23,7 +23,7 @@ internal sealed class SchemaAdaptationAnalyzer
             ? SchemaTableKeyComparer.Ordinal
             : SchemaTableKeyComparer.OrdinalIgnoreCase;
 
-    public SchemaAdaptationAnalyzer(DbMigratorOptions options)
+    public SchemaAdaptationAnalyzer(EntityWardenOptions options)
     {
         _options = options;
         _dialect = MigrationDialectRegistry.Get(options);

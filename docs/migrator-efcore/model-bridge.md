@@ -1,6 +1,6 @@
 # Runtime Model Bridge
 
-`EntityWarden.EfCore.PostgreSql` and `EntityWarden.EfCore.Oracle` let your EF Core `DbContext` reuse the exact `DbMigratorModel` built by `AddDbMigrator(...)`, so you never maintain duplicate entity configurations for queries vs. migrations.
+`EntityWarden.EfCore.PostgreSql` and `EntityWarden.EfCore.Oracle` let your EF Core `DbContext` reuse the exact `EntityWardenModel` built by `AddEntityWarden(...)`, so you never maintain duplicate entity configurations for queries vs. migrations.
 
 Both provider packages transitively reference `EntityWarden.EfCore` (which holds `[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and the `HasConversion(ValueConverter)` extension). The shared base bridge is `internal`, so you always install the provider package matching your database.
 
@@ -18,9 +18,9 @@ dotnet add package EntityWarden.EfCore.Oracle
 
 :::
 
-## Applying `DbMigratorModel` to `DbContext`
+## Applying `EntityWardenModel` to `DbContext`
 
-`AddDbMigrator(...)` registers `DbMigratorModel` as a singleton in DI. Inject it into your `DbContext` and call the provider-specific bridge method:
+`AddEntityWarden(...)` registers `EntityWardenModel` as a singleton in DI. Inject it into your `DbContext` and call the provider-specific bridge method:
 
 ::: code-group
 
@@ -31,7 +31,7 @@ using EntityWarden;
 
 public sealed class AppDbContext(
     DbContextOptions<AppDbContext> options,
-    DbMigratorModel model) : DbContext(options)
+    EntityWardenModel model) : DbContext(options)
 {
     public DbSet<Order> Orders => Set<Order>();
     public DbSet<Customer> Customers => Set<Customer>();
@@ -49,7 +49,7 @@ using Microsoft.EntityFrameworkCore;
 
 public sealed class AppDbContext(
     DbContextOptions<AppDbContext> options,
-    DbMigratorModel model) : DbContext(options)
+    EntityWardenModel model) : DbContext(options)
 {
     public DbSet<Order> Orders => Set<Order>();
     public DbSet<Customer> Customers => Set<Customer>();
@@ -80,7 +80,7 @@ Instead of manually declaring `DbSet<T>` properties and filtering entities per `
 The Roslyn generator automatically inspects your referenced provider bridge package (`EntityWarden.EfCore.PostgreSql` or `EntityWarden.EfCore.Oracle`) and emits:
 
 * `DbSet<T>` (or `IQueryable<T>` with `.AsNoTracking()` when `ReadOnly = true`) properties
-* A single non-nullable `(DbContextOptions<TContext>, DbMigratorModel)` constructor (unless you declare your own)—compatible with both `AddDbContext<T>` and `AddDbContextPool<T>`, and for non-DI instantiation you can construct the model once via `DbMigratorModel.Build(opt => ...)`
+* A single non-nullable `(DbContextOptions<TContext>, EntityWardenModel)` constructor (unless you declare your own)—compatible with both `AddDbContext<T>` and `AddDbContextPool<T>`, and for non-DI instantiation you can construct the model once via `EntityWardenModel.Build(opt => ...)`
 * `OnModelCreating` wired to `modelBuilder.ApplyDatabaseModelForPostgreSql(...)` or `modelBuilder.ApplyDatabaseModelForOracle(...)`
 * A `partial void OnModelCreatingPartial(ModelBuilder modelBuilder)` hook
 
@@ -105,7 +105,7 @@ public sealed partial class SalesDbContext : DbContext
 - **Per-entity overrides**: `[EntityRegistryItem<TEntity>(ReadOnly = ..., Pluralize = ..., Exclude = ...)]`.
 - **Compile-time diagnostics & IDE CodeFixes (`EW008`–`EW013`, `EW017`)**:
   - `EW008`–`EW012`: Validates `sealed partial DbContext`, mutually exclusive `Exclude = true` with `ReadOnly`/`Pluralize`, duplicate bindings/items, unknown `[EntityRegistryItem<T>]`, and property name collisions.
-  - `EW013`: Ensures custom constructors or `OnModelCreating` overrides wire `DbMigratorModel` via `ApplyDatabaseModelForPostgreSql(...)` or `ApplyDatabaseModelForOracle(...)`.
+  - `EW013`: Ensures custom constructors or `OnModelCreating` overrides wire `EntityWardenModel` via `ApplyDatabaseModelForPostgreSql(...)` or `ApplyDatabaseModelForOracle(...)`.
   - `EW017`: Reports a compile-time error if neither—or both—provider bridge packages are referenced when auto-generating `OnModelCreating`.
 
 ## Value Converters (`HasConversion`)

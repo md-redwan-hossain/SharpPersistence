@@ -8,7 +8,7 @@ namespace EntityWarden.Services;
 
 internal static class SchemaScanner
 {
-    public static DbMigratorModel ScanRegistries(
+    public static EntityWardenModel ScanRegistries(
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
         IReadOnlyList<PropertyConventionRule>? propertyConventions = null,
@@ -17,7 +17,7 @@ internal static class SchemaScanner
         params IEntityRegistry[] registries) =>
         ScanRegistries(dialect, identifierCase, propertyConventions, pgEnums, sqlExpressionOptions, false, null, null, null, registries);
 
-    public static DbMigratorModel ScanRegistries(
+    public static EntityWardenModel ScanRegistries(
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
         IReadOnlyList<PropertyConventionRule>? propertyConventions,
@@ -27,7 +27,7 @@ internal static class SchemaScanner
         params IEntityRegistry[] registries) =>
         ScanRegistries(dialect, identifierCase, propertyConventions, pgEnums, sqlExpressionOptions, pluralizeTableNames, null, null, null, registries);
 
-    public static DbMigratorModel ScanRegistries(
+    public static EntityWardenModel ScanRegistries(
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
         IReadOnlyList<PropertyConventionRule>? propertyConventions,
@@ -51,9 +51,9 @@ internal static class SchemaScanner
         return SchemaFinalizer.FinalizeSchema(buildersByType, includedEntityTypes: null, sequences, pgEnums, entityReplacements);
     }
 
-    public static DbMigratorModel ScanRegistry(
+    public static EntityWardenModel ScanRegistry(
         IEntityRegistry registry,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         IReadOnlyList<IEntityRegistry>? allRegistries = null) =>
         ScanRegistry(
             registry,
@@ -68,7 +68,7 @@ internal static class SchemaScanner
             options.TableNameConventions,
             options.EntityReplacements);
 
-    public static DbMigratorModel ScanRegistry(
+    public static EntityWardenModel ScanRegistry(
         IEntityRegistry registry,
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
@@ -101,8 +101,8 @@ internal static class SchemaScanner
         return SchemaFinalizer.FinalizeSchema(buildersByType, ownedTypes, ownedSequences, pgEnums, entityReplacements);
     }
 
-    public static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> ScanAllByRegistry(
-        DbMigratorOptions options,
+    public static IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> ScanAllByRegistry(
+        EntityWardenOptions options,
         IReadOnlyList<IEntityRegistry> allRegistries,
         IReadOnlyList<IEntityRegistry>? targetRegistries = null) =>
         ScanAllByRegistry(
@@ -118,7 +118,7 @@ internal static class SchemaScanner
             options.TableNameConventions,
             options.EntityReplacements);
 
-    public static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> ScanAllByRegistry(
+    public static IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> ScanAllByRegistry(
         IReadOnlyList<IEntityRegistry> allRegistries,
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
@@ -159,7 +159,7 @@ internal static class SchemaScanner
             validationErrors);
     }
 
-    internal static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> FinalizeByRegistry(
+    internal static IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> FinalizeByRegistry(
         IReadOnlyList<IEntityRegistry> targetRegistries,
         Dictionary<Type, TableDefinition> buildersByType,
         IReadOnlyDictionary<IEntityRegistry, EntityRegistryBuilder> evaluatedByRegistry,
@@ -171,7 +171,7 @@ internal static class SchemaScanner
         SchemaFinalizer.ValidateNoDuplicateTables(buildersByType, dialect, validationErrors);
         var enumLookup = SchemaFinalizer.BuildEnumLookup(pgEnums);
 
-        var results = new List<(IEntityRegistry, DbMigratorModel)>(targetRegistries.Count);
+        var results = new List<(IEntityRegistry, EntityWardenModel)>(targetRegistries.Count);
         foreach (var registry in targetRegistries)
         {
             var evaluated = evaluatedByRegistry.TryGetValue(registry, out var cached)

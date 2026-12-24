@@ -7,7 +7,7 @@ namespace EntityWarden.Services;
 
 internal sealed partial class DbMigrator : IDbMigrator
 {
-    private readonly DbMigratorOptions _options;
+    private readonly EntityWardenOptions _options;
     private readonly IServiceProvider _serviceProvider;
     private readonly IMigrationDialect _dialect;
     private readonly MigrationConnectionOpener _connectionOpener;
@@ -15,7 +15,7 @@ internal sealed partial class DbMigrator : IDbMigrator
     private readonly MigrationHistoryStore _historyStore;
     private readonly SchemaDriftVerifier _driftVerifier;
 
-    public DbMigrator(DbMigratorOptions options, IServiceProvider serviceProvider)
+    public DbMigrator(EntityWardenOptions options, IServiceProvider serviceProvider)
     {
         _options = options;
         _serviceProvider = serviceProvider;
@@ -26,7 +26,7 @@ internal sealed partial class DbMigrator : IDbMigrator
         _driftVerifier = new SchemaDriftVerifier(options);
     }
 
-    internal DbMigratorOptions Options => _options;
+    internal EntityWardenOptions Options => _options;
     internal MigrationScriptStore ScriptStore => _scriptStore;
     internal MigrationConnectionOpener ConnectionOpener => _connectionOpener;
     internal string BuildUpdateChecksumSql(Guid scriptId, string checksumSha256) =>

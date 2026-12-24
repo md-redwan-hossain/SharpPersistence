@@ -6,7 +6,7 @@ using EntityWarden.Diffing;
 namespace EntityWarden.Services;
 
 internal sealed class MigrationScriptGenerator(
-    DbMigratorOptions options,
+    EntityWardenOptions options,
     IMigrationDialect dialect,
     MigrationScriptStore scriptStore)
 {
@@ -73,7 +73,7 @@ internal sealed class MigrationScriptGenerator(
             var snapshotPath = Path.Combine(stateDir, $"{registryName}.json");
             var baselineSnapshotPath = ResolveBaselineSnapshotPath(stateDir, registryName);
             string? previousJson = null;
-            DbMigratorModel? previousModel = null;
+            EntityWardenModel? previousModel = null;
             string? renamedFromPath = null;
             var isFromBaseline = false;
 
@@ -454,17 +454,17 @@ internal sealed class MigrationScriptGenerator(
         if (targets.Count == 0) { return []; }
 
         var duplicateSimpleNames = FindDuplicateSimpleRegistryNames(sortedRegistries);
-        var entries = new List<(string RegistryName, DbMigratorModel Schema)>(targets.Count);
+        var entries = new List<(string RegistryName, EntityWardenModel Schema)>(targets.Count);
         foreach (var (registry, currentSchema) in targets)
         {
             entries.Add((GetRegistryStorageName(registry.GetType(), duplicateSimpleNames), currentSchema));
         }
 
-        DbMigratorModel? globalSchema = null;
+        EntityWardenModel? globalSchema = null;
         if (dialect.SupportsGlobalExtensionsAndEnums &&
             (options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
         {
-            globalSchema = new DbMigratorModel
+            globalSchema = new EntityWardenModel
             {
                 Dialect = options.Dialect,
                 Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
@@ -486,8 +486,8 @@ internal sealed class MigrationScriptGenerator(
     internal static async Task<IReadOnlyList<BaselineSnapshotItem>> WriteBaselineSnapshotsAsync(
         MigrationScriptStore scriptStore,
         SqlDialect sqlDialect,
-        IReadOnlyList<(string RegistryName, DbMigratorModel Schema)> registrySchemas,
-        DbMigratorModel? globalSchema,
+        IReadOnlyList<(string RegistryName, EntityWardenModel Schema)> registrySchemas,
+        EntityWardenModel? globalSchema,
         bool hasRegistryFilters,
         bool force,
         bool dryRun,
@@ -560,9 +560,9 @@ internal sealed class MigrationScriptGenerator(
         return results;
     }
 
-    private static DbMigratorModel MergeGlobalBaseline(string existingJson, DbMigratorModel incoming, SqlDialect sqlDialect)
+    private static EntityWardenModel MergeGlobalBaseline(string existingJson, EntityWardenModel incoming, SqlDialect sqlDialect)
     {
-        var existing = System.Text.Json.JsonSerializer.Deserialize<DbMigratorModel>(existingJson, SnapshotJsonSerializer.Options);
+        var existing = System.Text.Json.JsonSerializer.Deserialize<EntityWardenModel>(existingJson, SnapshotJsonSerializer.Options);
         if (existing is null)
         {
             return incoming;
@@ -600,7 +600,7 @@ internal sealed class MigrationScriptGenerator(
             }
         }
 
-        return new DbMigratorModel
+        return new EntityWardenModel
         {
             Dialect = sqlDialect,
             Extensions = extensionsByName.Count > 0 ? [.. extensionsByName.Values] : null,
@@ -649,7 +649,7 @@ internal sealed class MigrationScriptGenerator(
             prevGlobalIsBaseline = true;
         }
 
-        var globalSchema = new DbMigratorModel
+        var globalSchema = new EntityWardenModel
         {
             Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
             Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null
@@ -892,13 +892,13 @@ internal sealed class MigrationScriptGenerator(
             ? (registryType.FullName ?? registryType.Name)
             : registryType.Name;
 
-    private static async Task<Dictionary<string, (string FilePath, DbMigratorModel Model)>> LoadOrphanedSnapshotsAsync(
+    private static async Task<Dictionary<string, (string FilePath, EntityWardenModel Model)>> LoadOrphanedSnapshotsAsync(
         string stateDir,
         IReadOnlyList<IEntityRegistry> activeRegistries,
         HashSet<string> duplicateSimpleNames,
         CancellationToken ct)
     {
-        var result = new Dictionary<string, (string, DbMigratorModel)>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, (string, EntityWardenModel)>(StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(stateDir))
         {
             return result;
@@ -929,9 +929,9 @@ internal sealed class MigrationScriptGenerator(
         return result;
     }
 
-    private static (string RegistryName, string FilePath, DbMigratorModel Model, List<string> MatchedTables)? FindMatchingOrphanSnapshot(
-        Dictionary<string, (string FilePath, DbMigratorModel Model)> orphans,
-        DbMigratorModel currentSchema)
+    private static (string RegistryName, string FilePath, EntityWardenModel Model, List<string> MatchedTables)? FindMatchingOrphanSnapshot(
+        Dictionary<string, (string FilePath, EntityWardenModel Model)> orphans,
+        EntityWardenModel currentSchema)
     {
         var currentQualified = currentSchema.Tables.Select(t => t.QualifiedName).ToHashSet(StringComparer.Ordinal);
         var currentEntities = currentSchema.Tables.Select(t => t.EntityName).ToHashSet(StringComparer.Ordinal);
@@ -1173,8 +1173,8 @@ internal sealed class MigrationScriptGenerator(
         return normalized;
     }
 
-    internal static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Schema)> FilterTargets(
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Schema)> sortedScanned,
+    internal static IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Schema)> FilterTargets(
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Schema)> sortedScanned,
         IReadOnlyList<string> normalizedFilters)
     {
         if (normalizedFilters.Count == 0)
@@ -1191,7 +1191,7 @@ internal sealed class MigrationScriptGenerator(
 
         var matchedSet = matchedIndices.ToHashSet();
         // Preserve topological order from sortedScanned.
-        var filtered = new List<(IEntityRegistry Registry, DbMigratorModel Schema)>(matchedSet.Count);
+        var filtered = new List<(IEntityRegistry Registry, EntityWardenModel Schema)>(matchedSet.Count);
         for (var i = 0; i < sortedScanned.Count; i++)
         {
             if (matchedSet.Contains(i))

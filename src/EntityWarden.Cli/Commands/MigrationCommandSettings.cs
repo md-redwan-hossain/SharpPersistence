@@ -14,7 +14,7 @@ internal class CliSettingsBase : CommandSettings
 internal class SharedSettings : CliSettingsBase
 {
     [CommandOption("--project <PATH>")]
-    [Description("Migrator .csproj file or directory containing IDesignTimeDbMigratorFactory and EntityWarden/ (resolved from entity-warden-config.json if omitted).")]
+    [Description("Migrator .csproj file or directory containing IDesignTimeEntityWardenFactory and EntityWarden/ (resolved from entity-warden-config.json if omitted).")]
     public string? ProjectPath { get; init; }
 
     [CommandOption("--no-build")]
@@ -225,7 +225,7 @@ internal sealed class DoctorSettings : SharedSettings
     public bool CheckDb { get; init; }
 
     [CommandOption("--runlist")]
-    [Description("Run a focused check on entity-warden-runlist.jsonc, overrides, script IDs, and SQL DDL dependencies.")]
+    [Description("Run a focused check on migration-runlist.jsonc, overrides, script IDs, and SQL DDL dependencies.")]
     public bool RunlistOnly { get; init; }
 }
 
@@ -261,7 +261,7 @@ internal sealed class RunlistSyncSettings : SharedSettings
     internal override bool IsMutatingCommand => true;
 
     [CommandOption("--prune")]
-    [Description("Remove orphaned script IDs from entity-warden-runlist.jsonc whose .sql files were deleted.")]
+    [Description("Remove orphaned script IDs from migration-runlist.jsonc whose .sql files were deleted.")]
     public bool Prune { get; init; }
 
     [CommandOption("--dry-run")]

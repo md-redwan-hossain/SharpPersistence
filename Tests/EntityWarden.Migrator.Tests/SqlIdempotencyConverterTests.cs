@@ -225,7 +225,7 @@ public sealed class SqlIdempotencyConverterTests : IDisposable
             """[Migration("20260109000000_AddOrdersRawSql")]""",
             ct);
 
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.PostgreSql,
             RootPath = outDir,

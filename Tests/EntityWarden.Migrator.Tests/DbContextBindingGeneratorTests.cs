@@ -155,8 +155,8 @@ public sealed class DbContextBindingGeneratorTests
         // Generated single non-nullable constructor + scoped OnModelCreating + OnModelCreatingPartial
         Assert.Contains("public BillingDbContext(", generated);
         Assert.Contains("using EntityWarden.EfCore;", generated);
-        Assert.Contains("private readonly global::EntityWarden.DbMigratorModel ____dbModel;", generated);
-        Assert.Contains("global::EntityWarden.DbMigratorModel dbModel)", generated);
+        Assert.Contains("private readonly global::EntityWarden.EntityWardenModel ____dbModel;", generated);
+        Assert.Contains("global::EntityWarden.EntityWardenModel dbModel)", generated);
         Assert.Contains(": base(options)", generated);
         Assert.Contains("global::System.ArgumentNullException.ThrowIfNull(dbModel);", generated);
         Assert.DoesNotContain(": this(options)", generated);
@@ -204,9 +204,9 @@ public sealed class DbContextBindingGeneratorTests
             [BindEntityRegistry<AppRegistry>]
             public sealed partial class AppDbContext : DbContext
             {
-                private readonly DbMigratorModel _mySchema;
+                private readonly EntityWardenModel _mySchema;
 
-                public AppDbContext(DbContextOptions<AppDbContext> options, DbMigratorModel schema, string tenant)
+                public AppDbContext(DbContextOptions<AppDbContext> options, EntityWardenModel schema, string tenant)
                     : base(options)
                 {
                     _mySchema = schema;
@@ -338,7 +338,7 @@ public sealed class DbContextBindingGeneratorTests
                 public void Configure(IEntityRegistryBuilder registry) { }
             }
 
-            public abstract class AppBaseDbContext<TContext>(DbContextOptions<TContext> options, DbMigratorModel schema)
+            public abstract class AppBaseDbContext<TContext>(DbContextOptions<TContext> options, EntityWardenModel schema)
                 : DbContext(options) where TContext : DbContext
             {
                 protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -349,7 +349,7 @@ public sealed class DbContextBindingGeneratorTests
             }
 
             [BindEntityRegistry<BillingRegistry>]
-            public sealed partial class BillingDbContext(DbContextOptions<BillingDbContext> options, DbMigratorModel schema)
+            public sealed partial class BillingDbContext(DbContextOptions<BillingDbContext> options, EntityWardenModel schema)
                 : AppBaseDbContext<BillingDbContext>(options, schema);
             """;
 
@@ -402,7 +402,7 @@ public sealed class DbContextBindingGeneratorTests
                 {
                     public static void ApplyDatabaseModelForOracle(
                         this ModelBuilder modelBuilder,
-                        DbMigratorModel schema,
+                        EntityWardenModel schema,
                         System.Collections.Generic.IEnumerable<System.Type>? includedEntityTypes = null) { }
                 }
             }
@@ -452,7 +452,7 @@ public sealed class DbContextBindingGeneratorTests
                 {
                     public static void ApplyDatabaseModelForOracle(
                         this ModelBuilder modelBuilder,
-                        DbMigratorModel schema,
+                        EntityWardenModel schema,
                         System.Collections.Generic.IEnumerable<System.Type>? includedEntityTypes = null) { }
                 }
             }
@@ -502,9 +502,9 @@ public sealed class DbContextBindingGeneratorTests
 
                 public abstract class BaseAppDbContext : DbContext
                 {
-                    private readonly DbMigratorModel _schema;
+                    private readonly EntityWardenModel _schema;
 
-                    protected BaseAppDbContext(DbContextOptions options, DbMigratorModel schema)
+                    protected BaseAppDbContext(DbContextOptions options, EntityWardenModel schema)
                         : base(options)
                     {
                         _schema = schema;
@@ -522,7 +522,7 @@ public sealed class DbContextBindingGeneratorTests
                 [BindEntityRegistry<@default>(Pluralize = false)]
                 public sealed partial class @record : BaseAppDbContext
                 {
-                    public @record(DbContextOptions<@record> options, DbMigratorModel schema)
+                    public @record(DbContextOptions<@record> options, EntityWardenModel schema)
                         : base(options, schema)
                     {
                     }
@@ -1070,7 +1070,7 @@ public sealed class DbContextBindingGeneratorTests
                 [BindEntityRegistry<PoolRegistry>]
                 public sealed partial class PooledDbContext : DbContext
                 {
-                    public static DbMigratorModel? SharedModel { get; set; }
+                    public static EntityWardenModel? SharedModel { get; set; }
 
                     public PooledDbContext(DbContextOptions<PooledDbContext> options)
                         : base(options)
@@ -1164,9 +1164,9 @@ public sealed class DbContextBindingGeneratorTests
                 [BindEntityRegistry<AppRegistry>]
                 public sealed partial class AppDbContext : DbContext
                 {
-                    private readonly DbMigratorModel _model;
+                    private readonly EntityWardenModel _model;
 
-                    public AppDbContext(DbContextOptions<AppDbContext> options, DbMigratorModel model) : base(options)
+                    public AppDbContext(DbContextOptions<AppDbContext> options, EntityWardenModel model) : base(options)
                     {
                         _model = model;
                     }

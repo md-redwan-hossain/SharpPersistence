@@ -2,23 +2,23 @@ using System.Text.Json.Serialization;
 
 namespace EntityWarden;
 
-public sealed class DbMigratorModel
+public sealed class EntityWardenModel
 {
     internal const int CurrentSnapshotVersion = 1;
 
     [JsonConstructor]
-    internal DbMigratorModel()
+    internal EntityWardenModel()
     {
     }
 
     /// <summary>
-    /// Builds a compiled <see cref="DbMigratorModel"/> directly without a DI container.
+    /// Builds a compiled <see cref="EntityWardenModel"/> directly without a DI container.
     /// Call once at startup and reuse the returned instance across <c>DbContext</c> instances.
     /// </summary>
-    public static DbMigratorModel Build(Action<DbMigratorOptionsBuilder> configure)
+    public static EntityWardenModel Build(Action<EntityWardenOptionsBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
-        var builder = new DbMigratorOptionsBuilder();
+        var builder = new EntityWardenOptionsBuilder();
         configure(builder);
         return builder.Build().BuildModel();
     }

@@ -14,7 +14,7 @@ public sealed class UiLiveDbServiceTests
 {
     private static LoadedMigrationContext CreateFailingConnectionContext(string tempDir)
     {
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.PostgreSql,
             RootPath = tempDir,
@@ -39,7 +39,7 @@ public sealed class UiLiveDbServiceTests
         try
         {
             var openAttempts = 0;
-            var options = new DbMigratorOptions
+            var options = new EntityWardenOptions
             {
                 Dialect = SqlDialect.PostgreSql,
                 RootPath = tempDir,
@@ -149,7 +149,7 @@ public sealed class UiLiveDbServiceTests
     {
         var conn = new LockRecordingDbConnection();
         var dialect = new OracleMigrationDialect();
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             HistorySchema = null,

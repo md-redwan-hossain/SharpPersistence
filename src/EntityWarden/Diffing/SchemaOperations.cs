@@ -99,6 +99,6 @@ internal sealed record SchemaDiffResult(
     string UpdatedSnapshotJson,
     IReadOnlyList<SchemaOperation>? Operations = null)
 {
-    public DbMigratorModel? PreviousModel { get; init; }
-    public DbMigratorModel? UpdatedModel { get; init; }
+    public EntityWardenModel? PreviousModel { get; init; }
+    public EntityWardenModel? UpdatedModel { get; init; }
 }

@@ -5,8 +5,8 @@ namespace EntityWarden.Services;
 
 internal static class RegistryDependencyResolver
 {
-    public static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> SortAndScanTopologically(
-        DbMigratorOptions options,
+    public static IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> SortAndScanTopologically(
+        EntityWardenOptions options,
         ICollection<string>? validationErrors = null) =>
         SortAndScanTopologically(
             options.Registries,
@@ -21,7 +21,7 @@ internal static class RegistryDependencyResolver
             options.SqlExpressionOptions,
             validationErrors);
 
-    public static IReadOnlyList<IEntityRegistry> SortTopologically(DbMigratorOptions options) =>
+    public static IReadOnlyList<IEntityRegistry> SortTopologically(EntityWardenOptions options) =>
         SortTopologically(
             options.Registries,
             options.Dialect,
@@ -66,7 +66,7 @@ internal static class RegistryDependencyResolver
         return sorted.Select(static s => s.Registry).ToList();
     }
 
-    public static IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> SortAndScanTopologically(
+    public static IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> SortAndScanTopologically(
         IReadOnlyList<IEntityRegistry> registries,
         SqlDialect dialect,
         SqlIdentifierCase identifierCase,
@@ -213,7 +213,7 @@ internal static class RegistryDependencyResolver
     }
 
     private static HashSet<(string PrincipalName, string DependentName)> BuildEdgesFromScannedModels(
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> scannedAll,
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> scannedAll,
         SqlDialect dialect,
         HashSet<string> duplicateSimpleNames)
     {

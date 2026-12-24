@@ -57,14 +57,14 @@ internal interface IMigrationDialect : ISqlDialectMetadata
     string FormatEmptyMigration(string migrationName);
     bool TryStripOuterTransaction(string sql, out string innerSql);
 
-    Task<IAsyncDisposable?> AcquireLockAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
+    Task<IAsyncDisposable?> AcquireLockAsync(DbConnection conn, EntityWardenOptions options, CancellationToken ct);
     Task ApplyTransactionTimeoutsAsync(DbConnection conn, DbTransaction tx, MigrationExecutionOptions execution, CancellationToken ct) => Task.CompletedTask;
     Task<IAsyncDisposable?> ApplySessionTimeoutsAsync(DbConnection conn, MigrationExecutionOptions execution, bool isConcurrentStatement, CancellationToken ct) => Task.FromResult<IAsyncDisposable?>(null);
     Task CleanupInvalidConcurrentIndexAsync(DbConnection conn, string statement, int checkTimeoutSeconds, int dropTimeoutSeconds, CancellationToken ct) => Task.CompletedTask;
     bool IsLockTimeoutException(Exception ex) => false;
-    Task EnsureHistoryTableAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
-    Task<bool> HistoryTableExistsAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct);
-    Task<string?> ResolveHistoryTableNameAsync(DbConnection conn, DbMigratorOptions options, CancellationToken ct) =>
+    Task EnsureHistoryTableAsync(DbConnection conn, EntityWardenOptions options, CancellationToken ct);
+    Task<bool> HistoryTableExistsAsync(DbConnection conn, EntityWardenOptions options, CancellationToken ct);
+    Task<string?> ResolveHistoryTableNameAsync(DbConnection conn, EntityWardenOptions options, CancellationToken ct) =>
         HistoryTableExistsAsync(conn, options, ct).ContinueWith(
             static t => t.Result ? DbMigratorConsts.HistoryTableName : null,
             ct,
@@ -72,7 +72,7 @@ internal interface IMigrationDialect : ISqlDialectMetadata
             TaskScheduler.Default);
     Task RecordAppliedAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         Guid scriptId,
         string scriptName,
         string checksum,
@@ -80,11 +80,11 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         DbTransaction? transaction = null);
     Task DeleteAppliedAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         Guid scriptId,
         CancellationToken ct,
         DbTransaction? transaction = null);
-    string BuildUpdateChecksumSql(DbMigratorOptions options, Guid scriptId, string checksumSha256);
+    string BuildUpdateChecksumSql(EntityWardenOptions options, Guid scriptId, string checksumSha256);
     Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(DbConnection conn, string? schemaFilter, string? tableFilter, CancellationToken ct);
     Task<Dictionary<(string Schema, string Table), Dictionary<string, LiveColumnInfo>>> ReadLiveColumnsAsync(
         DbConnection conn,
@@ -102,10 +102,10 @@ internal interface IMigrationDialect : ISqlDialectMetadata
         Task.FromResult<IReadOnlyList<(string Schema, string Table)>>([]);
     Task<string?> ResolveDefaultSchemaAsync(DbConnection conn, CancellationToken ct) =>
         Task.FromResult<string?>(null);
-    IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(string? serverVersion, IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models) => [];
+    IReadOnlyList<DoctorCheckItem> CheckServerFeatureCompatibility(string? serverVersion, IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> models) => [];
     Task<IReadOnlyList<DoctorCheckItem>> CheckServerFeatureCompatibilityAsync(
         DbConnection conn,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models,
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> models,
         CancellationToken ct) =>
         Task.FromResult(CheckServerFeatureCompatibility(conn.ServerVersion, models));
     Task<IReadOnlyList<DoctorCheckItem>> CheckPermissionsAsync(
@@ -145,7 +145,7 @@ internal static class MigrationDialectRegistry
         Providers[dialect] = factory;
     }
 
-    public static IMigrationDialect Get(DbMigratorOptions options) =>
+    public static IMigrationDialect Get(EntityWardenOptions options) =>
         Get(options.Dialect, options.Oracle);
 
     public static IMigrationDialect Get(

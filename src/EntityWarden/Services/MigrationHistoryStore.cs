@@ -8,10 +8,10 @@ namespace EntityWarden.Services;
 
 internal sealed class MigrationHistoryStore
 {
-    private readonly DbMigratorOptions _options;
+    private readonly EntityWardenOptions _options;
     private readonly IMigrationDialect _dialect;
 
-    public MigrationHistoryStore(DbMigratorOptions options)
+    public MigrationHistoryStore(EntityWardenOptions options)
     {
         _options = options;
         _dialect = MigrationDialectRegistry.Get(options);

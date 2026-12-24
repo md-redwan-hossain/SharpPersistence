@@ -32,7 +32,7 @@ internal static class GeneratorConstants
     public const string EntityRegistryItemAttributeMetadataName = "EntityWarden.EfCore.EntityRegistryItemAttribute`1";
     public const string PostgresEfCoreModelBridgeMetadataName = "EntityWarden.EfCore.PostgresEfCoreModelBridgeExtensions";
     public const string OracleEfCoreModelBridgeMetadataName = "EntityWarden.EfCore.OracleEfCoreModelBridgeExtensions";
-    public const string DatabaseModelMetadataName = "EntityWarden.DbMigratorModel";
+    public const string DatabaseModelMetadataName = "EntityWarden.EntityWardenModel";
     public const string EfCoreDbContextMetadataName = "Microsoft.EntityFrameworkCore.DbContext";
     public const string EfCoreDbContextOptionsMetadataName = "Microsoft.EntityFrameworkCore.DbContextOptions";
     public const string EfCoreGenericDbContextOptionsMetadataName = "Microsoft.EntityFrameworkCore.DbContextOptions`1";
@@ -129,7 +129,7 @@ internal static class GeneratorConstants
 
     public static readonly DiagnosticDescriptor DbContextSchemaNotWired = new(
         id: DiagnosticIds.DbContextMissingSchemaWiring,
-        title: "DbMigratorModel schema is not wired into EF Core",
+        title: "EntityWardenModel schema is not wired into EF Core",
         messageFormat: "DbContext '{0}' {1}",
         category: DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,

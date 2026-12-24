@@ -61,7 +61,7 @@ internal sealed class MigrateLegacyCommand : Command<MigrateLegacySettings>
         AnsiConsole.MarkupLine(
             settings.DryRun
                 ? "[yellow]Re-run without --dry-run to apply these changes.[/]"
-                : "[green]Migration complete.[/] Next steps: run [cyan]dotnet restore[/], [cyan]dotnet build[/], and [cyan]entity-warden migrate[/] (legacy [grey]__db_migrator_logs[/] will rename automatically to [grey]__entity_warden_logs[/]).");
+                : "[green]Migration complete.[/] Next steps: run [cyan]dotnet restore[/], [cyan]dotnet build[/], and [cyan]entity-warden migrate[/] (legacy [grey]__db_migrator_logs[/] will rename automatically to [grey]__entity_warden_migrations[/]).");
 
         return 0;
     }
@@ -185,10 +185,15 @@ internal static partial class LegacyMigrationEngine
         ("SharpPersistence.Parsers", "EntityWarden"),
         ("SharpPersistence.ValueObjects", "EntityWarden"),
         ("SharpPersistence", "EntityWarden"),
+        ("DbMigratorOptionsBuilder", "EntityWardenOptionsBuilder"),
+        ("DbMigratorOptions", "EntityWardenOptions"),
+        ("DbMigratorModel", "EntityWardenModel"),
+        ("IDesignTimeDbMigratorFactory", "IDesignTimeEntityWardenFactory"),
+        ("AddDbMigrator", "AddEntityWarden"),
         ..DiagnosticIdReplacements,
-        ("__db_migrator_logs", "__entity_warden_logs"),
+        ("__db_migrator_logs", "__entity_warden_migrations"),
         ("db-migrator-config.json", "entity-warden-config.json"),
-        ("db-migrator-runlist", "entity-warden-runlist"),
+        ("db-migrator-runlist", "migration-runlist"),
         ("sharp_persistence_sql_files", "entity_warden_sql_files"),
         ("DB_MIGRATOR_", "ENTITY_WARDEN_"),
     ];
@@ -202,7 +207,7 @@ internal static partial class LegacyMigrationEngine
         ("SharpPersistenceSqlExclude", "EntityWardenSqlExclude"),
         ("SharpPersistenceAutoCopyMigrationScripts", "EntityWardenAutoCopyMigrationScripts"),
         ("sharp_persistence_sql_files", "entity_warden_sql_files"),
-        ("db-migrator-runlist", "entity-warden-runlist"),
+        ("db-migrator-runlist", "migration-runlist"),
         (@"DbMigrator\Scripts", @"EntityWarden\Scripts"),
         ("DbMigrator/Scripts", "EntityWarden/Scripts"),
         (@"DbMigrator\Snapshots", @"EntityWarden\Snapshots"),
@@ -214,10 +219,10 @@ internal static partial class LegacyMigrationEngine
         ("SharpPersistence.Migrator.Cli", "EntityWarden.Cli"),
         ("sharppersistence.migrator.cli", "entitywarden.cli"),
         ("db-migrator-config.json", "entity-warden-config.json"),
-        ("db-migrator-runlist", "entity-warden-runlist"),
+        ("db-migrator-runlist", "migration-runlist"),
         ("db-migrator", "entity-warden"),
         ("DB_MIGRATOR_", "ENTITY_WARDEN_"),
-        ("__db_migrator_logs", "__entity_warden_logs"),
+        ("__db_migrator_logs", "__entity_warden_migrations"),
         ("DbMigrator/Scripts", "EntityWarden/Scripts"),
         (@"DbMigrator\Scripts", @"EntityWarden\Scripts"),
         ("DbMigrator/Snapshots", "EntityWarden/Snapshots"),
@@ -278,7 +283,7 @@ internal static partial class LegacyMigrationEngine
             }
             else if (name.StartsWith("db-migrator-runlist", StringComparison.OrdinalIgnoreCase))
             {
-                newName = string.Concat("entity-warden-runlist", name["db-migrator-runlist".Length..]);
+                newName = string.Concat("migration-runlist", name["db-migrator-runlist".Length..]);
             }
 
             if (newName is null)

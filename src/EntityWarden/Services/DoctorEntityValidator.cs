@@ -4,7 +4,7 @@ using EntityWarden.Dialects;
 namespace EntityWarden.Services;
 
 internal sealed class DoctorEntityValidator(
-    DbMigratorOptions options,
+    EntityWardenOptions options,
     ISqlDialectMetadata dialect)
 {
     public void ValidateTable(
@@ -381,7 +381,7 @@ internal sealed class DoctorEntityValidator(
                         items.Add(new DoctorCheckItem(
                             DoctorSeverity.Warning,
                             $"Exclusion constraint '{exName}' uses GiST on scalar column '{col.ColumnName}', which usually requires the 'btree_gist' extension.",
-                            Hint: """Add .HasPostgresExtension("btree_gist") inside AddDbMigrator.""",
+                            Hint: """Add .HasPostgresExtension("btree_gist") inside AddEntityWarden.""",
                             EntityName: entityName));
                     }
                 }

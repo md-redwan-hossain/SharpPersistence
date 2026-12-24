@@ -12,7 +12,7 @@ internal sealed class PostgresEfCoreProviderBridge : IEfCoreProviderBridge
     {
     }
 
-    public void ConfigureModel(ModelBuilder modelBuilder, DbMigratorModel schema)
+    public void ConfigureModel(ModelBuilder modelBuilder, EntityWardenModel schema)
     {
         if (schema.Extensions is { Count: > 0 })
         {

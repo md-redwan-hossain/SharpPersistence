@@ -101,7 +101,7 @@ public sealed class ProductionAuditRegressionTests
         }
     }
 
-    private sealed class OwnerBridgeTestDbContext(DbContextOptions<OwnerBridgeTestDbContext> options, DbMigratorModel model)
+    private sealed class OwnerBridgeTestDbContext(DbContextOptions<OwnerBridgeTestDbContext> options, EntityWardenModel model)
         : DbContext(options)
     {
         public DbSet<CustomerWithOwnedShadow> Customers => Set<CustomerWithOwnedShadow>();
@@ -112,7 +112,7 @@ public sealed class ProductionAuditRegressionTests
         }
     }
 
-    private sealed class ConsumerBridgeTestDbContext(DbContextOptions<ConsumerBridgeTestDbContext> options, DbMigratorModel model)
+    private sealed class ConsumerBridgeTestDbContext(DbContextOptions<ConsumerBridgeTestDbContext> options, EntityWardenModel model)
         : DbContext(options)
     {
         public IQueryable<RefCustomerStub> RefCustomers => Set<RefCustomerStub>().AsNoTracking();
@@ -126,7 +126,7 @@ public sealed class ProductionAuditRegressionTests
     [Fact]
     public void EfCoreModelBridge_OwnedShadowProperty_OwnedIncludedIndex_AndInterfaceCastFilter_BuildCleanly()
     {
-        var model = DbMigratorModel.Build(opt => opt
+        var model = EntityWardenModel.Build(opt => opt
             .UsePostgreSql(() => throw new NotSupportedException())
             .AddRegistry<OwnedShadowRegistry>()
             .AddRegistry<RefCustomerRegistry>()
@@ -168,7 +168,7 @@ public sealed class ProductionAuditRegressionTests
         try
         {
             var services = new ServiceCollection();
-            services.AddDbMigrator(opt => opt
+            services.AddEntityWarden(opt => opt
                 .UsePostgreSql((IServiceProvider _) => throw new NotSupportedException())
                 .UseRootPath(tempDir)
                 .AddRegistry<DuplicateRegNsA.SharedSimpleRegistry>()
@@ -367,7 +367,7 @@ public sealed class ProductionAuditRegressionTests
             Directory.CreateDirectory(runtimeStateDir);
             await File.WriteAllTextAsync(Path.Combine(runtimeStateDir, ".undo.lock"), "locked", ct);
             var services = new ServiceCollection();
-            services.AddDbMigrator(opt => opt
+            services.AddEntityWarden(opt => opt
                 .UsePostgreSql((IServiceProvider _) => throw new NotSupportedException())
                 .UseRootPath(tempDir)
                 .AddRegistry<DuplicateRegNsA.SharedSimpleRegistry>());
@@ -455,8 +455,8 @@ public sealed class ProductionAuditRegressionTests
             ]
         };
 
-        var oldModel = new DbMigratorModel { Tables = [oldTable, MakeChild()] };
-        var newModel = new DbMigratorModel { Tables = [newTable, MakeChild()] };
+        var oldModel = new EntityWardenModel { Tables = [oldTable, MakeChild()] };
+        var newModel = new EntityWardenModel { Tables = [newTable, MakeChild()] };
 
         var ops = StandaloneSchemaDiffer.GenerateDiff(newModel, null, sqlDialect: SqlDialect.PostgreSql, interactiveRenamePrompt: false, preloadedPreviousSchema: oldModel).Operations!.ToList();
 
@@ -474,7 +474,7 @@ public sealed class ProductionAuditRegressionTests
     [Fact]
     public void StandaloneSchemaDiffer_OracleCaseChange_DoesNotEmitSpuriousDropOrRenameOps()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -524,7 +524,7 @@ public sealed class ProductionAuditRegressionTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [

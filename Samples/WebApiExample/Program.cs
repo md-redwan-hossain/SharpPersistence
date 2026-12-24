@@ -30,7 +30,7 @@ await using var _ = pgContainer;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddDbMigrator(cnf =>
+builder.Services.AddEntityWarden(cnf =>
 {
     cnf.UsePostgreSql(() => new NpgsqlConnection(connectionString))
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)

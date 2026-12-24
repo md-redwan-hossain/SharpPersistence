@@ -115,7 +115,7 @@ public sealed class OracleIntegrationTests
         var tempDir = Path.Combine(Path.GetTempPath(), $"sp_ora_it_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
 
-        var options = new DbMigratorOptionsBuilder()
+        var options = new EntityWardenOptionsBuilder()
             .UseOracle(() => new OracleConnection(connStr))
             .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
             .AddRegistry<OraTestRegistry>()
@@ -321,7 +321,7 @@ public sealed class OracleIntegrationTests
 
         DbMigrator BuildMgr()
         {
-            var options = new DbMigratorOptionsBuilder()
+            var options = new EntityWardenOptionsBuilder()
                 .UseOracle(() => new OracleConnection(connStr))
                 .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
                 .AllowMigrationUndoIf(() => true)
@@ -483,7 +483,7 @@ public sealed class OracleIntegrationTests
             // Verify OraclePermissionChecker's ALL_TAB_PRIVS / DBA_TAB_PRIVS SQL executes cleanly on live Oracle
             var req = SqlPermissionRequirementExtractor.Extract(
                 [sql],
-                new DbMigratorOptions { Dialect = SqlDialect.Oracle },
+                new EntityWardenOptions { Dialect = SqlDialect.Oracle },
                 dialect,
                 historyTableExists: true);
             var checks = await EntityWarden.Dialects.OraclePermissionChecker.CheckAsync(conn, req, ct);

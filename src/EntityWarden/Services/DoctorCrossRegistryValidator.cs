@@ -4,7 +4,7 @@ using EntityWarden.Dialects;
 namespace EntityWarden.Services;
 
 internal sealed class DoctorCrossRegistryValidator(
-    DbMigratorOptions options,
+    EntityWardenOptions options,
     ISqlDialectMetadata dialect)
 {
     public void Validate(

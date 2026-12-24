@@ -36,7 +36,7 @@ internal static class KnownNames
         internal const string EntityRegistryInterface = "IEntityRegistry";
         internal const string EntityConfigurationInterface = "IEntityConfiguration";
         internal const string DbContext = "DbContext";
-        internal const string DbMigratorModel = "DbMigratorModel";
+        internal const string EntityWardenModel = "EntityWardenModel";
     }
 
     internal static class Fields

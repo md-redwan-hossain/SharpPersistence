@@ -107,7 +107,7 @@ public sealed class MigrateLegacyTests : IDisposable
         realReport.UpdatedCSharpFiles.Count.ShouldBe(1);
 
         Directory.Exists(Path.Combine(_tempRoot, "EntityWarden", "Scripts")).ShouldBeTrue();
-        File.Exists(Path.Combine(_tempRoot, "EntityWarden", "Scripts", "entity-warden-runlist.jsonc")).ShouldBeTrue();
+        File.Exists(Path.Combine(_tempRoot, "EntityWarden", "Scripts", "migration-runlist.jsonc")).ShouldBeTrue();
         File.Exists(Path.Combine(_tempRoot, "entity-warden-config.json")).ShouldBeTrue();
 
         var props = File.ReadAllText(Path.Combine(_tempRoot, "Directory.Packages.props"));
@@ -196,5 +196,60 @@ public sealed class MigrateLegacyTests : IDisposable
         editorConfig.ShouldContain("dotnet_diagnostic.EW007.severity = warning");
         editorConfig.ShouldContain("dotnet_diagnostic.EWJP001.severity = error");
         editorConfig.ShouldContain("dotnet_diagnostic.EWSQL001.severity = suggestion");
+    }
+
+    [Fact]
+    public void Run_RewritesLegacyDbMigratorShellSymbols_AndHistoryTableName()
+    {
+        var csPath = Path.Combine(_tempRoot, "LegacySetup.cs");
+        File.WriteAllText(csPath, """
+            using SharpPersistence.Migrator;
+            using SharpPersistence.Migrator.Configuration;
+            using SharpPersistence.Migrator.Models;
+
+            namespace SampleApp;
+
+            public sealed class LegacyFactory : IDesignTimeDbMigratorFactory
+            {
+                public ValueTask ConfigureAsync(DbMigratorOptionsBuilder options, string[] args, CancellationToken ct = default)
+                {
+                    DbMigratorOptions? captured = options.Options;
+                    _ = captured;
+                    return ValueTask.CompletedTask;
+                }
+            }
+
+            public static class LegacyWiring
+            {
+                public const string HistoryTable = "__db_migrator_logs";
+
+                public static void Register(IServiceCollection services, DbMigratorModel model)
+                {
+                    services.AddDbMigrator(_ => { });
+                    _ = model;
+                }
+            }
+            """);
+
+        var report = LegacyMigrationEngine.Run(_tempRoot, "1.0.0", dryRun: false);
+        report.TotalChanges.ShouldBeGreaterThan(0);
+
+        var updated = File.ReadAllText(csPath);
+        updated.ShouldContain("IDesignTimeEntityWardenFactory");
+        updated.ShouldContain("EntityWardenOptionsBuilder");
+        updated.ShouldContain("EntityWardenOptions?");
+        updated.ShouldContain("EntityWardenModel");
+        updated.ShouldContain("services.AddEntityWarden(");
+        updated.ShouldContain("__entity_warden_migrations");
+
+        updated.ShouldNotContain("IDesignTimeDbMigratorFactory");
+        updated.ShouldNotContain("DbMigratorOptionsBuilder");
+        updated.ShouldNotContain("DbMigratorOptions");
+        updated.ShouldNotContain("DbMigratorModel");
+        updated.ShouldNotContain("AddDbMigrator");
+        updated.ShouldNotContain("__db_migrator_logs");
+
+        var secondReport = LegacyMigrationEngine.Run(_tempRoot, "1.0.0", dryRun: false);
+        secondReport.TotalChanges.ShouldBe(0);
     }
 }

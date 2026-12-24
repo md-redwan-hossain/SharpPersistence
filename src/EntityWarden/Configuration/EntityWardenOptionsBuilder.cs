@@ -2,11 +2,11 @@ using EntityWarden.Services;
 
 namespace EntityWarden;
 
-public class DbMigratorOptionsBuilder
+public class EntityWardenOptionsBuilder
 {
     internal sealed class BuilderState
     {
-        public DbMigratorOptions Options { get; } = new();
+        public EntityWardenOptions Options { get; } = new();
         public List<IEntityRegistry> Registries { get; } = [];
         public List<PropertyConventionRule> PropertyConventions { get; } = [];
         public List<EntityConventionRule> EntityConventions { get; } = [];
@@ -21,37 +21,37 @@ public class DbMigratorOptionsBuilder
 
     internal BuilderState State { get; }
 
-    internal DbMigratorOptionsBuilder()
+    internal EntityWardenOptionsBuilder()
     {
         State = new BuilderState();
     }
 
-    internal DbMigratorOptionsBuilder(BuilderState state)
+    internal EntityWardenOptionsBuilder(BuilderState state)
     {
         State = state;
     }
 
-    public DbMigratorOptionsBuilder UseNamingConvention(SqlIdentifierCase namingConvention)
+    public EntityWardenOptionsBuilder UseNamingConvention(SqlIdentifierCase namingConvention)
     {
         State.Options.IdentifierCase = namingConvention;
         State.IdentifierCaseExplicitlySet = true;
         return this;
     }
 
-    public DbMigratorOptionsBuilder PluralizeTableNames(bool pluralize = true)
+    public EntityWardenOptionsBuilder PluralizeTableNames(bool pluralize = true)
     {
         State.Options.PluralizeTableNames = pluralize;
         return this;
     }
 
-    public DbMigratorOptionsBuilder MapTableNames(Func<TableNameContext, string> mapper)
+    public EntityWardenOptionsBuilder MapTableNames(Func<TableNameContext, string> mapper)
     {
         ArgumentNullException.ThrowIfNull(mapper);
         State.TableNameConventions.Add(mapper);
         return this;
     }
 
-    public DbMigratorOptionsBuilder UseHistorySchema(string schema)
+    public EntityWardenOptionsBuilder UseHistorySchema(string schema)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(schema);
         State.Options.HistorySchema = schema.Trim();
@@ -59,20 +59,20 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
-    internal DbMigratorOptionsBuilder UseRootPath(string rootPath)
+    internal EntityWardenOptionsBuilder UseRootPath(string rootPath)
     {
         State.Options.RootPath = rootPath;
         return this;
     }
 
-    public DbMigratorOptionsBuilder UseCommandTimeout(int seconds)
+    public EntityWardenOptionsBuilder UseCommandTimeout(int seconds)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(seconds);
         State.Options.CommandTimeoutSeconds = seconds;
         return this;
     }
 
-    public DbMigratorOptionsBuilder ConfigureProperties<TProperty>(
+    public EntityWardenOptionsBuilder ConfigureProperties<TProperty>(
         ModelCreationPhase phase,
         Action<ColumnBuilder> configure)
     {
@@ -86,7 +86,7 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
-    public DbMigratorOptionsBuilder ConfigureEntities(
+    public EntityWardenOptionsBuilder ConfigureEntities(
         ModelCreationPhase phase,
         Action<EntityBuilder> configure)
     {
@@ -102,14 +102,14 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
-    public DbMigratorOptionsBuilder ReplaceEntityTypes(Action<EntityTypeReplacementBuilder> configure)
+    public EntityWardenOptionsBuilder ReplaceEntityTypes(Action<EntityTypeReplacementBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
         configure(new EntityTypeReplacementBuilder(State.EntityReplacements));
         return this;
     }
 
-    public DbMigratorOptionsBuilder ConfigureSqlExpressionBuilder(
+    public EntityWardenOptionsBuilder ConfigureSqlExpressionBuilder(
         Action<SqlExpressionBuilderOptionsBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
@@ -117,46 +117,46 @@ public class DbMigratorOptionsBuilder
         return this;
     }
 
-    public DbMigratorOptionsBuilder ConfigureMigrationExecution(Action<MigrationExecutionOptionsBuilder> configure)
+    public EntityWardenOptionsBuilder ConfigureMigrationExecution(Action<MigrationExecutionOptionsBuilder> configure)
     {
         ArgumentNullException.ThrowIfNull(configure);
         configure(new MigrationExecutionOptionsBuilder(State.Options.Execution));
         return this;
     }
 
-    public DbMigratorOptionsBuilder AllowMigrationUndoIf(Func<bool> predicate)
+    public EntityWardenOptionsBuilder AllowMigrationUndoIf(Func<bool> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
         State.Options.AllowMigrationUndoPredicate = _ => predicate();
         return this;
     }
 
-    public DbMigratorOptionsBuilder AllowMigrationUndoIf(Func<IServiceProvider, bool> predicate)
+    public EntityWardenOptionsBuilder AllowMigrationUndoIf(Func<IServiceProvider, bool> predicate)
     {
         ArgumentNullException.ThrowIfNull(predicate);
         State.Options.AllowMigrationUndoPredicate = predicate;
         return this;
     }
 
-    public DbMigratorOptionsBuilder AddRegistry<TRegistry>()
+    public EntityWardenOptionsBuilder AddRegistry<TRegistry>()
         where TRegistry : class, IEntityRegistry, new()
     {
         State.Registries.Add(new TRegistry());
         return this;
     }
 
-    internal DbMigratorOptionsBuilder AddRegistry(IEntityRegistry registry)
+    internal EntityWardenOptionsBuilder AddRegistry(IEntityRegistry registry)
     {
         State.Registries.Add(registry);
         return this;
     }
 
-    internal DbMigratorOptions Build()
+    internal EntityWardenOptions Build()
     {
         if (!State.DialectConfigured)
         {
             throw new InvalidOperationException(
-                "No database provider configured. Call a provider method such as UsePostgreSql(...) or UseOracle(...) inside AddDbMigrator.");
+                "No database provider configured. Call a provider method such as UsePostgreSql(...) or UseOracle(...) inside AddEntityWarden.");
         }
 
         if (State.Options.Execution.LockWaitTimeout is { } lockTimeout &&

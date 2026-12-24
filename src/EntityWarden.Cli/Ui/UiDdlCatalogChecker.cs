@@ -10,7 +10,7 @@ namespace EntityWarden.Cli.Ui;
 internal static class UiDdlCatalogChecker
 {
     public static async Task<UiDdlCheckResultDto> CheckSingleAsync(
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         MigrationConnectionOpener opener,
         UiDdlCheckRequestDto req,
         CancellationToken ct)
@@ -35,7 +35,7 @@ internal static class UiDdlCatalogChecker
     }
 
     public static async Task<UiScriptLiveCheckDto> CheckScriptAsync(
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         MigrationConnectionOpener opener,
         string scriptId,
         string sql,
@@ -95,7 +95,7 @@ internal static class UiDdlCatalogChecker
 
     internal static async Task<bool> CheckScriptAppliedAsync(
         DbConnection conn,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         Guid scriptId,
         CancellationToken ct)
     {

@@ -8,8 +8,8 @@ namespace EntityWarden.Cli.Ui;
 internal static class UiDryRunBuilder
 {
     public static UiDryRunDto Build(
-        IReadOnlyList<(string RegistryName, DbMigratorModel Model)> scannedRegistries,
-        DbMigratorOptions options)
+        IReadOnlyList<(string RegistryName, EntityWardenModel Model)> scannedRegistries,
+        EntityWardenOptions options)
     {
         var dialect = MigrationDialectRegistry.Get(options);
         var stateDir = new MigrationScriptStore(options).ResolveSnapshotDirectory();
@@ -28,7 +28,7 @@ internal static class UiDryRunBuilder
             (resolvedGlobalPath is not null || options.PostgreSql.Extensions.Count > 0 || options.PostgreSql.Enums.Count > 0))
         {
             var prevGlobalJson = resolvedGlobalPath is not null ? File.ReadAllText(resolvedGlobalPath) : null;
-            var globalModel = new DbMigratorModel
+            var globalModel = new EntityWardenModel
             {
                 Extensions = options.PostgreSql.Extensions.Count > 0 ? [.. options.PostgreSql.Extensions] : null,
                 Enums = options.PostgreSql.Enums.Count > 0 ? [.. options.PostgreSql.Enums] : null

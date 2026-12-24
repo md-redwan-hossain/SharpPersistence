@@ -72,7 +72,7 @@ public sealed class NamingAndTruncationTests
     [Fact]
     public void UseNamingConvention_And_PluralizeTableNames_ApplyGloballyWithoutOverridingExplicitToTable()
     {
-        var builder = new DbMigratorOptionsBuilder();
+        var builder = new EntityWardenOptionsBuilder();
         builder.UsePostgreSql();
         builder.UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames();

@@ -3,7 +3,7 @@ using EntityWarden;
 
 namespace EntityWarden.Services;
 
-internal sealed class DoctorWiringValidator(DbMigratorOptions options)
+internal sealed class DoctorWiringValidator(EntityWardenOptions options)
 {
     public List<DoctorCheckItem> Validate(string? registryFilter)
     {
@@ -24,7 +24,7 @@ internal sealed class DoctorWiringValidator(DbMigratorOptions options)
         {
             checks.Add(new DoctorCheckItem(
                 DoctorSeverity.Error,
-                "No database connection configured in AddDbMigrator.",
+                "No database connection configured in AddEntityWarden.",
                 Hint: "Call UsePostgreSql(() => new NpgsqlConnection(...)) or UseOracle(() => new OracleConnection(...))."));
         }
 
@@ -33,7 +33,7 @@ internal sealed class DoctorWiringValidator(DbMigratorOptions options)
             checks.Add(new DoctorCheckItem(
                 DoctorSeverity.Error,
                 "No IEntityRegistry instances are registered in DI.",
-                Hint: "Call AddRegistry<T>() or AddGeneratedEntityRegistries() inside AddDbMigrator."));
+                Hint: "Call AddRegistry<T>() or AddGeneratedEntityRegistries() inside AddEntityWarden."));
         }
         else
         {
@@ -50,7 +50,7 @@ internal sealed class DoctorWiringValidator(DbMigratorOptions options)
             checks.Add(new DoctorCheckItem(
                 DoctorSeverity.Error,
                 $"Registry '{registryFilter}' is not registered in DI.",
-                Hint: "Check the --registry name or register it inside AddDbMigrator."));
+                Hint: "Check the --registry name or register it inside AddEntityWarden."));
         }
 
         return checks;

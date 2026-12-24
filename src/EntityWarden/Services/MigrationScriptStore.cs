@@ -7,9 +7,9 @@ namespace EntityWarden.Services;
 
 internal sealed class MigrationScriptStore
 {
-    private readonly DbMigratorOptions _options;
+    private readonly EntityWardenOptions _options;
 
-    public MigrationScriptStore(DbMigratorOptions options)
+    public MigrationScriptStore(EntityWardenOptions options)
     {
         _options = options;
     }

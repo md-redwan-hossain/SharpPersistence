@@ -105,7 +105,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void ConfigureEntities_AppliesInterfaceFks_AllowsEntityOverride_AndSortsRegistries()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -187,7 +187,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void PostgresEnum_UsesConfiguredNamingConvention()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .HasPostgresEnum<PaymentMethod>();
@@ -226,7 +226,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void DoctorEntityValidator_SkipsPkWarningForExcluded_AndCatchesBrokenComputedColumn()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .AddRegistry<DoctorTestRegistry>();
@@ -307,7 +307,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void ConfigureEntities_AfterEntityConfig_AndRegistryConventions_ReadsAnnotationsAndOverridesProperties()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -390,7 +390,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void MapTableNames_TableNameContext_SupportsOpenGenerics_NamingConventionTransform_SchemaName_AndChaining()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UseOracle()
             .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
@@ -427,7 +427,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void EntityBuilder_ExposesNamingConvention_Transform_AndSatisfiesType()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UseOracle()
             .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)
@@ -506,7 +506,7 @@ public sealed class EntityConventionTests
     public void ConfigureEntities_ExposesIsExcludedFromMigrations_AndThrowsOnSamePhaseDuplicateCheckConstraint()
     {
         var seenExcluded = new Dictionary<string, bool>(StringComparer.Ordinal);
-        var optionsBuilder = new DbMigratorOptionsBuilder()
+        var optionsBuilder = new EntityWardenOptionsBuilder()
             .UsePostgreSql(static () => throw new NotSupportedException())
             .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
             {
@@ -540,7 +540,7 @@ public sealed class EntityConventionTests
         Assert.Single(Assert.Single(schema.Tables, t => t.EntityName.EndsWith(nameof(RegularTrackable))).CheckConstraints);
 
         // Same-phase duplicate HasCheckConstraint must throw
-        var dupBuilder = new DbMigratorOptionsBuilder()
+        var dupBuilder = new EntityWardenOptionsBuilder()
             .UsePostgreSql(static () => throw new NotSupportedException())
             .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
             {
@@ -567,7 +567,7 @@ public sealed class EntityConventionTests
         Assert.Contains("CK_DUP_SAME_PHASE", ex.Message);
 
         // Cross-phase override (Before -> After) must still succeed
-        var crossBuilder = new DbMigratorOptionsBuilder()
+        var crossBuilder = new EntityWardenOptionsBuilder()
             .UsePostgreSql(static () => throw new NotSupportedException())
             .ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
                 m.Entity<RegularTrackable>(e => e.HasCheckConstraint("CK_OVERRIDE_OK", "1 = 1")))
@@ -604,7 +604,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void ConfigureEntities_SeparateRuleInSamePhase_CanOverrideGlobalCheckConstraint()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder()
+        var optionsBuilder = new EntityWardenOptionsBuilder()
             .UsePostgreSql(static () => throw new NotSupportedException())
             .ConfigureEntities(ModelCreationPhase.AfterEntityConfigClass, m =>
                 m.Entity<RegularTrackable>(e => e.HasCheckConstraint("CK_GLOBAL_VS_REGISTRY", "1 = 1")))
@@ -658,7 +658,7 @@ public sealed class EntityConventionTests
     [Fact]
     public void Map_DirectConfigClassAndReadOnlySemantics_WorkForGeneratedAndHandWrittenRegistries()
     {
-        var opts = new DbMigratorOptionsBuilder()
+        var opts = new EntityWardenOptionsBuilder()
             .UsePostgreSql(static () => throw new NotSupportedException())
             .AddRegistry<DirectMapRegistry>()
             .Build();
@@ -688,7 +688,7 @@ public sealed class EntityConventionTests
         Assert.True(reg.IsReadOnly);
         Assert.Equal(typeof(DirectMappedEntityConfig), reg.ConfigType);
 
-        var opts = new DbMigratorOptionsBuilder()
+        var opts = new EntityWardenOptionsBuilder()
             .UsePostgreSql(static () => throw new NotSupportedException())
             .AddRegistry<ExplicitReadOnlyOverrideRegistry>()
             .Build();

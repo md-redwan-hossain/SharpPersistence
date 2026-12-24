@@ -19,7 +19,7 @@ internal sealed record RunlistSyncResult(
 
 internal sealed class MigrationRunlistManager
 {
-    private const string OverridesJsonFallbackFileName = "entity-warden-runlist.overrides.json";
+    private const string OverridesJsonFallbackFileName = "migration-runlist.overrides.json";
 
     private static readonly JsonSerializerOptions ReadJsoncOptions = new()
     {
@@ -27,10 +27,10 @@ internal sealed class MigrationRunlistManager
         AllowTrailingCommas = true
     };
 
-    private readonly DbMigratorOptions _options;
+    private readonly EntityWardenOptions _options;
     private readonly MigrationScriptStore _scriptStore;
 
-    public MigrationRunlistManager(DbMigratorOptions options, MigrationScriptStore scriptStore)
+    public MigrationRunlistManager(EntityWardenOptions options, MigrationScriptStore scriptStore)
     {
         _options = options;
         _scriptStore = scriptStore;

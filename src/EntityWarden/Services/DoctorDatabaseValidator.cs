@@ -6,7 +6,7 @@ using EntityWarden.Dialects;
 namespace EntityWarden.Services;
 
 internal sealed class DoctorDatabaseValidator(
-    DbMigratorOptions options,
+    EntityWardenOptions options,
     IMigrationDialect dialect,
     MigrationConnectionOpener connectionOpener,
     MigrationScriptStore scriptStore,
@@ -17,7 +17,7 @@ internal sealed class DoctorDatabaseValidator(
         string? registryFilter,
         bool hasSchemaErrors,
         CancellationToken ct,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels = null,
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)>? preScannedModels = null,
         IReadOnlyList<(Guid ScriptId, string RegistryName, string ScriptName, string FullPath)>? preDiscoveredScripts = null,
         bool includeInvalidRoutineDetails = true)
     {
@@ -226,7 +226,7 @@ internal sealed class DoctorDatabaseValidator(
     private async Task CheckLiveSchemaSyncAsync(
         DbConnection conn,
         string? registryFilter,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels,
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)>? preScannedModels,
         List<DoctorCheckItem> checks,
         CancellationToken ct)
     {
@@ -270,9 +270,9 @@ internal sealed class DoctorDatabaseValidator(
     }
 
     internal static List<string> ExtractSchemasForRoutineCheck(
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         string? registryFilter,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels)
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)>? preScannedModels)
     {
         var models = preScannedModels ?? RegistryDependencyResolver.SortAndScanTopologically(options);
         var filtered = string.IsNullOrWhiteSpace(registryFilter)
@@ -342,7 +342,7 @@ internal sealed class DoctorDatabaseValidator(
     private async Task<InvalidRoutineSummary?> CheckInvalidRoutinesAsync(
         DbConnection conn,
         string? registryFilter,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedModels,
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)>? preScannedModels,
         bool includeDetails,
         List<DoctorCheckItem> checks,
         CancellationToken ct)

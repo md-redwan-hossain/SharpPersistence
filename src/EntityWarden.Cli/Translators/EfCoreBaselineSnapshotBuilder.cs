@@ -224,7 +224,7 @@ internal static class EfCoreBaselineSnapshotBuilder
             }
         }
 
-        var registrySchemas = new List<(string RegistryName, DbMigratorModel Schema)>(targets.Count);
+        var registrySchemas = new List<(string RegistryName, EntityWardenModel Schema)>(targets.Count);
         for (var i = 0; i < targets.Count; i++)
         {
             var (registry, currentSchema) = targets[i];
@@ -257,7 +257,7 @@ internal static class EfCoreBaselineSnapshotBuilder
 
             registrySchemas.Add((
                 registryName,
-                new DbMigratorModel
+                new EntityWardenModel
                 {
                     Dialect = dialect,
                     Tables = targetEfTables[i],
@@ -265,10 +265,10 @@ internal static class EfCoreBaselineSnapshotBuilder
                 }));
         }
 
-        DbMigratorModel? globalSchema = null;
+        EntityWardenModel? globalSchema = null;
         if (dialect == SqlDialect.PostgreSql && (efExtensionsByName.Count > 0 || efEnumsByKey.Count > 0))
         {
-            globalSchema = new DbMigratorModel
+            globalSchema = new EntityWardenModel
             {
                 Dialect = dialect,
                 Extensions = efExtensionsByName.Count > 0 ? [.. efExtensionsByName.Values] : null,
@@ -289,7 +289,7 @@ internal static class EfCoreBaselineSnapshotBuilder
         return new EfBaselineBuildResult(results, warnings, sourceMigrations);
     }
 
-    internal static DbMigratorModel ExtractFromTargetModel(
+    internal static EntityWardenModel ExtractFromTargetModel(
         object targetModel,
         Assembly relationalAssembly,
         SqlDialect sqlDialect,
@@ -297,7 +297,7 @@ internal static class EfCoreBaselineSnapshotBuilder
     {
         var ext = new EfRelationalReflection(relationalAssembly);
         var (modelIdentityStrategy, _) = EfCoreMigrationTranslator.ExtractIdentity(targetModel);
-        var model = new DbMigratorModel { Dialect = sqlDialect };
+        var model = new EntityWardenModel { Dialect = sqlDialect };
 
         // Group mapped entity types by normalized (Schema, TableName) to handle OwnsOne, table splitting, and TPH.
         var tableGroups = new Dictionary<ObjectKey, List<(object EntityType, string TableName, string? Schema)>>();
@@ -724,7 +724,7 @@ internal static class EfCoreBaselineSnapshotBuilder
         return sequences;
     }
 
-    private static void ExtractPostgresGlobalObjects(object targetModel, DbMigratorModel model)
+    private static void ExtractPostgresGlobalObjects(object targetModel, EntityWardenModel model)
     {
         var extensions = new List<PostgresExtensionSchema>();
         var enums = new List<PostgresEnumSchema>();
@@ -810,7 +810,7 @@ internal static class EfCoreBaselineSnapshotBuilder
         return (string.IsNullOrWhiteSpace(schema) ? null : schema, name);
     }
 
-    private static Dictionary<string, PostgresEnumSchema>? BuildEnumLookup(DbMigratorOptions options)
+    private static Dictionary<string, PostgresEnumSchema>? BuildEnumLookup(EntityWardenOptions options)
     {
         if (options.Dialect != SqlDialect.PostgreSql || options.PostgreSql.Enums.Count == 0)
         {

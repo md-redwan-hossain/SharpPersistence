@@ -43,22 +43,22 @@ public sealed class CliChecksumTests : IDisposable
     public void BuildUpdateChecksumSql_PostgreSql_UsesHyphenatedUuidAndSchema()
     {
         var id = Guid.Parse("01a0e3f2-cb98-7684-960b-99adaa91e2ec");
-        var options = new DbMigratorOptions { Dialect = SqlDialect.PostgreSql, HistorySchema = "public" };
+        var options = new EntityWardenOptions { Dialect = SqlDialect.PostgreSql, HistorySchema = "public" };
 
         var sql = MigrationDialectRegistry.Get(options).BuildUpdateChecksumSql(options, id, "abc123");
 
-        sql.ShouldBe("""UPDATE "public"."__entity_warden_logs" SET "checksum_sha256" = 'abc123' WHERE "script_id" = '01a0e3f2-cb98-7684-960b-99adaa91e2ec';""");
+        sql.ShouldBe("""UPDATE "public"."__entity_warden_migrations" SET "checksum_sha256" = 'abc123' WHERE "script_id" = '01a0e3f2-cb98-7684-960b-99adaa91e2ec';""");
     }
 
     [Fact]
     public void BuildUpdateChecksumSql_Oracle_Uses32CharHexAndNormalizedSchema()
     {
         var id = Guid.Parse("01a0e3f2-cb98-7684-960b-99adaa91e2ec");
-        var options = new DbMigratorOptions { Dialect = SqlDialect.Oracle, HistorySchema = "APP_OWNER" };
+        var options = new EntityWardenOptions { Dialect = SqlDialect.Oracle, HistorySchema = "APP_OWNER" };
 
         var sql = MigrationDialectRegistry.Get(options).BuildUpdateChecksumSql(options, id, "def456");
 
-        sql.ShouldBe("""UPDATE "APP_OWNER"."__entity_warden_logs" SET "checksum_sha256" = 'def456' WHERE "script_id" = '01a0e3f2cb987684960b99adaa91e2ec';""");
+        sql.ShouldBe("""UPDATE "APP_OWNER"."__entity_warden_migrations" SET "checksum_sha256" = 'def456' WHERE "script_id" = '01a0e3f2cb987684960b99adaa91e2ec';""");
     }
 
     [Fact]
@@ -75,7 +75,7 @@ public sealed class CliChecksumTests : IDisposable
         var expectedHash1 = await MigrationScriptStore.ComputeFileSha256Async(script1Path, ct);
         var expectedHash2 = await MigrationScriptStore.ComputeFileSha256Async(script2Path, ct);
 
-        var store = new MigrationScriptStore(new DbMigratorOptions { RootPath = _tempDir });
+        var store = new MigrationScriptStore(new EntityWardenOptions { RootPath = _tempDir });
         var applied = new List<AppliedMigrationRecord>
         {
             new(id1, Path.GetFileName(script1Path), "stale_hash_value", DateTimeOffset.UtcNow)
@@ -104,7 +104,7 @@ public sealed class CliChecksumTests : IDisposable
     public void StatusCommand_RenderStatus_WithMismatchAndShowChecksums_RendersHashesAndUpdateSql()
     {
         var id = Guid.Parse("01a0e3f2-cb98-7684-960b-99adaa91e2ec");
-        var options = new DbMigratorOptions { Dialect = SqlDialect.PostgreSql, HistorySchema = "public" };
+        var options = new EntityWardenOptions { Dialect = SqlDialect.PostgreSql, HistorySchema = "public" };
         var dialect = MigrationDialectRegistry.Get(options);
         var statuses = new List<MigrationStatusItem>
         {
@@ -125,7 +125,7 @@ public sealed class CliChecksumTests : IDisposable
         rendered.ShouldContain("Disk Hash:");
         rendered.ShouldContain("newhash");
         rendered.ShouldContain("Update SQL:");
-        rendered.ShouldContain("""UPDATE "public"."__entity_warden_logs" SET "checksum_sha256" = 'newhash' WHERE "script_id" = '01a0e3f2-cb98-7684-960b-99adaa91e2ec';""");
+        rendered.ShouldContain("""UPDATE "public"."__entity_warden_migrations" SET "checksum_sha256" = 'newhash' WHERE "script_id" = '01a0e3f2-cb98-7684-960b-99adaa91e2ec';""");
     }
 
     [Fact]
@@ -138,7 +138,7 @@ public sealed class CliChecksumTests : IDisposable
         await File.WriteAllTextAsync(scriptPath, "SELECT 1;\n", ct);
         var expectedHash = await MigrationScriptStore.ComputeFileSha256Async(scriptPath, ct);
 
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             RootPath = _tempDir,
             Dialect = SqlDialect.PostgreSql,
@@ -165,7 +165,7 @@ public sealed class CliChecksumTests : IDisposable
         var hitOutput = hitWriter.ToString();
         hitCode.ShouldBe(0);
         hitOutput.ShouldContain(expectedHash);
-        hitOutput.ShouldContain($"""UPDATE "public"."__entity_warden_logs" SET "checksum_sha256" = '{expectedHash}' WHERE "script_id" = '01a0e3f2-cb98-7684-960b-99adaa91e2ec';""");
+        hitOutput.ShouldContain($"""UPDATE "public"."__entity_warden_migrations" SET "checksum_sha256" = '{expectedHash}' WHERE "script_id" = '01a0e3f2-cb98-7684-960b-99adaa91e2ec';""");
 
         missCode.ShouldBe(1);
         missWriter.ToString().ShouldContain("does_not_exist");

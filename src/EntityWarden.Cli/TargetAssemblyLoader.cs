@@ -81,9 +81,9 @@ internal static class TargetAssemblyLoader
             return (loadContext, primary);
         });
 
-        // Tier 1: Optional IDesignTimeDbMigratorFactory fallback (for class libraries or custom offline config)
+        // Tier 1: Optional IDesignTimeEntityWardenFactory fallback (for class libraries or custom offline config)
         var factoryType = DoctorWiringValidator.GetLoadableTypes(primaryAssembly)
-            .FirstOrDefault(t => !t.IsAbstract && !t.IsInterface && typeof(IDesignTimeDbMigratorFactory).IsAssignableFrom(t));
+            .FirstOrDefault(t => !t.IsAbstract && !t.IsInterface && typeof(IDesignTimeEntityWardenFactory).IsAssignableFrom(t));
 
         if (factoryType is not null)
         {
@@ -96,20 +96,20 @@ internal static class TargetAssemblyLoader
                     await BootstrapGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                     var prevBaseDir = AppContext.GetData("APP_CONTEXT_BASE_DIRECTORY") as string;
                     AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", assemblyDir);
-                    IDesignTimeDbMigratorFactory? designFactory = null;
+                    IDesignTimeEntityWardenFactory? designFactory = null;
                     ServiceProvider? sp = null;
                     try
                     {
                         using var _ = alc.EnterContextualReflection();
-                        designFactory = (IDesignTimeDbMigratorFactory)Activator.CreateInstance(factoryType)!;
-                        var optionsBuilder = new DbMigratorOptionsBuilder();
+                        designFactory = (IDesignTimeEntityWardenFactory)Activator.CreateInstance(factoryType)!;
+                        var optionsBuilder = new EntityWardenOptionsBuilder();
                         optionsBuilder.UseRootPath(outputRoot);
                         await designFactory
                             .ConfigureAsync(optionsBuilder, Environment.GetCommandLineArgs(), cancellationToken)
                             .ConfigureAwait(false);
 
                         var services = new ServiceCollection();
-                        services.AddDbMigrator(optionsBuilder);
+                        services.AddEntityWarden(optionsBuilder);
 
                         sp = services.BuildServiceProvider();
                         var mgr = (DbMigrator)sp.GetRequiredService<IDbMigrator>();
@@ -164,9 +164,9 @@ internal static class TargetAssemblyLoader
             hostManager = host.Services.GetService<IDbMigrator>() as DbMigrator
                 ?? throw new InvalidOperationException(
                     $"'{primaryAssembly.GetName().Name}' built an IHost, but IDbMigrator is not registered in DI. " +
-                    "Call builder.Services.AddDbMigrator(...) in Program.cs or add an IDesignTimeDbMigratorFactory.");
+                    "Call builder.Services.AddEntityWarden(...) in Program.cs or add an IDesignTimeEntityWardenFactory.");
 
-            var options = host.Services.GetRequiredService<DbMigratorOptions>();
+            var options = host.Services.GetRequiredService<EntityWardenOptions>();
             if (string.IsNullOrWhiteSpace(options.RootPath))
             {
                 options.OverrideRootPath(outputRoot);
@@ -248,7 +248,7 @@ internal static class TargetAssemblyLoader
     {
         var entryPoint = primaryAssembly.EntryPoint
             ?? throw new InvalidOperationException(
-                $"'{primaryAssembly.GetName().Name}' has no entry point (Program.Main) and no IDesignTimeDbMigratorFactory was found.");
+                $"'{primaryAssembly.GetName().Name}' has no entry point (Program.Main) and no IDesignTimeEntityWardenFactory was found.");
 
         IHost? capturedHost = null;
         using var observer = new HostBuiltObserver(host =>
@@ -292,7 +292,7 @@ internal static class TargetAssemblyLoader
 
         return capturedHost ?? throw new InvalidOperationException(
             $"Could not capture IHost from '{primaryAssembly.GetName().Name}'. " +
-            "Ensure Program.cs uses WebApplication.CreateBuilder / Host.CreateApplicationBuilder, or implement IDesignTimeDbMigratorFactory.");
+            "Ensure Program.cs uses WebApplication.CreateBuilder / Host.CreateApplicationBuilder, or implement IDesignTimeEntityWardenFactory.");
     }
 
     private sealed class HostBuiltObserver : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable

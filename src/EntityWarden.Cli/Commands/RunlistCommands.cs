@@ -203,7 +203,7 @@ internal sealed class RunlistSyncCommand : AsyncCommand<RunlistSyncSettings>
             if (result.StaleOverrideIds is { Count: > 0 })
             {
                 AnsiConsole.MarkupLine(
-                    $"[yellow]Warning:[/] entity-warden-runlist.overrides.jsonc still references {result.StaleOverrideIds.Count} missing script ID(s): " +
+                    $"[yellow]Warning:[/] migration-runlist.overrides.jsonc still references {result.StaleOverrideIds.Count} missing script ID(s): " +
                     $"{string.Join(", ", result.StaleOverrideIds.Select(static id => id.ToString("N")))}. Remove them from the overrides file.");
             }
 

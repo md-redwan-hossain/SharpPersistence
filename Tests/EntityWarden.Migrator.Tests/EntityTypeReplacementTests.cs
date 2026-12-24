@@ -85,7 +85,7 @@ public sealed class EntityTypeReplacementTests
     [Fact]
     public void ReplaceEntityTypes_ResolvesCrossAndOwningModuleFks_AndSortsRegistries()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -144,7 +144,7 @@ public sealed class EntityTypeReplacementTests
     [Fact]
     public void ExcludedExternalEntityFallback_OrdersOwningRegistryBeforeDependent_WithoutReplaceEntityTypes()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -177,7 +177,7 @@ public sealed class EntityTypeReplacementTests
     [Fact]
     public void EntityTypeReplacementBuilder_ThrowsWhenReplacingTypeWithItself()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         Assert.Throws<ArgumentException>(() =>
             optionsBuilder.ReplaceEntityTypes(r => r.Replace<User, User>()));
     }
@@ -185,7 +185,7 @@ public sealed class EntityTypeReplacementTests
     [Fact]
     public void DoctorCrossRegistryValidator_FlagsChainedUnregisteredAndExcludedReplacementTargets()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .ReplaceEntityTypes(r =>
@@ -234,7 +234,7 @@ public sealed class EntityTypeReplacementTests
             File.WriteAllText(Path.Combine(accessDir, "20261124000001_Initial.sql"), "BEGIN;\nCOMMIT;\n");
             File.WriteAllText(Path.Combine(billingDir, "20261124000001_Initial.sql"), "BEGIN;\nCOMMIT;\n");
 
-            var optionsBuilder = new DbMigratorOptionsBuilder();
+            var optionsBuilder = new EntityWardenOptionsBuilder();
             optionsBuilder
                 .UsePostgreSql()
                 .UseRootPath(tempRoot)
@@ -339,7 +339,7 @@ public sealed class EntityTypeReplacementTests
     [Fact]
     public void EfCoreModelBridge_MapsReplacedProjectionToOwningTableAndSubsetColumns()
     {
-        var migratorOptions = new DbMigratorOptionsBuilder()
+        var migratorOptions = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()
@@ -396,7 +396,7 @@ public sealed class EntityTypeReplacementTests
     [Fact]
     public void EfCoreModelBridge_SkipsIncompatibleValueConverterOnTwin_AndIgnoresUnboundReplacedNavigation()
     {
-        var migratorOptions = new DbMigratorOptionsBuilder()
+        var migratorOptions = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()
@@ -457,7 +457,7 @@ public sealed class EntityTypeReplacementTests
     [Fact]
     public void EfCoreModelBridge_ThrowsClearError_WhenOwningEntityAndReplacedTwinOrTwoKeyedTwinsShareDbContext()
     {
-        var migratorOptions = new DbMigratorOptionsBuilder()
+        var migratorOptions = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()
@@ -523,7 +523,7 @@ public sealed class EntityTypeReplacementTests
     [Fact]
     public void EfCoreModelBridge_ConfiguresForeignKeyToIncludedReplacedTwin_WithoutShadowFkProperty()
     {
-        var migratorOptions = new DbMigratorOptionsBuilder()
+        var migratorOptions = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .PluralizeTableNames()

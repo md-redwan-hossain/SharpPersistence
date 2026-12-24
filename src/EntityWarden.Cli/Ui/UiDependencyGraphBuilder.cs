@@ -5,8 +5,8 @@ namespace EntityWarden.Cli.Ui;
 internal static class UiDependencyGraphBuilder
 {
     public static UiDependenciesDto Build(
-        IReadOnlyList<(string RegistryName, DbMigratorModel Model)> scannedRegistries,
-        DbMigratorOptions options)
+        IReadOnlyList<(string RegistryName, EntityWardenModel Model)> scannedRegistries,
+        EntityWardenOptions options)
     {
         var ownerByTable = new Dictionary<string, (string Registry, TableSchema Table)>(StringComparer.OrdinalIgnoreCase);
         var ownerByEntity = new Dictionary<string, (string Registry, TableSchema Table)>(StringComparer.OrdinalIgnoreCase);

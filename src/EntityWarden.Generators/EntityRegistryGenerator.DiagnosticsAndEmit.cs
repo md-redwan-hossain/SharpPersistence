@@ -508,8 +508,8 @@ public sealed partial class EntityRegistryGenerator
         sb.AppendLine();
         sb.AppendLine("public static class GeneratedEntityRegistryExtensions");
         sb.AppendLine("{");
-        sb.AppendLine("    public static global::EntityWarden.DbMigratorOptionsBuilder AddGeneratedEntityRegistries(");
-        sb.AppendLine("        this global::EntityWarden.DbMigratorOptionsBuilder builder)");
+        sb.AppendLine("    public static global::EntityWarden.EntityWardenOptionsBuilder AddGeneratedEntityRegistries(");
+        sb.AppendLine("        this global::EntityWarden.EntityWardenOptionsBuilder builder)");
         sb.AppendLine("    {");
 
         foreach (var regFullName in model.AllRegistryFullNames)

@@ -47,8 +47,8 @@ entity-warden ef translate-migrations --source-path src/Modules/SalesModule/Migr
 
 ::: important User Responsibilities for Legacy EF Migrations
 * **Translate legacy scripts first:** Run `ef translate-migrations` at the very start of your migration to `EntityWarden`, before generating any new `EntityWarden` scripts.
-* **Translate multi-`DbContext` projects in dependency order:** Each invocation appends to `entity-warden-runlist.jsonc` in order. It is your responsibility to run `ef translate-migrations` for parent/shared `DbContext` projects before dependent ones (and use `entity-warden-runlist.overrides.jsonc` + `entity-warden doctor --runlist` for any interleaved cross-`DbContext` dependencies).
-* **Review and fix translated SQL before syncing or migrating:** Translating and verifying historical scripts is your responsibility. If any translated script contains skipped/custom EF operations (`-- Unsupported EF Core operation skipped`) or provider-specific quirks, edit the `.sql` file(s) under `EntityWarden/Scripts/_translated/<DbContextName>/` and verify them **before** running `ef sync-history` or `migrate` (since both lock in each file's SHA-256 checksum in `__entity_warden_logs`).
+* **Translate multi-`DbContext` projects in dependency order:** Each invocation appends to `migration-runlist.jsonc` in order. It is your responsibility to run `ef translate-migrations` for parent/shared `DbContext` projects before dependent ones (and use `migration-runlist.overrides.jsonc` + `entity-warden doctor --runlist` for any interleaved cross-`DbContext` dependencies).
+* **Review and fix translated SQL before syncing or migrating:** Translating and verifying historical scripts is your responsibility. If any translated script contains skipped/custom EF operations (`-- Unsupported EF Core operation skipped`) or provider-specific quirks, edit the `.sql` file(s) under `EntityWarden/Scripts/_translated/<DbContextName>/` and verify them **before** running `ef sync-history` or `migrate` (since both lock in each file's SHA-256 checksum in `__entity_warden_migrations`).
 :::
 
 ## Step 3: Sync `__EFMigrationsHistory`
@@ -57,16 +57,16 @@ entity-warden ef translate-migrations --source-path src/Modules/SalesModule/Migr
 
 ### Why It's Needed
 
-After Step 2, your historical migrations live as `.sql` files in `EntityWarden/Scripts/_translated/` and are listed in `entity-warden-runlist.jsonc`:
+After Step 2, your historical migrations live as `.sql` files in `EntityWarden/Scripts/_translated/` and are listed in `migration-runlist.jsonc`:
 
 * **Brand-new empty databases** (fresh dev machines, CI test databases, new tenants) need those `_translated/*.sql` scripts to **actually run** during `entity-warden migrate` to build the schema from scratch.
-* **Existing databases** (dev, staging, production) already have those tables and columns because EF Core ran them earlier and recorded their IDs in `__EFMigrationsHistory`—but `EntityWarden`'s own history table (`__entity_warden_logs`) is still empty. Without `ef sync-history`, `entity-warden migrate` would treat all `_translated/*.sql` scripts as pending and try to execute them again.
+* **Existing databases** (dev, staging, production) already have those tables and columns because EF Core ran them earlier and recorded their IDs in `__EFMigrationsHistory`—but `EntityWarden`'s own history table (`__entity_warden_migrations`) is still empty. Without `ef sync-history`, `entity-warden migrate` would treat all `_translated/*.sql` scripts as pending and try to execute them again.
 
 ### What `ef sync-history` Does
 
 1. **Auto-discovers EF Core history tables** across all user schemas (`__EFMigrationsHistory` and `__ef_migrations_history`, matching both `MigrationId` and `migration_id` columns—ideal for multi-schema modular monoliths).
 2. **Matches each applied EF Core `MigrationId`** to the corresponding translated file in `EntityWarden/Scripts/_translated/<DbContextName>/`. If the same `MigrationId` exists in multiple `_translated/<DbContextName>/` folders, `ef sync-history` refuses to mark all of them applied blindly and asks you to pass `--schema` or `--ef-history-table` to disambiguate.
-3. **Records each match in `__entity_warden_logs`** with its script ID and SHA-256 checksum **without executing any SQL**.
+3. **Records each match in `__entity_warden_migrations`** with its script ID and SHA-256 checksum **without executing any SQL**.
 
 > **Config translator highlights (`ef translate-configs`):** Automatically rewrites legacy `SqlCheckConstraintGenerator` calls—including fluent `cc.Case().When(...).EndWithElse(...)` chains into type-safe `expr.If(...).Then(...)` / `expr.And` / `expr.Or` predicates—and strips redundant `.ToString()` calls inside `In`/`NotIn`/comparisons for non-`string` entity properties (such as `char` or enums) while preserving `.ToString()` on `string` columns.
 
@@ -76,7 +76,7 @@ Once synced, `entity-warden migrate` skips those historical `_translated/*.sql` 
 # Preview which _translated scripts will be marked as applied (no DB writes)
 entity-warden ef sync-history --project src/EntityWarden/EntityWarden.csproj --dry-run
 
-# Sync EF Core history into __entity_warden_logs
+# Sync EF Core history into __entity_warden_migrations
 entity-warden ef sync-history --project src/EntityWarden/EntityWarden.csproj
 
 # Optional: restrict to a single schema or specify a custom EF Core history table name

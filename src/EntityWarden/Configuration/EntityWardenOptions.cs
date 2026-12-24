@@ -7,7 +7,7 @@ internal sealed record PropertyConventionRule(ModelCreationPhase Phase, Type Tar
 
 internal sealed record EntityConventionRule(ModelCreationPhase Phase, Action<TableDefinition> Apply);
 
-internal sealed class DbMigratorOptions
+internal sealed class EntityWardenOptions
 {
     public SqlDialect Dialect { get; internal set; }
     public SqlIdentifierCase IdentifierCase { get; internal set; }
@@ -33,7 +33,7 @@ internal sealed class DbMigratorOptions
     public bool IsMigrationUndoAllowed(IServiceProvider serviceProvider) =>
         AllowMigrationUndoPredicate is not null && AllowMigrationUndoPredicate(serviceProvider);
 
-    internal DbMigratorModel BuildModel()
+    internal EntityWardenModel BuildModel()
     {
         var schema = SchemaScanner.ScanRegistries(
             Dialect,

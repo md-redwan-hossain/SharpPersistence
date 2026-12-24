@@ -121,7 +121,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
                     {
                         context.RegisterCodeFix(
                             CodeAction.Create(
-                                title: "Add DbMigratorModel parameter and field",
+                                title: "Add EntityWardenModel parameter and field",
                                 createChangedDocument: ct => AddDatabaseModelWiringAsync(context.Document, wiringClass, ct),
                                 equivalenceKey: $"{DiagnosticIds.DbContextMissingSchemaWiring}_AddDatabaseModelWiring"),
                             diagnostic);
@@ -294,7 +294,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var dbModelType = SyntaxFactory.ParseTypeName(KnownNames.Types.DbMigratorModel);
+        var dbModelType = SyntaxFactory.ParseTypeName(KnownNames.Types.EntityWardenModel);
         var updated = classDecl;
         if (updated.ParameterList is { } primaryParams)
         {
@@ -327,7 +327,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             }
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel} = {paramName};")!;
+                $"private readonly {KnownNames.Types.EntityWardenModel} {KnownNames.Fields.DbModel} = {paramName};")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
         else if (updated.Members.OfType<ConstructorDeclarationSyntax>().Where(c => !c.Modifiers.Any(SyntaxKind.StaticKeyword)).ToList() is { Count: > 0 } ctors)
@@ -400,7 +400,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             });
 
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel};")!;
+                $"private readonly {KnownNames.Types.EntityWardenModel} {KnownNames.Fields.DbModel};")!;
             updated = updated.WithMembers(updated.Members.Insert(0, field));
         }
         else
@@ -415,7 +415,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
             var param = CreateDbModelParameter(dbModelType, "schema");
             updated = CodeFixSyntaxHelpers.EnsureBracedBody(updated);
             var field = (FieldDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(
-                $"private readonly {KnownNames.Types.DbMigratorModel} {KnownNames.Fields.DbModel};")!;
+                $"private readonly {KnownNames.Types.EntityWardenModel} {KnownNames.Fields.DbModel};")!;
             var assign = SyntaxFactory.ParseStatement($"{KnownNames.Fields.DbModel} = schema;");
             var newCtor = SyntaxFactory.ConstructorDeclaration(updated.Identifier.WithoutTrivia())
                 .AddModifiers(SyntaxFactory.Token(SyntaxKind.PublicKeyword))
@@ -451,7 +451,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
 
         // Only safe to convert to partial void OnModelCreatingPartial if the generator will emit
         // the defining partial declaration (requires either no explicit constructor with a compatible
-        // base constructor, or an accessible DbMigratorModel member / primary constructor parameter).
+        // base constructor, or an accessible EntityWardenModel member / primary constructor parameter).
         var hasExplicitCtor = symbol.InstanceConstructors.Any(static c => !c.IsImplicitlyDeclared);
         if (!hasExplicitCtor)
         {
@@ -459,7 +459,7 @@ public sealed class DbContextBindingCodeFixProvider : CodeFixProvider
         }
 
         var dbModelSymbol = compilation.GetTypeByMetadataName(
-            $"{KnownNames.Namespaces.EntityWarden}.{KnownNames.Types.DbMigratorModel}");
+            $"{KnownNames.Namespaces.EntityWarden}.{KnownNames.Types.EntityWardenModel}");
         if (dbModelSymbol is null)
         {
             return false;

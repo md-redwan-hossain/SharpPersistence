@@ -11,7 +11,7 @@ using EntityWarden;
 Register PostgreSQL extensions and enums inside `UsePostgreSql(...)`:
 
 ```csharp
-builder.Services.AddDbMigrator(opt =>
+builder.Services.AddEntityWarden(opt =>
 {
     opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
         .HasPostgresExtension("btree_gist")
@@ -146,7 +146,7 @@ builder.HasIndex(x => new { x.TenantId, x.Email })
 Before applying pending scripts, `entity-warden migrate` (and `entity-warden doctor --check-db`) inspects the pending SQL—including statements inside `DO $$ ... $$` blocks—and verifies required PostgreSQL privileges via read-only catalog checks:
 
 - **Database & schemas**: `CREATE` on the current database when scripts create schemas; `CREATE` (and `USAGE` for referenced schemas) on target schemas for tables, indexes, sequences, types, views, functions, and procedures.
-- **History table**: `SELECT` and `INSERT` on an existing `__entity_warden_logs` table (or `CREATE` on the history schema when it does not exist yet).
+- **History table**: `SELECT` and `INSERT` on an existing `__entity_warden_migrations` table (or `CREATE` on the history schema when it does not exist yet).
 - **Existing tables**: table ownership (or superuser / owning role membership) for `ALTER TABLE` / `DROP TABLE` / `CREATE INDEX` / `DROP INDEX`, plus `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, or `SELECT` privileges when pending scripts run DML on existing tables.
 - **Extensions**: superuser or trusted-extension eligibility when scripts run `CREATE EXTENSION`.
 

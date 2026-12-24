@@ -13,7 +13,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public void Extractor_ParsesPostgresDdlAndHandWrittenSql_WithDeduplication()
     {
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.PostgreSql,
             HistorySchema = "public"
@@ -63,7 +63,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public void Extractor_UnwrapsOracleExecuteImmediateBlocks()
     {
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle
         };
@@ -102,7 +102,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public void Extractor_IgnoresDdlKeywordsInsideStringLiterals_AndPairsFkPerStatement()
     {
-        var options = new DbMigratorOptions { Dialect = SqlDialect.PostgreSql };
+        var options = new EntityWardenOptions { Dialect = SqlDialect.PostgreSql };
         var dialect = MigrationDialectRegistry.Get(options);
 
         var sql = """
@@ -148,7 +148,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OraclePermissionChecker_FlagsMissingSchemaPrivsQuotaAndDirectReferences()
     {
-        var req = new DatabasePermissionRequirements { HistoryTableName = "__entity_warden_logs" };
+        var req = new DatabasePermissionRequirements { HistoryTableName = "__entity_warden_migrations" };
         req.SchemasTouched.Add("BILLING");
         req.SchemasTouched.Add("CORE");
         req.TableCreateSchemas.Add("BILLING");
@@ -183,7 +183,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OraclePermissionChecker_FlagsMissingVParameterPrivilege()
     {
-        var req = new DatabasePermissionRequirements { HistoryTableName = "__entity_warden_logs" };
+        var req = new DatabasePermissionRequirements { HistoryTableName = "__entity_warden_migrations" };
         req.TableCreateSchemas.Add("");
 
         await using var conn = new FakeOracleConnection(sql =>
@@ -209,7 +209,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_FlagsCompatibilityMismatchTypesAndStandardStringSize()
     {
-        var model = new DbMigratorModel
+        var model = new EntityWardenModel
         {
             Tables =
             [
@@ -252,7 +252,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_PassesOnOracle23Extended_AndFlagsMissingVParameter()
     {
-        var model = new DbMigratorModel
+        var model = new EntityWardenModel
         {
             Tables =
             [
@@ -306,7 +306,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OraclePermissionChecker_ChecksVParameterEvenWithoutDdl_AndDistinguishesNonPermissionErrors()
     {
-        var emptyReq = new DatabasePermissionRequirements { HistoryTableName = "__entity_warden_logs" };
+        var emptyReq = new DatabasePermissionRequirements { HistoryTableName = "__entity_warden_migrations" };
 
         await using var deniedConn = new FakeOracleConnection(sql =>
         {
@@ -347,7 +347,7 @@ public sealed class DatabasePermissionCheckerTests
     [Fact]
     public async Task OracleServerFeatureCompatibility_ChecksNvarchar2Limit_AndPrimaryKeyAndSequenceIdentifierLengths()
     {
-        var model = new DbMigratorModel
+        var model = new EntityWardenModel
         {
             Sequences =
             [
@@ -440,7 +440,7 @@ public sealed class DatabasePermissionCheckerTests
         var disabledSql = new OracleDialectGenerator(emitReferenceGrants: false).GenerateSql(ops);
         Assert.DoesNotContain("GRANT REFERENCES", disabledSql, StringComparison.Ordinal);
 
-        var model = new DbMigratorModel
+        var model = new EntityWardenModel
         {
             Dialect = SqlDialect.Oracle,
             Tables =
@@ -497,7 +497,7 @@ public sealed class DatabasePermissionCheckerTests
                 })
         ]);
 
-        var opts = new DbMigratorOptions { Dialect = SqlDialect.Oracle };
+        var opts = new EntityWardenOptions { Dialect = SqlDialect.Oracle };
         var req = SqlPermissionRequirementExtractor.Extract([sql], opts, dialect, historyTableExists: true);
         Assert.Contains(req.ObjectGrants, g =>
             g.ObjectSchema == "CNFG" &&
@@ -563,7 +563,7 @@ public sealed class DatabasePermissionCheckerTests
                 })
         ]);
 
-        var opts = new DbMigratorOptions { Dialect = SqlDialect.Oracle };
+        var opts = new EntityWardenOptions { Dialect = SqlDialect.Oracle };
         var req = SqlPermissionRequirementExtractor.Extract(
             [sql, """GRANT SELECT ON "CNFG"."WORKFLOW_ACTIONS" TO PUBLIC;"""],
             opts,
@@ -632,7 +632,7 @@ public sealed class DatabasePermissionCheckerTests
             END;
             """;
 
-        var req = SqlPermissionRequirementExtractor.Extract([sql], new DbMigratorOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
+        var req = SqlPermissionRequirementExtractor.Extract([sql], new EntityWardenOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
         Assert.Contains("ACM", req.SequenceCreateSchemas);
 
         // User has table/index/comment privileges, but is missing sequence privileges (exact ORA-01031 case)
@@ -671,7 +671,7 @@ public sealed class DatabasePermissionCheckerTests
             );
             """;
 
-        var req = SqlPermissionRequirementExtractor.Extract([sql], new DbMigratorOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
+        var req = SqlPermissionRequirementExtractor.Extract([sql], new EntityWardenOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
         await using var conn = new FakeOracleConnection(query =>
         {
             if (query.Contains("FROM USER_USERS", StringComparison.OrdinalIgnoreCase)) return [["APP_USER", "USERS"]];
@@ -699,7 +699,7 @@ public sealed class DatabasePermissionCheckerTests
             DELETE FROM "ACM"."ROLES" WHERE "NAME" = 'Temp';
             """;
 
-        var req = SqlPermissionRequirementExtractor.Extract([sql], new DbMigratorOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
+        var req = SqlPermissionRequirementExtractor.Extract([sql], new EntityWardenOptions { Dialect = SqlDialect.Oracle }, dialect, historyTableExists: true);
         Assert.Contains("ACM", req.ViewCreateSchemas);
         Assert.Contains("ACM", req.TriggerCreateSchemas);
         Assert.Contains("ACM", req.DmlInsertSchemas);
@@ -744,7 +744,7 @@ public sealed class DatabasePermissionCheckerTests
 
         var req = SqlPermissionRequirementExtractor.Extract(
             [sql],
-            new DbMigratorOptions { Dialect = SqlDialect.PostgreSql },
+            new EntityWardenOptions { Dialect = SqlDialect.PostgreSql },
             dialect,
             historyTableExists: true);
 
@@ -785,7 +785,7 @@ public sealed class DatabasePermissionCheckerTests
             c.Message.Contains("lacks CREATE privilege on schema 'reporting'", StringComparison.Ordinal));
         Assert.Contains(checks, c =>
             c.Severity == DoctorSeverity.Error &&
-            c.Message.Contains("lacks SELECT, INSERT privilege(s) on migration history table 'public.__entity_warden_logs'", StringComparison.Ordinal));
+            c.Message.Contains("lacks SELECT, INSERT privilege(s) on migration history table 'public.__entity_warden_migrations'", StringComparison.Ordinal));
         Assert.Contains(checks, c =>
             c.Severity == DoctorSeverity.Error &&
             c.Message.Contains("lacks INSERT, UPDATE privilege(s) on existing table 'sales.currencies'", StringComparison.Ordinal));
@@ -805,7 +805,7 @@ public sealed class DatabasePermissionCheckerTests
 
         var req = SqlPermissionRequirementExtractor.Extract(
             [sql],
-            new DbMigratorOptions { Dialect = SqlDialect.PostgreSql },
+            new EntityWardenOptions { Dialect = SqlDialect.PostgreSql },
             dialect,
             historyTableExists: true);
 

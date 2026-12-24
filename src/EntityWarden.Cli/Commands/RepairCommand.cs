@@ -92,7 +92,7 @@ internal sealed class RepairCommand : AsyncCommand<RepairSettings>
             }
 
             AnsiConsole.MarkupLine($"[green]Generated idempotent repair script:[/] [cyan]{Markup.Escape(displayPath)}[/]");
-            AnsiConsole.MarkupLine("[dim]Review carefully before executing. Files in _repairs/ are excluded from entity-warden-runlist.jsonc and migrate.[/]");
+            AnsiConsole.MarkupLine("[dim]Review carefully before executing. Files in _repairs/ are excluded from migration-runlist.jsonc and migrate.[/]");
             return 0;
         }
         finally

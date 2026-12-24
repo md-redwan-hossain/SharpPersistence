@@ -39,7 +39,7 @@ public sealed class ModelCreationPhaseAndReviewRegressionTests
     [Fact]
     public void AfterPhaseConfigureProperties_PreservesOptionalOwnsOneNullability()
     {
-        var opts = new DbMigratorOptionsBuilder()
+        var opts = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .AddRegistry<OptionalOwnerRegistry>()
             .Build();
@@ -80,7 +80,7 @@ public sealed class ModelCreationPhaseAndReviewRegressionTests
     [Fact]
     public void ConfigurePropertiesAndEntities_RejectInvalidModelCreationPhase()
     {
-        var optBuilder = new DbMigratorOptionsBuilder();
+        var optBuilder = new EntityWardenOptionsBuilder();
         Should.Throw<ArgumentOutOfRangeException>(() =>
             optBuilder.ConfigureProperties<string>((ModelCreationPhase)99, _ => { }));
         Should.Throw<ArgumentOutOfRangeException>(() =>
@@ -400,7 +400,7 @@ public sealed class ModelCreationPhaseAndReviewRegressionTests
         Directory.CreateDirectory(tempRoot);
         try
         {
-            var options = new DbMigratorOptions
+            var options = new EntityWardenOptions
             {
                 Dialect = SqlDialect.PostgreSql,
                 RootPath = tempRoot,
@@ -459,7 +459,7 @@ public sealed class ModelCreationPhaseAndReviewRegressionTests
         Directory.CreateDirectory(tempRoot);
         try
         {
-            var options = new DbMigratorOptions
+            var options = new EntityWardenOptions
             {
                 Dialect = SqlDialect.PostgreSql,
                 RootPath = tempRoot,

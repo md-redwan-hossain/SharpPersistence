@@ -10,7 +10,7 @@
           BeforeTargets="AssignTargetPaths;BeforeCompile;CollectUpToDateCheckInputDesignTime"
           Condition="'$(EntityWardenAutoCopySqlFiles)' == 'true' Or '$(EntityWardenGenerateSqlExtensions)' == 'true'">
     <ItemGroup>
-      <_EntityWardenSqlRunlistFiles Include="$(MSBuildProjectDirectory)\**\entity-warden-runlist*.jsonc;$(MSBuildProjectDirectory)\**\entity-warden-runlist*.json"
+      <_EntityWardenSqlRunlistFiles Include="$(MSBuildProjectDirectory)\**\migration-runlist*.jsonc;$(MSBuildProjectDirectory)\**\migration-runlist*.json"
                                     Exclude="$(MSBuildProjectDirectory)\bin\**;$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\out\**;$(MSBuildProjectDirectory)\publish\**" />
     </ItemGroup>
 
@@ -52,8 +52,8 @@
     <ItemGroup>
       <_EntityWardenMigrationAssets Include="$(MSBuildProjectDirectory)\EntityWarden\Scripts\**\*.sql"
                                     Exclude="$(MSBuildProjectDirectory)\EntityWarden\Scripts\**\*.undo.sql;$(MSBuildProjectDirectory)\EntityWarden\Scripts\bin\**;$(MSBuildProjectDirectory)\EntityWarden\Scripts\obj\**" />
-      <_EntityWardenMigrationAssets Include="$(MSBuildProjectDirectory)\EntityWarden\Scripts\entity-warden-runlist*.jsonc" />
-      <_EntityWardenMigrationAssets Include="$(MSBuildProjectDirectory)\EntityWarden\Scripts\entity-warden-runlist*.json" />
+      <_EntityWardenMigrationAssets Include="$(MSBuildProjectDirectory)\EntityWarden\Scripts\migration-runlist*.jsonc" />
+      <_EntityWardenMigrationAssets Include="$(MSBuildProjectDirectory)\EntityWarden\Scripts\migration-runlist*.json" />
     </ItemGroup>
 
     <ItemGroup Condition="'@(_EntityWardenMigrationAssets)' != ''">

@@ -25,7 +25,7 @@ public sealed class AuditRegressionTests
 
         var req = SqlPermissionRequirementExtractor.Extract(
             [sql],
-            new DbMigratorOptions(),
+            new EntityWardenOptions(),
             new PostgresMigrationDialect(),
             historyTableExists: true);
 
@@ -36,7 +36,7 @@ public sealed class AuditRegressionTests
     [Fact]
     public void StandaloneSchemaDiffer_OrdersSwappedColumnRenames_WithoutCollisions()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -54,7 +54,7 @@ public sealed class AuditRegressionTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [
@@ -83,7 +83,7 @@ public sealed class AuditRegressionTests
     [Fact]
     public void StandaloneSchemaDiffer_DropsAndRecreatesCheckAndIndex_WhenColumnTypeChanges()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -99,7 +99,7 @@ public sealed class AuditRegressionTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [
@@ -153,7 +153,7 @@ public sealed class AuditRegressionTests
     [Fact]
     public void UiSchemaSearcher_ReturnsEntityHits_AndDoesNotStarveOnEmptyExclusions()
     {
-        var model = new DbMigratorModel
+        var model = new EntityWardenModel
         {
             Tables =
             [
@@ -194,7 +194,7 @@ public sealed class AuditRegressionTests
     [Fact]
     public void DbMigratorModel_Build_ScansRegistriesWithoutDiContainer()
     {
-        var model = DbMigratorModel.Build(opt => opt
+        var model = EntityWardenModel.Build(opt => opt
             .UsePostgreSql(() => throw new NotSupportedException("Should not open a connection"))
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase));
 

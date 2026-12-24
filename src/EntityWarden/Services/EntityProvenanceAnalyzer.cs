@@ -12,7 +12,7 @@ internal static class EntityProvenanceAnalyzer
         IEntityRegistry registry,
         Type entityType,
         Type? configType,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         TableSchema? finalizedTable = null,
         EntityRegistryBuilder? preEvaluatedRegistry = null)
     {

@@ -61,7 +61,7 @@ internal static partial class SchemaFinalizer
         }
     }
 
-    public static DbMigratorModel FinalizeSchema(
+    public static EntityWardenModel FinalizeSchema(
         Dictionary<Type, TableDefinition> builders,
         IReadOnlySet<Type>? includedEntityTypes,
         IReadOnlyList<SequenceSchema>? sequences = null,
@@ -73,7 +73,7 @@ internal static partial class SchemaFinalizer
     {
         var firstDialect = builders.Count > 0 ? builders.Values.First().Dialect : SqlDialect.PostgreSql;
         var enumLookup = precomputedEnumLookup ?? BuildEnumLookup(pgEnums);
-        var schema = new DbMigratorModel
+        var schema = new EntityWardenModel
         {
             Sequences = sequences is { Count: > 0 }
                 ? sequences

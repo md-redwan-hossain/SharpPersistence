@@ -50,19 +50,19 @@ internal static class SnapshotJsonSerializer
         }
     }
 
-    public static string SerializeSnapshot(DbMigratorModel model)
+    public static string SerializeSnapshot(EntityWardenModel model)
     {
         SortModelCollections(model);
         return JsonSerializer.Serialize(model, Options);
     }
 
-    public static Task SerializeSnapshotAsync(Stream stream, DbMigratorModel model, CancellationToken ct = default)
+    public static Task SerializeSnapshotAsync(Stream stream, EntityWardenModel model, CancellationToken ct = default)
     {
         SortModelCollections(model);
         return JsonSerializer.SerializeAsync(stream, model, Options, ct);
     }
 
-    public static async Task<DbMigratorModel?> DeserializeSnapshotAsync(
+    public static async Task<EntityWardenModel?> DeserializeSnapshotAsync(
         Stream stream,
         SqlDialect? expectedDialect = null,
         CancellationToken ct = default)
@@ -72,12 +72,12 @@ internal static class SnapshotJsonSerializer
             return null;
         }
 
-        var model = await JsonSerializer.DeserializeAsync<DbMigratorModel>(stream, Options, ct).ConfigureAwait(false);
+        var model = await JsonSerializer.DeserializeAsync<EntityWardenModel>(stream, Options, ct).ConfigureAwait(false);
         ValidateSnapshotDialect(model, expectedDialect);
         return model;
     }
 
-    public static async Task<DbMigratorModel?> DeserializeSnapshotFromFileAsync(
+    public static async Task<EntityWardenModel?> DeserializeSnapshotFromFileAsync(
         string filePath,
         SqlDialect? expectedDialect = null,
         CancellationToken ct = default)
@@ -102,7 +102,7 @@ internal static class SnapshotJsonSerializer
         return await DeserializeSnapshotAsync(stream, expectedDialect, ct).ConfigureAwait(false);
     }
 
-    internal static void ValidateSnapshotDialect(DbMigratorModel? model, SqlDialect? expectedDialect)
+    internal static void ValidateSnapshotDialect(EntityWardenModel? model, SqlDialect? expectedDialect)
     {
         if (model is not null &&
             expectedDialect.HasValue &&
@@ -115,7 +115,7 @@ internal static class SnapshotJsonSerializer
         }
     }
 
-    public static void SortModelCollections(DbMigratorModel model)
+    public static void SortModelCollections(EntityWardenModel model)
     {
         model.Tables.Sort(static (a, b) =>
         {

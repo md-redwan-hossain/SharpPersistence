@@ -93,7 +93,7 @@ public sealed partial class BillingRegistry : IEntityRegistry;
 | `EW010` | Error | `[BindEntityRegistry]` or `[EntityRegistryItem]` targets an invalid or duplicate registry/entity |
 | `EW011` | Error | `[EntityRegistryItem<TEntity>]` targets an entity not found in any bound `[BindEntityRegistry]` |
 | `EW012` | Error | Generated `DbSet<T>` / `IQueryable<T>` property name collides with an existing member on the `DbContext` |
-| `EW013` | Error | Manual `OnModelCreating` or constructor on a bound `DbContext` is missing `DbMigratorModel` / `ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle` wiring |
+| `EW013` | Error | Manual `OnModelCreating` or constructor on a bound `DbContext` is missing `EntityWardenModel` / `ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle` wiring |
 | `EW014` | Error | `.IsRequired()` cannot be called inside an optional `OwnsOne(...)` navigation |
 | `EW015` | Error | `ReplaceEntityTypes` / `[ReplaceEntity<TStub, TOwner>]` cannot replace a type with itself, target a `ReadOnly = true`, inaccessible, or non-member `TOwner`, or declare conflicting/cyclic owners |
 | `EW016` | Error | Concrete entity type referenced in `[EntityRegistry]` `Configure(...)` does not belong to that registry |
@@ -256,7 +256,7 @@ builder.Property(x => x.FullName)
 
 When writing reflection-free convention callbacks in `ConfigureEntities(...)`, the non-generic `EntityBuilder` exposes string-based overloads (`FindProperty(string name)`, `Property(string name)`, and `HasIndex(params string[] propertyNames)`).
 
-To inspect or build a `DbMigratorModel` directly in tests or tooling without running the full DI container, call `DbMigratorModel.Build(Action<DbMigratorOptionsBuilder>)`.
+To inspect or build a `EntityWardenModel` directly in tests or tooling without running the full DI container, call `EntityWardenModel.Build(Action<EntityWardenOptionsBuilder>)`.
 
 ### Column Ordering (`CREATE TABLE`)
 

@@ -57,7 +57,7 @@ public sealed class EfBaselineAndColumnOrderTests
     [Fact]
     public void ColumnOrder_PkFirst_ThenDerived_ThenOwnedInline_ThenBase_ThenShadow_AndExplicitOrderWins()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder.UsePostgreSql().AddRegistry<OrderTestRegistry>();
         var options = optionsBuilder.Build();
 
@@ -129,7 +129,7 @@ public sealed class EfBaselineAndColumnOrderTests
     private static DbMigrator CreateMigrator<TRegistry>(string tempDir)
         where TRegistry : class, IEntityRegistry, new()
     {
-        var builder = new DbMigratorOptionsBuilder();
+        var builder = new EntityWardenOptionsBuilder();
         builder.UsePostgreSql()
             .UseRootPath(tempDir)
             .AddRegistry<TRegistry>();
@@ -246,7 +246,7 @@ public sealed class EfBaselineAndColumnOrderTests
         var tempDir = Path.Combine(Path.GetTempPath(), $"sp_baseline_global_{Guid.NewGuid():N}");
         try
         {
-            var builder = new DbMigratorOptionsBuilder();
+            var builder = new EntityWardenOptionsBuilder();
             builder.UsePostgreSql()
                 .HasPostgresExtension("uuid-ossp")
                 .UseRootPath(tempDir)
@@ -335,7 +335,7 @@ public sealed class EfBaselineAndColumnOrderTests
         var tempDir = Path.Combine(Path.GetTempPath(), $"sp_undo_translated_{Guid.NewGuid():N}");
         try
         {
-            var builder = new DbMigratorOptionsBuilder();
+            var builder = new EntityWardenOptionsBuilder();
             builder.UsePostgreSql()
                 .UseRootPath(tempDir)
                 .AllowMigrationUndoIf(static _ => true)

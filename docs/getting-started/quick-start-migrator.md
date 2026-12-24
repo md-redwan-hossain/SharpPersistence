@@ -151,7 +151,7 @@ In `MyApp.DbMigrator/AssemblyInfo.cs`, mark the assembly as the migrator root so
 [assembly: EntityRegistryRoot]
 ```
 
-In `MyApp.DbMigrator/Program.cs`, register `AddDbMigrator(...)` with your database provider:
+In `MyApp.DbMigrator/Program.cs`, register `AddEntityWarden(...)` with your database provider:
 
 ::: code-group
 
@@ -163,7 +163,7 @@ using EntityWarden.Generated;
 
 var builder = Host.CreateApplicationBuilder(args);
 
-builder.Services.AddDbMigrator(opt =>
+builder.Services.AddEntityWarden(opt =>
 {
     var cs = builder.Configuration.GetConnectionString("Default")!;
     opt.UsePostgreSql(() => new NpgsqlConnection(cs))
@@ -183,7 +183,7 @@ using EntityWarden.Generated;
 
 var builder = Host.CreateApplicationBuilder(args);
 
-builder.Services.AddDbMigrator(opt =>
+builder.Services.AddEntityWarden(opt =>
 {
     var cs = builder.Configuration.GetConnectionString("Default")!;
     opt.UseOracle(() => new OracleConnection(cs))
@@ -357,10 +357,10 @@ registry.HasSequence<long>("order_number_seq", schema: "sales")
 
 ### Runlist & Manual Overrides
 
-Script execution order is tracked in `EntityWarden/Scripts/entity-warden-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `EntityWarden/Scripts/entity-warden-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom ordering, such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
+Script execution order is tracked in `EntityWarden/Scripts/migration-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `EntityWarden/Scripts/migration-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom ordering, such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
 
 ```jsonc
-// EntityWarden/Scripts/entity-warden-runlist.overrides.jsonc
+// EntityWarden/Scripts/migration-runlist.overrides.jsonc
 [
   // Run expand script -> manual backfill -> contract script
   [
@@ -376,7 +376,7 @@ Script execution order is tracked in `EntityWarden/Scripts/entity-warden-runlist
 Every `generate` automatically creates a side-by-side idempotent `*.undo.sql` (excluded from publish output) and an alphabetically-sorted `EntityWarden/Snapshots/_undo/<id>.undo.json` snapshot patch. Undo is **disabled by default**; enable it explicitly with a predicate via `AllowMigrationUndoIf(...)`:
 
 ```csharp
-services.AddDbMigrator(opt =>
+services.AddEntityWarden(opt =>
 {
     opt.UsePostgreSql(() => new NpgsqlConnection(cs));
     opt.AllowMigrationUndoIf(() => builder.Environment.IsDevelopment());
@@ -386,7 +386,7 @@ services.AddDbMigrator(opt =>
 Use the interactive `entity-warden undo` CLI command (always scoped to a required `--registry`) to cleanly cut local branch migrations before pulling another developer's changes or collapsing local iterations:
 
 ```bash
-# Undo the last 2 migrations in SalesRegistry (DB, __entity_warden_logs, snapshot, files, and runlist)
+# Undo the last 2 migrations in SalesRegistry (DB, __entity_warden_migrations, snapshot, files, and runlist)
 entity-warden undo --registry SalesRegistry --steps 2
 
 # Undo all SalesRegistry migrations after a stable base script ID (before pulling main)
@@ -430,7 +430,7 @@ opt.UseOracle(() => new OracleConnection(cs))
 
 ### EF Core Runtime Model Bridge
 
-Bind your generated `DbMigratorModel` directly to EF Core `DbContext` classes via `[BindEntityRegistry<TRegistry>]` so EF Core queries use the exact same table, column, FK, and filter metadata with zero duplicated `IEntityTypeConfiguration<T>` code. See [Runtime Model Bridge](/migrator-efcore/model-bridge).
+Bind your generated `EntityWardenModel` directly to EF Core `DbContext` classes via `[BindEntityRegistry<TRegistry>]` so EF Core queries use the exact same table, column, FK, and filter metadata with zero duplicated `IEntityTypeConfiguration<T>` code. See [Runtime Model Bridge](/migrator-efcore/model-bridge).
 
 ```csharp
 using EntityWarden.EfCore;
@@ -451,7 +451,7 @@ entity-warden ef translate-configs --source-path src/MyApp.Infrastructure
 # 2. Translate historical EF Core migrations (in DbContext dependency order)
 entity-warden ef translate-migrations --source-path src/MyApp.Infrastructure
 
-# 3. Sync already-applied __EFMigrationsHistory rows into __entity_warden_logs
+# 3. Sync already-applied __EFMigrationsHistory rows into __entity_warden_migrations
 entity-warden ef sync-history --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 ```
 

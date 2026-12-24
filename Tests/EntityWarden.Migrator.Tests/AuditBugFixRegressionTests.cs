@@ -97,7 +97,7 @@ public sealed class AuditBugFixRegressionTests
     public void UndoSnapshotPatchBuilder_Postgres_PreservesDifferentCasedTable()
     {
         var dialect = MigrationDialectRegistry.Get(SqlDialect.PostgreSql);
-        var prevModel = new DbMigratorModel
+        var prevModel = new EntityWardenModel
         {
             Dialect = SqlDialect.PostgreSql,
             Tables =
@@ -105,7 +105,7 @@ public sealed class AuditBugFixRegressionTests
                 new TableSchema { Schema = "public", TableName = "user", EntityName = "LowerUser" }
             ]
         };
-        var nextModel = new DbMigratorModel
+        var nextModel = new EntityWardenModel
         {
             Dialect = SqlDialect.PostgreSql,
             Tables =
@@ -142,7 +142,7 @@ public sealed class AuditBugFixRegressionTests
         var preId = Guid.NewGuid();
         var deferredId = Guid.NewGuid();
         var modelJson = JsonSerializer.Serialize(
-            new DbMigratorModel { Dialect = SqlDialect.PostgreSql },
+            new EntityWardenModel { Dialect = SqlDialect.PostgreSql },
             SnapshotJsonSerializer.Options);
 
         var patch = UndoSnapshotPatchBuilder.BuildGlobalObjectsPatch(
@@ -161,7 +161,7 @@ public sealed class AuditBugFixRegressionTests
     [Fact]
     public void PartitionGlobalSql_DoesNotWrapAlterTypeAddValueInTransaction()
     {
-        var options = new DbMigratorOptions { Dialect = SqlDialect.PostgreSql };
+        var options = new EntityWardenOptions { Dialect = SqlDialect.PostgreSql };
         var dialect = MigrationDialectRegistry.Get(options);
         var store = new MigrationScriptStore(options);
         var generator = new MigrationScriptGenerator(options, dialect, store);
@@ -195,7 +195,7 @@ public sealed class AuditBugFixRegressionTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            var options = new DbMigratorOptions
+            var options = new EntityWardenOptions
             {
                 Dialect = SqlDialect.PostgreSql,
                 RootPath = tempDir,
@@ -275,7 +275,7 @@ public sealed class AuditBugFixRegressionTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            var options = new DbMigratorOptions
+            var options = new EntityWardenOptions
             {
                 Dialect = SqlDialect.PostgreSql,
                 RootPath = tempDir
@@ -507,7 +507,7 @@ public sealed class AuditBugFixRegressionTests
     [Fact]
     public void StandaloneSchemaDiffer_DropsDependentComputedColumnBeforeBaseColumnRename()
     {
-        var prev = new DbMigratorModel
+        var prev = new EntityWardenModel
         {
             Tables =
             [
@@ -525,7 +525,7 @@ public sealed class AuditBugFixRegressionTests
             ]
         };
 
-        var curr = new DbMigratorModel
+        var curr = new EntityWardenModel
         {
             Tables =
             [
@@ -558,7 +558,7 @@ public sealed class AuditBugFixRegressionTests
     [Fact]
     public void DbMigratorOptionsBuilder_DuplicateFormattedPostgresEnumLabels_Throws()
     {
-        var builder = new DbMigratorOptionsBuilder();
+        var builder = new EntityWardenOptionsBuilder();
         builder.UsePostgreSql().HasPostgresEnum<CollidingEnumLabels>();
 
         var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());

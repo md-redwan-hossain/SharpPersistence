@@ -24,7 +24,7 @@ internal sealed partial class UiDataService : IDisposable
     }
 
     private readonly string? _scanError;
-    private readonly List<(string RegistryName, DbMigratorModel Model)> _scannedRegistries;
+    private readonly List<(string RegistryName, EntityWardenModel Model)> _scannedRegistries;
     private readonly Dictionary<string, (string RegistryName, IReadOnlyList<(TableSchema Table, string ShortEntityName)> Tables)> _sortedRegistryTables;
     private readonly Dictionary<(string Registry, string Entity), TableSchema> _tableLookup;
     private readonly ConcurrentDictionary<(string Registry, string Entity), UiTableDetailDto> _detailCache = new(TupleKeyComparer.Instance);
@@ -42,7 +42,7 @@ internal sealed partial class UiDataService : IDisposable
         _loaded = loaded;
         _liveDb = new UiLiveDbService(loaded);
         var options = loaded.Manager.Options;
-        var scanned = new List<(string, DbMigratorModel)>();
+        var scanned = new List<(string, EntityWardenModel)>();
         var sortedTables = new Dictionary<string, (string RegistryName, IReadOnlyList<(TableSchema Table, string ShortEntityName)> Tables)>(StringComparer.OrdinalIgnoreCase);
         var lookup = new Dictionary<(string, string), TableSchema>(TupleKeyComparer.Instance);
 

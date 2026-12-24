@@ -141,7 +141,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
         IEntityRegistry registry)
     {
         var services = new ServiceCollection();
-        services.AddDbMigrator(opt =>
+        services.AddEntityWarden(opt =>
         {
             opt.UsePostgreSql(() => new NpgsqlConnection(connectionString))
                 .HasPostgresExtension("btree_gist")
@@ -289,22 +289,22 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             var generated = await manager.GenerateAsync("Initial", interactiveRenamePrompt: false, ct: ct);
             var mainScriptPath = generated.First(g => g.RegistryName == nameof(PgBookingRegistryV1)).ScriptPath!;
 
-            // 1. Before MigrateAsync: doctor --check-db must NOT create __entity_warden_logs
+            // 1. Before MigrateAsync: doctor --check-db must NOT create __entity_warden_migrations
             var beforeReport = await manager.DiagnoseAsync(checkDatabase: true, ct: ct);
             beforeReport.DatabaseChecks.ShouldContain(c =>
                 c.Severity == DoctorSeverity.Warning &&
-                c.Message.Contains("__entity_warden_logs", StringComparison.Ordinal) &&
+                c.Message.Contains("__entity_warden_migrations", StringComparison.Ordinal) &&
                 c.Message.Contains("does not exist yet", StringComparison.Ordinal));
             beforeReport.DatabaseChecks.ShouldContain(c =>
                 c.Severity == DoctorSeverity.Error &&
                 c.Message.Contains("Live database does not match your migration scripts", StringComparison.Ordinal));
 
-            // Confirm __entity_warden_logs was genuinely not created (read-only guarantee)
+            // Confirm __entity_warden_migrations was genuinely not created (read-only guarantee)
             await using (var verifyConn = new NpgsqlConnection(dbConnectionString))
             {
                 await verifyConn.OpenAsync(ct);
                 await using var checkCmd = verifyConn.CreateCommand();
-                checkCmd.CommandText = """SELECT to_regclass('"public"."__entity_warden_logs"') IS NOT NULL;""";
+                checkCmd.CommandText = """SELECT to_regclass('"public"."__entity_warden_migrations"') IS NOT NULL;""";
                 (await checkCmd.ExecuteScalarAsync(ct)).ShouldBe(false);
             }
 
@@ -468,7 +468,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             var restrictedManager = BuildManager(restrictedCsb.ConnectionString, tempRoot, new PgBookingRegistryV1());
             await restrictedManager.GenerateAsync("Initial", interactiveRenamePrompt: false, ct: ct);
 
-            // 1. MigrateAsync fails fast before creating __entity_warden_logs or running any DDL
+            // 1. MigrateAsync fails fast before creating __entity_warden_migrations or running any DDL
             var ex = await Should.ThrowAsync<InvalidOperationException>(() =>
                 restrictedManager.MigrateAsync(cancellationToken: ct));
             ex.Message.ShouldContain("missing required permissions");
@@ -478,7 +478,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             {
                 await verifyConn.OpenAsync(ct);
                 await using var checkCmd = verifyConn.CreateCommand();
-                checkCmd.CommandText = """SELECT to_regclass('"public"."__entity_warden_logs"') IS NOT NULL;""";
+                checkCmd.CommandText = """SELECT to_regclass('"public"."__entity_warden_migrations"') IS NOT NULL;""";
                 (await checkCmd.ExecuteScalarAsync(ct)).ShouldBe(false);
             }
 
@@ -586,7 +586,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             await File.WriteAllTextAsync(Path.Combine(scriptsDir, $"{id2:N}_20260101000002_mixed_concurrent.sql"), s2, ct);
             await File.WriteAllTextAsync(Path.Combine(scriptsDir, $"{id3:N}_20260101000003_validate_nn.sql"), s3, ct);
 
-            var optionsBuilder = new DbMigratorOptionsBuilder();
+            var optionsBuilder = new EntityWardenOptionsBuilder();
             optionsBuilder.UsePostgreSql(() => new NpgsqlConnection(connStr))
                 .UseRootPath(tempRoot)
                 .ConfigureMigrationExecution(exec => exec
@@ -676,7 +676,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             ]);
             await File.WriteAllTextAsync(Path.Combine(scriptsDir, $"{id1:N}_20260101000001_mixed_retry.sql"), mixedSql, ct);
 
-            var optionsBuilder = new DbMigratorOptionsBuilder();
+            var optionsBuilder = new EntityWardenOptionsBuilder();
             optionsBuilder.UsePostgreSql(() => new NpgsqlConnection(connStr))
                 .UseRootPath(tempRoot)
                 .ConfigureMigrationExecution(exec => exec
@@ -780,7 +780,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             await File.WriteAllTextAsync(Path.Combine(translatedDir, "ModuleBDbContext", $"{idB:N}_20260726050844_updated_module_b.sql"), "SELECT 2;", ct);
             await File.WriteAllTextAsync(Path.Combine(translatedDir, $"{idCustom:N}_20261108154654_custom_table_entry.sql"), "SELECT 3;", ct);
 
-            var options = new DbMigratorOptionsBuilder()
+            var options = new EntityWardenOptionsBuilder()
                 .UsePostgreSql(() => new NpgsqlConnection(connStr))
                 .UseRootPath(tempRoot)
                 .Build();
@@ -877,7 +877,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
 
         try
         {
-            var options = new DbMigratorOptionsBuilder()
+            var options = new EntityWardenOptionsBuilder()
                 .UsePostgreSql(() => new NpgsqlConnection(connStr))
                 .UseRootPath(tempRoot)
                 .AddRegistry(new DriftObjectRegistry())
@@ -954,7 +954,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 "CREATE TABLE IF NOT EXISTS public.step_test_3 (id int PRIMARY KEY);",
                 ct);
 
-            var options = new DbMigratorOptionsBuilder()
+            var options = new EntityWardenOptionsBuilder()
                 .UsePostgreSql(() => new NpgsqlConnection(connStr))
                 .UseRootPath(tempRoot)
                 .UseHistorySchema("public")
@@ -1041,7 +1041,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 await conn.OpenAsync(ct);
                 await using var cmd = conn.CreateCommand();
                 cmd.CommandText = $"""
-                    DROP TABLE IF EXISTS "legacy_history_schema"."__entity_warden_logs";
+                    DROP TABLE IF EXISTS "legacy_history_schema"."__entity_warden_migrations";
                     DROP TABLE IF EXISTS "legacy_history_schema"."__db_migrator_logs";
                     DROP TABLE IF EXISTS "legacy_history_s1";
                     DROP TABLE IF EXISTS "legacy_history_s2";
@@ -1062,7 +1062,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 await cmd.ExecuteNonQueryAsync(ct);
             }
 
-            var options = new DbMigratorOptionsBuilder()
+            var options = new EntityWardenOptionsBuilder()
                 .UsePostgreSql(() => new NpgsqlConnection(connStr))
                 .UseRootPath(tempRoot)
                 .UseHistorySchema("legacy_history_schema")
@@ -1079,7 +1079,7 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
             dryRun.Count.ShouldBe(1);
             dryRun[0].ShouldContain("new_step.sql");
 
-            // Real migrate renames __db_migrator_logs -> __entity_warden_logs and applies ONLY script 2
+            // Real migrate renames __db_migrator_logs -> __entity_warden_migrations and applies ONLY script 2
             var executed = await migrator.MigrateAsync(new MigrateOptions { DryRun = false, SkipPermissionCheck = true }, cancellationToken: ct);
             executed.Count.ShouldBe(1);
             executed[0].ShouldContain("new_step.sql");
@@ -1091,8 +1091,8 @@ public sealed class PostgresIntegrationTests(PostgresContainerFixture fixture)
                 checkCmd.CommandText = """
                     SELECT
                         to_regclass('"legacy_history_schema"."__db_migrator_logs"') IS NULL AS legacy_gone,
-                        to_regclass('"legacy_history_schema"."__entity_warden_logs"') IS NOT NULL AS new_exists,
-                        (SELECT COUNT(*) FROM "legacy_history_schema"."__entity_warden_logs") AS row_count;
+                        to_regclass('"legacy_history_schema"."__entity_warden_migrations"') IS NOT NULL AS new_exists,
+                        (SELECT COUNT(*) FROM "legacy_history_schema"."__entity_warden_migrations") AS row_count;
                     """;
                 await using var reader = await checkCmd.ExecuteReaderAsync(ct);
                 (await reader.ReadAsync(ct)).ShouldBeTrue();

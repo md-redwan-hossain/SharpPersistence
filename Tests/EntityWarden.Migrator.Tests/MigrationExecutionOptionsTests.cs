@@ -12,7 +12,7 @@ public sealed class MigrationExecutionOptionsTests
     [Fact]
     public void ConfigureMigrationExecution_SetsAllOptionsAndValidatesArguments()
     {
-        var builder = new DbMigratorOptionsBuilder();
+        var builder = new EntityWardenOptionsBuilder();
         builder.UsePostgreSql(() => throw new NotSupportedException())
             .ConfigureMigrationExecution(exec => exec
                 .WithLockWaitTimeout(TimeSpan.FromSeconds(5))
@@ -35,7 +35,7 @@ public sealed class MigrationExecutionOptionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             builder.ConfigureMigrationExecution(e => e.WithInitialRetryDelay(TimeSpan.Zero)));
 
-        var invalidBuilder = new DbMigratorOptionsBuilder();
+        var invalidBuilder = new EntityWardenOptionsBuilder();
         invalidBuilder.UsePostgreSql(() => throw new NotSupportedException())
             .ConfigureMigrationExecution(e => e
                 .WithLockWaitTimeout(TimeSpan.FromSeconds(10))

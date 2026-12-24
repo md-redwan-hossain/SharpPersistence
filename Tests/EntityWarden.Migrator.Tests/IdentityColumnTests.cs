@@ -59,7 +59,7 @@ public sealed class IdentityColumnTests
     [Fact]
     public void SchemaScanner_GetOnlyProperty_IgnoredByConvention_MappedWhenExplicitlyConfigured()
     {
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.PostgreSql,
             IdentifierCase = SqlIdentifierCase.LowerSnakeCase
@@ -237,7 +237,7 @@ public sealed class IdentityColumnTests
         Assert.True(legacyCol.IsIdentity);
         Assert.Equal(IdentityGenerationStrategy.ByDefault, legacyCol.IdentityStrategy);
 
-        var updatedModel = new DbMigratorModel
+        var updatedModel = new EntityWardenModel
         {
             Tables =
             [
@@ -275,7 +275,7 @@ public sealed class IdentityColumnTests
     [Fact]
     public void SchemaFinalizer_RejectsInvalidIdentityOptions()
     {
-        var options = new DbMigratorOptions { Dialect = SqlDialect.PostgreSql };
+        var options = new EntityWardenOptions { Dialect = SqlDialect.PostgreSql };
 
         var invalidZeroIncrement = new InvalidIdentityRegistry(new IdentityColumnOptions
         {
@@ -347,7 +347,7 @@ public sealed class IdentityColumnTests
     [Fact]
     public void SchemaFinalizer_RejectsIdentityOptionsWithValueGeneratedNever_InEitherOrder()
     {
-        var options = new DbMigratorOptions { Dialect = SqlDialect.PostgreSql };
+        var options = new EntityWardenOptions { Dialect = SqlDialect.PostgreSql };
         var identityOptions = new IdentityColumnOptions { StartValue = 1, IncrementBy = 1 };
 
         var optionsFirst = new ConflictingIdentityOrderRegistry(identityOptions, valueGeneratedNeverFirst: false);
@@ -414,7 +414,7 @@ public sealed class IdentityColumnTests
     [Fact]
     public async Task MigrationDoctor_ReportsInvalidIdentityOptionsAsError_WithoutThrowing()
     {
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.PostgreSql,
             IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
@@ -441,7 +441,7 @@ public sealed class IdentityColumnTests
 
     private sealed class PostgresIdentityBridgeDbContext(
         DbContextOptions<PostgresIdentityBridgeDbContext> options,
-        DbMigratorModel model) : DbContext(options)
+        EntityWardenModel model) : DbContext(options)
     {
         public DbSet<GetOnlyIdEntity> Entities => Set<GetOnlyIdEntity>();
 
@@ -488,7 +488,7 @@ public sealed class IdentityColumnTests
 
     private sealed class OracleIdentityBridgeDbContext(
         DbContextOptions<OracleIdentityBridgeDbContext> options,
-        DbMigratorModel model) : DbContext(options)
+        EntityWardenModel model) : DbContext(options)
     {
         public DbSet<GetOnlyIdEntity> Entities => Set<GetOnlyIdEntity>();
 

@@ -22,7 +22,7 @@ EW009 | EntityWarden | Error | EntityRegistryItem with Exclude=true cannot also 
 EW010 | EntityWarden | Error | Duplicate BindEntityRegistry or EntityRegistryItem attribute on the same DbContext
 EW011 | EntityWarden | Error | EntityRegistryItem requires a bound EntityRegistry containing the target entity
 EW012 | EntityWarden | Error | Generated DbContext property name collides with another entity or existing member
-EW013 | EntityWarden | Error | Custom DbContext constructor or OnModelCreating does not wire DbMigratorModel via ApplyDatabaseModelForPostgreSql or ApplyDatabaseModelForOracle
+EW013 | EntityWarden | Error | Custom DbContext constructor or OnModelCreating does not wire EntityWardenModel via ApplyDatabaseModelForPostgreSql or ApplyDatabaseModelForOracle
 EW014 | EntityWarden | Error | Calling IsRequired() on a property inside an optional OwnsOne navigation is not allowed
 EW015 | EntityWarden | Error | ReplaceEntityTypes cannot replace a type with itself or with a ReadOnly entity type
 EW016 | EntityWarden | Error | Concrete entity type referenced in registry Configure does not belong to that registry

@@ -17,7 +17,7 @@ internal static class OracleDialectModuleInitializer
     }
 }
 
-public sealed class OracleOptionsBuilder : DbMigratorOptionsBuilder
+public sealed class OracleOptionsBuilder : EntityWardenOptionsBuilder
 {
     internal OracleOptionsBuilder(BuilderState state) : base(state)
     {
@@ -39,7 +39,7 @@ public sealed class OracleOptionsBuilder : DbMigratorOptionsBuilder
 public static class OracleMigratorOptionsExtensions
 {
     public static OracleOptionsBuilder UseOracle(
-        this DbMigratorOptionsBuilder builder,
+        this EntityWardenOptionsBuilder builder,
         Func<DbConnection> connectionFactory)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -49,7 +49,7 @@ public static class OracleMigratorOptionsExtensions
     }
 
     public static OracleOptionsBuilder UseOracle(
-        this DbMigratorOptionsBuilder builder,
+        this EntityWardenOptionsBuilder builder,
         Func<IServiceProvider, DbConnection> connectionFactory)
     {
         ArgumentNullException.ThrowIfNull(builder);
@@ -58,14 +58,14 @@ public static class OracleMigratorOptionsExtensions
         return ConfigureDefaults(builder);
     }
 
-    internal static OracleOptionsBuilder UseOracle(this DbMigratorOptionsBuilder builder)
+    internal static OracleOptionsBuilder UseOracle(this EntityWardenOptionsBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         builder.State.Options.ConnectionFactory = null;
         return ConfigureDefaults(builder);
     }
 
-    private static OracleOptionsBuilder ConfigureDefaults(DbMigratorOptionsBuilder builder)
+    private static OracleOptionsBuilder ConfigureDefaults(EntityWardenOptionsBuilder builder)
     {
         OracleDialectModuleInitializer.Register();
         builder.State.Options.Dialect = SqlDialect.Oracle;

@@ -1,10 +1,10 @@
 
 namespace EntityWarden;
 
-public interface IDesignTimeDbMigratorFactory
+public interface IDesignTimeEntityWardenFactory
 {
     ValueTask ConfigureAsync(
-        DbMigratorOptionsBuilder options,
+        EntityWardenOptionsBuilder options,
         string[] args,
         CancellationToken cancellationToken = default);
 }

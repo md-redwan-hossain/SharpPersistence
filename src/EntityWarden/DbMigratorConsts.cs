@@ -8,7 +8,7 @@ public static class DbMigratorConsts
     /// <summary>
     /// Name of the migration history table created in the target database.
     /// </summary>
-    public const string HistoryTableName = "__entity_warden_logs";
+    public const string HistoryTableName = "__entity_warden_migrations";
 
     internal const string LegacyHistoryTableName = "__db_migrator_logs";
 
@@ -30,13 +30,13 @@ public static class DbMigratorConsts
     /// <summary>
     /// File name of the primary migration execution runlist JSONC stored in the scripts directory.
     /// </summary>
-    public const string RunlistFileName = "entity-warden-runlist.jsonc";
+    public const string RunlistFileName = "migration-runlist.jsonc";
 
     /// <summary>
     /// File name of the optional user-maintained runlist overrides JSONC stored in the scripts directory
     /// (plain <c>.json</c> is also accepted).
     /// </summary>
-    public const string RunlistOverridesFileName = "entity-warden-runlist.overrides.jsonc";
+    public const string RunlistOverridesFileName = "migration-runlist.overrides.jsonc";
 
     /// <summary>
     /// File suffix for companion dev-time undo SQL scripts (e.g. <c>&lt;id&gt;_&lt;ts&gt;_&lt;name&gt;.undo.sql</c>).

@@ -155,7 +155,7 @@ public sealed class OracleDialectGeneratorTests
     [Fact]
     public void UseOracle_FluentChain_ConfiguresCompatibilityAndNamingConvention()
     {
-        var options = new DbMigratorOptionsBuilder()
+        var options = new EntityWardenOptionsBuilder()
             .UseOracle()
             .WithCompatibility(OracleDbCompatibility.Oracle23)
             .UseNamingConvention(SqlIdentifierCase.UpperSnakeCase)

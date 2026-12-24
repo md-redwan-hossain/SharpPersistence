@@ -29,7 +29,7 @@ builder.HasCheckConstraint("ck_orders_country",
     .UseNestedColumnSeparator("__");
 ```
 
-You can also set defaults globally in `AddDbMigrator`:
+You can also set defaults globally in `AddEntityWarden`:
 
 ```csharp
 opt.ConfigureSqlExpressionBuilder(expr => expr

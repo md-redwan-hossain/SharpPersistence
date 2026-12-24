@@ -249,7 +249,7 @@ public sealed class ScriptRepairTests
                 """CREATE INDEX IF NOT EXISTS "ix_orders_id" ON "sales"."orders" ("id");""",
                 TestContext.Current.CancellationToken);
 
-            var options = new DbMigratorOptions();
+            var options = new EntityWardenOptions();
             options.OverrideRootPath(tempDir);
             var store = new MigrationScriptStore(options);
             var runlist = new MigrationRunlistManager(options, store);
@@ -303,7 +303,7 @@ public sealed class ScriptRepairTests
 
             var cs = pg.GetConnectionString();
             var services = new ServiceCollection();
-            services.AddDbMigrator(opt =>
+            services.AddEntityWarden(opt =>
             {
                 opt.UsePostgreSql(() => new NpgsqlConnection(cs));
                 opt.UseRootPath(tempDir);

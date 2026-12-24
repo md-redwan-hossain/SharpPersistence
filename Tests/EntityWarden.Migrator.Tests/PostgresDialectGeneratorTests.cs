@@ -296,7 +296,7 @@ public sealed class PostgresDialectGeneratorTests
     [Fact]
     public void EfCoreConventions_KeyBuilderIndexDatabaseNameTypedFilterAndOptions()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .HasPostgresExtension("btree_gist")
@@ -387,7 +387,7 @@ public sealed class PostgresDialectGeneratorTests
     [Fact]
     public void UsePostgreSql_FluentChain_ConfiguresOptionsAndNamingConvention()
     {
-        var options = new DbMigratorOptionsBuilder()
+        var options = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .HasPostgresExtension("btree_gist")
             .HasPostgresEnum<BookingStatus>()
@@ -490,7 +490,7 @@ public sealed class PostgresDialectGeneratorTests
         Directory.CreateDirectory(tempDir);
         try
         {
-            var options = new DbMigratorOptionsBuilder()
+            var options = new EntityWardenOptionsBuilder()
                 .UsePostgreSql()
                 .UseRootPath(tempDir)
                 .AddRegistry<PendingModelCheckRegistry>()
@@ -555,7 +555,7 @@ public sealed class PostgresDialectGeneratorTests
     [Fact]
     public void GenerateSql_OnAlterCastDirectlyAndUsing_EmitsUsingClauseOnAlterOnly()
     {
-        var options = new DbMigratorOptionsBuilder()
+        var options = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .AddRegistry<TypeConversionTestRegistry>()
             .Build();
@@ -683,7 +683,7 @@ public sealed class PostgresDialectGeneratorTests
     [Fact]
     public void PostgresMigrationDialect_CheckServerFeatureCompatibility_FlagsPg17ForNotNullNotValidAndPg14ForNullsNotDistinct()
     {
-        var model = new DbMigratorModel
+        var model = new EntityWardenModel
         {
             Tables =
             [
@@ -765,7 +765,7 @@ public sealed class PostgresDialectGeneratorTests
     public void EntityUseConcurrentIndexDropStrategy_AndPerIndexIsDroppedConcurrently_EmitDropIndexConcurrently()
     {
         // Case 1: Entity-level UseConcurrentIndexDropStrategy drops an old unmarked index concurrently
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -781,7 +781,7 @@ public sealed class PostgresDialectGeneratorTests
         };
         var initialDiff = StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        var newModelWithStrategy = new DbMigratorModel
+        var newModelWithStrategy = new EntityWardenModel
         {
             Tables =
             [
@@ -800,7 +800,7 @@ public sealed class PostgresDialectGeneratorTests
         Assert.Contains("""DROP INDEX CONCURRENTLY IF EXISTS "sales"."ix_orders_legacy";""", strategyDropDiff.SqlScript);
 
         // Case 2: Index-level IsDroppedConcurrently persisted in snapshot emits DROP INDEX CONCURRENTLY when removed
-        var markedModel = new DbMigratorModel
+        var markedModel = new EntityWardenModel
         {
             Tables =
             [
@@ -817,7 +817,7 @@ public sealed class PostgresDialectGeneratorTests
         var markedInit = StandaloneSchemaDiffer.GenerateDiff(markedModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
         Assert.Contains("isDroppedConcurrently", markedInit.UpdatedSnapshotJson);
 
-        var removedMarkedModel = new DbMigratorModel
+        var removedMarkedModel = new EntityWardenModel
         {
             Tables =
             [
@@ -838,7 +838,7 @@ public sealed class PostgresDialectGeneratorTests
     [Fact]
     public void ConcurrentIndexDrop_DuringTableSchemaMove_TargetsOldSchemaBeforeBegin()
     {
-        var initialModel = new DbMigratorModel
+        var initialModel = new EntityWardenModel
         {
             Tables =
             [
@@ -854,7 +854,7 @@ public sealed class PostgresDialectGeneratorTests
         };
         var init = StandaloneSchemaDiffer.GenerateDiff(initialModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        var movedModel = new DbMigratorModel
+        var movedModel = new EntityWardenModel
         {
             Tables =
             [

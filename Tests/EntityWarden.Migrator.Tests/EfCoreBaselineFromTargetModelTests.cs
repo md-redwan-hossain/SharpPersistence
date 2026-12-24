@@ -223,9 +223,9 @@ public sealed class EfCoreBaselineFromTargetModelTests
         public object? GetService(Type serviceType) => null;
     }
 
-    private static DbMigrator CreateMigrator(string tempDir, Action<DbMigratorOptionsBuilder> configure)
+    private static DbMigrator CreateMigrator(string tempDir, Action<EntityWardenOptionsBuilder> configure)
     {
-        var builder = new DbMigratorOptionsBuilder();
+        var builder = new EntityWardenOptionsBuilder();
         builder.UsePostgreSql().UseRootPath(tempDir);
         configure(builder);
         return new DbMigrator(builder.Build(), new EmptyServiceProvider());

@@ -43,7 +43,7 @@ internal sealed partial class UiDataService
     }
 
     private static UiErdDto ComputeErd(
-        (string RegistryName, DbMigratorModel Model) selectedRegistry,
+        (string RegistryName, EntityWardenModel Model) selectedRegistry,
         string? search,
         string normalizedMode)
     {

@@ -14,7 +14,7 @@ public sealed class UiCatalogReaderAndCacheTests
     public async Task CheckScriptAppliedAsync_Postgres_NullHistorySchema_QualifiesPublicAndAppliesTimeout()
     {
         var conn = new FakeDbConnection(scalarHandler: _ => true);
-        var options = new DbMigratorOptions
+        var options = new EntityWardenOptions
         {
             Dialect = SqlDialect.PostgreSql,
             HistorySchema = null,
@@ -35,7 +35,7 @@ public sealed class UiCatalogReaderAndCacheTests
     public async Task CheckScriptAppliedAsync_OracleAndPostgres_TrimsHistorySchemaWhitespace()
     {
         var pgConn = new FakeDbConnection(scalarHandler: _ => false);
-        var pgOptions = new DbMigratorOptions
+        var pgOptions = new EntityWardenOptions
         {
             Dialect = SqlDialect.PostgreSql,
             HistorySchema = "  custom_pg  ",
@@ -47,7 +47,7 @@ public sealed class UiCatalogReaderAndCacheTests
         Assert.Contains($"\"custom_pg\".\"{DbMigratorConsts.HistoryTableName}\"", Assert.Single(pgConn.ExecutedCommands).CommandText);
 
         var oraConn = new FakeDbConnection(scalarHandler: _ => 1);
-        var oraOptions = new DbMigratorOptions
+        var oraOptions = new EntityWardenOptions
         {
             Dialect = SqlDialect.Oracle,
             HistorySchema = "  MYAPP  ",

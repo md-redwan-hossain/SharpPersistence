@@ -81,7 +81,7 @@ public sealed class EfCoreExtensionsAndAuditRegressionTests
 
     private sealed class PolicyTestDbContext(
         DbContextOptions<PolicyTestDbContext> options,
-        DbMigratorModel model) : DbContext(options)
+        EntityWardenModel model) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -92,7 +92,7 @@ public sealed class EfCoreExtensionsAndAuditRegressionTests
     [Fact]
     public void EfExtensions_ApplySentinelConcurrencyTokenAndQueryFilters_WithoutAffectingSnapshotOrDiff()
     {
-        var opts = new DbMigratorOptionsBuilder()
+        var opts = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .AddRegistry<PolicyRegistry>()
             .Build();
@@ -237,7 +237,7 @@ public sealed class EfCoreExtensionsAndAuditRegressionTests
 
     private sealed class SiteTestDbContext(
         DbContextOptions<SiteTestDbContext> options,
-        DbMigratorModel model) : DbContext(options)
+        EntityWardenModel model) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -248,7 +248,7 @@ public sealed class EfCoreExtensionsAndAuditRegressionTests
     [Fact]
     public void EfCoreModelBridge_OwnedNestedIncludedProperties_AndOwnedPrincipalFk_BuildCleanly()
     {
-        var opts = new DbMigratorOptionsBuilder()
+        var opts = new EntityWardenOptionsBuilder()
             .UsePostgreSql()
             .AddRegistry<SiteRegistry>()
             .Build();

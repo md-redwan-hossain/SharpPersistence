@@ -391,8 +391,8 @@ internal static partial class SolutionProjectScanner
         {
             var content = File.ReadAllText(csFile);
             if (!content.Contains("EntityRegistryRoot", StringComparison.Ordinal) &&
-                !content.Contains("AddDbMigrator", StringComparison.Ordinal) &&
-                !content.Contains("IDesignTimeDbMigratorFactory", StringComparison.Ordinal))
+                !content.Contains("AddEntityWarden", StringComparison.Ordinal) &&
+                !content.Contains("IDesignTimeEntityWardenFactory", StringComparison.Ordinal))
             {
                 return false;
             }
@@ -670,9 +670,9 @@ internal static partial class SolutionProjectScanner
     [GeneratedRegex(@"\[\s*assembly\s*:\s*(?:global::)?(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*EntityRegistryRoot(?:Attribute)?\b", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex EntityRegistryRootMarkerRx();
 
-    [GeneratedRegex(@"\.\s*AddDbMigrator\s*(?:<[^;{}()]*>\s*)?\(", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    [GeneratedRegex(@"\.\s*AddEntityWarden\s*(?:<[^;{}()]*>\s*)?\(", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex AddDbMigratorMarkerRx();
 
-    [GeneratedRegex(@"(?:(?<!:):|,)\s*(?:global::)?(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*IDesignTimeDbMigratorFactory\b", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
+    [GeneratedRegex(@"(?:(?<!:):|,)\s*(?:global::)?(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*IDesignTimeEntityWardenFactory\b", RegexOptions.None, matchTimeoutMilliseconds: 2000)]
     private static partial Regex DesignTimeFactoryMarkerRx();
 }

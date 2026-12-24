@@ -8,11 +8,11 @@ dotnet tool install --global EntityWarden.Cli
 
 ## Shared Options
 
-`entity-warden` targets a dedicated migrator console project (such as `src/MyApp.DbMigrator`) that hosts `AddDbMigrator(...)` or `IDesignTimeDbMigratorFactory` and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `entity-warden-runlist.jsonc`). All commands resolve this project through `entity-warden-config.json` or `--project <PATH>`:
+`entity-warden` targets a dedicated migrator console project (such as `src/MyApp.DbMigrator`) that hosts `AddEntityWarden(...)` or `IDesignTimeEntityWardenFactory` and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `migration-runlist.jsonc`). All commands resolve this project through `entity-warden-config.json` or `--project <PATH>`:
 
 | Option | Description |
 | --- | --- |
-| `--project <PATH>` | Migrator `.csproj` or directory containing `IDesignTimeDbMigratorFactory` and `DbMigrator/` (resolved from `entity-warden-config.json` if omitted) |
+| `--project <PATH>` | Migrator `.csproj` or directory containing `IDesignTimeEntityWardenFactory` and `DbMigrator/` (resolved from `entity-warden-config.json` if omitted) |
 | `--no-build` | Skip `dotnet build` before loading the migrator assembly |
 | `--ci`, `--non-interactive` | Disable interactive prompts (project pickers and rename prompts) |
 | `--verbose` | Enable verbose diagnostic output (also configurable via `ENTITY_WARDEN_VERBOSE=1`) |
@@ -69,7 +69,7 @@ Includes 5 views plus `Ctrl/Cmd + K` global search across entities, columns, ind
 
 ### `doctor`
 
-Validates DI wiring, entity registries, configs, foreign key type compatibility, cross-registry table/index/constraint collisions, entity type replacements, and migration script coverage **offline by default**. Pass `--check-db` to also verify live DB connectivity, `__entity_warden_logs`, database user permissions across all persisted scripts (applied and pending, including Oracle `SELECT ON SYS.V_$PARAMETER`), live server feature compatibility (PostgreSQL 15+ `AreNullsDistinct(false)`, PG 18+ `NOT NULL ... NOT VALID` and `VIRTUAL` columns; Oracle `OracleDbCompatibility` 19/21/23 vs `min(serverVersion, COMPATIBLE)`, native `JSON` 21c+, native `BOOLEAN` 23ai+, `MAX_STRING_SIZE` limits, and 30/128-byte identifiers), and live drift across **tables, columns, nullability, SQL types, primary keys, foreign keys, indexes, and check constraints** (read-only).
+Validates DI wiring, entity registries, configs, foreign key type compatibility, cross-registry table/index/constraint collisions, entity type replacements, and migration script coverage **offline by default**. Pass `--check-db` to also verify live DB connectivity, `__entity_warden_migrations`, database user permissions across all persisted scripts (applied and pending, including Oracle `SELECT ON SYS.V_$PARAMETER`), live server feature compatibility (PostgreSQL 15+ `AreNullsDistinct(false)`, PG 18+ `NOT NULL ... NOT VALID` and `VIRTUAL` columns; Oracle `OracleDbCompatibility` 19/21/23 vs `min(serverVersion, COMPATIBLE)`, native `JSON` 21c+, native `BOOLEAN` 23ai+, `MAX_STRING_SIZE` limits, and 30/128-byte identifiers), and live drift across **tables, columns, nullability, SQL types, primary keys, foreign keys, indexes, and check constraints** (read-only).
 
 ```powershell
 # Offline check (CI-safe)
@@ -105,7 +105,7 @@ Migration Scripts:
 
 Live Database:
   ✓ Connected to PostgreSQL 18.0 (db: app_dev, 8 ms)
-  ✓ Migration history table '__entity_warden_logs' verified (4 applied, 0 pending)
+  ✓ Migration history table '__entity_warden_migrations' verified (4 applied, 0 pending)
   ✓ Live database matches your migration scripts
 
 ──────────────────────────────────────────────────────────────────────────────
@@ -114,7 +114,7 @@ Summary: 9 passed, 0 warnings, 0 errors  (exit code 0)
 
 ### `generate`
 
-Compares entity configurations against your latest per-registry JSON snapshots in `EntityWarden/Snapshots/` and generates safe-to-re-run SQL scripts under `EntityWarden/Scripts/`. Reports every generated script, snapshot create/update/rename, and `entity-warden-runlist.jsonc` update (in both normal and `--dry-run` modes).
+Compares entity configurations against your latest per-registry JSON snapshots in `EntityWarden/Snapshots/` and generates safe-to-re-run SQL scripts under `EntityWarden/Scripts/`. Reports every generated script, snapshot create/update/rename, and `migration-runlist.jsonc` update (in both normal and `--dry-run` modes).
 
 - **SQL-first `camelCase` snapshots**: Each registry gets its own `EntityWarden/Snapshots/<Registry>.json` (plus `_global.json` for PostgreSQL extensions/enums) with `snapshotVersion`, `dialect`, SQL DDL state, and `entityName`/`propertyName` anchors for automatic rename detection (omitting C#/EF runtime-only metadata and `null`/`false` noise). When no active snapshot exists yet, `generate` falls back to `EntityWarden/Snapshots/_baseline/<Registry>.json` (and `_baseline/_global.json`) created by `entity-warden ef baseline`.
 - **Legacy EF guardrail**: If `EntityWarden/Scripts/_translated/` contains translated EF Core scripts and a target registry has neither an active snapshot nor a baseline snapshot, `generate` aborts with an error pointing to `entity-warden ef baseline` (pass `--force-initial` to override for a brand-new module with no legacy tables).
@@ -143,14 +143,14 @@ entity-warden migrate --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01 --project EntityWard
 
 Options: `--steps <COUNT>` (apply at most `COUNT` pending scripts and pause), `--to [SCRIPT_ID]` (apply pending scripts up to and including `SCRIPT_ID`; opens an interactive picker when omitted), `--dry-run`, `--sync-ef-history`, `--skip-permission-check` (bypass the automatic catalog permission preflight, e.g. in ephemeral integration-test containers), `--skip-data-check` (bypass the automatic live data safety preflight), `--ci`, `--non-interactive`.
 
-Before executing statement #1 (or creating `__entity_warden_logs`), `migrate` automatically runs two read-only preflight checks against pending scripts for both PostgreSQL and Oracle:
+Before executing statement #1 (or creating `__entity_warden_migrations`), `migrate` automatically runs two read-only preflight checks against pending scripts for both PostgreSQL and Oracle:
 
 1. **Catalog Permission Preflight** (bypass with `--skip-permission-check`): aborts with copy-pasteable `GRANT` / `ALTER USER` hints if any required privilege is missing.
 2. **Live Data Safety Preflight** (also runs on `migrate --dry-run`; bypass with `--skip-data-check`): runs short-circuiting (`EXISTS` / `ROWNUM = 1`, 5s timeout per probe) checks before any DDL runs for: (a) `ADD COLUMN ... NOT NULL` without `DEFAULT`/`GENERATED` on a non-empty table, (b) `SET NOT NULL` / `MODIFY ... NOT NULL` when `NULL` rows exist, (c) string length shrinks (`varchar`/`char`/`VARCHAR2`/`NVARCHAR2`) when longer values exist, (d) numeric narrowing (`bigint` -> `int` -> `smallint`, `numeric`/`NUMBER(p,s)`) when out-of-range values exist, and (e) `UNIQUE` constraint or unfiltered unique index additions when duplicate non-null values exist. Probes downgrade to yellow warnings if a scan times out after 5s or if an earlier `UPDATE`/`DELETE` in pending scripts modifies the same table.
 
 #### Migration History Table Columns
 
-Applied migrations are recorded in `__entity_warden_logs` (schema configurable via `UseHistorySchema(schema)`), keyed by `script_id` so renaming a registry, folder, or script filename never causes re-execution:
+Applied migrations are recorded in `__entity_warden_migrations` (schema configurable via `UseHistorySchema(schema)`), keyed by `script_id` so renaming a registry, folder, or script filename never causes re-execution:
 
 | Column | PostgreSQL | Oracle | Description |
 | :--- | :--- | :--- | :--- |
@@ -170,7 +170,7 @@ Applied migrations are recorded in `__entity_warden_logs` (schema configurable v
 
 ### `undo`
 
-Reverts recent dev-time migrations for a **required** target `--registry` (including `_global` or `_deferred`), executing each script's companion `.undo.sql` against the database (when applied), deleting the row from `__entity_warden_logs`, restoring the registry snapshot via `EntityWarden/Snapshots/_undo/<id>.undo.json`, removing the script ID from `entity-warden-runlist.jsonc`, and deleting the undone files. If neither `--steps` nor `--to` is specified, `--steps` defaults to `1`.
+Reverts recent dev-time migrations for a **required** target `--registry` (including `_global` or `_deferred`), executing each script's companion `.undo.sql` against the database (when applied), deleting the row from `__entity_warden_migrations`, restoring the registry snapshot via `EntityWarden/Snapshots/_undo/<id>.undo.json`, removing the script ID from `migration-runlist.jsonc`, and deleting the undone files. If neither `--steps` nor `--to` is specified, `--steps` defaults to `1`.
 
 Requires `opt.AllowMigrationUndoIf(...)` to return `true` (fail-closed by default) and always prompts for interactive confirmation (defaults to `No`, blocked in `--ci` unless `--dry-run`). Uses `DbMigrator/.entity-warden-runtime-state/.undo.lock` for mutual exclusion and crash recovery via `--resume`. Long-running commands (`doctor`, `migrate`, `undo`, `ui`, etc.) render live progress spinners on `stderr` so `stdout` output (including `--json`) stays clean.
 
@@ -195,7 +195,7 @@ entity-warden undo --resume
 
 Scans all applied migration scripts in effective runlist order, cancels out objects dropped by later scripts, checks every surviving object against the live database, and generates an **idempotent** repair SQL script under `EntityWarden/Scripts/_repairs/`.
 
-Files in `EntityWarden/Scripts/_repairs/` are excluded from `entity-warden-runlist.jsonc`, `status`, and `migrate`, and are never executed automatically.
+Files in `EntityWarden/Scripts/_repairs/` are excluded from `migration-runlist.jsonc`, `status`, and `migrate`, and are never executed automatically.
 
 ```powershell
 # Generate EntityWarden/Scripts/_repairs/{yyyyMMddHHmmss}_{hash8}.sql
@@ -242,7 +242,7 @@ Every generated `.sql` script (registry, `_global`, and `_deferred`) follows the
 - **Normalized name (`{lower_snake_name}`)**: Migration names are normalized to `lower_snake_case` (spaces, hyphens, and PascalCase become `_`; e.g., `"Add Trading Type"` -> `add_trading_type`, `"AddedPat"` -> `added_pat`).
 - **Translated EF Core migrations (`_translated/<DbContextName>/`)**: `{guid_without_hyphens}_{normalized_ef_migration_id}.sql` (grouped by `[DbContext(typeof(...))]`).
 
-Script execution order is tracked in `EntityWarden/Scripts/entity-warden-runlist.jsonc` as an array of 32-character lowercase hex GUIDs (without hyphens). To manually reorder a subset of scripts (such as `--allow-empty` data migrations), add an optional `EntityWarden/Scripts/entity-warden-runlist.overrides.jsonc` containing arrays of 2 or more script IDs (supports `//` comments and trailing commas): See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for the full resolution algorithm, validation rules, and step-by-step walkthrough.
+Script execution order is tracked in `EntityWarden/Scripts/migration-runlist.jsonc` as an array of 32-character lowercase hex GUIDs (without hyphens). To manually reorder a subset of scripts (such as `--allow-empty` data migrations), add an optional `EntityWarden/Scripts/migration-runlist.overrides.jsonc` containing arrays of 2 or more script IDs (supports `//` comments and trailing commas): See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for the full resolution algorithm, validation rules, and step-by-step walkthrough.
 
 ```jsonc
 [
@@ -259,7 +259,7 @@ Script execution order is tracked in `EntityWarden/Scripts/entity-warden-runlist
 entity-warden runlist show --project EntityWarden/EntityWarden.csproj
 entity-warden runlist show --project EntityWarden/EntityWarden.csproj --checksums --script changed_tbl_name
 
-# Prefix any unprefixed .sql files with a 32-char UUIDv7 and update entity-warden-runlist.jsonc
+# Prefix any unprefixed .sql files with a 32-char UUIDv7 and update migration-runlist.jsonc
 # (--prune also removes orphaned EntityWarden/Snapshots/_undo/<id>.undo.json files; --dry-run previews changes)
 entity-warden runlist sync --project EntityWarden/EntityWarden.csproj
 ```
@@ -317,7 +317,7 @@ Options: `--directory <DIR>` (required), `--entity-group-name <NAME>` and `--ent
 
 ### `ef translate-migrations` & `ef sync-history`
 
-`ef translate-migrations` converts compiled EF Core `Migration` classes in `--source-path` 1-to-1 into idempotent SQL scripts under `EntityWarden/Scripts/_translated/<DbContextName>/` and appends them to `entity-warden-runlist.jsonc`. Translate legacy migrations first—and in dependency order for multi-`DbContext` solutions—then review/fix any translated `.sql` files before running `ef sync-history` or `migrate`. `ef sync-history` auto-discovers `__EFMigrationsHistory` and `__ef_migrations_history` tables across all user schemas (matching both `MigrationId` and `migration_id`, or targeting a specific table with `--schema <SCHEMA>` / `--ef-history-table <NAME>`) and records matching `_translated` scripts as already applied in `__entity_warden_logs` so existing databases won't re-run historical migrations.
+`ef translate-migrations` converts compiled EF Core `Migration` classes in `--source-path` 1-to-1 into idempotent SQL scripts under `EntityWarden/Scripts/_translated/<DbContextName>/` and appends them to `migration-runlist.jsonc`. Translate legacy migrations first—and in dependency order for multi-`DbContext` solutions—then review/fix any translated `.sql` files before running `ef sync-history` or `migrate`. `ef sync-history` auto-discovers `__EFMigrationsHistory` and `__ef_migrations_history` tables across all user schemas (matching both `MigrationId` and `migration_id`, or targeting a specific table with `--schema <SCHEMA>` / `--ef-history-table <NAME>`) and records matching `_translated` scripts as already applied in `__entity_warden_migrations` so existing databases won't re-run historical migrations.
 
 ```powershell
 entity-warden ef translate-migrations --source-path WebApi/Migrations --project EntityWarden/EntityWarden.csproj
@@ -327,7 +327,7 @@ entity-warden ef sync-history --project EntityWarden/EntityWarden.csproj --dry-r
 
 ### `ef baseline`
 
-Captures offline baseline snapshots under `EntityWarden/Snapshots/_baseline/<Registry>.json` (and `_baseline/_global.json` when global objects exist) for projects migrated from EF Core, without emitting fake `.sql` files or modifying `entity-warden-runlist.jsonc`. Builds the baseline from the last compiled EF Core `Migration.TargetModel` per `DbContext` found under `-s|--source-path <DIR>` so new C# tables or columns not yet in EF Core are excluded and picked up by `generate`. Subsequent `generate`, `pending-model-changes`, and `doctor` runs automatically fall back to `_baseline/` until a registry generates its first native migration. Undo patches for that first post-baseline migration keep `_baseline/` intact and never drop baseline tables.
+Captures offline baseline snapshots under `EntityWarden/Snapshots/_baseline/<Registry>.json` (and `_baseline/_global.json` when global objects exist) for projects migrated from EF Core, without emitting fake `.sql` files or modifying `migration-runlist.jsonc`. Builds the baseline from the last compiled EF Core `Migration.TargetModel` per `DbContext` found under `-s|--source-path <DIR>` so new C# tables or columns not yet in EF Core are excluded and picked up by `generate`. Subsequent `generate`, `pending-model-changes`, and `doctor` runs automatically fall back to `_baseline/` until a registry generates its first native migration. Undo patches for that first post-baseline migration keep `_baseline/` intact and never drop baseline tables.
 
 ```powershell
 entity-warden ef baseline --source-path WebApi/Migrations

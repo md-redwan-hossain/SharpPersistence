@@ -50,7 +50,7 @@ public sealed class EntityProvenanceAnalyzerTests
     public void Analyze_TracksLayeredColumnFacetOverridesAndSchemaObjects()
     {
         var registry = new ProvenanceRegistry();
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql(() => throw new NotSupportedException())
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -138,7 +138,7 @@ public sealed class EntityProvenanceAnalyzerTests
     public void Analyze_MatchesUnsortedIndexesAgainstSortedFinalizedTable_AndAppliesPropertyConventionsToOwnedColumns()
     {
         var registry = new OwnedProvenanceRegistry();
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql(() => throw new NotSupportedException())
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)

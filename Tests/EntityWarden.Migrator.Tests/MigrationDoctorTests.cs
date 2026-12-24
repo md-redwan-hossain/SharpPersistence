@@ -156,10 +156,10 @@ public sealed class MigrationDoctorTests
         }
     }
 
-    private static DbMigrator BuildManager(Action<DbMigratorOptionsBuilder> configure)
+    private static DbMigrator BuildManager(Action<EntityWardenOptionsBuilder> configure)
     {
         var services = new ServiceCollection();
-        services.AddDbMigrator(configure);
+        services.AddEntityWarden(configure);
         var provider = services.BuildServiceProvider();
         return (DbMigrator)provider.GetRequiredService<IDbMigrator>();
     }
@@ -170,12 +170,12 @@ public sealed class MigrationDoctorTests
     [Fact]
     public void DbMigratorConsts_ExposesExpectedDefaults()
     {
-        DbMigratorConsts.HistoryTableName.ShouldBe("__entity_warden_logs");
+        DbMigratorConsts.HistoryTableName.ShouldBe("__entity_warden_migrations");
         DbMigratorConsts.BaseDirectory.ShouldBe("EntityWarden");
         DbMigratorConsts.ScriptsDirectoryName.ShouldBe("Scripts");
         DbMigratorConsts.SnapshotsDirectoryName.ShouldBe("Snapshots");
-        DbMigratorConsts.RunlistFileName.ShouldBe("entity-warden-runlist.jsonc");
-        DbMigratorConsts.RunlistOverridesFileName.ShouldBe("entity-warden-runlist.overrides.jsonc");
+        DbMigratorConsts.RunlistFileName.ShouldBe("migration-runlist.jsonc");
+        DbMigratorConsts.RunlistOverridesFileName.ShouldBe("migration-runlist.overrides.jsonc");
         DbMigratorConsts.ScriptsDirectory.ShouldBe(Path.Combine("EntityWarden", "Scripts"));
         DbMigratorConsts.SnapshotsDirectory.ShouldBe(Path.Combine("EntityWarden", "Snapshots"));
     }

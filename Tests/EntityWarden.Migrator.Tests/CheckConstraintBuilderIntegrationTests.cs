@@ -1,4 +1,4 @@
-﻿using EntityWarden;
+using EntityWarden;
 using EntityWarden.Diffing;
 using EntityWarden.Services;
 
@@ -134,7 +134,7 @@ public sealed class CheckConstraintBuilderIntegrationTests
     [Fact]
     public void ConfigureCheckConstraintBuilder_AppliesGlobalDefaultsAndAllowsPartialPerConstraintOverride()
     {
-        var optionsBuilder = new DbMigratorOptionsBuilder();
+        var optionsBuilder = new EntityWardenOptionsBuilder();
         optionsBuilder
             .UsePostgreSql()
             .ConfigureSqlExpressionBuilder(cc => cc

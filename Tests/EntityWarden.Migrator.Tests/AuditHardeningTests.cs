@@ -76,7 +76,7 @@ public sealed class AuditHardeningTests
         var tempFile = Path.Combine(Path.GetTempPath(), $"sp_snap_{Guid.NewGuid():N}.json");
         try
         {
-            var model = new DbMigratorModel
+            var model = new EntityWardenModel
             {
                 Dialect = SqlDialect.PostgreSql,
                 LastScriptId = "abc123",

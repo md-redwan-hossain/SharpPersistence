@@ -38,7 +38,7 @@ entity_warden_sql_files/<AssemblyName>/<RelativePath>/<File>.sql
 
 You do **not** need to configure `Directory.Build.props` or set `CopyToOutputDirectory` on individual `.sql` files.
 
-- **Migrator coexistence:** `EntityWarden/Scripts/` and any folder containing `entity-warden-runlist.jsonc` are automatically excluded so migration scripts are not copied into `entity_warden_sql_files/`.
+- **Migrator coexistence:** `EntityWarden/Scripts/` and any folder containing `migration-runlist.jsonc` are automatically excluded so migration scripts are not copied into `entity_warden_sql_files/`.
 - **Embedded resources:** `.sql` files explicitly marked as `<EmbeddedResource>` are left untouched.
 - **Customization / opt-out:** Set MSBuild properties in your `.csproj` or `Directory.Build.props` if you need to override the defaults:
 

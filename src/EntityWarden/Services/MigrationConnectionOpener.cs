@@ -5,7 +5,7 @@ using EntityWarden;
 namespace EntityWarden.Services;
 
 internal sealed class MigrationConnectionOpener(
-    DbMigratorOptions options,
+    EntityWardenOptions options,
     IServiceProvider serviceProvider)
 {
     public async Task<DbConnection> OpenAsync(CancellationToken ct)
@@ -13,7 +13,7 @@ internal sealed class MigrationConnectionOpener(
         if (options.ConnectionFactory is null)
         {
             throw new InvalidOperationException(
-                "No database connection factory configured. Pass a connection factory to UsePostgreSql(...) or UseOracle(...) inside AddDbMigrator.");
+                "No database connection factory configured. Pass a connection factory to UsePostgreSql(...) or UseOracle(...) inside AddEntityWarden.");
         }
 
         var conn = options.ConnectionFactory(serviceProvider)

@@ -85,7 +85,7 @@ internal sealed class ConfigCommand : Command<ConfigSettings>
         if (result.Config.Projects.Count == 0)
         {
             AnsiConsole.MarkupLine(
-                "[yellow]Hint:[/] No migrator projects (with [[assembly: EntityRegistryRoot]] or IDesignTimeDbMigratorFactory) were detected. " +
+                "[yellow]Hint:[/] No migrator projects (with [[assembly: EntityRegistryRoot]] or IDesignTimeEntityWardenFactory) were detected. " +
                 "You can add project paths to [cyan]otherProjects[/] or pass [cyan]--project <PATH>[/].");
         }
 
@@ -171,7 +171,7 @@ internal sealed class ConfigCommand : Command<ConfigSettings>
             if (!SolutionProjectScanner.IsEligibleStartupProject(selectedFullPath))
             {
                 AnsiConsole.MarkupLine(
-                    $"[red]Error:[/] '{Markup.Escape(normalizedRel)}' is not an eligible migrator project (missing EntityWarden reference, executable host, or IDesignTimeDbMigratorFactory).");
+                    $"[red]Error:[/] '{Markup.Escape(normalizedRel)}' is not an eligible migrator project (missing EntityWarden reference, executable host, or IDesignTimeEntityWardenFactory).");
                 return 1;
             }
 

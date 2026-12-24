@@ -218,7 +218,7 @@ public sealed class MigratorCodeFixTests
         var result = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), source, "EW013", "SalesDbContext");
         var tree = Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(result, cancellationToken: ct);
         Assert.DoesNotContain(tree.GetDiagnostics(ct), d => d.Severity == DiagnosticSeverity.Error);
-        result.ShouldContain("DbMigratorModel schema");
+        result.ShouldContain("EntityWardenModel schema");
         result.ShouldContain("= schema;");
     }
 
@@ -316,8 +316,8 @@ public sealed class MigratorCodeFixTests
             """;
 
         var fixedDoc = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), source, "EW013", "@event");
-        fixedDoc.ShouldContain("DbMigratorModel schema, params int[] flags");
-        fixedDoc.ShouldNotContain("params int[] flags, DbMigratorModel schema");
+        fixedDoc.ShouldContain("EntityWardenModel schema, params int[] flags");
+        fixedDoc.ShouldNotContain("params int[] flags, EntityWardenModel schema");
 
         const string defaultCtorSource = """
             public sealed partial class @event : DbContext
@@ -325,7 +325,7 @@ public sealed class MigratorCodeFixTests
             }
             """;
         var fixedDefaultDoc = await ApplyCodeFixAsync(new DbContextBindingCodeFixProvider(), defaultCtorSource, "EW013", "@event");
-        fixedDefaultDoc.ShouldContain("public @event(DbMigratorModel schema)");
+        fixedDefaultDoc.ShouldContain("public @event(EntityWardenModel schema)");
     }
 
     [Fact]

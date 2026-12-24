@@ -6,7 +6,7 @@ namespace EntityWarden.Services;
 
 internal sealed class SchemaDriftVerifier
 {
-    private readonly DbMigratorOptions _options;
+    private readonly EntityWardenOptions _options;
     private readonly IMigrationDialect _dialect;
 
     private bool UseCaseSensitiveIdentifiers =>
@@ -23,7 +23,7 @@ internal sealed class SchemaDriftVerifier
             ? StringComparison.Ordinal
             : StringComparison.OrdinalIgnoreCase;
 
-    public SchemaDriftVerifier(DbMigratorOptions options)
+    public SchemaDriftVerifier(EntityWardenOptions options)
     {
         _options = options;
         _dialect = MigrationDialectRegistry.Get(options);
@@ -54,7 +54,7 @@ internal sealed class SchemaDriftVerifier
 
     internal async Task<IReadOnlyList<SchemaDriftItem>> VerifyAsync(
         DbConnection conn,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)>? preScannedRegistries,
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)>? preScannedRegistries,
         CancellationToken ct)
     {
         var scannedRegistries = preScannedRegistries ?? RegistryDependencyResolver.SortAndScanTopologically(_options);

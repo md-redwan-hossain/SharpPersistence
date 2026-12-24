@@ -84,7 +84,7 @@ internal static partial class SqlScriptDependencyAnalyzer
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Script '{scriptDisplayName}' ({scriptIdText}) references table '{reqTable}' after it was dropped by an earlier script.",
-                        Hint: "Reorder the scripts using entity-warden-runlist.overrides.jsonc.",
+                        Hint: "Reorder the scripts using migration-runlist.overrides.jsonc.",
                         TableName: reqTable,
                         ScriptName: scriptDisplayName,
                         ScriptId: scriptIdText));
@@ -96,7 +96,7 @@ internal static partial class SqlScriptDependencyAnalyzer
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Script '{scriptDisplayName}' ({scriptIdText}) references or alters table '{reqTable}' before it is created.",
-                        Hint: "Check entity-warden-runlist.overrides.jsonc or run 'entity-warden runlist sync'.",
+                        Hint: "Check migration-runlist.overrides.jsonc or run 'entity-warden runlist sync'.",
                         TableName: reqTable,
                         ScriptName: scriptDisplayName,
                         ScriptId: scriptIdText));
@@ -112,7 +112,7 @@ internal static partial class SqlScriptDependencyAnalyzer
                     checks.Add(new DoctorCheckItem(
                         DoctorSeverity.Error,
                         $"Script '{scriptDisplayName}' ({scriptIdText}) uses object '{reqObj}' before it is created.",
-                        Hint: "Check entity-warden-runlist.overrides.jsonc or run 'entity-warden runlist sync'.",
+                        Hint: "Check migration-runlist.overrides.jsonc or run 'entity-warden runlist sync'.",
                         ScriptName: scriptDisplayName,
                         ScriptId: scriptIdText));
                 }

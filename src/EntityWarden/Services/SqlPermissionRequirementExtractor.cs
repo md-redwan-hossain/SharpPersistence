@@ -7,7 +7,7 @@ namespace EntityWarden.Services;
 internal static class SqlPermissionRequirementExtractor
 {
     public static DatabasePermissionRequirements Create(
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         IMigrationDialect dialect,
         bool historyTableExists)
     {
@@ -38,7 +38,7 @@ internal static class SqlPermissionRequirementExtractor
 
     public static DatabasePermissionRequirements Extract(
         IEnumerable<string> scriptBodies,
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         IMigrationDialect dialect,
         bool historyTableExists)
     {

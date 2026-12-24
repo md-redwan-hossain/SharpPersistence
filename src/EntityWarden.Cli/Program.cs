@@ -162,12 +162,12 @@ internal static class CliAppFactory
 
             config.AddBranch("runlist", runlist =>
             {
-                runlist.SetDescription("Inspect or sync entity-warden-runlist.jsonc and script filename IDs.");
+                runlist.SetDescription("Inspect or sync migration-runlist.jsonc and script filename IDs.");
                 runlist.AddCommand<RunlistShowCommand>("show")
                     .WithDescription("Print the effective migration execution order (after applying overrides).")
                     .WithExample("runlist", "show", "--project", "EntityWarden/EntityWarden.csproj");
                 runlist.AddCommand<RunlistSyncCommand>("sync")
-                    .WithDescription("Prefix unprefixed .sql files with UUIDv7 IDs and generate/update entity-warden-runlist.jsonc.")
+                    .WithDescription("Prefix unprefixed .sql files with UUIDv7 IDs and generate/update migration-runlist.jsonc.")
                     .WithExample("runlist", "sync", "--project", "EntityWarden/EntityWarden.csproj");
             });
 

@@ -50,7 +50,7 @@ public sealed class MigrationRunlistTests : IDisposable
 
     private DbMigrator CreateManager()
     {
-        var builder = new DbMigratorOptionsBuilder();
+        var builder = new EntityWardenOptionsBuilder();
         builder.UsePostgreSql()
             .UseRootPath(_tempDir)
             .AddRegistry<OrdersRegistry>()
@@ -104,14 +104,14 @@ public sealed class MigrationRunlistTests : IDisposable
         Assert.Equal("UsersRegistry", effective[0].RegistryName);
         Assert.Equal("OrdersRegistry", effective[1].RegistryName);
 
-        // Deleting entity-warden-runlist.jsonc must fail (no fallback ordering)
+        // Deleting migration-runlist.jsonc must fail (no fallback ordering)
         File.Delete(runlist.RunlistPath);
         var ex = Assert.Throws<InvalidOperationException>(() => runlist.ResolveEffectiveOrder());
-        Assert.Contains("entity-warden-runlist.jsonc", ex.Message);
+        Assert.Contains("migration-runlist.jsonc", ex.Message);
 
         // doctor also reports missing runlist as an error
         var checks = runlist.Validate();
-        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("entity-warden-runlist.jsonc"));
+        Assert.Contains(checks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("migration-runlist.jsonc"));
 
         // runlist sync regenerates it
         var syncResult = await runlist.SyncAsync(ct: TestContext.Current.CancellationToken);
@@ -248,7 +248,7 @@ public sealed class MigrationRunlistTests : IDisposable
     [Fact]
     public async Task CanConnectToDatabaseAsync_ReturnsFalse_WhenDatabaseUnreachable()
     {
-        var builder = new DbMigratorOptionsBuilder();
+        var builder = new EntityWardenOptionsBuilder();
         builder.UsePostgreSql(() => new Npgsql.NpgsqlConnection("Host=127.0.0.1;Port=1;Database=nonexistent;Timeout=1"))
             .UseRootPath(_tempDir);
         var migrator = new DbMigrator(builder.Build(), new EmptyServiceProvider());
@@ -422,7 +422,7 @@ public sealed class MigrationRunlistTests : IDisposable
         var first = baseOrder[0].Id;
         var second = baseOrder[1].Id;
         var scriptsDir = Path.GetDirectoryName(runlist.RunlistPath)!;
-        var jsonOverridesPath = Path.Combine(scriptsDir, "entity-warden-runlist.overrides.json");
+        var jsonOverridesPath = Path.Combine(scriptsDir, "migration-runlist.overrides.json");
         var jsoncOverridesPath = runlist.OverridesPath;
 
         // 1. Plain .json overrides file is accepted (with comments & trailing commas)
@@ -519,9 +519,9 @@ public sealed class MigrationRunlistTests : IDisposable
         var ct = TestContext.Current.CancellationToken;
         var id1 = Guid.CreateVersion7().ToString("N");
         var id2 = Guid.CreateVersion7().ToString("N");
-        var model = new DbMigratorModel
+        var model = new EntityWardenModel
         {
-            SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
+            SnapshotVersion = EntityWardenModel.CurrentSnapshotVersion,
             Dialect = EntityWarden.SqlDialect.PostgreSql,
             Tables =
             [
@@ -674,9 +674,9 @@ public sealed class MigrationRunlistTests : IDisposable
         var id2 = Guid.CreateVersion7().ToString("N");
 
         // >4 KB enums array before lastScriptId + UTF-8 BOM
-        var bigModel = new DbMigratorModel
+        var bigModel = new EntityWardenModel
         {
-            SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
+            SnapshotVersion = EntityWardenModel.CurrentSnapshotVersion,
             Dialect = EntityWarden.SqlDialect.PostgreSql,
             LastScriptId = id1,
             Enums = Enumerable.Range(0, 120)
@@ -720,14 +720,14 @@ public sealed class MigrationRunlistTests : IDisposable
         var globalId = Guid.CreateVersion7();
         var deferredDropId = Guid.CreateVersion7();
         var dialect = EntityWarden.Dialects.MigrationDialectRegistry.Get(EntityWarden.SqlDialect.PostgreSql);
-        var prevGlobalJson = SnapshotJsonSerializer.SerializeSnapshot(new DbMigratorModel
+        var prevGlobalJson = SnapshotJsonSerializer.SerializeSnapshot(new EntityWardenModel
         {
             SnapshotVersion = 1,
             Dialect = EntityWarden.SqlDialect.PostgreSql,
             LastScriptId = s0,
             Enums = [new PostgresEnumSchema { Schema = "public", Name = "old_enum", Labels = ["x"] }]
         });
-        var nextGlobalJson = SnapshotJsonSerializer.SerializeSnapshot(new DbMigratorModel
+        var nextGlobalJson = SnapshotJsonSerializer.SerializeSnapshot(new EntityWardenModel
         {
             SnapshotVersion = 1,
             Dialect = EntityWarden.SqlDialect.PostgreSql,
@@ -848,7 +848,7 @@ public sealed class MigrationRunlistTests : IDisposable
             IsNullable = true
         };
 
-        var prevModel = new DbMigratorModel
+        var prevModel = new EntityWardenModel
         {
             SnapshotVersion = 1,
             Dialect = EntityWarden.SqlDialect.Oracle,
@@ -857,7 +857,7 @@ public sealed class MigrationRunlistTests : IDisposable
                 new TableSchema { EntityName = "Spec", TableName = "SPEC_TBL", Schema = "SMM", Columns = [oldCol] }
             ]
         };
-        var nextModel = new DbMigratorModel
+        var nextModel = new EntityWardenModel
         {
             SnapshotVersion = 1,
             Dialect = EntityWarden.SqlDialect.Oracle,

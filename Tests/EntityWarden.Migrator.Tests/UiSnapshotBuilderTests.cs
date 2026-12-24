@@ -41,7 +41,7 @@ public sealed class UiSnapshotBuilderTests
     public void UiDataService_BuildsLightweightOverview_LazyTableDetail_AndErd()
     {
         var services = new ServiceCollection();
-        services.AddDbMigrator(opt => opt
+        services.AddEntityWarden(opt => opt
             .UsePostgreSql()
             .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
             .AddRegistry<UiBillingRegistry>());
@@ -143,7 +143,7 @@ public sealed class UiSnapshotBuilderTests
         try
         {
             var services = new ServiceCollection();
-            services.AddDbMigrator(opt => opt
+            services.AddEntityWarden(opt => opt
                 .UsePostgreSql()
                 .UseRootPath(tempRoot)
                 .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)
@@ -269,7 +269,7 @@ public sealed class UiSnapshotBuilderTests
         try
         {
             var services = new ServiceCollection();
-            services.AddDbMigrator(opt => opt
+            services.AddEntityWarden(opt => opt
                 .UsePostgreSql()
                 .UseRootPath(tempRoot)
                 .UseNamingConvention(SqlIdentifierCase.LowerSnakeCase)

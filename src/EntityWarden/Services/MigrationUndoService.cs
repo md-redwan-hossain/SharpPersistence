@@ -6,7 +6,7 @@ namespace EntityWarden.Services;
 
 internal sealed partial class MigrationUndoService
 {
-    private readonly DbMigratorOptions _options;
+    private readonly EntityWardenOptions _options;
     private readonly IServiceProvider _serviceProvider;
     private readonly IMigrationDialect _dialect;
     private readonly MigrationScriptStore _scriptStore;
@@ -14,7 +14,7 @@ internal sealed partial class MigrationUndoService
     private readonly Func<DbConnection, string, Func<DbTransaction?, CancellationToken, Task>, CancellationToken, Task> _executeScriptWithHistoryAction;
 
     public MigrationUndoService(
-        DbMigratorOptions options,
+        EntityWardenOptions options,
         IServiceProvider serviceProvider,
         IMigrationDialect dialect,
         MigrationScriptStore scriptStore,
@@ -69,7 +69,7 @@ internal sealed partial class MigrationUndoService
         {
             throw new InvalidOperationException(
                 "Migration undo is not allowed in the current configuration. " +
-                "Configure opt.AllowMigrationUndoIf(...) on DbMigratorOptionsBuilder to allow dev-time undo.");
+                "Configure opt.AllowMigrationUndoIf(...) on EntityWardenOptionsBuilder to allow dev-time undo.");
         }
     }
 
@@ -481,7 +481,7 @@ internal sealed partial class MigrationUndoService
             }
 
             var lockHeld = plan.IsResume && File.Exists(lockPath);
-            var snapshotModelCache = new Dictionary<string, DbMigratorModel>(StringComparer.OrdinalIgnoreCase);
+            var snapshotModelCache = new Dictionary<string, EntityWardenModel>(StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < plan.Items.Count; i++)
             {
                 var item = plan.Items[i];

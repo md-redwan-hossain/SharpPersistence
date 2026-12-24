@@ -9,7 +9,7 @@ internal sealed partial class OracleMigrationDialect
 {
     public async Task<IReadOnlyList<DoctorCheckItem>> CheckServerFeatureCompatibilityAsync(
         DbConnection conn,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models,
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> models,
         CancellationToken ct)
     {
         var items = new List<DoctorCheckItem>();
@@ -67,7 +67,7 @@ internal sealed partial class OracleMigrationDialect
         string? serverVersion,
         string? compatibleParameter,
         string? maxStringSize,
-        IReadOnlyList<(IEntityRegistry Registry, DbMigratorModel Model)> models)
+        IReadOnlyList<(IEntityRegistry Registry, EntityWardenModel Model)> models)
     {
         var items = new List<DoctorCheckItem>();
 

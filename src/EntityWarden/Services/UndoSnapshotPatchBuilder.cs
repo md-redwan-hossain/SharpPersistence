@@ -18,8 +18,8 @@ internal static class UndoSnapshotPatchBuilder
         IMigrationDialect dialect,
         Guid? pairedDeferredScriptId = null,
         IReadOnlyList<SchemaOperation>? forwardOperations = null,
-        DbMigratorModel? preloadedPreviousModel = null,
-        DbMigratorModel? preloadedUpdatedModel = null)
+        EntityWardenModel? preloadedPreviousModel = null,
+        EntityWardenModel? preloadedUpdatedModel = null)
     {
         var patch = new UndoSnapshotPatch
         {
@@ -37,8 +37,8 @@ internal static class UndoSnapshotPatchBuilder
             return patch;
         }
 
-        var prev = preloadedPreviousModel ?? StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new DbMigratorModel();
-        var next = preloadedUpdatedModel ?? StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new DbMigratorModel();
+        var prev = preloadedPreviousModel ?? StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson) ?? new EntityWardenModel();
+        var next = preloadedUpdatedModel ?? StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson) ?? new EntityWardenModel();
         patch.PreviousLastScriptId = prev.LastScriptId;
         var keyComparer = dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
         var modifiedTableKeys = CollectModifiedTableKeys(forwardOperations, dialect, keyComparer);
@@ -97,8 +97,8 @@ internal static class UndoSnapshotPatchBuilder
                 : null
         };
 
-        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new DbMigratorModel();
-        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson) ?? new DbMigratorModel();
+        var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson) ?? new EntityWardenModel();
+        var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson) ?? new EntityWardenModel();
         patch.PreviousLastScriptId = isDeferredDropScript && pairedPreGlobalScriptId is { } preId && preId != Guid.Empty
             ? preId.ToString("N")
             : prev.LastScriptId;
@@ -179,12 +179,12 @@ internal static class UndoSnapshotPatchBuilder
         OracleDbCompatibility oracleCompat,
         IReadOnlyList<SchemaOperation>? forwardOperations = null,
         OracleMigratorOptions? oracleOptions = null,
-        DbMigratorModel? preloadedPreviousModel = null,
-        DbMigratorModel? preloadedUpdatedModel = null)
+        EntityWardenModel? preloadedPreviousModel = null,
+        EntityWardenModel? preloadedUpdatedModel = null)
     {
         var previousModel = preloadedPreviousModel
             ?? StandaloneSchemaDiffer.DeserializeSnapshot(previousSnapshotJson, dialect)
-            ?? new DbMigratorModel { Dialect = dialect };
+            ?? new EntityWardenModel { Dialect = dialect };
 
         var savedHints = ApplyReverseRenameHints(previousModel, forwardOperations, dialect);
 
@@ -263,7 +263,7 @@ internal static class UndoSnapshotPatchBuilder
     }
 
     private static (string UndoSql, string AnnotatedUpSql) BuildUndoSqlPerOperationFallback(
-        DbMigratorModel previousModel,
+        EntityWardenModel previousModel,
         string updatedSnapshotJson,
         string upSql,
         SqlDialect dialect,
@@ -272,7 +272,7 @@ internal static class UndoSnapshotPatchBuilder
         OracleMigratorOptions? oracleOptions)
     {
         var updatedModel = StandaloneSchemaDiffer.DeserializeSnapshot(updatedSnapshotJson, dialect)
-            ?? new DbMigratorModel { Dialect = dialect };
+            ?? new EntityWardenModel { Dialect = dialect };
         var effectiveOracleOptions = oracleOptions ?? new OracleMigratorOptions { Compatibility = oracleCompat };
         var generator = MigrationDialectRegistry.Get(dialect, effectiveOracleOptions).CreateDdlGenerator();
 
@@ -452,7 +452,7 @@ internal static class UndoSnapshotPatchBuilder
     }
 
     private static List<Action>? ApplyReverseRenameHints(
-        DbMigratorModel previousModel,
+        EntityWardenModel previousModel,
         IReadOnlyList<SchemaOperation>? forwardOperations,
         SqlDialect dialect)
     {
@@ -571,12 +571,12 @@ internal static class UndoSnapshotPatchBuilder
         IMigrationDialect migrationDialect)
     {
         var prev = StandaloneSchemaDiffer.DeserializeSnapshot(previousGlobalJson, dialect)
-            ?? new DbMigratorModel { Dialect = dialect };
+            ?? new EntityWardenModel { Dialect = dialect };
         var next = StandaloneSchemaDiffer.DeserializeSnapshot(updatedGlobalJson, dialect)
-            ?? new DbMigratorModel { Dialect = dialect };
+            ?? new EntityWardenModel { Dialect = dialect };
 
         var warnings = new List<string>();
-        var target = new DbMigratorModel
+        var target = new EntityWardenModel
         {
             Dialect = dialect,
             Enums = next.Enums is not null ? [.. next.Enums] : null,
@@ -675,8 +675,8 @@ internal static class UndoSnapshotPatchBuilder
         }
 
         var model = !string.IsNullOrWhiteSpace(currentSnapshotJson)
-            ? StandaloneSchemaDiffer.DeserializeSnapshot(currentSnapshotJson) ?? new DbMigratorModel { Dialect = dialect.Dialect }
-            : new DbMigratorModel { Dialect = dialect.Dialect };
+            ? StandaloneSchemaDiffer.DeserializeSnapshot(currentSnapshotJson) ?? new EntityWardenModel { Dialect = dialect.Dialect }
+            : new EntityWardenModel { Dialect = dialect.Dialect };
 
         ApplyPatchToModel(patch, model, dialect);
 
@@ -738,7 +738,7 @@ internal static class UndoSnapshotPatchBuilder
         UndoSnapshotPatch patch,
         string snapshotsDir,
         IMigrationDialect dialect,
-        Dictionary<string, DbMigratorModel>? modelCache = null)
+        Dictionary<string, EntityWardenModel>? modelCache = null)
     {
         var snapshotPath = Path.Combine(snapshotsDir, $"{patch.SnapshotName}.json");
         var targetPath = !string.IsNullOrWhiteSpace(patch.RenamedFromSnapshot)
@@ -776,7 +776,7 @@ internal static class UndoSnapshotPatchBuilder
             if (!modelCache.TryGetValue(snapshotPath, out var model))
             {
                 var currentJson = File.ReadAllText(snapshotPath);
-                model = StandaloneSchemaDiffer.DeserializeSnapshot(currentJson) ?? new DbMigratorModel();
+                model = StandaloneSchemaDiffer.DeserializeSnapshot(currentJson) ?? new EntityWardenModel();
             }
 
             ApplyPatchToModel(patch, model, dialect);
@@ -821,7 +821,7 @@ internal static class UndoSnapshotPatchBuilder
         }
     }
 
-    private static bool IsEmptyGlobalSnapshot(UndoSnapshotPatch patch, DbMigratorModel model) =>
+    private static bool IsEmptyGlobalSnapshot(UndoSnapshotPatch patch, EntityWardenModel model) =>
         string.Equals(patch.SnapshotName, "_global", StringComparison.OrdinalIgnoreCase) &&
         model.Tables.Count == 0 &&
         model.Sequences is not { Count: > 0 } &&
@@ -831,7 +831,7 @@ internal static class UndoSnapshotPatchBuilder
     private static StringComparer GetKeyComparer(IMigrationDialect dialect) =>
         dialect.Dialect == SqlDialect.PostgreSql ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
-    private static void ApplyPatchToModel(UndoSnapshotPatch patch, DbMigratorModel model, IMigrationDialect dialect)
+    private static void ApplyPatchToModel(UndoSnapshotPatch patch, EntityWardenModel model, IMigrationDialect dialect)
     {
         var keyComparer = GetKeyComparer(dialect);
         model.LastScriptId = patch.PreviousLastScriptId;

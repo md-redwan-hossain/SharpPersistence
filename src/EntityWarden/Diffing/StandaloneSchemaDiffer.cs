@@ -9,20 +9,20 @@ internal static partial class StandaloneSchemaDiffer
 {
     private static readonly JsonSerializerOptions JsonOptions = SnapshotJsonSerializer.Options;
 
-    internal static DbMigratorModel? DeserializeSnapshot(string? snapshotJson, SqlDialect? expectedDialect = null)
+    internal static EntityWardenModel? DeserializeSnapshot(string? snapshotJson, SqlDialect? expectedDialect = null)
     {
         if (string.IsNullOrWhiteSpace(snapshotJson))
         {
             return null;
         }
 
-        var model = JsonSerializer.Deserialize<DbMigratorModel>(snapshotJson, JsonOptions);
+        var model = JsonSerializer.Deserialize<EntityWardenModel>(snapshotJson, JsonOptions);
         SnapshotJsonSerializer.ValidateSnapshotDialect(model, expectedDialect);
         return model;
     }
 
     public static SchemaDiffResult GenerateDiff(
-        DbMigratorModel currentSchema,
+        EntityWardenModel currentSchema,
         string? existingSnapshotJson,
         SqlDialect sqlDialect = SqlDialect.PostgreSql,
         bool interactiveRenamePrompt = true,
@@ -30,7 +30,7 @@ internal static partial class StandaloneSchemaDiffer
         Func<string, bool>? confirmRename = null,
         bool serializeUpdatedSnapshot = true,
         OracleMigratorOptions? oracleOptions = null,
-        DbMigratorModel? preloadedPreviousSchema = null)
+        EntityWardenModel? preloadedPreviousSchema = null)
     {
         var migratableCurrent = FilterMigratableSchema(currentSchema);
         var previousSchema = preloadedPreviousSchema ?? DeserializeSnapshot(existingSnapshotJson, sqlDialect);
@@ -78,7 +78,7 @@ internal static partial class StandaloneSchemaDiffer
     }
 
     internal static int CountPendingOperations(
-        DbMigratorModel currentSchema,
+        EntityWardenModel currentSchema,
         string? existingSnapshotJson,
         SqlDialect sqlDialect = SqlDialect.PostgreSql)
     {
@@ -88,14 +88,14 @@ internal static partial class StandaloneSchemaDiffer
         return ComputeOperations(previousSchema, migratableCurrent, confirmRename: null, sqlDialect).Count;
     }
 
-    private static DbMigratorModel FilterMigratableSchema(DbMigratorModel schema)
+    private static EntityWardenModel FilterMigratableSchema(EntityWardenModel schema)
     {
         if (schema.Tables.All(t => !t.ExcludeFromMigrations))
         {
             return schema;
         }
 
-        return new DbMigratorModel
+        return new EntityWardenModel
         {
             LastScriptId = schema.LastScriptId,
             Extensions = schema.Extensions,
@@ -105,11 +105,11 @@ internal static partial class StandaloneSchemaDiffer
         };
     }
 
-    internal static DbMigratorModel CanonicalizeForSnapshot(DbMigratorModel schema, SqlDialect dialect)
+    internal static EntityWardenModel CanonicalizeForSnapshot(EntityWardenModel schema, SqlDialect dialect)
     {
-        return new DbMigratorModel
+        return new EntityWardenModel
         {
-            SnapshotVersion = DbMigratorModel.CurrentSnapshotVersion,
+            SnapshotVersion = EntityWardenModel.CurrentSnapshotVersion,
             Dialect = dialect,
             LastScriptId = schema.LastScriptId,
             Extensions = schema.Extensions is { Count: > 0 }
@@ -188,8 +188,8 @@ internal static partial class StandaloneSchemaDiffer
     }
 
     internal static List<SchemaOperation> ComputeOperations(
-        DbMigratorModel? oldSchema,
-        DbMigratorModel newSchema,
+        EntityWardenModel? oldSchema,
+        EntityWardenModel newSchema,
         Func<string, bool>? confirmRename,
         SqlDialect sqlDialect)
     {

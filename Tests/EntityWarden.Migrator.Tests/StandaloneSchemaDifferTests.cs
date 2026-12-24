@@ -364,7 +364,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void DdlOrdering_FixesFkBeforeDropTable_DropBeforeRenameColumn_AndBaseBeforeComputed()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -398,7 +398,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [
@@ -491,7 +491,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_NormalizesNullAndPublicSchema_PreservesPkOnPropertyRename_AndDropsComputedBeforeBaseTypeChange()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -517,7 +517,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [
@@ -562,7 +562,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_ChainedComputedColumns_DropAndReAddDependentChecksAndIndexes_AndIgnoreStringLiterals()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -590,7 +590,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [
@@ -646,7 +646,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_DropsAndReAddsForeignKey_WhenPrincipalColumnSqlTypeChanges()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -687,7 +687,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [
@@ -740,7 +740,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void GenerateDiff_PostgresClearsTablespace_EmitsPgDefault()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -756,7 +756,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [
@@ -782,7 +782,7 @@ public sealed class StandaloneSchemaDifferTests
     [Fact]
     public void CyclicIndexAndConstraintSwap_BreaksCyclesViaTemporaryNames()
     {
-        var oldModel = new DbMigratorModel
+        var oldModel = new EntityWardenModel
         {
             Tables =
             [
@@ -811,7 +811,7 @@ public sealed class StandaloneSchemaDifferTests
             ]
         };
 
-        var newModel = new DbMigratorModel
+        var newModel = new EntityWardenModel
         {
             Tables =
             [
