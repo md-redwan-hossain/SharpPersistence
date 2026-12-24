@@ -162,7 +162,7 @@ public sealed class UndoMigrationTests : IDisposable
         await disallowedDefault.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
 
         var ex1 = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => disallowedDefault.UndoAsync("SalesRegistryV1", steps: 1, cancellationToken: ct));
+            () => disallowedDefault.UndoAsync(new UndoOptions { RegistryName = "SalesRegistryV1", Steps = 1 }, cancellationToken: ct));
         Assert.Contains("AllowMigrationUndoIf", ex1.Message);
 
         var disallowedFalse = CreateManager(opt =>
@@ -171,7 +171,7 @@ public sealed class UndoMigrationTests : IDisposable
             opt.AllowMigrationUndoIf(() => false);
         });
         var ex2 = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => disallowedFalse.UndoAsync("SalesRegistryV1", steps: 1, cancellationToken: ct));
+            () => disallowedFalse.UndoAsync(new UndoOptions { RegistryName = "SalesRegistryV1", Steps = 1 }, cancellationToken: ct));
         Assert.Contains("AllowMigrationUndoIf", ex2.Message);
 
         var allowed = CreateManager(opt =>
@@ -179,7 +179,7 @@ public sealed class UndoMigrationTests : IDisposable
             opt.AddRegistry<SalesRegistryV1>();
             opt.AllowMigrationUndoIf(() => true);
         });
-        var result = await allowed.UndoAsync("SalesRegistryV1", steps: 1, cancellationToken: ct);
+        var result = await allowed.UndoAsync(new UndoOptions { RegistryName = "SalesRegistryV1", Steps = 1 }, cancellationToken: ct);
         Assert.Single(result.UndoneScripts);
     }
 
@@ -230,12 +230,12 @@ public sealed class UndoMigrationTests : IDisposable
 
         // Undoing SalesRegistryV1 must be blocked because BillingRegistry references sales.orders
         var depEx = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => mgr.UndoAsync("SalesRegistryV1", steps: 1, cancellationToken: ct));
+            () => mgr.UndoAsync(new UndoOptions { RegistryName = "SalesRegistryV1", Steps = 1 }, cancellationToken: ct));
         Assert.Contains("BillingRegistry", depEx.Message);
         Assert.Contains("sales.orders", depEx.Message);
 
         // Undoing InventoryRegistry (independent module) succeeds and leaves Sales + Billing untouched
-        var invResult = await mgr.UndoAsync("InventoryRegistry", steps: 1, cancellationToken: ct);
+        var invResult = await mgr.UndoAsync(new UndoOptions { RegistryName = "InventoryRegistry", Steps = 1 }, cancellationToken: ct);
         Assert.Single(invResult.UndoneScripts);
         Assert.False(File.Exists(Path.Combine(_tempDir, DbMigratorConsts.SnapshotsDirectory, "InventoryRegistry.json")));
         Assert.True(File.Exists(Path.Combine(_tempDir, DbMigratorConsts.SnapshotsDirectory, "SalesRegistryV1.json")));
@@ -272,7 +272,7 @@ public sealed class UndoMigrationTests : IDisposable
             $$"""[["{{entries[0].Id:N}}", "{{entries[1].Id:N}}"]]""",
             ct);
         var overrideEx = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => mgr.UndoAsync("SalesRegistryV1", steps: 1, cancellationToken: ct));
+            () => mgr.UndoAsync(new UndoOptions { RegistryName = "SalesRegistryV1", Steps = 1 }, cancellationToken: ct));
         Assert.Contains("overrides", overrideEx.Message, StringComparison.OrdinalIgnoreCase);
         File.Delete(runlist.OverridesPath);
 
@@ -281,7 +281,7 @@ public sealed class UndoMigrationTests : IDisposable
         var originalSnapshot = await File.ReadAllTextAsync(snapshotPath, ct);
         await File.WriteAllTextAsync(snapshotPath, originalSnapshot + "\n ", ct);
         var driftEx = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => mgr.UndoAsync("SalesRegistryV1", steps: 1, cancellationToken: ct));
+            () => mgr.UndoAsync(new UndoOptions { RegistryName = "SalesRegistryV1", Steps = 1 }, cancellationToken: ct));
         Assert.Contains("drifted", driftEx.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -329,7 +329,7 @@ public sealed class UndoMigrationTests : IDisposable
         Assert.Contains(doctor.MigrationCoverageChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains(".undo.lock"));
 
         // resume finishes snapshot restore, runlist cleanup, file deletion, and removes .undo.lock
-        var resumed = await mgr.UndoAsync(registryName: null, resume: true, cancellationToken: ct);
+        var resumed = await mgr.UndoAsync(new UndoOptions { Resume = true }, cancellationToken: ct);
         Assert.Single(resumed.UndoneScripts);
         Assert.False(File.Exists(lockPath));
         Assert.False(File.Exists(entry.FullPath));
@@ -358,7 +358,7 @@ public sealed class UndoMigrationTests : IDisposable
             opt.AllowMigrationUndoIf(() => true);
         }, cs);
         await mgrV1.GenerateAsync("InitOrders", interactiveRenamePrompt: false, ct: ct);
-        await mgrV1.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await mgrV1.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
         var baseId = mgrV1.CreateRunlistManager().ResolveEffectiveOrder().Single().Id;
 
         // Step 2: Evolve V1 -> V2 (rename snapshot for V2 class so it shares the same registry name?
@@ -384,29 +384,29 @@ public sealed class UndoMigrationTests : IDisposable
         }
 
         // Clean DB schema from V1 test above by undoing V1
-        var undoV1 = await mgrV1.UndoAsync("SalesRegistryV1", steps: 1, cancellationToken: ct);
+        var undoV1 = await mgrV1.UndoAsync(new UndoOptions { RegistryName = "SalesRegistryV1", Steps = 1 }, cancellationToken: ct);
         Assert.Single(undoV1.UndoneScripts);
 
         // Now run V1 -> V2 -> V3 (CONCURRENTLY functional index) on a single stable registry name
         var m1 = BuildStableManager(1);
         await m1.GenerateAsync("CreateOrders", interactiveRenamePrompt: false, ct: ct);
-        await m1.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await m1.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
         var v1Id = m1.CreateRunlistManager().ResolveEffectiveOrder().Single().Id;
 
         await Task.Delay(1100, ct);
         var m2 = BuildStableManager(2);
         await m2.GenerateAsync("AddNote", interactiveRenamePrompt: false, ct: ct);
-        await m2.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await m2.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
 
         await Task.Delay(1100, ct);
         var m3 = BuildStableManager(3);
         await m3.GenerateAsync("AddCodeAndConcurrentIndex", interactiveRenamePrompt: false, ct: ct);
-        await m3.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await m3.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
 
         Assert.Equal(3, m3.CreateRunlistManager().ResolveEffectiveOrder().Count);
 
         // Undo everything after V1 (--to v1Id) -> undoes V3 (CONCURRENTLY index + code) and V2 (note)
-        var undoResult = await m3.UndoAsync("DynamicSalesRegistry", toScriptId: v1Id, cancellationToken: ct);
+        var undoResult = await m3.UndoAsync(new UndoOptions { RegistryName = "DynamicSalesRegistry", ToScriptId = v1Id }, cancellationToken: ct);
         Assert.Equal(2, undoResult.UndoneScripts.Count);
         Assert.Single(m3.CreateRunlistManager().ResolveEffectiveOrder());
 
@@ -443,7 +443,7 @@ public sealed class UndoMigrationTests : IDisposable
         Assert.Contains("\"code\"", compact[0].SqlScript);
         Assert.Contains("ix_orders_lower_code", compact[0].SqlScript);
 
-        await m3.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await m3.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
         Assert.Equal(2, m3.CreateRunlistManager().ResolveEffectiveOrder().Count);
     }
 
@@ -574,7 +574,7 @@ public sealed class UndoMigrationTests : IDisposable
             .Single(e => e.RegistryName == "InventoryOrdersRegistry");
         await File.AppendAllTextAsync(invEntry.FullPath, "\n-- comment referencing sales.orders and 'sales.orders'", ct);
 
-        var result = await mgr.UndoAsync("SalesRegistryV1", steps: 1, cancellationToken: ct);
+        var result = await mgr.UndoAsync(new UndoOptions { RegistryName = "SalesRegistryV1", Steps = 1 }, cancellationToken: ct);
         Assert.Single(result.UndoneScripts);
         Assert.Single(mgr.CreateRunlistManager().ResolveEffectiveOrder());
     }
@@ -614,7 +614,7 @@ public sealed class UndoMigrationTests : IDisposable
         await File.WriteAllTextAsync(v1PatchPath, UndoSnapshotPatchBuilder.SerializePatch(v1Patch), ct);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => m2.UndoAsync("DynamicSalesRegistry", steps: 2, cancellationToken: ct));
+            () => m2.UndoAsync(new UndoOptions { RegistryName = "DynamicSalesRegistry", Steps = 2 }, cancellationToken: ct));
         Assert.Contains("drifted", ex.Message, StringComparison.OrdinalIgnoreCase);
 
         // Neither V2 nor V1 was deleted because pre-flight failed before touching anything
@@ -646,12 +646,12 @@ public sealed class UndoMigrationTests : IDisposable
         });
         var circMgr = (DbMigrator)circServices.BuildServiceProvider().GetRequiredService<IDbMigrator>();
         await circMgr.GenerateAsync("InitCircular", interactiveRenamePrompt: false, ct: ct);
-        await circMgr.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await circMgr.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
         Assert.Equal(2, circMgr.CreateRunlistManager().ResolveEffectiveOrder().Count);
 
-        var undoDeferredFk = await circMgr.UndoAsync("_deferred", steps: 1, cancellationToken: ct);
+        var undoDeferredFk = await circMgr.UndoAsync(new UndoOptions { RegistryName = "_deferred", Steps = 1 }, cancellationToken: ct);
         Assert.Single(undoDeferredFk.UndoneScripts);
-        var undoCircular = await circMgr.UndoAsync("CircularRegistry", steps: 1, cancellationToken: ct);
+        var undoCircular = await circMgr.UndoAsync(new UndoOptions { RegistryName = "CircularRegistry", Steps = 1 }, cancellationToken: ct);
         Assert.Single(undoCircular.UndoneScripts);
         Assert.Empty(circMgr.CreateRunlistManager().ResolveEffectiveOrder());
 
@@ -686,12 +686,12 @@ public sealed class UndoMigrationTests : IDisposable
 
         var g1 = BuildGlobalMgr(includeV2: false, dropEnum: false);
         await g1.GenerateAsync("AddEnum", interactiveRenamePrompt: false, ct: ct);
-        await g1.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await g1.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
 
         await Task.Delay(1100, ct);
         var g2 = BuildGlobalMgr(includeV2: true, dropEnum: false);
         await g2.GenerateAsync("AddEnumValue", interactiveRenamePrompt: false, ct: ct);
-        await g2.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await g2.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
 
         // Plan undo of ADD VALUE -> must include PostgreSQL enum-value warning
         var addValPlan = await g2.PlanUndoAsync("_global", steps: 1, cancellationToken: ct);
@@ -700,13 +700,13 @@ public sealed class UndoMigrationTests : IDisposable
         await Task.Delay(1100, ct);
         var g3 = BuildGlobalMgr(includeV2: true, dropEnum: true);
         await g3.GenerateAsync("DropEnum", interactiveRenamePrompt: false, ct: ct);
-        await g3.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await g3.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
 
         // Undo _deferred (re-creates enum) then undo _global (ADD VALUE + CREATE TYPE)
-        await g3.UndoAsync("_deferred", steps: 1, cancellationToken: ct);
+        await g3.UndoAsync(new UndoOptions { RegistryName = "_deferred", Steps = 1 }, cancellationToken: ct);
         var globalSnapshotPath = Path.Combine(globalDir, DbMigratorConsts.SnapshotsDirectory, "_global.json");
         Assert.True(File.Exists(globalSnapshotPath));
-        await g3.UndoAsync("_global", steps: 2, cancellationToken: ct);
+        await g3.UndoAsync(new UndoOptions { RegistryName = "_global", Steps = 2 }, cancellationToken: ct);
         Assert.False(File.Exists(globalSnapshotPath));
 
         // 3. Registry rename undo: SalesRegistryV1 -> RenamedSalesRegistry (adds Note column) -> undo restores SalesRegistryV1.json
@@ -723,7 +723,7 @@ public sealed class UndoMigrationTests : IDisposable
         });
         var r1 = (DbMigrator)r1Services.BuildServiceProvider().GetRequiredService<IDbMigrator>();
         await r1.GenerateAsync("InitSales", interactiveRenamePrompt: false, ct: ct);
-        await r1.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await r1.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
 
         await Task.Delay(1100, ct);
         var r2Services = new ServiceCollection();
@@ -737,14 +737,14 @@ public sealed class UndoMigrationTests : IDisposable
         });
         var r2 = (DbMigrator)r2Services.BuildServiceProvider().GetRequiredService<IDbMigrator>();
         await r2.GenerateAsync("RenameAndAddNote", interactiveRenamePrompt: true, confirmRename: _ => true, ct: ct);
-        await r2.MigrateAsync(skipPermissionCheck: true, cancellationToken: ct);
+        await r2.MigrateAsync(new MigrateOptions { SkipPermissionCheck = true }, cancellationToken: ct);
 
         var oldSnap = Path.Combine(renameDir, DbMigratorConsts.SnapshotsDirectory, "SalesRegistryV1.json");
         var newSnap = Path.Combine(renameDir, DbMigratorConsts.SnapshotsDirectory, "RenamedSalesRegistry.json");
         Assert.False(File.Exists(oldSnap));
         Assert.True(File.Exists(newSnap));
 
-        var undoRename = await r2.UndoAsync("RenamedSalesRegistry", steps: 1, cancellationToken: ct);
+        var undoRename = await r2.UndoAsync(new UndoOptions { RegistryName = "RenamedSalesRegistry", Steps = 1 }, cancellationToken: ct);
         Assert.Single(undoRename.UndoneScripts);
         Assert.True(File.Exists(oldSnap));
         Assert.False(File.Exists(newSnap));
@@ -769,7 +769,7 @@ public sealed class UndoMigrationTests : IDisposable
         var deferredDir = Path.Combine(_tempDir, DbMigratorConsts.ScriptsDirectory, "_deferred");
         Directory.CreateDirectory(deferredDir);
         var deferredPath = Path.Combine(deferredDir, $"{deferredId:N}_20260101000000_CircularFk.sql");
-        await File.WriteAllTextAsync(deferredPath, "ALTER TABLE \"public\".\"sales_orders\" ADD CONSTRAINT \"fk_c\" FOREIGN KEY (\"id\") REFERENCES \"public\".\"sales_orders\" (\"id\");", ct);
+        await File.WriteAllTextAsync(deferredPath, """ALTER TABLE "public"."sales_orders" ADD CONSTRAINT "fk_c" FOREIGN KEY ("id") REFERENCES "public"."sales_orders" ("id");""", ct);
         await runlist.SyncAsync(prune: false, dryRun: false, ct: ct);
 
         var patchPath = Path.Combine(_tempDir, DbMigratorConsts.SnapshotsDirectory, DbMigratorConsts.UndoSnapshotsDirectoryName, $"{mainEntry.Id:N}.undo.json");
@@ -918,5 +918,128 @@ public sealed class UndoMigrationTests : IDisposable
 
         Assert.DoesNotContain("ON", profile.RequiresTables, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("CNFG.WORKFLOW_ACTIONS", profile.RequiresTables, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Undo_OfflineTrue_SkipsConnectionFactoryAndRevertsLocalArtifacts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connectionFactoryCalls = 0;
+        var manager = CreateManager(opt =>
+        {
+            opt.AddRegistry<PublicOrdersRegistry>();
+            opt.AllowMigrationUndoIf(() => true);
+            opt.UsePostgreSql(() =>
+            {
+                connectionFactoryCalls++;
+                throw new InvalidOperationException("Simulated unreachable database");
+            });
+        });
+
+        await manager.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
+
+        var result = await manager.UndoAsync(new UndoOptions { RegistryName = "PublicOrdersRegistry", Steps = 1, Offline = true }, cancellationToken: ct);
+
+        Assert.Equal(0, connectionFactoryCalls);
+        Assert.Single(result.UndoneScripts);
+        Assert.Empty(manager.CreateRunlistManager().ResolveEffectiveOrder());
+    }
+
+    [Fact]
+    public async Task PlanUndo_OnlineWithUnreachableDatabase_ThrowsUndoDatabaseUnavailableException()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var manager = CreateManager(opt =>
+        {
+            opt.AddRegistry<PublicOrdersRegistry>();
+            opt.AllowMigrationUndoIf(() => true);
+            opt.UsePostgreSql(() => throw new InvalidOperationException("Failed to connect to 100.0.0.1"));
+        });
+
+        await manager.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
+
+        var ex = await Assert.ThrowsAsync<UndoDatabaseUnavailableException>(() =>
+            manager.PlanUndoAsync("PublicOrdersRegistry", steps: 1, cancellationToken: ct, offline: false));
+        Assert.Contains("Failed to connect to 100.0.0.1", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UndoCommand_NonInteractiveWithUnreachableDb_ReturnsExitCodeOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connectionFactoryCalls = 0;
+        var manager = CreateManager(opt =>
+        {
+            opt.AddRegistry<PublicOrdersRegistry>();
+            opt.AllowMigrationUndoIf(() => true);
+            opt.UsePostgreSql(() =>
+            {
+                connectionFactoryCalls++;
+                throw new InvalidOperationException("Failed to connect to 100.0.0.1");
+            });
+        });
+
+        await manager.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
+
+        var settings = new SharpPersistence.Migrator.Cli.UndoSettings
+        {
+            Registry = "PublicOrdersRegistry",
+            Steps = 1,
+            DryRun = true,
+            NonInteractive = true,
+            Offline = false
+        };
+
+        var exitCode = await SharpPersistence.Migrator.Cli.UndoCommand.ExecuteWithManagerAsync(
+            manager,
+            settings,
+            isInteractive: false,
+            steps: 1,
+            toScriptId: null,
+            needsInteractiveToPicker: false,
+            ct);
+
+        Assert.Equal(1, exitCode);
+        Assert.Equal(1, connectionFactoryCalls);
+    }
+
+    [Fact]
+    public async Task UndoCommand_OfflineDryRunWithUnreachableDb_SkipsDatabaseAndReturnsZero()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var connectionFactoryCalls = 0;
+        var manager = CreateManager(opt =>
+        {
+            opt.AddRegistry<PublicOrdersRegistry>();
+            opt.AllowMigrationUndoIf(() => true);
+            opt.UsePostgreSql(() =>
+            {
+                connectionFactoryCalls++;
+                throw new InvalidOperationException("Failed to connect to 100.0.0.1");
+            });
+        });
+
+        await manager.GenerateAsync("Init", interactiveRenamePrompt: false, ct: ct);
+
+        var settings = new SharpPersistence.Migrator.Cli.UndoSettings
+        {
+            Registry = "PublicOrdersRegistry",
+            Steps = 1,
+            DryRun = true,
+            NonInteractive = true,
+            Offline = true
+        };
+
+        var exitCode = await SharpPersistence.Migrator.Cli.UndoCommand.ExecuteWithManagerAsync(
+            manager,
+            settings,
+            isInteractive: false,
+            steps: 1,
+            toScriptId: null,
+            needsInteractiveToPicker: false,
+            ct);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(0, connectionFactoryCalls);
     }
 }

@@ -48,14 +48,14 @@ public sealed class CliConfigTests
 
             File.WriteAllText(
                 Path.Combine(tempRoot, "src", "Sales.Infrastructure", "Sales.Infrastructure.csproj"),
-                "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+                """<Project Sdk="Microsoft.NET.Sdk" />""");
             File.WriteAllText(
                 Path.Combine(tempRoot, "src", "Sales.Infrastructure", "SalesRegistry.cs"),
                 "[EntityRegistry]\npublic sealed partial class SalesRegistry : IEntityRegistry { }");
 
             File.WriteAllText(
                 Path.Combine(tempRoot, "tests", "Sales.Tests", "Sales.Tests.csproj"),
-                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>");
+                """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>""");
             File.WriteAllText(
                 Path.Combine(tempRoot, "tests", "Sales.Tests", "FakeRoot.cs"),
                 "[assembly: EntityRegistryRoot]");
@@ -98,14 +98,14 @@ public sealed class CliConfigTests
                 </Solution>
                 """);
 
-            File.WriteAllText(Path.Combine(tempRoot, "src", "HostA", "HostA.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />");
+            File.WriteAllText(Path.Combine(tempRoot, "src", "HostA", "HostA.csproj"), """<Project Sdk="Microsoft.NET.Sdk.Web" />""");
             File.WriteAllText(Path.Combine(tempRoot, "src", "HostA", "Program.cs"), "builder.Services.AddDbMigrator(o => {});");
 
-            File.WriteAllText(Path.Combine(tempRoot, "src", "HostB", "HostB.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />");
+            File.WriteAllText(Path.Combine(tempRoot, "src", "HostB", "HostB.csproj"), """<Project Sdk="Microsoft.NET.Sdk.Web" />""");
             File.WriteAllText(Path.Combine(tempRoot, "src", "HostB", "Factory.cs"), "public sealed class F : IDesignTimeDbMigratorFactory { }");
 
-            File.WriteAllText(Path.Combine(tempRoot, "src", "PlainLib", "PlainLib.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
-            File.WriteAllText(Path.Combine(tempRoot, "src", "CustomTool", "CustomTool.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            File.WriteAllText(Path.Combine(tempRoot, "src", "PlainLib", "PlainLib.csproj"), """<Project Sdk="Microsoft.NET.Sdk" />""");
+            File.WriteAllText(Path.Combine(tempRoot, "src", "CustomTool", "CustomTool.csproj"), """<Project Sdk="Microsoft.NET.Sdk" />""");
 
             var existing = new MigratorCliConfig
             {
@@ -150,8 +150,8 @@ public sealed class CliConfigTests
 
             var hostProj = Path.Combine(hostDir, "AppRoot.csproj");
             var salesProj = Path.Combine(nestedDir, "Sales.csproj");
-            File.WriteAllText(hostProj, "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />");
-            File.WriteAllText(salesProj, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+            File.WriteAllText(hostProj, """<Project Sdk="Microsoft.NET.Sdk.Web" />""");
+            File.WriteAllText(salesProj, """<Project Sdk="Microsoft.NET.Sdk" />""");
 
             // 1. No config file & no --project -> fails fast with actionable message
             var noCfgEx = Assert.Throws<InvalidOperationException>(() =>

@@ -161,7 +161,7 @@ public sealed class SqlStorageExtensionGeneratorTests
 
         Assert.Contains("namespace MyApp.Billing;", generatedCode);
         Assert.Contains("public static string GetCustomerBalanceSql(this global::SharpPersistence.IParsedSqlStorage storage)", generatedCode);
-        Assert.Contains("=> storage[\"get_customer_balance\"];", generatedCode);
+        Assert.Contains("""=> storage["get_customer_balance"];""", generatedCode);
         Assert.Contains("public static string GetInsertOrderSql(this global::SharpPersistence.IParsedSqlStorage storage)", generatedCode);
         Assert.Contains("public static string GetBalanceSql(this global::SharpPersistence.IParsedSqlStorage storage)", generatedCode);
         Assert.Contains("public static string GetMonthlyRevenueSql(this global::SharpPersistence.IParsedSqlStorage storage)", generatedCode);

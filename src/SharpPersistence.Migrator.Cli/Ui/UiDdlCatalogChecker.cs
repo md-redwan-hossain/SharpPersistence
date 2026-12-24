@@ -861,25 +861,25 @@ internal static partial class UiDdlCatalogChecker
     private static string FormatTarget(string? schema, string name) =>
         string.IsNullOrWhiteSpace(schema) ? name : $"{schema}.{name}";
 
-    [GeneratedRegex(@"\A\s*CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*CREATE\s+SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex CreateSchemaRx();
 
-    [GeneratedRegex(@"\A\s*DROP\s+SCHEMA\s+(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*DROP\s+SCHEMA\s+(?:IF\s+EXISTS\s+)?("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex DropSchemaRx();
 
-    [GeneratedRegex(@"\A\s*CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex CreateTableRx();
 
-    [GeneratedRegex(@"\A\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex DropTableRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+""", RegexOptions.IgnoreCase)]
     private static partial Regex AlterTableHeaderRx();
 
-    [GeneratedRegex(@"\A\s*ADD\s+CONSTRAINT\s+(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ADD\s+CONSTRAINT\s+("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex AlterAddConstraintClauseRx();
 
-    [GeneratedRegex(@"\A\s*DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex AlterDropConstraintClauseRx();
 
     [GeneratedRegex(@"\A\s*ADD\s*\(", RegexOptions.IgnoreCase)]
@@ -888,40 +888,40 @@ internal static partial class UiDdlCatalogChecker
     [GeneratedRegex(@"\A\s*DROP\s*\(", RegexOptions.IgnoreCase)]
     private static partial Regex AlterDropParenClauseRx();
 
-    [GeneratedRegex(@"\A\s*DROP\s+(?:COLUMN\s+(?:IF\s+EXISTS\s+)?|(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|SUPPLEMENTAL|PERIOD)\b)(?:IF\s+EXISTS\s+)?)(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*DROP\s+(?:COLUMN\s+(?:IF\s+EXISTS\s+)?|(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|SUPPLEMENTAL|PERIOD)\b)(?:IF\s+EXISTS\s+)?)("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex AlterDropColumnClauseRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+DROP\s+(?:COLUMN\s+)?(?:IF\s+EXISTS\s+)?("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex DropColumnRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+ADD\s+CONSTRAINT\s+(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+ADD\s+CONSTRAINT\s+("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex AddConstraintRx();
 
-    [GeneratedRegex(@"\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex DropConstraintRx();
 
-    [GeneratedRegex(@"\A\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)\s+ON\s+((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+ON\s+((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex CreateIndexRx();
 
-    [GeneratedRegex(@"\A\s*DROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*DROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex DropIndexRx();
 
-    [GeneratedRegex(@"\A\s*CREATE\s+(?:OR\s+REPLACE\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*CREATE\s+(?:OR\s+REPLACE\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex CreateSequenceRx();
 
-    [GeneratedRegex(@"\A\s*DROP\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*DROP\s+SEQUENCE\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex DropSequenceRx();
 
-    [GeneratedRegex(@"\A\s*CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex CreateExtensionRx();
 
-    [GeneratedRegex(@"\A\s*DROP\s+EXTENSION\s+(?:IF\s+EXISTS\s+)?(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*DROP\s+EXTENSION\s+(?:IF\s+EXISTS\s+)?("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex DropExtensionRx();
 
-    [GeneratedRegex(@"\A\s*CREATE\s+TYPE\s+((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*CREATE\s+TYPE\s+((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex CreateTypeRx();
 
-    [GeneratedRegex(@"\A\s*DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?((?:""(?:[^""]|"""")+""|\w+)(?:\s*\.\s*(?:""(?:[^""]|"""")+""|\w+))?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*DROP\s+TYPE\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)""", RegexOptions.IgnoreCase)]
     private static partial Regex DropTypeRx();
 
     [GeneratedRegex("""\A\s*ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?((?:"(?:[^"]|"")+"|\w+)(?:\s*\.\s*(?:"(?:[^"]|"")+"|\w+))?)\s+RENAME\s+COLUMN\s+("(?:[^"]|"")+"|\w+)\s+TO\s+("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
@@ -942,9 +942,9 @@ internal static partial class UiDdlCatalogChecker
     [GeneratedRegex(@"\bTHEN\b", RegexOptions.IgnoreCase)]
     private static partial Regex ThenKeywordRx();
 
-    [GeneratedRegex(@"\A\s*(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex LeadingIdentRx();
 
-    [GeneratedRegex(@"\A\s*ADD\s+(?:COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?|(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|SUPPLEMENTAL|PERIOD)\b)(?:IF\s+NOT\s+EXISTS\s+)?)(""(?:[^""]|"""")+""|\w+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("""\A\s*ADD\s+(?:COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?|(?!(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|SUPPLEMENTAL|PERIOD)\b)(?:IF\s+NOT\s+EXISTS\s+)?)("(?:[^"]|"")+"|\w+)""", RegexOptions.IgnoreCase)]
     private static partial Regex MultiAddClauseRx();
 }

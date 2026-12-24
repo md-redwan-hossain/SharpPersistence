@@ -893,7 +893,7 @@ internal sealed class PostgresMigrationDialect : IMigrationDialect
             var qIndex = invalidIndex.Replace("\"", "\"\"", StringComparison.Ordinal);
             await using var dropCmd = conn.CreateCommand();
             dropCmd.CommandTimeout = dropTimeoutSeconds;
-            dropCmd.CommandText = $"DROP INDEX CONCURRENTLY IF EXISTS \"{qSchema}\".\"{qIndex}\";";
+            dropCmd.CommandText = $"""DROP INDEX CONCURRENTLY IF EXISTS "{qSchema}"."{qIndex}";""";
             await dropCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
     }

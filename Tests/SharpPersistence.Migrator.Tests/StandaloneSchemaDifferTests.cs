@@ -477,7 +477,7 @@ public sealed class StandaloneSchemaDifferTests
 
         Assert.Contains("IF v_old > 0 AND v_new = 0 THEN", sql);
         Assert.DoesNotContain("ADD IF NOT EXISTS (", sql);
-        Assert.Contains("EXECUTE IMMEDIATE 'ALTER TABLE \"USERS\" ADD (\"EXTRA\" VARCHAR2(50) NULL)'", sql);
+        Assert.Contains("""EXECUTE IMMEDIATE 'ALTER TABLE "USERS" ADD ("EXTRA" VARCHAR2(50) NULL)'""", sql);
         Assert.Contains("NULLABLE = 'Y'", sql);
 
         Assert.Throws<NotSupportedException>(() => generator.GenerateSql([
@@ -557,9 +557,9 @@ public sealed class StandaloneSchemaDifferTests
         Assert.DoesNotContain("DROP CONSTRAINT IF EXISTS \"pk_users\"", diff.SqlScript);
 
         var dropTotalIdx = diff.SqlScript.IndexOf("DROP COLUMN IF EXISTS \"total\"", StringComparison.Ordinal);
-        var alterPriceIdx = diff.SqlScript.IndexOf("ALTER COLUMN \"price\" TYPE numeric(18,2)", StringComparison.Ordinal);
+        var alterPriceIdx = diff.SqlScript.IndexOf("""ALTER COLUMN "price" TYPE numeric(18,2)""", StringComparison.Ordinal);
         var addTotalIdx = diff.SqlScript.IndexOf("ADD COLUMN IF NOT EXISTS \"total\"", StringComparison.Ordinal);
-        var commentTotalIdx = diff.SqlScript.IndexOf("COMMENT ON COLUMN \"public\".\"lines\".\"total\" IS 'Computed total';", StringComparison.Ordinal);
+        var commentTotalIdx = diff.SqlScript.IndexOf("""COMMENT ON COLUMN "public"."lines"."total" IS 'Computed total';""", StringComparison.Ordinal);
         Assert.True(dropTotalIdx >= 0 && alterPriceIdx > dropTotalIdx && addTotalIdx > alterPriceIdx && commentTotalIdx > addTotalIdx);
     }
 
@@ -632,7 +632,7 @@ public sealed class StandaloneSchemaDifferTests
         var dropIx = diff.SqlScript.IndexOf("DROP INDEX IF EXISTS \"public\".\"ix_lines_total\"", StringComparison.Ordinal);
         var dropTotal = diff.SqlScript.IndexOf("DROP COLUMN IF EXISTS \"total\"", StringComparison.Ordinal);
         var dropSubtotal = diff.SqlScript.IndexOf("DROP COLUMN IF EXISTS \"subtotal\"", StringComparison.Ordinal);
-        var alterPrice = diff.SqlScript.IndexOf("ALTER COLUMN \"price\" TYPE numeric(18,2)", StringComparison.Ordinal);
+        var alterPrice = diff.SqlScript.IndexOf("""ALTER COLUMN "price" TYPE numeric(18,2)""", StringComparison.Ordinal);
         var addSubtotal = diff.SqlScript.IndexOf("ADD COLUMN IF NOT EXISTS \"subtotal\"", StringComparison.Ordinal);
         var addTotal = diff.SqlScript.IndexOf("ADD COLUMN IF NOT EXISTS \"total\"", StringComparison.Ordinal);
         var addIx = diff.SqlScript.IndexOf("CREATE INDEX IF NOT EXISTS \"ix_lines_total\"", StringComparison.Ordinal);
@@ -736,7 +736,7 @@ public sealed class StandaloneSchemaDifferTests
         var diff = StandaloneSchemaDiffer.GenerateDiff(newModel, snapshot, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
         var dropFk = diff.SqlScript.IndexOf("DROP CONSTRAINT IF EXISTS \"fk_invoices_customers\"", StringComparison.Ordinal);
-        var alterPk = diff.SqlScript.IndexOf("ALTER COLUMN \"id\" TYPE bigint", StringComparison.Ordinal);
+        var alterPk = diff.SqlScript.IndexOf("""ALTER COLUMN "id" TYPE bigint""", StringComparison.Ordinal);
         var addFk = diff.SqlScript.IndexOf("ADD CONSTRAINT \"fk_invoices_customers\"", StringComparison.Ordinal);
         Assert.True(dropFk >= 0 && alterPk > dropFk && addFk > alterPk);
     }
@@ -779,8 +779,8 @@ public sealed class StandaloneSchemaDifferTests
         var snapshot = StandaloneSchemaDiffer.GenerateDiff(oldModel, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false).UpdatedSnapshotJson;
         var diff = StandaloneSchemaDiffer.GenerateDiff(newModel, snapshot, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
 
-        Assert.Contains("ALTER TABLE IF EXISTS \"public\".\"logs\" SET TABLESPACE \"pg_default\";", diff.SqlScript);
-        Assert.Contains("ALTER INDEX IF EXISTS \"public\".\"ix_logs_id\" SET TABLESPACE \"pg_default\";", diff.SqlScript);
+        Assert.Contains("""ALTER TABLE IF EXISTS "public"."logs" SET TABLESPACE "pg_default";""", diff.SqlScript);
+        Assert.Contains("""ALTER INDEX IF EXISTS "public"."ix_logs_id" SET TABLESPACE "pg_default";""", diff.SqlScript);
     }
 
     [Fact]

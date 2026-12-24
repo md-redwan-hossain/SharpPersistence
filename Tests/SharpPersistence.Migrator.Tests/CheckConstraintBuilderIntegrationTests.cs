@@ -87,12 +87,12 @@ public sealed class CheckConstraintBuilderIntegrationTests
         Assert.Equal("\"total\" >= 0", byName["ck_orders_total"]);
         Assert.Equal("shipping__zip_code IS NOT NULL", byName["ck_orders_shipping_zip"]);
         Assert.Equal("\"discount\" <= (CASE WHEN \"is_vip\" = TRUE THEN 50 ELSE 10 END)", byName["ck_orders_discount"]);
-        Assert.Equal("(NOT (\"status\" = 2) OR \"shipped_at\" IS NOT NULL)", byName["ck_orders_shipped"]);
+        Assert.Equal("""(NOT ("status" = 2) OR "shipped_at" IS NOT NULL)""", byName["ck_orders_shipped"]);
         Assert.Equal("\"code\" ~ '^ORD-[0-9]+$'", byName["ck_orders_code"]);
         Assert.Equal("total >= discount", byName["ck_orders_raw"]);
 
         var diff = StandaloneSchemaDiffer.GenerateDiff(schema, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
-        Assert.Contains("CHECK (\"discount\" <= (CASE WHEN \"is_vip\" = TRUE THEN 50 ELSE 10 END))", diff.SqlScript);
+        Assert.Contains("""CHECK ("discount" <= (CASE WHEN "is_vip" = TRUE THEN 50 ELSE 10 END))""", diff.SqlScript);
         Assert.Contains("CHECK (shipping__zip_code IS NOT NULL)", diff.SqlScript);
     }
 
@@ -257,6 +257,6 @@ public sealed class CheckConstraintBuilderIntegrationTests
         Assert.Equal("\"deleted_flag\" = FALSE", index.FilterSql);
 
         var diff = StandaloneSchemaDiffer.GenerateDiff(schema, null, SqlDialect.PostgreSql, interactiveRenamePrompt: false);
-        Assert.Contains("GENERATED ALWAYS AS (\"net_amt\" + \"vat_amt\") VIRTUAL", diff.SqlScript);
+        Assert.Contains("""GENERATED ALWAYS AS ("net_amt" + "vat_amt") VIRTUAL""", diff.SqlScript);
     }
 }

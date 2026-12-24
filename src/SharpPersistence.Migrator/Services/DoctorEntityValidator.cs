@@ -385,7 +385,7 @@ internal sealed class DoctorEntityValidator(
                         items.Add(new DoctorCheckItem(
                             DoctorSeverity.Warning,
                             $"Exclusion constraint '{exName}' uses GiST on scalar column '{col.ColumnName}', which usually requires the 'btree_gist' extension.",
-                            Hint: "Add .HasPostgresExtension(\"btree_gist\") inside AddDbMigrator.",
+                            Hint: """Add .HasPostgresExtension("btree_gist") inside AddDbMigrator.""",
                             EntityName: entityName));
                     }
                 }

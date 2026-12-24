@@ -165,28 +165,21 @@ internal sealed partial class DbMigrator : IDbMigrator
     }
 
     public Task<IReadOnlyList<string>> MigrateAsync(
-        bool dryRun = false,
-        bool skipPermissionCheck = false,
+        MigrateOptions? options = null,
         CancellationToken cancellationToken = default) =>
-        MigrateAsync(dryRun, skipPermissionCheck, progress: null, cancellationToken, steps: null, toScriptId: null);
+        MigrateAsync(options, progress: null, cancellationToken);
 
-    public Task<IReadOnlyList<string>> MigrateAsync(
-        bool dryRun,
-        bool skipPermissionCheck,
-        int? steps,
-        Guid? toScriptId,
-        CancellationToken cancellationToken = default) =>
-        MigrateAsync(dryRun, skipPermissionCheck, progress: null, cancellationToken, steps, toScriptId);
-
-    public async Task<IReadOnlyList<string>> MigrateAsync(
-        bool dryRun,
-        bool skipPermissionCheck,
+    internal async Task<IReadOnlyList<string>> MigrateAsync(
+        MigrateOptions? options,
         IProgress<string>? progress,
-        CancellationToken cancellationToken = default,
-        int? steps = null,
-        Guid? toScriptId = null,
-        bool skipDataCheck = false)
+        CancellationToken cancellationToken = default)
     {
+        var opts = options ?? new MigrateOptions();
+        var dryRun = opts.DryRun;
+        var skipPermissionCheck = opts.SkipPermissionCheck;
+        var skipDataCheck = opts.SkipDataCheck;
+        var steps = opts.Steps;
+        var toScriptId = opts.ToScriptId;
         ValidateMigrationTarget(steps, toScriptId);
 
         if (dryRun)
@@ -1032,26 +1025,31 @@ internal sealed partial class DbMigrator : IDbMigrator
         Guid? toScriptId = null,
         bool resume = false,
         CancellationToken cancellationToken = default,
-        IProgress<string>? progress = null) =>
-        CreateUndoService().PlanUndoAsync(registryName, steps, toScriptId, resume, cancellationToken, progress);
+        IProgress<string>? progress = null,
+        bool offline = false) =>
+        CreateUndoService().PlanUndoAsync(registryName, steps, toScriptId, resume, cancellationToken, progress, allowOffline: offline);
 
     internal Task<UndoMigrationResult> ExecuteUndoAsync(
         UndoMigrationPlan plan,
         CancellationToken cancellationToken = default,
-        IProgress<string>? progress = null) =>
-        CreateUndoService().ExecuteUndoAsync(plan, cancellationToken, progress);
+        IProgress<string>? progress = null,
+        bool offline = false) =>
+        CreateUndoService().ExecuteUndoAsync(plan, cancellationToken, progress, allowOffline: offline);
 
     public async Task<UndoMigrationResult> UndoAsync(
-        string? registryName,
-        int? steps = null,
-        Guid? toScriptId = null,
-        bool dryRun = false,
-        bool resume = false,
+        UndoOptions options,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
         var service = CreateUndoService();
-        var plan = await service.PlanUndoAsync(registryName, steps, toScriptId, resume, cancellationToken).ConfigureAwait(false);
-        if (dryRun)
+        var plan = await service.PlanUndoAsync(
+            options.RegistryName,
+            options.Steps,
+            options.ToScriptId,
+            options.Resume,
+            cancellationToken,
+            allowOffline: options.Offline).ConfigureAwait(false);
+        if (options.DryRun)
         {
             return new UndoMigrationResult(
                 plan.RegistryName,
@@ -1059,7 +1057,7 @@ internal sealed partial class DbMigrator : IDbMigrator
                 plan.Items.SelectMany(i => i.Warnings).ToList());
         }
 
-        return await service.ExecuteUndoAsync(plan, cancellationToken).ConfigureAwait(false);
+        return await service.ExecuteUndoAsync(plan, cancellationToken, allowOffline: options.Offline).ConfigureAwait(false);
     }
 
     private MigrationUndoService CreateUndoService() =>
@@ -1172,7 +1170,7 @@ internal sealed partial class DbMigrator : IDbMigrator
         public string SqlSnippet { get; } = sqlSnippet;
     }
 
-    [GeneratedRegex(@"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:""((?:""""|[^""])+)""|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:""(?:""""|[^""])+""|[A-Za-z_][A-Za-z0-9_$]*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"((?:""|[^"])+)"|([A-Za-z_][A-Za-z0-9_$]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:""|[^"])+)"|([A-Za-z_][A-Za-z0-9_$]*))\s*\.\s*)?(?:"(?:""|[^"])+"|[A-Za-z_][A-Za-z0-9_$]*)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ConcurrentIndexTargetRegex();
 }
 

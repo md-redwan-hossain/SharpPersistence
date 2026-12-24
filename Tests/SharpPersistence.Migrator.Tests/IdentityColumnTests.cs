@@ -2,10 +2,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
-#if NET10_0
 using Oracle.EntityFrameworkCore.Metadata;
 using SharpPersistence.Migrator.EfCore.Oracle;
-#endif
 using SharpPersistence.Enums;
 using SharpPersistence.Migrator.Abstractions;
 using SharpPersistence.Migrator.Builders;
@@ -493,7 +491,6 @@ public sealed class IdentityColumnTests
         Assert.Equal(1L, designTimeIdProp.GetIdentityMinValue());
         Assert.Equal(9_999_999L, designTimeIdProp.GetIdentityMaxValue());
     }
-#if NET10_0
 
     private sealed class OracleIdentityBridgeDbContext(
         DbContextOptions<OracleIdentityBridgeDbContext> options,
@@ -531,5 +528,4 @@ public sealed class IdentityColumnTests
         Assert.NotNull(runtimeIdProp);
         Assert.Equal(OracleValueGenerationStrategy.IdentityColumn, OraclePropertyExtensions.GetValueGenerationStrategy(runtimeIdProp));
     }
-#endif
 }

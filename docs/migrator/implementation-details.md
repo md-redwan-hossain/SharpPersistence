@@ -108,7 +108,7 @@ When `IDbMigrator.MigrateAsync(...)` (or `db-migrator migrate`) runs:
 
 1. **Distributed Lock:** Acquires a database-level lock (`pg_advisory_lock` on PostgreSQL, `DBMS_LOCK` on Oracle) before inspecting history or executing DDL. `SyncEfCoreHistoryAsync` acquires the same lock when not in `--dry-run` mode.
 2. **Checksum Verification:** Normalizes line endings (`\r\n` / `\r` → `\n`) and strips UTF-8 BOMs, then compares SHA-256 hashes of all previously applied scripts against `__db_migrator_logs.checksum_sha256`. Any mismatch aborts before pending DDL runs.
-3. **Permission Preflight:** Parses pending SQL scripts and verifies required database privileges read-only before executing statement #1 (unless `skipPermissionCheck: true`).
+3. **Permission Preflight:** Parses pending SQL scripts and verifies required database privileges read-only before executing statement #1 (unless `new MigrateOptions { SkipPermissionCheck = true }`).
 4. **Execution & Command Timeout:** Applies each statement with `CommandTimeoutSeconds` (default `300` seconds; configurable via `UseCommandTimeout(seconds)`). PostgreSQL scripts execute inside a per-script transaction together with the `__db_migrator_logs` insert; Oracle executes statements sequentially because Oracle DDL auto-commits.
 
 ## See Also

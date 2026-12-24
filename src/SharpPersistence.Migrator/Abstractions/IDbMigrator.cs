@@ -17,22 +17,10 @@ public interface IDbMigrator
     Task<IReadOnlyList<MigrationStatusItem>> GetStatusAsync(CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<string>> MigrateAsync(
-        bool dryRun = false,
-        bool skipPermissionCheck = false,
-        CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<string>> MigrateAsync(
-        bool dryRun,
-        bool skipPermissionCheck,
-        int? steps,
-        Guid? toScriptId,
+        MigrateOptions? options = null,
         CancellationToken cancellationToken = default);
 
     Task<UndoMigrationResult> UndoAsync(
-        string? registryName,
-        int? steps = null,
-        Guid? toScriptId = null,
-        bool dryRun = false,
-        bool resume = false,
+        UndoOptions options,
         CancellationToken cancellationToken = default);
 }

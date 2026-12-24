@@ -163,14 +163,14 @@ public sealed class MigrationRunlistTests : IDisposable
         Assert.False(overridden[0].IsOverridden);
 
         // 2. Less than 2 IDs in an override sequence must fail
-        await File.WriteAllTextAsync(runlist.OverridesPath, $"[[\"{idA:D}\"]]", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(runlist.OverridesPath, $"""[["{idA:D}"]]""", TestContext.Current.CancellationToken);
         var shortChecks = runlist.Validate();
         Assert.Contains(shortChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("at least 2"));
 
         // 3. Non-existent ID in override must fail
         await File.WriteAllTextAsync(
             runlist.OverridesPath,
-            $"[[\"{idA:D}\", \"{Guid.NewGuid():D}\"]]",
+            $"""[["{idA:D}", "{Guid.NewGuid():D}"]]""",
             TestContext.Current.CancellationToken);
         var missingChecks = runlist.Validate();
         Assert.Contains(missingChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("non-existent"));
@@ -178,7 +178,7 @@ public sealed class MigrationRunlistTests : IDisposable
         // 4. Cyclic override must fail
         await File.WriteAllTextAsync(
             runlist.OverridesPath,
-            $"[[\"{idA:D}\", \"{idB:D}\"], [\"{idB:D}\", \"{idA:D}\"]]",
+            $"""[["{idA:D}", "{idB:D}"], ["{idB:D}", "{idA:D}"]]""",
             TestContext.Current.CancellationToken);
         var cycleChecks = runlist.Validate();
         Assert.Contains(cycleChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("cyclic", StringComparison.OrdinalIgnoreCase));
@@ -188,7 +188,7 @@ public sealed class MigrationRunlistTests : IDisposable
         var ordersId = baseOrder[1].Id;
         await File.WriteAllTextAsync(
             runlist.OverridesPath,
-            $"[[\"{ordersId:D}\", \"{usersId:D}\"]]",
+            $"""[["{ordersId:D}", "{usersId:D}"]]""",
             TestContext.Current.CancellationToken);
         var ddlChecks = runlist.Validate();
         Assert.Contains(ddlChecks, c => c.Severity == DoctorSeverity.Error && c.Message.Contains("before it is created"));
@@ -235,7 +235,7 @@ public sealed class MigrationRunlistTests : IDisposable
         // Move E before B: expected [A, E, B, C, D] (B -> C -> D must stay intact)
         await File.WriteAllTextAsync(
             runlist.OverridesPath,
-            $"[[\"{ids[4]:N}\", \"{ids[1]:N}\"]]",
+            $"""[["{ids[4]:N}", "{ids[1]:N}"]]""",
             TestContext.Current.CancellationToken);
 
         var effective = runlist.ResolveEffectiveOrder();
@@ -636,7 +636,7 @@ public sealed class MigrationRunlistTests : IDisposable
         // 3. Reordering via overrides.jsonc does NOT falsely warn when snapshot points to latest base script
         await File.WriteAllTextAsync(snapshotPath, SnapshotJsonSerializer.WithLastScriptId(originalSnapshot, secondId.ToString("N")), ct);
         var overridesPath = Path.Combine(Path.GetDirectoryName(runlist.RunlistPath)!, DbMigratorConsts.RunlistOverridesFileName);
-        await File.WriteAllTextAsync(overridesPath, $"[[\"{secondId:N}\", \"{first.Id:N}\"]]", ct);
+        await File.WriteAllTextAsync(overridesPath, $"""[["{secondId:N}", "{first.Id:N}"]]""", ct);
         Assert.DoesNotContain(runlist.Validate(), c => c.Message.Contains("is behind latest script", StringComparison.Ordinal));
         File.Delete(overridesPath);
 

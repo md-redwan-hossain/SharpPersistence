@@ -270,7 +270,7 @@ if (await migrator.HasPendingMigrationAsync(cancellationToken))
 }
 ```
 
-`MigrateAsync` automatically acquires a distributed lock (`pg_advisory_lock` on PostgreSQL, `DBMS_LOCK` on Oracle) so multiple app instances starting concurrently never race, and runs a read-only database permission preflight against pending scripts before executing any DDL (pass `skipPermissionCheck: true` to opt out in disposable integration-test databases).
+`MigrateAsync` automatically acquires a distributed lock (`pg_advisory_lock` on PostgreSQL, `DBMS_LOCK` on Oracle) so multiple app instances starting concurrently never race, and runs a read-only database permission preflight against pending scripts before executing any DDL (pass `new MigrateOptions { SkipPermissionCheck = true }` to opt out in disposable integration-test databases).
 
 ## EF Core `DbContext` Binding (`[BindEntityRegistry<TRegistry>]`)
 

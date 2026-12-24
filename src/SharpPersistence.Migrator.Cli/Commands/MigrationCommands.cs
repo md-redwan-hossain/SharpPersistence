@@ -299,7 +299,7 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
                     AnsiConsole.WriteLine(
                         "        where TBuilder : ColumnBuilderBase<TBuilder> =>");
                     AnsiConsole.WriteLine(
-                        $"        builder.SetAnnotation(\"{hint.MethodName}\", {valueExpr});");
+                        $"""        builder.SetAnnotation("{hint.MethodName}", {valueExpr});""");
                 }
                 else
                 {
@@ -308,7 +308,7 @@ internal sealed class TranslateEfConfigsCommand : Command<TranslateEfConfigsSett
                     AnsiConsole.WriteLine(
                         "        where TEntity : class =>");
                     AnsiConsole.WriteLine(
-                        $"        builder.SetAnnotation(\"{hint.MethodName}\", {valueExpr});");
+                        $"""        builder.SetAnnotation("{hint.MethodName}", {valueExpr});""");
                 }
             }
 
@@ -384,12 +384,15 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
             var applied = await CliStatus.RunAsync(
                 settings.DryRun ? "Checking pending migrations..." : "Preparing migrations...",
                 progress => manager.MigrateAsync(
-                    dryRun: settings.DryRun,
-                    skipPermissionCheck: settings.SkipPermissionCheck,
+                    new MigrateOptions
+                    {
+                        DryRun = settings.DryRun,
+                        SkipPermissionCheck = settings.SkipPermissionCheck,
+                        SkipDataCheck = settings.SkipDataCheck,
+                        Steps = settings.Steps,
+                        ToScriptId = toScriptId
+                    },
                     progress: progress,
-                    steps: settings.Steps,
-                    toScriptId: toScriptId,
-                    skipDataCheck: settings.SkipDataCheck,
                     cancellationToken: ct)).ConfigureAwait(false);
             if (applied.Count == 0)
             {

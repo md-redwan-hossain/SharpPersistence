@@ -330,10 +330,10 @@ public sealed class ProductionAuditRegressionTests
 
         var sql = generator.GenerateSql(ops);
         var createSchemaIdx = sql.IndexOf("CREATE SCHEMA IF NOT EXISTS \"billing\"", StringComparison.Ordinal);
-        var existingEnumAddIdx = sql.IndexOf("ALTER TYPE \"billing\".\"invoice_status\" ADD VALUE", StringComparison.Ordinal);
+        var existingEnumAddIdx = sql.IndexOf("""ALTER TYPE "billing"."invoice_status" ADD VALUE""", StringComparison.Ordinal);
         var beginIdx = sql.IndexOf("BEGIN;", StringComparison.Ordinal);
         var commitIdx = sql.IndexOf("COMMIT;", StringComparison.Ordinal);
-        var createdEnumAddIdx = sql.IndexOf("ALTER TYPE \"billing\".\"new_enum\" ADD VALUE", StringComparison.Ordinal);
+        var createdEnumAddIdx = sql.IndexOf("""ALTER TYPE "billing"."new_enum" ADD VALUE""", StringComparison.Ordinal);
 
         Assert.True(createSchemaIdx >= 0, sql);
         Assert.True(existingEnumAddIdx > createSchemaIdx, sql);
@@ -379,7 +379,7 @@ public sealed class ProductionAuditRegressionTests
             using var provider = services.BuildServiceProvider();
             var migrator = (DbMigrator)provider.GetRequiredService<IDbMigrator>();
 
-            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => migrator.MigrateAsync(dryRun: true, cancellationToken: ct));
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => migrator.MigrateAsync(new MigrateOptions { DryRun = true }, cancellationToken: ct));
             Assert.Contains("undo", ex.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally

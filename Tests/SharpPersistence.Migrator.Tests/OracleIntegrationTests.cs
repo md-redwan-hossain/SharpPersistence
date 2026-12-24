@@ -6,6 +6,7 @@ using SharpPersistence.Migrator.Builders;
 using SharpPersistence.Migrator.Configuration;
 using SharpPersistence.Migrator.Enums;
 using SharpPersistence.Migrator.Services;
+using SharpPersistence.Migrator.Models;
 
 namespace SharpPersistence.Migrator.Tests;
 
@@ -141,7 +142,7 @@ public sealed class OracleIntegrationTests
             foreach (var table in new[] { ItemTable, CatTable })
             {
                 await using var dropCmd = conn.CreateCommand();
-                dropCmd.CommandText = $"BEGIN EXECUTE IMMEDIATE 'DROP TABLE \"{table}\" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;";
+                dropCmd.CommandText = $"""BEGIN EXECUTE IMMEDIATE 'DROP TABLE "{table}" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;""";
                 await dropCmd.ExecuteNonQueryAsync();
             }
 
@@ -149,7 +150,7 @@ public sealed class OracleIntegrationTests
             {
                 await using var delCmd = conn.CreateCommand();
                 delCmd.BindByName = true;
-                delCmd.CommandText = $"BEGIN DELETE FROM \"{DbMigratorConsts.HistoryTableName}\" WHERE \"script_id\" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;";
+                delCmd.CommandText = $"""BEGIN DELETE FROM "{DbMigratorConsts.HistoryTableName}" WHERE "script_id" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;""";
                 delCmd.Parameters.Add("id", id.ToString("N"));
                 await delCmd.ExecuteNonQueryAsync();
             }
@@ -229,7 +230,7 @@ public sealed class OracleIntegrationTests
                     $"ALTER TABLE \"{ItemTable}\" DROP CONSTRAINT \"{ItemCatFk}\"",
                     $"DROP INDEX \"{ItemCatIx}\"",
                     $"ALTER TABLE \"{ItemTable}\" DROP CONSTRAINT \"{ItemPriceCk}\"",
-                    $"ALTER TABLE \"{ItemTable}\" ADD \"DRIFT_EXTRA_COL\" VARCHAR2(50)"
+                    $"""ALTER TABLE "{ItemTable}" ADD "DRIFT_EXTRA_COL" VARCHAR2(50)"""
                 })
                 {
                     await using var cmd = conn.CreateCommand();
@@ -343,7 +344,7 @@ public sealed class OracleIntegrationTests
                 await conn.OpenAsync();
                 await using (var dropCmd = conn.CreateCommand())
                 {
-                    dropCmd.CommandText = $"BEGIN EXECUTE IMMEDIATE 'DROP TABLE \"{UndoTable}\" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;";
+                    dropCmd.CommandText = $"""BEGIN EXECUTE IMMEDIATE 'DROP TABLE "{UndoTable}" CASCADE CONSTRAINTS PURGE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;""";
                     await dropCmd.ExecuteNonQueryAsync();
                 }
 
@@ -351,7 +352,7 @@ public sealed class OracleIntegrationTests
                 {
                     await using var delCmd = conn.CreateCommand();
                     delCmd.BindByName = true;
-                    delCmd.CommandText = $"BEGIN DELETE FROM \"{DbMigratorConsts.HistoryTableName}\" WHERE \"script_id\" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;";
+                    delCmd.CommandText = $"""BEGIN DELETE FROM "{DbMigratorConsts.HistoryTableName}" WHERE "script_id" = :id; COMMIT; EXCEPTION WHEN OTHERS THEN NULL; END;""";
                     delCmd.Parameters.Add("id", id.ToString("N"));
                     await delCmd.ExecuteNonQueryAsync();
                 }
@@ -388,7 +389,7 @@ public sealed class OracleIntegrationTests
             Assert.False(doctorV2.HasErrors, string.Join(Environment.NewLine, doctorV2.DatabaseChecks.Select(c => $"{c.Severity}: {c.Message}")));
 
             // Step 3: Undo V2 -> drops Note column, drops functional index, deletes history row for id2
-            var undo2 = await mgr2.UndoAsync(nameof(OraUndoRegistry), steps: 1, cancellationToken: ct);
+            var undo2 = await mgr2.UndoAsync(new UndoOptions { RegistryName = nameof(OraUndoRegistry), Steps = 1 }, cancellationToken: ct);
             Assert.Single(undo2.UndoneScripts);
 
             var appliedAfterUndo2 = await mgr1.GetAppliedMigrationsAsync(ct);
@@ -396,7 +397,7 @@ public sealed class OracleIntegrationTests
             Assert.DoesNotContain(appliedAfterUndo2, a => a.ScriptId == id2);
 
             // Step 4: Undo V1 -> drops UndoTable, deletes history row for id1
-            var undo1 = await mgr1.UndoAsync(nameof(OraUndoRegistry), steps: 1, cancellationToken: ct);
+            var undo1 = await mgr1.UndoAsync(new UndoOptions { RegistryName = nameof(OraUndoRegistry), Steps = 1 }, cancellationToken: ct);
             Assert.Single(undo1.UndoneScripts);
 
             var appliedAfterUndo1 = await mgr1.GetAppliedMigrationsAsync(ct);

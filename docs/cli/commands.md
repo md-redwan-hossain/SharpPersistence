@@ -178,6 +178,9 @@ Requires `opt.AllowMigrationUndoIf(...)` to return `true` (fail-closed by defaul
 # Undo the last 2 migrations in SalesRegistry
 db-migrator undo --registry SalesRegistry --steps 2
 
+# Undo offline (skip database connection; revert local files, snapshots, and runlist only)
+db-migrator undo --registry SalesRegistry --steps 1 --offline
+
 # Undo all SalesRegistry migrations after a stable base script ID (before pulling another dev's branch)
 db-migrator undo --registry SalesRegistry --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01
 

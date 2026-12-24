@@ -596,7 +596,7 @@ internal sealed class SchemaAdaptationAnalyzer
                     : $"{uniqueLabel} ({colsLabel}) key columns or expression differ from C#."
                 : matchedByColumns is not null
                     ? matchedByColumns.IsUnique == liveIdx.IsUnique
-                        ? $"{uniqueLabel} ({colsLabel}) exists in DB as '{liveIdx.Name}', but C# expects '{matchedByColumns.Name}' (add .HasDatabaseName(\"{liveIdx.Name}\"))."
+                        ? $"""{uniqueLabel} ({colsLabel}) exists in DB as '{liveIdx.Name}', but C# expects '{matchedByColumns.Name}' (add .HasDatabaseName("{liveIdx.Name}"))."""
                         : $"{uniqueLabel} ({colsLabel}) exists in DB as '{liveIdx.Name}', but C# expects '{matchedByColumns.Name}' with different uniqueness."
                     : $"{uniqueLabel} ({colsLabel}) exists in DB but is not mapped in C#.";
 

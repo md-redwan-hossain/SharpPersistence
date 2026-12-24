@@ -241,7 +241,7 @@ public sealed class EfCoreBaselineFromTargetModelTests
         Directory.CreateDirectory(efDir);
         File.WriteAllText(
             Path.Combine(efDir, $"{migrationId}.Designer.cs"),
-            $"[Migration(\"{migrationId}\")]");
+            $"""[Migration("{migrationId}")]""");
         return efDir;
     }
 
@@ -489,8 +489,8 @@ public sealed class EfCoreBaselineFromTargetModelTests
         {
             var efDir = Path.Combine(tempDir, "EfMigrations");
             Directory.CreateDirectory(efDir);
-            File.WriteAllText(Path.Combine(efDir, "20261002000001_AlphaSnapshot.Designer.cs"), "[Migration(\"20261002000001_AlphaSnapshot\")]");
-            File.WriteAllText(Path.Combine(efDir, "20261002000002_BetaSnapshot.Designer.cs"), "[Migration(\"20261002000002_BetaSnapshot\")]");
+            File.WriteAllText(Path.Combine(efDir, "20261002000001_AlphaSnapshot.Designer.cs"), """[Migration("20261002000001_AlphaSnapshot")]""");
+            File.WriteAllText(Path.Combine(efDir, "20261002000002_BetaSnapshot.Designer.cs"), """[Migration("20261002000002_BetaSnapshot")]""");
 
             var migrator = CreateMigrator(tempDir, static b => b.AddRegistry<CombinedMultiContextRegistry>());
             var result = await migrator.CreateBaselineFromEfAsync(efDir, registryFilters: null, ct: ct);
@@ -568,8 +568,8 @@ public sealed class EfCoreBaselineFromTargetModelTests
             var dirB = Path.Combine(tempDir, "ModB");
             Directory.CreateDirectory(dirA);
             Directory.CreateDirectory(dirB);
-            File.WriteAllText(Path.Combine(dirA, "20261003000001_GlobalModuleA.Designer.cs"), "[Migration(\"20261003000001_GlobalModuleA\")]");
-            File.WriteAllText(Path.Combine(dirB, "20261003000002_GlobalModuleB.Designer.cs"), "[Migration(\"20261003000002_GlobalModuleB\")]");
+            File.WriteAllText(Path.Combine(dirA, "20261003000001_GlobalModuleA.Designer.cs"), """[Migration("20261003000001_GlobalModuleA")]""");
+            File.WriteAllText(Path.Combine(dirB, "20261003000002_GlobalModuleB.Designer.cs"), """[Migration("20261003000002_GlobalModuleB")]""");
 
             var migrator = CreateMigrator(tempDir, static b =>
             {

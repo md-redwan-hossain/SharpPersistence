@@ -100,7 +100,7 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
                         else
                         {
                             AnsiConsole.MarkupLine(
-                                $"  [yellow]MISMATCH[/] {Markup.Escape(m.ColumnName)} -> \"{Markup.Escape(m.LiveColumnName)}\" ({Markup.Escape(m.PropertyName)}): " +
+                                $"""  [yellow]MISMATCH[/] {Markup.Escape(m.ColumnName)} -> "{Markup.Escape(m.LiveColumnName)}" ({Markup.Escape(m.PropertyName)}): """ +
                                 $"C# {Markup.Escape(m.CSharpSqlType)} {csNull} -> DB {Markup.Escape(m.LiveSqlType)} {dbNull}");
                         }
                     }
@@ -122,7 +122,7 @@ internal sealed class AdaptCommand : AsyncCommand<AdaptSettings>
                     if (m.IsNameCaseMismatch && !string.IsNullOrWhiteSpace(m.LiveColumnName))
                     {
                         AnsiConsole.MarkupLine(
-                            $"    [dim]// Or rename in DB: ALTER TABLE {Markup.Escape(table.QualifiedName)} RENAME COLUMN \"{Markup.Escape(m.LiveColumnName)}\" TO \"{Markup.Escape(m.ColumnName)}\";[/]");
+                            $"""    [dim]// Or rename in DB: ALTER TABLE {Markup.Escape(table.QualifiedName)} RENAME COLUMN "{Markup.Escape(m.LiveColumnName)}" TO "{Markup.Escape(m.ColumnName)}";[/]""");
                     }
                 }
 

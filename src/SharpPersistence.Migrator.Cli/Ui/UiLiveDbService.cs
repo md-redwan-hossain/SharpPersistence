@@ -579,7 +579,7 @@ internal sealed class UiLiveDbService : IDisposable
             list.Add(new UiAdaptConstraintSuggestionDto(
                 Kind: "TableNameCase",
                 Name: table.LiveTableName,
-                Summary: $"Table name casing differs: C# '{table.TableName}' -> DB \"{table.LiveTableName}\".",
+                Summary: $"""Table name casing differs: C# '{table.TableName}' -> DB "{table.LiveTableName}".""",
                 ConfigSnippet: AdaptationSnippetGenerator.BuildTableNameConfigSnippet(table.LiveTableName, table.Schema),
                 Note: $"Or rename in DB to match '{table.TableName}'."));
         }
