@@ -1,6 +1,6 @@
 # Implementation Details
 
-This article explains how `SharpPersistence.Migrator` discovers entities at compile time, scans schemas in a single pass, and applies SQL scripts safely at runtime. The architecture is designed for large modular monoliths (20,000–30,000+ classes) with zero startup assembly scanning.
+This article explains how `EntityWarden` discovers entities at compile time, scans schemas in a single pass, and applies SQL scripts safely at runtime. The architecture is designed for large modular monoliths (20,000–30,000+ classes) with zero startup assembly scanning.
 
 ## Generator Packaging Split
 
@@ -8,24 +8,24 @@ Compile-time code generation and diagnostics are split across five independent R
 
 | Generator / Analyzer Assembly | Packed In | Runs In | Responsibility |
 | --- | --- | --- | --- |
-| `SharpPersistence.Abstractions.Generators.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Runs `EntityIndexGenerator` (`SPM006`) to index `[Entity]` / `[Entity<TGroup>]` types, plus `JsonPayloadGenerator` and `JsonPayloadBinderAnalyzer` (`SPJP001`-`SPJP003`) to emit `JsonPayloadIndex_*` (in `SharpPersistence.Generated`) and `[GenerateJsonPayloadBindings]` binders |
-| `SharpPersistence.Abstractions.CodeFixes.dll` | `SharpPersistence.Abstractions` | Domain & shared projects | Provides `JsonPayloadBinderCodeFixProvider` IDE quick-fixes for `SPJP003` diagnostics (domain-layer `SPM006` fixes live in `SharpPersistence.Migrator.CodeFixes.dll`) |
-| `SharpPersistence.Generators.dll` | `SharpPersistence` | Shared & infrastructure projects | Generates typed `SqlStorage` extensions from `.sql` files and emits `SPSQL001`-`SPSQL005` diagnostics |
-| `SharpPersistence.Migrator.Generators.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Runs `EntityRegistryGenerator`, `DbContextBindingGenerator`, `DbContextBindingAnalyzer`, and `MigratorUsageAnalyzer` (`SPM001`-`SPM003`, `SPM005`, `SPM007`-`SPM017`; `SPM004` is unused and `SPM006` runs in `SharpPersistence.Abstractions.Generators`) |
-| `SharpPersistence.Migrator.CodeFixes.dll` | `SharpPersistence.Migrator` | Infrastructure & migrator root projects | Provides IDE quick-fixes for `SPM` diagnostics |
+| `EntityWarden.Abstractions.Generators.dll` | `EntityWarden.Abstractions` | Domain & shared projects | Runs `EntityIndexGenerator` (`EW006`) to index `[Entity]` / `[Entity<TGroup>]` types, plus `JsonPayloadGenerator` and `JsonPayloadBinderAnalyzer` (`EWJP001`-`EWJP003`) to emit `JsonPayloadIndex_*` (in `EntityWarden.Generated`) and `[GenerateJsonPayloadBindings]` binders |
+| `EntityWarden.Abstractions.CodeFixes.dll` | `EntityWarden.Abstractions` | Domain & shared projects | Provides `JsonPayloadBinderCodeFixProvider` IDE quick-fixes for `EWJP003` diagnostics (domain-layer `EW006` fixes live in `EntityWarden.CodeFixes.dll`) |
+| `EntityWarden.Generators.dll` | `EntityWarden` | Shared & infrastructure projects | Generates typed `SqlStorage` extensions from `.sql` files and emits `EWSQL001`-`EWSQL005` diagnostics |
+| `EntityWarden.Generators.dll` | `EntityWarden` | Infrastructure & migrator root projects | Runs `EntityRegistryGenerator`, `DbContextBindingGenerator`, `DbContextBindingAnalyzer`, and `MigratorUsageAnalyzer` (`EW001`-`EW003`, `EW005`, `EW007`-`EW017`; `EW004` is unused and `EW006` runs in `EntityWarden.Abstractions.Generators`) |
+| `EntityWarden.CodeFixes.dll` | `EntityWarden` | Infrastructure & migrator root projects | Provides IDE quick-fixes for `SPM` diagnostics |
 
 ## O(1) Cross-Assembly Compile-Time Indexing
 
-In large solutions, walking every namespace and type across all referenced assemblies during compilation is prohibitively slow. Instead, each layer emits a single static index class in the `SharpPersistence.Migrator.Generated` namespace (or `SharpPersistence.Generated` for `JsonPayloadIndex_*`) using a deterministic collision-free name derived from `SanitizeAssemblyNameWithHash(assemblyName)` (sanitizes non-alphanumeric characters to `_`, prepends `_` if starting with a digit, and appends an 8-character hex hash of the original assembly name).
+In large solutions, walking every namespace and type across all referenced assemblies during compilation is prohibitively slow. Instead, each layer emits a single static index class in the `EntityWarden.Generated` namespace (or `EntityWarden.Generated` for `JsonPayloadIndex_*`) using a deterministic collision-free name derived from `SanitizeAssemblyNameWithHash(assemblyName)` (sanitizes non-alphanumeric characters to `_`, prepends `_` if starting with a digit, and appends an 8-character hex hash of the original assembly name).
 
 ### 1. Domain Layer (`EntityIndex_<SanitizedAssemblyName>_<Hash>`)
 
-When a Domain project compiles, `EntityIndexGenerator` emits `SharpPersistence.Migrator.EntityIndex.g.cs`:
+When a Domain project compiles, `EntityIndexGenerator` emits `EntityWarden.EntityIndex.g.cs`:
 
 ```csharp
-namespace SharpPersistence.Migrator.Generated;
+namespace EntityWarden.Generated;
 
-[global::SharpPersistence.Attributes.EntityIndexAttribute(
+[global::EntityWarden.Attributes.EntityIndexAttribute(
     typeof(global::MyApp.Billing.Domain.BillingGroup),
     typeof(global::MyApp.Billing.Domain.Entities.Invoice),
     typeof(global::MyApp.Billing.Domain.Entities.InvoiceLine))]
@@ -36,15 +36,15 @@ public static class EntityIndex_MyApp_Billing_Domain_a1b2c3d4
 
 ### 2. Infrastructure Layer (`EntityRegistryIndex_<SanitizedAssemblyName>_<Hash>`)
 
-When an Infrastructure project compiles, `EntityRegistryGenerator` performs one O(1) metadata lookup per non-framework referenced assembly (`refAsm.GetTypeByMetadataName("SharpPersistence.Migrator.Generated.EntityIndex_" + SanitizeAssemblyNameWithHash(asmName))`) and generates:
+When an Infrastructure project compiles, `EntityRegistryGenerator` performs one O(1) metadata lookup per non-framework referenced assembly (`refAsm.GetTypeByMetadataName("EntityWarden.Generated.EntityIndex_" + SanitizeAssemblyNameWithHash(asmName))`) and generates:
 
 1. A `partial` implementation for each `[EntityRegistry]` class wiring `registry.Map<TEntity, TConfig>()` calls.
-2. `SharpPersistence.Migrator.EntityRegistryIndex.g.cs` listing all registries in that assembly:
+2. `EntityWarden.EntityRegistryIndex.g.cs` listing all registries in that assembly:
 
 ```csharp
-namespace SharpPersistence.Migrator.Generated;
+namespace EntityWarden.Generated;
 
-[global::SharpPersistence.Migrator.Attributes.EntityRegistryIndexAttribute(
+[global::EntityWarden.Attributes.EntityRegistryIndexAttribute(
     typeof(global::MyApp.Billing.Infrastructure.Persistence.BillingRegistry))]
 public static class EntityRegistryIndex_MyApp_Billing_Infrastructure_e5f60718
 {
@@ -61,7 +61,7 @@ Both `EntityRegistryGenerator` and `DbContextBindingGenerator` skip framework as
 
 ## Dev-Time Undo Artifacts & Crash Recovery
 
-Every `db-migrator generate` emits side-by-side idempotent `*.undo.sql` scripts (excluded from `bin/` and `publish/` via `SharpPersistence.Migrator.targets`) and compact, alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` patches containing only touched schema objects plus `generatedUpChecksum` and `postSnapshotChecksum`. During `db-migrator undo`, an exclusive `DbMigrator/.db-migrator-runtime-state/.undo.lock` file tracks stage progress (`DbPending` → `DbCommitted` → `SnapshotRestored` → `RunlistUpdated`) so interrupted undos can be resumed cleanly with `db-migrator undo --resume`.
+Every `entity-warden generate` emits side-by-side idempotent `*.undo.sql` scripts (excluded from `bin/` and `publish/` via `EntityWarden.targets`) and compact, alphabetically-sorted `EntityWarden/Snapshots/_undo/<id>.undo.json` patches containing only touched schema objects plus `generatedUpChecksum` and `postSnapshotChecksum`. During `entity-warden undo`, an exclusive `DbMigrator/.entity-warden-runtime-state/.undo.lock` file tracks stage progress (`DbPending` → `DbCommitted` → `SnapshotRestored` → `RunlistUpdated`) so interrupted undos can be resumed cleanly with `entity-warden undo --resume`.
 
 ## Optional `Configure(...)` on Generated Registries
 
@@ -70,8 +70,8 @@ Every `db-migrator generate` emits side-by-side idempotent `*.undo.sql` scripts 
 ```csharp
 partial class BillingRegistry
 {
-    void global::SharpPersistence.Migrator.Abstractions.IEntityRegistry.Configure(
-        global::SharpPersistence.Migrator.Abstractions.IEntityRegistryBuilder registry)
+    void global::EntityWarden.Abstractions.IEntityRegistry.Configure(
+        global::EntityWarden.Abstractions.IEntityRegistryBuilder registry)
     {
         registry.Map<global::MyApp.Billing.Domain.Entities.Invoice>();
         // Emitted only if BillingRegistry declares its own Configure(IEntityRegistryBuilder) method:
@@ -91,7 +91,7 @@ Manual registries without `[EntityRegistry]` receive no generated partial and co
 
 ## Schema Scanning Precedence & Single-Pass Resolution
 
-`RegistryDependencyResolver.SortAndScanTopologically(...)` evaluates all registries and builds table definitions **once** (O(E) rather than O(R × E)), returning the topologically sorted `(IEntityRegistry, DbMigratorModel)` list directly to `db-migrator generate` and `db-migrator ui`.
+`RegistryDependencyResolver.SortAndScanTopologically(...)` evaluates all registries and builds table definitions **once** (O(E) rather than O(R × E)), returning the topologically sorted `(IEntityRegistry, DbMigratorModel)` list directly to `entity-warden generate` and `entity-warden ui`.
 
 For each entity, configuration executes in deterministic order (later steps override earlier defaults):
 
@@ -104,16 +104,16 @@ For each entity, configuration executes in deterministic order (later steps over
 
 ## Runtime Execution, Locking & Safety
 
-When `IDbMigrator.MigrateAsync(...)` (or `db-migrator migrate`) runs:
+When `IDbMigrator.MigrateAsync(...)` (or `entity-warden migrate`) runs:
 
 1. **Distributed Lock:** Acquires a database-level lock (`pg_advisory_lock` on PostgreSQL, `DBMS_LOCK` on Oracle) before inspecting history or executing DDL. `SyncEfCoreHistoryAsync` acquires the same lock when not in `--dry-run` mode.
-2. **Checksum Verification:** Normalizes line endings (`\r\n` / `\r` → `\n`) and strips UTF-8 BOMs, then compares SHA-256 hashes of all previously applied scripts against `__db_migrator_logs.checksum_sha256`. Any mismatch aborts before pending DDL runs.
+2. **Checksum Verification:** Normalizes line endings (`\r\n` / `\r` → `\n`) and strips UTF-8 BOMs, then compares SHA-256 hashes of all previously applied scripts against `__entity_warden_logs.checksum_sha256`. Any mismatch aborts before pending DDL runs.
 3. **Permission Preflight:** Parses pending SQL scripts and verifies required database privileges read-only before executing statement #1 (unless `new MigrateOptions { SkipPermissionCheck = true }`).
-4. **Execution & Command Timeout:** Applies each statement with `CommandTimeoutSeconds` (default `300` seconds; configurable via `UseCommandTimeout(seconds)`). PostgreSQL scripts execute inside a per-script transaction together with the `__db_migrator_logs` insert; Oracle executes statements sequentially because Oracle DDL auto-commits.
+4. **Execution & Command Timeout:** Applies each statement with `CommandTimeoutSeconds` (default `300` seconds; configurable via `UseCommandTimeout(seconds)`). PostgreSQL scripts execute inside a per-script transaction together with the `__entity_warden_logs` insert; Oracle executes statements sequentially because Oracle DDL auto-commits.
 
 ## See Also
 
 - [Setup, DI & Runtime Execution](/migrator/setup-and-di)
 - [Entities and Configurations](/migrator/entities-and-configurations)
 - [Global Conventions & Entity Replacements](/migrator/conventions-and-entity-replacements)
-- [`db-migrator` CLI Reference](/cli/commands)
+- [`entity-warden` CLI Reference](/cli/commands)

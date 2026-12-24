@@ -1,0 +1,8 @@
+﻿<Project>
+  <PropertyGroup>
+    <_EntityWardenOracleInstalled>true</_EntityWardenOracleInstalled>
+  </PropertyGroup>
+  <Target Name="_EntityWardenCheckConflictingMigratorDialects" BeforeTargets="CoreCompile">
+    <Error Condition="'$(_EntityWardenPostgresInstalled)' == 'true' and '$(_EntityWardenOracleInstalled)' == 'true' and '$(EntityWardenAllowMultipleDialects)' != 'true'" Code="EW099" Text="EntityWarden.PostgreSql and EntityWarden.Oracle cannot be installed in the same project. Keep one dialect package per project (or set &lt;EntityWardenAllowMultipleDialects&gt;true&lt;/EntityWardenAllowMultipleDialects&gt; if this project intentionally targets both)." />
+  </Target>
+</Project>

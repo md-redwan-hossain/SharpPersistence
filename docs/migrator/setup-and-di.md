@@ -2,11 +2,11 @@
 
 ## Philosophy: Dedicated Migrator Console App
 
-`SharpPersistence.Migrator` follows the **DbUp-style** single-project model: keep migrations in a **small, dedicated console project** (e.g., `src/DbMigrator` or `src/AppToolbox`) rather than embedding migration scripts in your Web API or splitting startup and destination projects.
+`EntityWarden` follows the **DbUp-style** single-project model: keep migrations in a **small, dedicated console project** (e.g., `src/DbMigrator` or `src/AppToolbox`) rather than embedding migration scripts in your Web API or splitting startup and destination projects.
 
-- **One home for migrations:** That console project holds `[assembly: EntityRegistryRoot]`, `AddDbMigrator(...)` (or `IDesignTimeDbMigratorFactory`), references your module assemblies, and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `db-migrator-runlist.jsonc`).
-- **Clean runtime hosts & CI/CD:** Your Web API stays focused on serving traffic, while deployments, CI pipelines, and local dev run migrations from the lightweight console app (or via `db-migrator --project <PATH>`).
-- **Single-project CLI:** `db-migrator` targets this single migrator project directly (saved as `defaultProject` in `db-migrator-config.json`), with no separate startup vs. destination split.
+- **One home for migrations:** That console project holds `[assembly: EntityRegistryRoot]`, `AddDbMigrator(...)` (or `IDesignTimeDbMigratorFactory`), references your module assemblies, and owns `DbMigrator/` (`Scripts/`, `Snapshots/`, `entity-warden-runlist.jsonc`).
+- **Clean runtime hosts & CI/CD:** Your Web API stays focused on serving traffic, while deployments, CI pipelines, and local dev run migrations from the lightweight console app (or via `entity-warden --project <PATH>`).
+- **Single-project CLI:** `entity-warden` targets this single migrator project directly (saved as `defaultProject` in `entity-warden-config.json`), with no separate startup vs. destination split.
 
 > **Prerequisite:** Add `[assembly: EntityRegistryRoot]` to your migrator project's `AssemblyInfo.cs` (or `<EntityRegistryRoot>true</EntityRegistryRoot>` in its `.csproj`) so `.AddGeneratedEntityRegistries()` is generated for you.
 
@@ -16,9 +16,9 @@
 
 ```csharp [PostgreSQL]
 using Npgsql;
-using SharpPersistence.Enums;
-using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.Generated;
+using EntityWarden.Enums;
+using EntityWarden.Configuration;
+using EntityWarden.Generated;
 
 builder.Services.AddDbMigrator(opt =>
 {
@@ -34,10 +34,10 @@ builder.Services.AddDbMigrator(opt =>
 
 ```csharp [Oracle]
 using Oracle.ManagedDataAccess.Client;
-using SharpPersistence.Enums;
-using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.Enums;
-using SharpPersistence.Migrator.Generated;
+using EntityWarden.Enums;
+using EntityWarden.Configuration;
+using EntityWarden.Enums;
+using EntityWarden.Generated;
 
 builder.Services.AddDbMigrator(opt =>
 {
@@ -61,7 +61,7 @@ builder.Services.AddDbMigrator(opt =>
 | `UseOracle(factory)` | — | Sets dialect to `Oracle` and identifier case to `UpperSnakeCase` (`Func<DbConnection>` or `Func<IServiceProvider, DbConnection>`) |
 | `UseNamingConvention(case)` | Dialect default | `LowerSnakeCase`, `UpperSnakeCase`, `PascalCase`, `CamelCase`, `LowerCase`, or `UpperCase` |
 | `PluralizeTableNames(bool)` | `false` | Pluralizes convention-derived table names (`Order` → `orders`, `OrderCategory` → `order_categories`) |
-| `UseHistorySchema(schema)` | `public` (PG) / current user (Oracle) | Customizes the schema for the fixed `__db_migrator_logs` tracking table |
+| `UseHistorySchema(schema)` | `public` (PG) / current user (Oracle) | Customizes the schema for the fixed `__entity_warden_logs` tracking table |
 | `MapTableNames(fn)` | — | Composable table name mapper (`ctx => ...` with `EntityType`, `CurrentTableName`, `SchemaName`, `NamingConvention`, `SatisfiesType`; format via `ctx.NamingConvention.Transform(...)`) |
 | `UseCommandTimeout(seconds)` | `300` | Per-statement DDL execution timeout in seconds (`0` for unlimited) |
 | `ConfigureMigrationExecution(cfg)` | — | Lock wait timeout (`WithLockWaitTimeout` -> PG `lock_timeout` / Oracle `DDL_LOCK_TIMEOUT`), per-statement timeout (`WithStatementTimeout`, bypassed for `CONCURRENTLY` index ops), and lock-timeout retries (`WithMaxLockRetries`, `WithInitialRetryDelay` on PG `55P03` / Oracle `ORA-00054` / `ORA-04021` / `ORA-30006`) |
@@ -69,7 +69,7 @@ builder.Services.AddDbMigrator(opt =>
 | `ConfigureEntities(phase, action)` | — | Global entity/interface conventions (e.g. shared audit FKs, keys, schemas) |
 | `ReplaceEntityTypes(cfg)` | — | Replaces cross-module `Ref*` types with their owning entity (`r.Replace<RefUser, User>()`) |
 | `ConfigureSqlExpressionBuilder(cfg)` | `DelimitIdentifiers = true`, `NestedColumnSeparator = "_"` | Global defaults for typed `HasCheckConstraint`, `HasFilter`, `HasComputedColumnSql`, `HasFunctionalIndex`, and `HasExclusionConstraint` |
-| `AllowMigrationUndoIf(predicate)` | Disallowed (fail-closed) | Enables dev-time `db-migrator undo` and `IDbMigrator.UndoAsync` only when the predicate returns `true` (`Func<bool>` or `Func<IServiceProvider, bool>`) |
+| `AllowMigrationUndoIf(predicate)` | Disallowed (fail-closed) | Enables dev-time `entity-warden undo` and `IDbMigrator.UndoAsync` only when the predicate returns `true` (`Func<bool>` or `Func<IServiceProvider, bool>`) |
 | `AddRegistry<T>()` | — | Manually register an `IEntityRegistry` (prefer `AddGeneratedEntityRegistries()`) |
 
 ## Migration Execution Timeouts & Lock Retries
@@ -166,8 +166,8 @@ If your migrations live in a class library without `Program.cs`, implement `IDes
 
 ```csharp
 using Npgsql;
-using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Configuration;
+using EntityWarden.Abstractions;
+using EntityWarden.Configuration;
 
 public sealed class DesignTimeDbMigratorFactory : IDesignTimeDbMigratorFactory
 {
@@ -187,11 +187,11 @@ Optionally implement `IAsyncDisposable` or `IDisposable` on `IDesignTimeDbMigrat
 
 ## Convention Constants (`DbMigratorConsts`)
 
-All fixed convention names and default paths are exposed publicly on `SharpPersistence.Migrator.DbMigratorConsts` so your tests, scripts, and tooling never need hardcoded strings:
+All fixed convention names and default paths are exposed publicly on `EntityWarden.DbMigratorConsts` so your tests, scripts, and tooling never need hardcoded strings:
 
 | Member | Value |
 | --- | --- |
-| `DbMigratorConsts.HistoryTableName` | `"__db_migrator_logs"` |
+| `DbMigratorConsts.HistoryTableName` | `"__entity_warden_logs"` |
 | `DbMigratorConsts.BaseDirectory` | `"DbMigrator"` |
 | `DbMigratorConsts.ScriptsDirectoryName` | `"Scripts"` |
 | `DbMigratorConsts.RepairsDirectoryName` | `"_repairs"` |
@@ -199,11 +199,11 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 | `DbMigratorConsts.ScriptsDirectory` | `Path.Combine("DbMigrator", "Scripts")` |
 | `DbMigratorConsts.RepairsDirectory` | `Path.Combine("DbMigrator", "Scripts", "_repairs")` |
 | `DbMigratorConsts.SnapshotsDirectory` | `Path.Combine("DbMigrator", "Snapshots")` |
-| `DbMigratorConsts.RunlistFileName` | `"db-migrator-runlist.jsonc"` |
-| `DbMigratorConsts.RunlistOverridesFileName` | `"db-migrator-runlist.overrides.jsonc"` |
+| `DbMigratorConsts.RunlistFileName` | `"entity-warden-runlist.jsonc"` |
+| `DbMigratorConsts.RunlistOverridesFileName` | `"entity-warden-runlist.overrides.jsonc"` |
 | `DbMigratorConsts.UndoScriptSuffix` | `".undo.sql"` |
 | `DbMigratorConsts.UndoSnapshotsDirectoryName` | `"_undo"` |
-| `DbMigratorConsts.RuntimeStateDirectoryName` | `".db-migrator-runtime-state"` |
+| `DbMigratorConsts.RuntimeStateDirectoryName` | `".entity-warden-runtime-state"` |
 | `DbMigratorConsts.UndoLockFileName` | `".undo.lock"` |
 | `DbMigratorConsts.UndoNotSupportedMarker` | `"-- UNDO_NOT_SUPPORTED_OR_DETERMINISTIC"` |
 | `DbMigratorConsts.UndoCorrelationPrefix` | `"-- undo: "` |
@@ -212,11 +212,11 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 
 ### MSBuild Auto-Copy of Migration Scripts
 
-`SharpPersistence.Migrator` ships MSBuild targets that automatically copy `DbMigrator/Scripts/**/*.sql` (excluding `*.undo.sql`) and `db-migrator-runlist*.jsonc` to your build and publish output directories (`CopyToOutputDirectory=PreserveNewest`). To opt out (for example, when packaging scripts separately), set:
+`EntityWarden` ships MSBuild targets that automatically copy `EntityWarden/Scripts/**/*.sql` (excluding `*.undo.sql`) and `entity-warden-runlist*.jsonc` to your build and publish output directories (`CopyToOutputDirectory=PreserveNewest`). To opt out (for example, when packaging scripts separately), set:
 
 ```xml
 <PropertyGroup>
-  <SharpPersistenceAutoCopyMigrationScripts>false</SharpPersistenceAutoCopyMigrationScripts>
+  <EntityWardenAutoCopyMigrationScripts>false</EntityWardenAutoCopyMigrationScripts>
 </PropertyGroup>
 ```
 
@@ -224,18 +224,18 @@ All fixed convention names and default paths are exposed publicly on `SharpPersi
 
 In addition to `MigrateAsync(...)` and `UndoAsync(...)`, `IDbMigrator` exposes `GetStatusAsync(...)`, `CanConnectToDatabaseAsync(...)`, `HasPendingMigrationAsync(...)`, `EnsureHistoryTableAsync(...)`, `GetAppliedMigrationsAsync(...)`, and `GetPendingMigrationsAsync(...)` for embedding migration orchestration, health checks, and CI gates directly in C# hosts.
 
-See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for a detailed guide and examples of reordering scripts with `db-migrator-runlist.overrides.jsonc`.
+See [Runlist & Execution Order Overrides](/migrator/runlist-and-overrides) for a detailed guide and examples of reordering scripts with `entity-warden-runlist.overrides.jsonc`.
 
 ## Dev-Time Undo Guard (`AllowMigrationUndoIf`)
 
-Migration undo (`db-migrator undo` and `IDbMigrator.UndoAsync`) is **fail-closed by default**. To enable undo in local/dev environments, register a predicate via `AllowMigrationUndoIf(...)`:
+Migration undo (`entity-warden undo` and `IDbMigrator.UndoAsync`) is **fail-closed by default**. To enable undo in local/dev environments, register a predicate via `AllowMigrationUndoIf(...)`:
 
 ```csharp
 services.AddDbMigrator(opt =>
 {
     opt.UsePostgreSql(() => new NpgsqlConnection(cs));
 
-    // Plain predicate (zero framework/environment dependency inside SharpPersistence.Migrator)
+    // Plain predicate (zero framework/environment dependency inside EntityWarden)
     opt.AllowMigrationUndoIf(() => builder.Environment.IsDevelopment());
 
     // Or resolve a service from DI
@@ -248,8 +248,8 @@ services.AddDbMigrator(opt =>
 Inject `IDbMigrator` to check status or apply migrations on startup:
 
 ```csharp
-using SharpPersistence.Migrator;
-using SharpPersistence.Migrator.Abstractions;
+using EntityWarden;
+using EntityWarden.Abstractions;
 
 await using var scope = app.Services.CreateAsyncScope();
 var migrator = scope.ServiceProvider.GetRequiredService<IDbMigrator>();
@@ -276,16 +276,16 @@ if (await migrator.HasPendingMigrationAsync(cancellationToken))
 
 Install the provider-specific EF Core bridge package for your database:
 
-- **PostgreSQL:** `SharpPersistence.Migrator.EfCore.PostgreSql` (exposes `modelBuilder.ApplyDatabaseModelForPostgreSql(schema, includedEntityTypes)`)
-- **Oracle:** `SharpPersistence.Migrator.EfCore.Oracle` (exposes `modelBuilder.ApplyDatabaseModelForOracle(schema, includedEntityTypes)`)
+- **PostgreSQL:** `EntityWarden.EfCore.PostgreSql` (exposes `modelBuilder.ApplyDatabaseModelForPostgreSql(schema, includedEntityTypes)`)
+- **Oracle:** `EntityWarden.EfCore.Oracle` (exposes `modelBuilder.ApplyDatabaseModelForOracle(schema, includedEntityTypes)`)
 
-Both packages transitively reference `SharpPersistence.Migrator.EfCore` (which provides `[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and EF Core `ValueConverter` extensions) and configure provider-native identity columns (`UseIdentityByDefaultColumn` / `UseIdentityAlwaysColumn` / `HasIdentityOptions` on PostgreSQL; `UseIdentityColumn` on Oracle).
+Both packages transitively reference `EntityWarden.EfCore` (which provides `[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, and EF Core `ValueConverter` extensions) and configure provider-native identity columns (`UseIdentityByDefaultColumn` / `UseIdentityAlwaysColumn` / `HasIdentityOptions` on PostgreSQL; `UseIdentityColumn` on Oracle).
 
 Bind one or more `[EntityRegistry]` classes directly to a `sealed partial` `DbContext` to auto-generate `DbSet<T>` / `IQueryable<T>` (`AsNoTracking`) properties, constructor, and scoped `OnModelCreating`:
 
 ```csharp
 using Microsoft.EntityFrameworkCore;
-using SharpPersistence.Migrator.EfCore.Attributes;
+using EntityWarden.EfCore.Attributes;
 
 [BindEntityRegistry<BillingRegistry>]
 [BindEntityRegistry<LookupDataRegistry>(ReadOnly = true)]
@@ -310,6 +310,6 @@ public sealed partial class BillingDbContext : DbContext
 ```
 
 - Entities decorated with `[Entity(ReadOnly = true)]` or `[Entity<TGroup>(ReadOnly = true)]` automatically get `ExcludeFromMigrations = true` in `SchemaScanner` and generate `IQueryable<T> => Set<T>().AsNoTracking();` on bound `DbContext` classes.
-- The source generator automatically detects whether `SharpPersistence.Migrator.EfCore.PostgreSql` or `SharpPersistence.Migrator.EfCore.Oracle` is referenced and emits `modelBuilder.ApplyDatabaseModelForPostgreSql(...)` or `modelBuilder.ApplyDatabaseModelForOracle(...)`. If neither (or both) are referenced, it reports compile-time error `SPM017`.
-- If you declare your own constructor or `OnModelCreating`, the generator automatically skips emitting its own (and emits `SPM013` if `DbMigratorModel` / `ApplyDatabaseModelForPostgreSql` or `ApplyDatabaseModelForOracle` does not appear wired).
-- Compile-time rules `SPM008`–`SPM013` and `SPM017` validate `sealed partial DbContext`, mutually exclusive `Exclude = true` with `ReadOnly`/`Pluralize`, duplicates, unmatched `[EntityRegistryItem<T>]`, property name collisions, provider bridge package presence, and schema wiring.
+- The source generator automatically detects whether `EntityWarden.EfCore.PostgreSql` or `EntityWarden.EfCore.Oracle` is referenced and emits `modelBuilder.ApplyDatabaseModelForPostgreSql(...)` or `modelBuilder.ApplyDatabaseModelForOracle(...)`. If neither (or both) are referenced, it reports compile-time error `EW017`.
+- If you declare your own constructor or `OnModelCreating`, the generator automatically skips emitting its own (and emits `EW013` if `DbMigratorModel` / `ApplyDatabaseModelForPostgreSql` or `ApplyDatabaseModelForOracle` does not appear wired).
+- Compile-time rules `EW008`–`EW013` and `EW017` validate `sealed partial DbContext`, mutually exclusive `Exclude = true` with `ReadOnly`/`Pluralize`, duplicates, unmatched `[EntityRegistryItem<T>]`, property name collisions, provider bridge package presence, and schema wiring.

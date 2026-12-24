@@ -1,6 +1,6 @@
 # EF Core Repositories & Unit of Work
 
-`SharpPersistence.EfCore` implements `IRepositoryCore<TEntity>` and `IUnitOfWork` on top of `DbContext`.
+`EntityWarden.EfCore` implements `IRepositoryCore<TEntity>` and `IUnitOfWork` on top of `DbContext`.
 
 ## Registering Repositories & Unit of Work
 

@@ -1,13 +1,14 @@
 <Project>
     <PropertyGroup>
+        <Version>1.0.0</Version>
         <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
         <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
         <DisableTransitiveProjectReferences>false</DisableTransitiveProjectReferences>
         <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
         <Authors>Md. Redwan Hossain</Authors>
         <Copyright>Copyright (c) Md. Redwan Hossain</Copyright>
-        <PackageProjectUrl>https://github.com/md-redwan-hossain/SharpPersistence</PackageProjectUrl>
-        <RepositoryUrl>https://github.com/md-redwan-hossain/SharpPersistence</RepositoryUrl>
+        <PackageProjectUrl>https://github.com/md-redwan-hossain/EntityWarden</PackageProjectUrl>
+        <RepositoryUrl>https://github.com/md-redwan-hossain/EntityWarden</RepositoryUrl>
         <RepositoryType>git</RepositoryType>
         <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
         <PackageIcon>logo.png</PackageIcon>

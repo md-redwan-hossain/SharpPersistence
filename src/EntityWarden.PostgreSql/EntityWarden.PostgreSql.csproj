@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Title>EntityWarden.PostgreSql</Title>
+        <PackageTags>sql database migration ddl schema-diff postgresql npgsql</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>PostgreSQL dialect, DDL generator, and fluent schema extensions for EntityWarden.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="EntityWarden.Cli" />
+        <InternalsVisibleTo Include="EntityWarden.EfCore.PostgreSql" />
+        <InternalsVisibleTo Include="EntityWarden.Migrator.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\EntityWarden\EntityWarden.csproj"
+                          PrivateAssets="none" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="buildTransitive\EntityWarden.PostgreSql.targets" Pack="true" PackagePath="buildTransitive\" />
+    </ItemGroup>
+
+</Project>

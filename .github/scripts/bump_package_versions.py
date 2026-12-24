@@ -1,9 +1,36 @@
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 from gh_cli import gh, gh_run
+
+PACKABLE_PROJECTS = [
+    "EntityWarden.Abstractions",
+    "EntityWarden",
+    "EntityWarden.PostgreSql",
+    "EntityWarden.Oracle",
+    "EntityWarden.EfCore",
+    "EntityWarden.EfCore.PostgreSql",
+    "EntityWarden.EfCore.Oracle",
+    "EntityWarden.Cli",
+]
+
+ALL_SRC_PROJECTS = [
+    "EntityWarden.Abstractions.Generators",
+    "EntityWarden.Abstractions.CodeFixes",
+    "EntityWarden.Abstractions",
+    "EntityWarden.Generators",
+    "EntityWarden.CodeFixes",
+    "EntityWarden",
+    "EntityWarden.PostgreSql",
+    "EntityWarden.Oracle",
+    "EntityWarden.EfCore",
+    "EntityWarden.EfCore.PostgreSql",
+    "EntityWarden.EfCore.Oracle",
+    "EntityWarden.Cli",
+]
 
 
 def set_projects(value: list[str]) -> None:
@@ -46,82 +73,45 @@ def main() -> None:
     removed = package_versions_from_diff(diff, "-")
     changed = added - removed
 
-    updated_pkgs: set[str] = set()
-    for name, _version in changed:
-        updated_pkgs.add(name)
-
+    updated_pkgs: set[str] = {name for name, _version in changed}
     print(f"Updated packages: {updated_pkgs}")
     if not updated_pkgs:
         print("No PackageVersion Version changes detected.")
         return
 
-    projects = [
-        "SharpPersistence.Abstractions.Generators",
-        "SharpPersistence.Abstractions.CodeFixes",
-        "SharpPersistence.Abstractions",
-        "SharpPersistence.Generators",
-        "SharpPersistence",
-        "SharpPersistence.EfCore",
-        "SharpPersistence.Migrator.Generators",
-        "SharpPersistence.Migrator.CodeFixes",
-        "SharpPersistence.Migrator",
-        "SharpPersistence.Migrator.PostgreSql",
-        "SharpPersistence.Migrator.Oracle",
-        "SharpPersistence.Migrator.EfCore",
-        "SharpPersistence.Migrator.EfCore.PostgreSql",
-        "SharpPersistence.Migrator.EfCore.Oracle",
-        "SharpPersistence.Migrator.Cli",
-    ]
-    packable_bumped: list[str] = []
-    affected: list[str] = []
-    version_pattern = re.compile(r"(<Version>\d+\.\d+\.)(\d+)(</Version>)")
-
-    for proj in projects:
+    any_src_consumes = False
+    for proj in ALL_SRC_PROJECTS:
         csproj_path = Path(f"src/{proj}/{proj}.csproj")
-        if not csproj_path.exists():
-            continue
+        if csproj_path.exists():
+            content = csproj_path.read_text(encoding="utf-8")
+            if any(project_consumes_package(content, pkg) for pkg in updated_pkgs):
+                any_src_consumes = True
+                break
 
-        content = csproj_path.read_text(encoding="utf-8")
-
-        consumes = any(project_consumes_package(content, pkg) for pkg in updated_pkgs)
-        if not consumes:
-            consumes = any(
-                f"\\{bumped}\\" in content or f"/{bumped}/" in content
-                for bumped in affected
-            )
-        if not consumes:
-            continue
-
-        affected.append(proj)
-        match = version_pattern.search(content)
-        if match is None:
-            continue
-
-        major_minor = match.group(1)
-        patch = int(match.group(2))
-        suffix = match.group(3)
-        new_version_tag = f"{major_minor}{patch + 1}{suffix}"
-        new_content = version_pattern.sub(new_version_tag, content, count=1)
-        csproj_path.write_text(new_content, encoding="utf-8")
-        packable_bumped.append(proj)
-        print(f"Bumped version for: {proj}")
-
-    if not packable_bumped:
-        print("No consuming projects matched the updated dependencies.")
+    if not any_src_consumes:
+        print("No src projects consume the updated dependencies.")
         return
 
-    import subprocess
+    props_path = Path("Directory.Build.props")
+    props_content = props_path.read_text(encoding="utf-8")
+    version_pattern = re.compile(r"(<Version>\d+\.\d+\.)(\d+)(</Version>)")
+    match = version_pattern.search(props_content)
+    if match is None:
+        raise RuntimeError("Could not find <Version> in Directory.Build.props")
+
+    new_version_tag = f"{match.group(1)}{int(match.group(2)) + 1}{match.group(3)}"
+    props_path.write_text(version_pattern.sub(new_version_tag, props_content, count=1), encoding="utf-8")
+    print(f"Lockstep bumped Directory.Build.props to {new_version_tag}")
+
     subprocess.run(["dotnet", "restore", "--force-evaluate"], check=True)
 
     gh_run("git config user.name 'github-actions[bot]'")
-    gh_run(
-        "git config user.email '41898282+github-actions[bot]@users.noreply.github.com'"
-    )
-    gh_run("git add src/ 'Tests/**/packages.lock.json'")
+    gh_run("git config user.email '41898282+github-actions[bot]@users.noreply.github.com'")
+    gh_run("git add Directory.Build.props src/ 'Tests/**/packages.lock.json'")
     gh_run('git commit -m "chore: auto-bump nuget package versions"')
     gh_run("git push")
 
-    set_projects(packable_bumped)
+    set_projects(PACKABLE_PROJECTS)
 
 
 if __name__ == "__main__":

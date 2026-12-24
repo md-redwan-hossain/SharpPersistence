@@ -149,8 +149,8 @@ export function RepairView({ scan, onScanLoaded }: Props) {
 
   const cliCommand =
     selection.kind === "registry"
-      ? `db-migrator repair --registry ${selection.registryName}`
-      : "db-migrator repair";
+      ? `entity-warden repair --registry ${selection.registryName}`
+      : "entity-warden repair";
 
   const copyCliCommand = () => copyCli(cliCommand);
 
@@ -342,7 +342,7 @@ export function RepairView({ scan, onScanLoaded }: Props) {
               <div className="min-w-0">
                 <CardTitle className="text-sm font-mono truncate">{selection.fileName}</CardTitle>
                 <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Read-only view of <code className="font-mono">DbMigrator/Scripts/_repairs/{selection.fileName}</code>
+                  Read-only view of <code className="font-mono">EntityWarden/Scripts/_repairs/{selection.fileName}</code>
                 </p>
               </div>
               <Badge variant="secondary" className="text-[10px] shrink-0">

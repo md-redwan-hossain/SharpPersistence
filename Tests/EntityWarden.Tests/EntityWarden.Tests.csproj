@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+        <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="coverlet.collector">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+        <PackageReference Include="Microsoft.NET.Test.Sdk" />
+        <PackageReference Include="Shouldly" />
+        <PackageReference Include="xunit.runner.visualstudio">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="xunit.v3" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="Xunit" />
+    </ItemGroup>
+    
+    <PropertyGroup>
+        <DefaultItemExcludes>
+            $(DefaultItemExcludes);out/**;publish/**;bin/**;obj/**
+        </DefaultItemExcludes>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Content Include="**\*.sql" Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)" CopyToOutputDirectory="PreserveNewest" TargetPath="entity_warden_sql_files\%(RecursiveDir)\%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <ProjectReference Include="..\..\src\EntityWarden.Abstractions\EntityWarden.Abstractions.csproj" />
+      <ProjectReference Include="..\..\src\EntityWarden.Abstractions.CodeFixes\EntityWarden.Abstractions.CodeFixes.csproj" />
+      <ProjectReference Include="..\..\src\EntityWarden.Abstractions.Generators\EntityWarden.Abstractions.Generators.csproj" />
+      <ProjectReference Include="..\..\src\EntityWarden.EfCore\EntityWarden.EfCore.csproj" />
+      <ProjectReference Include="..\..\src\EntityWarden.Generators\EntityWarden.Generators.csproj" />
+      <ProjectReference Include="..\..\src\EntityWarden\EntityWarden.csproj" />
+    </ItemGroup>
+
+</Project>

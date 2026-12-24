@@ -1,0 +1,21 @@
+<Solution>
+  <Folder Name="/Samples/">
+    <Project Path="Samples/WebApiExample/WebApiExample.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="Tests/EntityWarden.Migrator.Tests/EntityWarden.Migrator.Tests.csproj" />
+    <Project Path="Tests/EntityWarden.Tests/EntityWarden.Tests.csproj" />
+  </Folder>
+  <Project Path="src/EntityWarden.Abstractions/EntityWarden.Abstractions.csproj" />
+  <Project Path="src/EntityWarden.Abstractions.CodeFixes/EntityWarden.Abstractions.CodeFixes.csproj" />
+  <Project Path="src/EntityWarden.Abstractions.Generators/EntityWarden.Abstractions.Generators.csproj" />
+  <Project Path="src/EntityWarden.Cli/EntityWarden.Cli.csproj" />
+  <Project Path="src/EntityWarden.CodeFixes/EntityWarden.CodeFixes.csproj" />
+  <Project Path="src/EntityWarden.EfCore/EntityWarden.EfCore.csproj" />
+  <Project Path="src/EntityWarden.EfCore.Oracle/EntityWarden.EfCore.Oracle.csproj" />
+  <Project Path="src/EntityWarden.EfCore.PostgreSql/EntityWarden.EfCore.PostgreSql.csproj" />
+  <Project Path="src/EntityWarden.Generators/EntityWarden.Generators.csproj" />
+  <Project Path="src/EntityWarden.Oracle/EntityWarden.Oracle.csproj" />
+  <Project Path="src/EntityWarden.PostgreSql/EntityWarden.PostgreSql.csproj" />
+  <Project Path="src/EntityWarden/EntityWarden.csproj" />
+</Solution>

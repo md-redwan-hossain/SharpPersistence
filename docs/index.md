@@ -1,62 +1,62 @@
 # Installation and Packages
 
-`SharpPersistence` targets **.NET 10 (`net10.0`)** and **.NET 11 (`net11.0`)**. The library is distributed as modular NuGet packages so domain, application, and infrastructure layers maintain clean dependency boundaries.
+`EntityWarden` targets **.NET 10 (`net10.0`)** and **.NET 11 (`net11.0`)**. The library is distributed as modular NuGet packages so domain, application, and infrastructure layers maintain clean dependency boundaries.
 
 ## Package Matrix
 
 | Package | Target Layer | Purpose |
 | --- | --- | --- |
-| `SharpPersistence.Abstractions` | Domain / Application | Zero-dependency repository, query, and unit-of-work contracts (`IRepositoryCore<T>`, `IEntityQuery<T>`, `IProjectedEntityQuery<T>`, `IUnitOfWork`, `IUnitOfWorkTransaction`), compile-time entity discovery attributes (`[Entity]`, `[Entity<TGroup>]`, `IEntityGroup`), and JSON payload discovery/binding attributes (`[JsonPayload]`, `[RegisterJsonPayload<T>]`, `[GenerateJsonPayloadBindings]`). Bundles `SharpPersistence.Abstractions.Generators.dll` and `SharpPersistence.Abstractions.CodeFixes.dll`. |
-| `SharpPersistence` | Shared / Infrastructure | Dialect-aware `SqlCheckConstraintBuilder`, `SqlParser`, and collection/queryable helpers. Bundles `SharpPersistence.Generators.dll` (typed `SqlStorage` extensions and `SPSQL001`-`SPSQL005` diagnostics). |
-| `SharpPersistence.EfCore` | Infrastructure | EF Core implementations of `RepositoryCore<T, TDbContext>` and `UnitOfWork<TDbContext>`. |
-| `SharpPersistence.Migrator.PostgreSql` | Infrastructure / Migrator Console (PostgreSQL) | PostgreSQL dialect, DDL generator, live catalog reader, advisory locking, and fluent PostgreSQL schema extensions (`UsePostgreSql(...)`). Transitively includes `SharpPersistence.Migrator`. |
-| `SharpPersistence.Migrator.Oracle` | Infrastructure / Migrator Console (Oracle) | Oracle dialect, DDL generator, live catalog reader, distributed locking, and Oracle compatibility options (`UseOracle(...)`). Transitively includes `SharpPersistence.Migrator`. |
-| `SharpPersistence.Migrator` | Shared Base (Transitive) | EF Core-free schema scanner, differ, migration runner, and core abstractions. Bundles `SharpPersistence.Migrator.Generators.dll` and `SharpPersistence.Migrator.CodeFixes.dll`. Installed automatically by `SharpPersistence.Migrator.PostgreSql` or `SharpPersistence.Migrator.Oracle`. |
-| `SharpPersistence.Migrator.EfCore.PostgreSql` | Infrastructure (PostgreSQL) | PostgreSQL EF Core runtime model bridge (`ApplyDatabaseModelForPostgreSql`), configuring Npgsql identity columns (`UseIdentityByDefaultColumn`, `UseIdentityAlwaysColumn`, `HasIdentityOptions`). Transitively includes `SharpPersistence.Migrator.EfCore` and `SharpPersistence.Migrator.PostgreSql`. |
-| `SharpPersistence.Migrator.EfCore.Oracle` | Infrastructure (Oracle, `net10.0`) | Oracle EF Core runtime model bridge (`ApplyDatabaseModelForOracle`), configuring Oracle identity columns (`UseIdentityColumn`). Transitively includes `SharpPersistence.Migrator.EfCore` and `SharpPersistence.Migrator.Oracle`. |
-| `SharpPersistence.Migrator.EfCore` | Shared Base (Transitive) | Shared EF Core bridge abstractions (`[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, `.Ef` runtime extensions (`HasSentinel`, `IsConcurrencyToken`, `HasQueryFilter`), and EF Core `ValueConverter` extensions). Installed automatically by the PostgreSQL or Oracle bridge package. |
-| `SharpPersistence.Migrator.Cli` | Global / Local .NET Tool (`net10.0`) | `db-migrator` CLI (`config`, `ui`, `doctor`, `generate`, `migrate`, `undo`, `repair`, `adapt`, `runlist`, `status`, `pending-scripts`, `pending-model-changes`, `sql`, `annotate-entities`, `ef translate-configs`, `ef translate-migrations`, `ef sync-history`). |
+| `EntityWarden.Abstractions` | Domain / Application | Zero-dependency repository, query, and unit-of-work contracts (`IRepositoryCore<T>`, `IEntityQuery<T>`, `IProjectedEntityQuery<T>`, `IUnitOfWork`, `IUnitOfWorkTransaction`), compile-time entity discovery attributes (`[Entity]`, `[Entity<TGroup>]`, `IEntityGroup`), and JSON payload discovery/binding attributes (`[JsonPayload]`, `[RegisterJsonPayload<T>]`, `[GenerateJsonPayloadBindings]`). Bundles `EntityWarden.Abstractions.Generators.dll` and `EntityWarden.Abstractions.CodeFixes.dll`. |
+| `EntityWarden` | Shared / Infrastructure | Dialect-aware `SqlCheckConstraintBuilder`, `SqlParser`, and collection/queryable helpers. Bundles `EntityWarden.Generators.dll` (typed `SqlStorage` extensions and `EWSQL001`-`EWSQL005` diagnostics). |
+| `EntityWarden.EfCore` | Infrastructure | EF Core implementations of `RepositoryCore<T, TDbContext>` and `UnitOfWork<TDbContext>`. |
+| `EntityWarden.PostgreSql` | Infrastructure / Migrator Console (PostgreSQL) | PostgreSQL dialect, DDL generator, live catalog reader, advisory locking, and fluent PostgreSQL schema extensions (`UsePostgreSql(...)`). Transitively includes `EntityWarden`. |
+| `EntityWarden.Oracle` | Infrastructure / Migrator Console (Oracle) | Oracle dialect, DDL generator, live catalog reader, distributed locking, and Oracle compatibility options (`UseOracle(...)`). Transitively includes `EntityWarden`. |
+| `EntityWarden` | Shared Base (Transitive) | EF Core-free schema scanner, differ, migration runner, and core abstractions. Bundles `EntityWarden.Generators.dll` and `EntityWarden.CodeFixes.dll`. Installed automatically by `EntityWarden.PostgreSql` or `EntityWarden.Oracle`. |
+| `EntityWarden.EfCore.PostgreSql` | Infrastructure (PostgreSQL) | PostgreSQL EF Core runtime model bridge (`ApplyDatabaseModelForPostgreSql`), configuring Npgsql identity columns (`UseIdentityByDefaultColumn`, `UseIdentityAlwaysColumn`, `HasIdentityOptions`). Transitively includes `EntityWarden.EfCore` and `EntityWarden.PostgreSql`. |
+| `EntityWarden.EfCore.Oracle` | Infrastructure (Oracle, `net10.0`) | Oracle EF Core runtime model bridge (`ApplyDatabaseModelForOracle`), configuring Oracle identity columns (`UseIdentityColumn`). Transitively includes `EntityWarden.EfCore` and `EntityWarden.Oracle`. |
+| `EntityWarden.EfCore` | Shared Base (Transitive) | Shared EF Core bridge abstractions (`[BindEntityRegistry<TRegistry>]`, `[EntityRegistryItem<TEntity>]`, `.Ef` runtime extensions (`HasSentinel`, `IsConcurrencyToken`, `HasQueryFilter`), and EF Core `ValueConverter` extensions). Installed automatically by the PostgreSQL or Oracle bridge package. |
+| `EntityWarden.Cli` | Global / Local .NET Tool (`net10.0`) | `entity-warden` CLI (`config`, `ui`, `doctor`, `generate`, `migrate`, `undo`, `repair`, `adapt`, `runlist`, `status`, `pending-scripts`, `pending-model-changes`, `sql`, `annotate-entities`, `ef translate-configs`, `ef translate-migrations`, `ef sync-history`). |
 
 ## Install NuGet Packages
 
 ::: code-group
 
 ```powershell [Domain / Application]
-dotnet add package SharpPersistence.Abstractions
+dotnet add package EntityWarden.Abstractions
 ```
 
 ```powershell [Repositories & Check Constraints]
-dotnet add package SharpPersistence
-dotnet add package SharpPersistence.EfCore
+dotnet add package EntityWarden
+dotnet add package EntityWarden.EfCore
 ```
 
 ```powershell [Database Migrator (PostgreSQL)]
-dotnet add package SharpPersistence.Migrator.PostgreSql
+dotnet add package EntityWarden.PostgreSql
 # If bridging schemas to EF Core DbContext at runtime:
-dotnet add package SharpPersistence.Migrator.EfCore.PostgreSql
+dotnet add package EntityWarden.EfCore.PostgreSql
 ```
 
 ```powershell [Database Migrator (Oracle)]
-dotnet add package SharpPersistence.Migrator.Oracle
+dotnet add package EntityWarden.Oracle
 # If bridging schemas to EF Core DbContext at runtime (net10.0):
-dotnet add package SharpPersistence.Migrator.EfCore.Oracle
+dotnet add package EntityWarden.EfCore.Oracle
 ```
 
 ```powershell [CLI Tool]
-dotnet tool install --global SharpPersistence.Migrator.Cli
+dotnet tool install --global EntityWarden.Cli
 # Or as a local tool manifest:
 dotnet new tool-manifest
-dotnet tool install SharpPersistence.Migrator.Cli
+dotnet tool install EntityWarden.Cli
 ```
 
 :::
 
 ## Database Drivers (Migrator Without EF Core)
 
-`SharpPersistence.Migrator` intentionally has no direct dependency on PostgreSQL or Oracle drivers—you pass your own connection factory (`() => new NpgsqlConnection(...)` or `() => new OracleConnection(...)`) so the choice is explicit, compile-time checked, and AOT-safe.
+`EntityWarden` intentionally has no direct dependency on PostgreSQL or Oracle drivers—you pass your own connection factory (`() => new NpgsqlConnection(...)` or `() => new OracleConnection(...)`) so the choice is explicit, compile-time checked, and AOT-safe.
 
 - **Standalone migrator project (no EF Core bridge):** Install the ADO.NET driver for your database below.
-- **Using `SharpPersistence.Migrator.EfCore.PostgreSql` or `.Oracle`:** Skip this step—those packages already pull `Npgsql` / `Oracle.ManagedDataAccess.Core` transitively.
+- **Using `EntityWarden.EfCore.PostgreSql` or `.Oracle`:** Skip this step—those packages already pull `Npgsql` / `Oracle.ManagedDataAccess.Core` transitively.
 
 ::: code-group
 

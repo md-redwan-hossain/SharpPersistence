@@ -1,6 +1,6 @@
 # SQL Parser & `IParsedSqlStorage`
 
-`SqlParser` (in `SharpPersistence`) and `IParsedSqlStorage` (in `SharpPersistence.Abstractions`) let you keep complex hand-written SQL queries in real `.sql` files—with full IDE SQL syntax highlighting—and load them safely by tag at runtime.
+`SqlParser` (in `EntityWarden`) and `IParsedSqlStorage` (in `EntityWarden.Abstractions`) let you keep complex hand-written SQL queries in real `.sql` files—with full IDE SQL syntax highlighting—and load them safely by tag at runtime.
 
 ## Overview
 
@@ -30,52 +30,52 @@ WHERE customer_id = @customer_id;
 
 ### Automatic Build & Publish Copying
 
-`SharpPersistence` ships an MSBuild `buildTransitive` target that automatically copies `.sql` files from every project in your solution that directly or transitively references the package into:
+`EntityWarden` ships an MSBuild `buildTransitive` target that automatically copies `.sql` files from every project in your solution that directly or transitively references the package into:
 
 ```text
-sharp_persistence_sql_files/<AssemblyName>/<RelativePath>/<File>.sql
+entity_warden_sql_files/<AssemblyName>/<RelativePath>/<File>.sql
 ```
 
 You do **not** need to configure `Directory.Build.props` or set `CopyToOutputDirectory` on individual `.sql` files.
 
-- **Migrator coexistence:** `DbMigrator/Scripts/` and any folder containing `db-migrator-runlist.jsonc` are automatically excluded so migration scripts are not copied into `sharp_persistence_sql_files/`.
+- **Migrator coexistence:** `EntityWarden/Scripts/` and any folder containing `entity-warden-runlist.jsonc` are automatically excluded so migration scripts are not copied into `entity_warden_sql_files/`.
 - **Embedded resources:** `.sql` files explicitly marked as `<EmbeddedResource>` are left untouched.
 - **Customization / opt-out:** Set MSBuild properties in your `.csproj` or `Directory.Build.props` if you need to override the defaults:
 
 ```xml
 <PropertyGroup>
   <!-- Disable automatic .sql copying for a project -->
-  <SharpPersistenceAutoCopySqlFiles>false</SharpPersistenceAutoCopySqlFiles>
+  <EntityWardenAutoCopySqlFiles>false</EntityWardenAutoCopySqlFiles>
 
   <!-- Disable compile-time Get<Tag>Sql() extension method generation -->
-  <SharpPersistenceGenerateSqlExtensions>false</SharpPersistenceGenerateSqlExtensions>
+  <EntityWardenGenerateSqlExtensions>false</EntityWardenGenerateSqlExtensions>
 
-  <!-- Optional: change output root folder (default: sharp_persistence_sql_files) -->
-  <SharpPersistenceSqlOutputFolder>sharp_persistence_sql_files</SharpPersistenceSqlOutputFolder>
+  <!-- Optional: change output root folder (default: entity_warden_sql_files) -->
+  <EntityWardenSqlOutputFolder>entity_warden_sql_files</EntityWardenSqlOutputFolder>
 
   <!-- Optional: exclude additional glob patterns -->
-  <SharpPersistenceSqlExclude>Scratch\**\*.sql</SharpPersistenceSqlExclude>
+  <EntityWardenSqlExclude>Scratch\**\*.sql</EntityWardenSqlExclude>
 </PropertyGroup>
 ```
 
-> **Note:** `buildTransitive` targets are automatically imported when consuming `SharpPersistence` as a NuGet `PackageReference`. If you reference the library source via a local `<ProjectReference>`, import `SharpPersistence.targets` manually or keep your own copy rule.
+> **Note:** `buildTransitive` targets are automatically imported when consuming `EntityWarden` as a NuGet `PackageReference`. If you reference the library source via a local `<ProjectReference>`, import `EntityWarden.targets` manually or keep your own copy rule.
 
 ## 2. Parse Once & Register in DI
 
 ```csharp
-using SharpPersistence;
-using SharpPersistence.Parsers;
+using EntityWarden;
+using EntityWarden.Parsers;
 
 var parser = new SqlParser();
 
-// Scans all *.sql files recursively under sharp_persistence_sql_files (default)
+// Scans all *.sql files recursively under entity_warden_sql_files (default)
 IParsedSqlStorage sqlStorage = parser.ParseFromStorage(
     throwIfDirectoryNotExists: true);
 
 builder.Services.AddSingleton(sqlStorage);
 ```
 
-If you customized `<SharpPersistenceSqlOutputFolder>`, pass the matching `directoryName` to `ParseFromStorage(directoryName: "custom_sql_folder", throwIfDirectoryNotExists: true)`.
+If you customized `<EntityWardenSqlOutputFolder>`, pass the matching `directoryName` to `ParseFromStorage(directoryName: "custom_sql_folder", throwIfDirectoryNotExists: true)`.
 
 You can also parse SQL directly from a string (useful in unit tests):
 
@@ -89,7 +89,7 @@ IParsedSqlStorage storage = new SqlParser().ParseFromString("""
 
 ## 3. Look Up Queries by Tag (Strongly-Typed or String Key)
 
-`SharpPersistence` includes a compile-time source generator that scans your `.sql` files and generates strongly-typed `Get<Tag>Sql()` extension methods on `IParsedSqlStorage` in your project's `RootNamespace`:
+`EntityWarden` includes a compile-time source generator that scans your `.sql` files and generates strongly-typed `Get<Tag>Sql()` extension methods on `IParsedSqlStorage` in your project's `RootNamespace`:
 
 - `get_customer_balance` → `sqlStorage.GetCustomerBalanceSql()`
 - `monthly_revenue` → `sqlStorage.GetMonthlyRevenueSql()`
@@ -127,10 +127,10 @@ public sealed class ReportingService(IParsedSqlStorage sqlStorage, NpgsqlDataSou
 
 | Rule | Severity | Meaning |
 |------|----------|---------|
-| `SPSQL001` | Error | Missing tag name or unclosed `-- #start# <tag>` block |
-| `SPSQL002` | Error | Missing tag name, orphan `-- #end# <tag>`, or duplicate `-- #end#` |
-| `SPSQL003` | Error | Empty SQL block between `#start#` and `#end#` |
-| `SPSQL004` | Error | Duplicate SQL tag within a file or across `.sql` files |
-| `SPSQL005` | Error | Two different tags normalize to the same `Get<Tag>Sql()` method name |
+| `EWSQL001` | Error | Missing tag name or unclosed `-- #start# <tag>` block |
+| `EWSQL002` | Error | Missing tag name, orphan `-- #end# <tag>`, or duplicate `-- #end#` |
+| `EWSQL003` | Error | Empty SQL block between `#start#` and `#end#` |
+| `EWSQL004` | Error | Duplicate SQL tag within a file or across `.sql` files |
+| `EWSQL005` | Error | Two different tags normalize to the same `Get<Tag>Sql()` method name |
 
 `IParsedSqlStorage` also implements `IEnumerable<ParsedSql>`, so you can iterate over every loaded query for diagnostics or startup checks.

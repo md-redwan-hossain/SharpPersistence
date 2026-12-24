@@ -9,14 +9,14 @@ Hand-written SQL strings like `"\"subtotal\" - COALESCE(\"discount\", 0) > 0"` b
 ## 1. Install the Package
 
 ```powershell
-dotnet add package SharpPersistence
+dotnet add package EntityWarden
 ```
 
 ## 2. Build Expressions in C#
 
 ```csharp
-using SharpPersistence;
-using SharpPersistence.Enums;
+using EntityWarden;
+using EntityWarden.Enums;
 
 var cc = new SqlCheckConstraintBuilder<Order>
 {
@@ -37,7 +37,7 @@ string shippedCheck = cc.If(cc.Column(x => x.Status).EqualTo("Shipped"))
 // -> (NOT ("status" = 'Shipped') OR "shipped_at" IS NOT NULL)
 ```
 
-## 3. Use with EF Core or SharpPersistence.Migrator
+## 3. Use with EF Core or EntityWarden
 
 ```csharp
 // Inside EF Core OnModelCreating / IEntityTypeConfiguration<Order>
@@ -47,7 +47,7 @@ builder.ToTable("orders", t =>
     t.HasCheckConstraint("ck_orders_shipped_at", shippedCheck);
 });
 
-// Inside SharpPersistence.Migrator (Dialect & IdentifierCase are automatic)
+// Inside EntityWarden (Dialect & IdentifierCase are automatic)
 builder.HasCheckConstraint("ck_orders_net_total",
     c => c.Column(x => x.Subtotal).Math().Minus(c.Column(x => x.Discount).Coalesce(0m).Math()).GreaterThan(0m));
 ```

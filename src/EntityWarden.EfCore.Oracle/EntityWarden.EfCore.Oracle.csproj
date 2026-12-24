@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Title>EntityWarden.EfCore.Oracle</Title>
+        <PackageTags>sql database migration efcore entity-framework oracle odp</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>Oracle EF Core runtime model bridge for EntityWarden.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Oracle.EntityFrameworkCore" />
+        <PackageReference Include="System.Security.Cryptography.Pkcs" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\EntityWarden.EfCore\EntityWarden.EfCore.csproj"
+                          PrivateAssets="none" />
+        <ProjectReference Include="..\EntityWarden.Oracle\EntityWarden.Oracle.csproj"
+                          PrivateAssets="none" />
+    </ItemGroup>
+
+</Project>

@@ -1,11 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
-using SharpPersistence.Enums;
-using SharpPersistence.Migrator;
-using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.Generated;
+using EntityWarden.Enums;
+using EntityWarden;
+using EntityWarden.Abstractions;
+using EntityWarden.Configuration;
+using EntityWarden.Generated;
 using Testcontainers.PostgreSql;
 using WebApiExample.Endpoints;
 using WebApiExample.Persistence;
@@ -19,7 +19,7 @@ if (!DbMigratorState.IsDesignTime)
         .WithDatabase("webapi_example")
         .WithUsername("postgres")
         .WithPassword("postgres")
-        .WithVolumeMount("sharp-persistence-pg-db-data", "/var/lib/postgresql")
+        .WithVolumeMount("entity-warden-pg-db-data", "/var/lib/postgresql")
         .WithPortBinding(5495, 5432)
         .WithReuse(true)
         .Build();

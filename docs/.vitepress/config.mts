@@ -1,10 +1,10 @@
 import { defineConfig } from 'vitepress';
 
 export default defineConfig({
-  title: 'SharpPersistence',
+  title: 'EntityWarden',
   description:
     'Composable .NET persistence abstractions, EF Core repositories, SQL expression builders, SQL file parsing, and C#-first database migrations for PostgreSQL and Oracle.',
-  base: '/SharpPersistence/',
+  base: '/EntityWarden/',
   cleanUrls: true,
   lastUpdated: true,
   head: [
@@ -70,7 +70,7 @@ export default defineConfig({
       {
         text: 'CLI Reference',
         items: [
-          { text: 'db-migrator Commands', link: '/cli/commands' }
+          { text: 'entity-warden Commands', link: '/cli/commands' }
         ]
       }
     ],
@@ -80,7 +80,7 @@ export default defineConfig({
     },
 
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/md-redwan-hossain/SharpPersistence' }
+      { icon: 'github', link: 'https://github.com/md-redwan-hossain/EntityWarden' }
     ],
 
     footer: {

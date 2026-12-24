@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Title>EntityWarden.EfCore</Title>
+        <PackageTags>efcore entity-framework-core repository generic-repository unit-of-work pagination migration</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>Entity Framework Core implementations of RepositoryCore, fluent entity queries, pagination, UnitOfWork, and EF Core runtime model bridge for EntityWarden.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="EntityWarden.EfCore.PostgreSql" />
+        <InternalsVisibleTo Include="EntityWarden.EfCore.Oracle" />
+        <InternalsVisibleTo Include="EntityWarden.Tests" />
+        <InternalsVisibleTo Include="EntityWarden.Migrator.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.EntityFrameworkCore" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\EntityWarden\EntityWarden.csproj"
+                          PrivateAssets="none" />
+    </ItemGroup>
+
+</Project>

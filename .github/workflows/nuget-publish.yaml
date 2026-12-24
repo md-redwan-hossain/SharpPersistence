@@ -11,16 +11,14 @@ on:
         default: All
         options:
           - All
-          - SharpPersistence
-          - SharpPersistence.Abstractions
-          - SharpPersistence.EfCore
-          - SharpPersistence.Migrator
-          - SharpPersistence.Migrator.PostgreSql
-          - SharpPersistence.Migrator.Oracle
-          - SharpPersistence.Migrator.EfCore
-          - SharpPersistence.Migrator.EfCore.PostgreSql
-          - SharpPersistence.Migrator.EfCore.Oracle
-          - SharpPersistence.Migrator.Cli
+          - EntityWarden.Abstractions
+          - EntityWarden
+          - EntityWarden.PostgreSql
+          - EntityWarden.Oracle
+          - EntityWarden.EfCore
+          - EntityWarden.EfCore.PostgreSql
+          - EntityWarden.EfCore.Oracle
+          - EntityWarden.Cli
   workflow_call:
     inputs:
       project:
@@ -46,7 +44,7 @@ jobs:
           ref: main
 
       - name: Setup Node.js
-        if: inputs.project == 'All' || inputs.project == 'SharpPersistence.Migrator.Cli'
+        if: inputs.project == 'All' || inputs.project == 'EntityWarden.Cli'
         uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -54,7 +52,7 @@ jobs:
           cache-dependency-path: "ui/package-lock.json"
 
       - name: Build UI bundle
-        if: inputs.project == 'All' || inputs.project == 'SharpPersistence.Migrator.Cli'
+        if: inputs.project == 'All' || inputs.project == 'EntityWarden.Cli'
         working-directory: ui
         run: |
           npm ci
@@ -72,7 +70,7 @@ jobs:
       - name: Restore dependencies
         run: |
           if [ "$SELECTED_PROJECT" = "All" ]; then
-            dotnet restore "SharpPersistence.slnx" --locked-mode
+            dotnet restore "EntityWarden.slnx" --locked-mode
           else
             dotnet restore "src/$SELECTED_PROJECT/$SELECTED_PROJECT.csproj" --locked-mode
           fi
@@ -81,16 +79,14 @@ jobs:
         run: |
           if [ "$SELECTED_PROJECT" = "All" ]; then
             PROJECTS=(
-              SharpPersistence.Abstractions
-              SharpPersistence
-              SharpPersistence.EfCore
-              SharpPersistence.Migrator
-              SharpPersistence.Migrator.PostgreSql
-              SharpPersistence.Migrator.Oracle
-              SharpPersistence.Migrator.EfCore
-              SharpPersistence.Migrator.EfCore.PostgreSql
-              SharpPersistence.Migrator.EfCore.Oracle
-              SharpPersistence.Migrator.Cli
+              EntityWarden.Abstractions
+              EntityWarden
+              EntityWarden.PostgreSql
+              EntityWarden.Oracle
+              EntityWarden.EfCore
+              EntityWarden.EfCore.PostgreSql
+              EntityWarden.EfCore.Oracle
+              EntityWarden.Cli
             )
             for proj in "${PROJECTS[@]}"; do
               dotnet pack "src/$proj/$proj.csproj" --configuration Release --no-restore --output ./artifacts

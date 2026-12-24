@@ -1,0 +1,52 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <IsPackable>false</IsPackable>
+        <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+            <EntityWardenAllowMultipleDialects>true</EntityWardenAllowMultipleDialects>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="coverlet.collector">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="DotNetEnv" />
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+        <PackageReference Include="Microsoft.NET.Test.Sdk" />
+        <PackageReference Include="Npgsql" />
+        <PackageReference Include="Oracle.ManagedDataAccess.Core" />
+        <PackageReference Include="Shouldly" />
+        <PackageReference Include="System.Security.Cryptography.Pkcs" />
+        <PackageReference Include="Testcontainers.PostgreSql" />
+        <PackageReference Include="xunit.runner.visualstudio">
+            <PrivateAssets>all</PrivateAssets>
+            <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+        </PackageReference>
+        <PackageReference Include="xunit.v3" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Using Include="Xunit" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\src\EntityWarden.Abstractions\EntityWarden.Abstractions.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.Abstractions.Generators\EntityWarden.Abstractions.Generators.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.Cli\EntityWarden.Cli.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.CodeFixes\EntityWarden.CodeFixes.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.EfCore\EntityWarden.EfCore.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.EfCore.Oracle\EntityWarden.EfCore.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.EfCore.PostgreSql\EntityWarden.EfCore.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.Generators\EntityWarden.Generators.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.Oracle\EntityWarden.Oracle.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden.PostgreSql\EntityWarden.PostgreSql.csproj" />
+        <ProjectReference Include="..\..\src\EntityWarden\EntityWarden.csproj" />
+    </ItemGroup>
+
+</Project>

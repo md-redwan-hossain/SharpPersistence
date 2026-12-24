@@ -1,4 +1,4 @@
-using SharpPersistence.Attributes;
+using EntityWarden.Attributes;
 
 namespace WebApiExample.Entities;
 

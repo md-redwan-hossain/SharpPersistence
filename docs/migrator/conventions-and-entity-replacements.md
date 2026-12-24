@@ -2,7 +2,7 @@
 
 In larger applications and modular monoliths, repeating foreign keys, primary keys, lookup indexes, and string lengths across dozens of `IEntityConfiguration<T>` classes leads to boilerplate or complex reflection loops.
 
-`SharpPersistence.Migrator` lets you declare those rules once—globally or per registry—with **compile-time type safety** and **zero reflection** in your application code.
+`EntityWarden` lets you declare those rules once—globally or per registry—with **compile-time type safety** and **zero reflection** in your application code.
 
 ## How Precedence Works
 
@@ -34,12 +34,12 @@ opt.ConfigureProperties<string>(ModelCreationPhase.BeforeEntityConfigClass, c =>
 
 ## Entity Rules (`ConfigureEntities`)
 
-Use `ConfigureEntities(ModelCreationPhase, Action<EntityBuilder>)` on either `DbMigratorOptionsBuilder` (global) or `IEntityRegistryBuilder` (scoped to one registry, enforced at compile time by `SPM016`). Narrow inside the callback via `m.Entity<T>(...)` or inspect properties directly via `m.FindProperty(...)`:
+Use `ConfigureEntities(ModelCreationPhase, Action<EntityBuilder>)` on either `DbMigratorOptionsBuilder` (global) or `IEntityRegistryBuilder` (scoped to one registry, enforced at compile time by `EW016`). Narrow inside the callback via `m.Entity<T>(...)` or inspect properties directly via `m.FindProperty(...)`:
 
 ```csharp
-using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.Enums;
-using SharpPersistence.Migrator.PostgreSql;
+using EntityWarden.Configuration;
+using EntityWarden.Enums;
+using EntityWarden.PostgreSql;
 
 // 1. BeforeEntityConfigClass: defaults that per-entity IEntityConfiguration<T> can override
 options.ConfigureEntities(ModelCreationPhase.BeforeEntityConfigClass, m =>
@@ -83,10 +83,10 @@ options.MapTableNames(ctx =>
 
 `MapTableNames` calls are composable and run in registration order. `TableNameContext` exposes `EntityType`, `CurrentTableName`, `SchemaName`, `NamingConvention`, `SatisfiesType<T>()` / `SatisfiesType(Type)` (supports closed types and open generic interfaces/base classes), and `SqlIdentifierCase.Transform(string)`.
 
-`EntityBuilder<TEntity>` and `EntityBuilder` expose the same `NamingConvention`, `SqlIdentifierCase.Transform(string)` (via `using SharpPersistence.Enums;`), and `SatisfiesType<T>()` / `SatisfiesType(Type)` helpers so you can format explicit table, key, index, and column names according to the active naming convention (prefer `nameof(...)` when the property exists on the class):
+`EntityBuilder<TEntity>` and `EntityBuilder` expose the same `NamingConvention`, `SqlIdentifierCase.Transform(string)` (via `using EntityWarden.Enums;`), and `SatisfiesType<T>()` / `SatisfiesType(Type)` helpers so you can format explicit table, key, index, and column names according to the active naming convention (prefer `nameof(...)` when the property exists on the class):
 
 ```csharp
-using SharpPersistence.Enums;
+using EntityWarden.Enums;
 
 e.ToTable(e.NamingConvention.Transform("RefDataD"));
 e.HasKey(x => x.Id).HasName(e.NamingConvention.Transform("PkRefDataH"));
@@ -150,4 +150,4 @@ With `ReplaceEntityTypes` or `[ReplaceEntity<TStub, TOwner>]` in place:
 
 * **Accurate topological ordering** — `AccessControlRegistry` (owning `User`) is automatically ordered before `BillingRegistry`.
 * **Clean SQL constraint names** — `billing.invoices` gets `fk_invoices_users_approved_by_user_id` referencing `access_control.users(id)` (never `ref_users`).
-* **Compile-time & doctor validation** — `SPM015` catches self-replacements and `ReadOnly` targets at build time; `db-migrator doctor` checks that every target is registered and not chained.
+* **Compile-time & doctor validation** — `EW015` catches self-replacements and `ReadOnly` targets at build time; `entity-warden doctor` checks that every target is registered and not chained.

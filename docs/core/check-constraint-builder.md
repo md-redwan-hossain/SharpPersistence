@@ -1,6 +1,6 @@
 # SQL Check Constraint Builder
 
-`SqlCheckConstraintBuilder` (and the entity-scoped `SqlCheckConstraintBuilder<TEntity>`) in `SharpPersistence` generates type-safe, dialect-aware SQL `CHECK` constraint expressions across **PostgreSQL**, **Oracle**, **SQL Server**, **MySQL**, and **SQLite**.
+`SqlCheckConstraintBuilder` (and the entity-scoped `SqlCheckConstraintBuilder<TEntity>`) in `EntityWarden` generates type-safe, dialect-aware SQL `CHECK` constraint expressions across **PostgreSQL**, **Oracle**, **SQL Server**, **MySQL**, and **SQLite**.
 
 Every predicate and built expression implicitly converts to `string`—no `.Build()` call is required.
 
@@ -9,8 +9,8 @@ Every predicate and built expression implicitly converts to `string`—no `.Buil
 ::: code-group
 
 ```csharp [Entity-Scoped (Recommended)]
-using SharpPersistence;
-using SharpPersistence.Enums;
+using EntityWarden;
+using EntityWarden.Enums;
 
 var cc = new SqlCheckConstraintBuilder<Order>
 {
@@ -159,6 +159,6 @@ cc.Column(x => x.Code).RawPredicate("~ '^ORD-[0-9]+$'");
 cc.Column(x => x.Code).RawPredicate(col => $"REGEXP_LIKE({col}, '^ORD-[0-9]+$')");
 ```
 
-::: tip Using inside SharpPersistence.Migrator
-When configuring entities with `SharpPersistence.Migrator`, pass a lambda directly to `builder.HasCheckConstraint("ck_name", cc => ...)`—the migrator configures `Dialect` and `IdentifierCase` for you automatically.
+::: tip Using inside EntityWarden
+When configuring entities with `EntityWarden`, pass a lambda directly to `builder.HasCheckConstraint("ck_name", cc => ...)`—the migrator configures `Dialect` and `IdentifierCase` for you automatically.
 :::

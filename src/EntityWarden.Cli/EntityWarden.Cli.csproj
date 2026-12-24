@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <RollForward>LatestMajor</RollForward>
+        <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PackAsTool>true</PackAsTool>
+        <ToolCommandName>entity-warden</ToolCommandName>
+        <PackageId>EntityWarden.Cli</PackageId>
+        <Title>EntityWarden.Cli</Title>
+        <PackageTags>dotnet-tool cli sql database migration postgresql oracle</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <Description>CLI tool (entity-warden) for EntityWarden schema diffing, idempotent SQL migration generation, drift verification, and execution.</Description>
+            <EntityWardenAllowMultipleDialects>true</EntityWardenAllowMultipleDialects>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="EntityWarden.Migrator.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+        <PackageReference Include="Spectre.Console.Cli" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <EmbeddedResource Include="Ui\index.html" LogicalName="EntityWarden.Cli.Ui.index.html" Condition="Exists('Ui\index.html')" />
+    </ItemGroup>
+
+    <Target Name="EnsureUiBundleExistsBeforePack" BeforeTargets="GenerateNuspec">
+        <Error Condition="!Exists('Ui\index.html')" Text="Browser UI asset 'Ui\index.html' is missing. Run 'npm --prefix ui run build' before packing EntityWarden.Cli." />
+    </Target>
+
+    <ItemGroup>
+        <ProjectReference Include="..\EntityWarden\EntityWarden.csproj" />
+        <ProjectReference Include="..\EntityWarden.Oracle\EntityWarden.Oracle.csproj" />
+        <ProjectReference Include="..\EntityWarden.PostgreSql\EntityWarden.PostgreSql.csproj" />
+    </ItemGroup>
+
+</Project>

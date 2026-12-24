@@ -163,7 +163,7 @@ export function MigrationsView({
           {subTab === "runlist"
             ? "Effective migration script execution order"
             : subTab === "dry-run"
-              ? "Read-only preview of pending changes vs. DbMigrator/Snapshots"
+              ? "Read-only preview of pending changes vs. EntityWarden/Snapshots"
               : subTab === "repair"
                 ? "Read-only live scan for missing objects from applied scripts"
                 : subTab === "adapt"

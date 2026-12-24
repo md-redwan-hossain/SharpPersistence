@@ -1,3 +1,3 @@
-using SharpPersistence.Migrator.Attributes;
+using EntityWarden.Attributes;
 
 [assembly: EntityRegistryRoot]

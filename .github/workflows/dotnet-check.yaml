@@ -38,10 +38,10 @@ jobs:
           cache-dependency-path: "**/packages.lock.json"
 
       - name: Restore dependencies
-        run: dotnet restore "SharpPersistence.slnx" --locked-mode
+        run: dotnet restore "EntityWarden.slnx" --locked-mode
 
       - name: Build
-        run: dotnet build "SharpPersistence.slnx" --configuration Release --no-restore
+        run: dotnet build "EntityWarden.slnx" --configuration Release --no-restore
 
       - name: Run tests
-        run: dotnet test "SharpPersistence.slnx" --configuration Release --no-build --no-restore --verbosity normal
+        run: dotnet test "EntityWarden.slnx" --configuration Release --no-build --no-restore --verbosity normal

@@ -8,16 +8,16 @@ Instead of calling `DbContext` directly in your application handlers (which tigh
 
 ## 1. Install Packages
 
-* **Domain / Application:** `dotnet add package SharpPersistence.Abstractions`
-* **Infrastructure:** `dotnet add package SharpPersistence.EfCore`
+* **Domain / Application:** `dotnet add package EntityWarden.Abstractions`
+* **Infrastructure:** `dotnet add package EntityWarden.EfCore`
 
 ## 2. Create a Repository
 
 ```csharp
-// Application layer (only SharpPersistence.Abstractions)
+// Application layer (only EntityWarden.Abstractions)
 public interface IOrderRepository : IRepositoryCore<Order>;
 
-// Infrastructure layer (SharpPersistence.EfCore)
+// Infrastructure layer (EntityWarden.EfCore)
 public sealed class OrderRepository(AppDbContext dbContext)
     : RepositoryCore<Order, AppDbContext>(dbContext), IOrderRepository;
 

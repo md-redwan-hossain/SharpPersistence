@@ -1,0 +1,9 @@
+<Project>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="EntityWardenGenerateSqlExtensions" />
+    <CompilerVisibleProperty Include="RootNamespace" />
+    <CompilerVisibleProperty Include="ProjectDir" />
+    <CompilerVisibleProperty Include="EntityRegistryRoot" />
+    <CompilerVisibleProperty Include="DisableEntityDiscovery" />
+  </ItemGroup>
+</Project>

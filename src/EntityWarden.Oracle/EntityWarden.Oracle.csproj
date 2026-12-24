@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Title>EntityWarden.Oracle</Title>
+        <PackageTags>sql database migration ddl schema-diff oracle odp</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>Oracle dialect, DDL generator, and compatibility options for EntityWarden.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="EntityWarden.Cli" />
+        <InternalsVisibleTo Include="EntityWarden.EfCore.Oracle" />
+        <InternalsVisibleTo Include="EntityWarden.Migrator.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\EntityWarden\EntityWarden.csproj"
+                          PrivateAssets="none" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="buildTransitive\EntityWarden.Oracle.targets" Pack="true" PackagePath="buildTransitive\" />
+    </ItemGroup>
+
+</Project>

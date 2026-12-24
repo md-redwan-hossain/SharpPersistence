@@ -1,0 +1,70 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <Title>EntityWarden</Title>
+        <PackageTags>sql database migration ddl schema-diff repository unit-of-work check-constraint</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>EntityWarden core library: SQL expression builders, source-generated SQL extensions, DI-first schema diffing, and zero-downtime C#-first database migrations.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="EntityWarden.PostgreSql" />
+        <InternalsVisibleTo Include="EntityWarden.Oracle" />
+        <InternalsVisibleTo Include="EntityWarden.Cli" />
+        <InternalsVisibleTo Include="EntityWarden.EfCore" />
+        <InternalsVisibleTo Include="EntityWarden.EfCore.PostgreSql" />
+        <InternalsVisibleTo Include="EntityWarden.EfCore.Oracle" />
+        <InternalsVisibleTo Include="EntityWarden.Tests" />
+        <InternalsVisibleTo Include="EntityWarden.Migrator.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Humanizer.Core" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\..\skills\entity-warden\**\*">
+            <Pack>True</Pack>
+            <Link>skills\entity-warden\%(RecursiveDir)%(Filename)%(Extension)</Link>
+            <PackagePath>skills\entity-warden\%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
+        </None>
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="buildTransitive\EntityWarden.props"
+              Pack="True"
+              PackagePath="buildTransitive\EntityWarden.props"
+              Visible="false" />
+        <None Include="buildTransitive\EntityWarden.targets"
+              Pack="True"
+              PackagePath="buildTransitive\EntityWarden.targets"
+              Visible="false" />
+        <None Include="..\EntityWarden.Generators\bin\$(Configuration)\netstandard2.0\EntityWarden.Generators.dll"
+              Pack="True"
+              PackagePath="analyzers/dotnet/cs"
+              Visible="false" />
+        <None Include="..\EntityWarden.CodeFixes\bin\$(Configuration)\netstandard2.0\EntityWarden.CodeFixes.dll"
+              Pack="True"
+              PackagePath="analyzers/dotnet/cs"
+              Visible="false" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\EntityWarden.Abstractions\EntityWarden.Abstractions.csproj"
+                          PrivateAssets="none" />
+        <ProjectReference Include="..\EntityWarden.Generators\EntityWarden.Generators.csproj"
+                          ReferenceOutputAssembly="false"
+                          OutputItemType="Analyzer"
+                          PrivateAssets="all" />
+        <ProjectReference Include="..\EntityWarden.CodeFixes\EntityWarden.CodeFixes.csproj"
+                          ReferenceOutputAssembly="false"
+                          OutputItemType="Analyzer"
+                          PrivateAssets="all" />
+    </ItemGroup>
+
+</Project>

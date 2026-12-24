@@ -80,8 +80,8 @@ builder.Property(x => x.Region)
     .ValidateExistingRows(false);
 ```
 
-When you later remove `.ValidateExistingRows(false)` (or set `.ValidateExistingRows(true)`), `db-migrator generate` emits a non-destructive validation statement instead of dropping and recreating the constraint (`ALTER TABLE ... VALIDATE CONSTRAINT ...` on PostgreSQL; `ALTER TABLE ... MODIFY CONSTRAINT ... ENABLE VALIDATE` on Oracle).
+When you later remove `.ValidateExistingRows(false)` (or set `.ValidateExistingRows(true)`), `entity-warden generate` emits a non-destructive validation statement instead of dropping and recreating the constraint (`ALTER TABLE ... VALIDATE CONSTRAINT ...` on PostgreSQL; `ALTER TABLE ... MODIFY CONSTRAINT ... ENABLE VALIDATE` on Oracle).
 
-`db-migrator doctor --check-db` automatically verifies that the connected server supports configured features:
+`entity-warden doctor --check-db` automatically verifies that the connected server supports configured features:
 - **PostgreSQL:** PG 18+ for `NOT NULL ... NOT VALID` and `VIRTUAL` generated columns; PG 15+ for `AreNullsDistinct(false)`.
 - **Oracle:** `OracleDbCompatibility` (`Oracle19` / `Oracle21` / `Oracle23`) vs `min(serverVersion, COMPATIBLE)`, native `JSON` (21c+), native `BOOLEAN` (23ai+), `MAX_STRING_SIZE` byte/character limits, identifier byte limits (`30` vs `128`), and `SELECT ON SYS.V_$PARAMETER` access (see [Oracle Dialect](/migrator/oracle)).

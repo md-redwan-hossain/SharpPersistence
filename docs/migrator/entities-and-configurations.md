@@ -1,19 +1,19 @@
 # Entities and Configurations
 
-`SharpPersistence.Migrator` splits table setup into three focused pieces—wired together automatically at compile time with zero startup reflection.
+`EntityWarden` splits table setup into three focused pieces—wired together automatically at compile time with zero startup reflection.
 
 ## The Three Building Blocks
 
 * **Entity (`[Entity]` or `[Entity<TGroup>]`)** — Your plain domain class. Marking it tells the compiler it maps to a database table without pulling EF Core or migration packages into your Domain project.
 * **Entity Configuration (`[EntityConfiguration<T>]` + `IEntityConfiguration<T>`)** — Holds one table's mapping rules (table name, columns, keys, foreign keys, indexes) so domain classes stay clean. Entities without one still map by convention (`Id` as primary key).
-* **Entity Registry (`[EntityRegistry]` + `IEntityRegistry`)** — Groups related tables into a module/schema, defines sequences, and lets `db-migrator` order or target registries (`--registry SalesRegistry`).
+* **Entity Registry (`[EntityRegistry]` + `IEntityRegistry`)** — Groups related tables into a module/schema, defines sequences, and lets `entity-warden` order or target registries (`--registry SalesRegistry`).
 
 ## How They Connect
 
 1. **Domain:** Mark entities with `[Entity]` (ungrouped) or `[Entity<TGroup>]` (with a `readonly record struct ... : IEntityGroup` tag).
 2. **Infrastructure:** Add `[EntityConfiguration<T>]` classes and a `sealed partial` `[EntityRegistry]` class.
 3. **Migrator console project (`AssemblyInfo.cs`):** Add `[assembly: EntityRegistryRoot]` in `AssemblyInfo.cs`, then call `.AddGeneratedEntityRegistries()` in `Program.cs`.
-4. **Build & Run:** The source generator pairs every entity with its config, wires your registries, and catches mistakes (`SPM001`–`SPM017`) at compile time.
+4. **Build & Run:** The source generator pairs every entity with its config, wires your registries, and catches mistakes (`EW001`–`EW017`) at compile time.
 
 ::: info Optional `Configure(IEntityRegistryBuilder)`
 For `[EntityRegistry]` and `[EntityRegistry<TGroup>]` classes, implementing `Configure(IEntityRegistryBuilder registry)` is **optional**. If your registry doesn't need a custom default schema, sequences, or registry-level conventions, declare it on a single line (`public sealed partial class BillingRegistry : IEntityRegistry;`).
@@ -78,27 +78,27 @@ public sealed partial class BillingRegistry : IEntityRegistry;
 | Mark migrator root project | `[assembly: EntityRegistryRoot]` | `<EntityRegistryRoot>true</EntityRegistryRoot>` |
 | Disable discovery | `[assembly: DisableEntityDiscovery]` | `<DisableEntityDiscovery>true</DisableEntityDiscovery>` |
 
-## Build-Time Diagnostics (`SPM001`-`SPM017`, `SPM099`)
+## Build-Time Diagnostics (`EW001`-`EW017`, `EW099`)
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
-| `SPM001` | Error | `[EntityRegistry]` class (and enclosing types) must be `sealed`, `partial`, and implement `IEntityRegistry` |
-| `SPM002` | Error | `[EntityConfiguration<T>]` class must be `sealed`, have a public parameterless constructor, and implement `IEntityConfiguration<T>` |
-| `SPM003` | Error | Multiple `[EntityConfiguration<T>]` classes target the same `TEntity` |
-| `SPM005` | Error | Same entity is matched by multiple `[EntityRegistry]` classes in the same project |
-| `SPM006` | Error | Discovered entity or `IEntityGroup` struct must be `public` |
-| `SPM007` | Warning | `[EntityConfiguration<T>]` is not matched by any `[EntityRegistry]` in this project |
-| `SPM008` | Error | `[BindEntityRegistry]` type must be `sealed`, `partial`, and inherit `DbContext` |
-| `SPM009` | Error | `[EntityRegistryItem<TEntity>]` cannot combine `Exclude = true` with `ReadOnly` or `Pluralize` |
-| `SPM010` | Error | `[BindEntityRegistry]` or `[EntityRegistryItem]` targets an invalid or duplicate registry/entity |
-| `SPM011` | Error | `[EntityRegistryItem<TEntity>]` targets an entity not found in any bound `[BindEntityRegistry]` |
-| `SPM012` | Error | Generated `DbSet<T>` / `IQueryable<T>` property name collides with an existing member on the `DbContext` |
-| `SPM013` | Error | Manual `OnModelCreating` or constructor on a bound `DbContext` is missing `DbMigratorModel` / `ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle` wiring |
-| `SPM014` | Error | `.IsRequired()` cannot be called inside an optional `OwnsOne(...)` navigation |
-| `SPM015` | Error | `ReplaceEntityTypes` / `[ReplaceEntity<TStub, TOwner>]` cannot replace a type with itself, target a `ReadOnly = true`, inaccessible, or non-member `TOwner`, or declare conflicting/cyclic owners |
-| `SPM016` | Error | Concrete entity type referenced in `[EntityRegistry]` `Configure(...)` does not belong to that registry |
-| `SPM017` | Error | `[BindEntityRegistry]` requires referencing either `SharpPersistence.Migrator.EfCore.PostgreSql` or `.Oracle` (not neither or both) |
-| `SPM099` | Error | Both `SharpPersistence.Migrator.PostgreSql` and `SharpPersistence.Migrator.Oracle` are referenced in the same project (set `<SharpPersistenceAllowMultipleDialects>true</SharpPersistenceAllowMultipleDialects>` to opt in) |
+| `EW001` | Error | `[EntityRegistry]` class (and enclosing types) must be `sealed`, `partial`, and implement `IEntityRegistry` |
+| `EW002` | Error | `[EntityConfiguration<T>]` class must be `sealed`, have a public parameterless constructor, and implement `IEntityConfiguration<T>` |
+| `EW003` | Error | Multiple `[EntityConfiguration<T>]` classes target the same `TEntity` |
+| `EW005` | Error | Same entity is matched by multiple `[EntityRegistry]` classes in the same project |
+| `EW006` | Error | Discovered entity or `IEntityGroup` struct must be `public` |
+| `EW007` | Warning | `[EntityConfiguration<T>]` is not matched by any `[EntityRegistry]` in this project |
+| `EW008` | Error | `[BindEntityRegistry]` type must be `sealed`, `partial`, and inherit `DbContext` |
+| `EW009` | Error | `[EntityRegistryItem<TEntity>]` cannot combine `Exclude = true` with `ReadOnly` or `Pluralize` |
+| `EW010` | Error | `[BindEntityRegistry]` or `[EntityRegistryItem]` targets an invalid or duplicate registry/entity |
+| `EW011` | Error | `[EntityRegistryItem<TEntity>]` targets an entity not found in any bound `[BindEntityRegistry]` |
+| `EW012` | Error | Generated `DbSet<T>` / `IQueryable<T>` property name collides with an existing member on the `DbContext` |
+| `EW013` | Error | Manual `OnModelCreating` or constructor on a bound `DbContext` is missing `DbMigratorModel` / `ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle` wiring |
+| `EW014` | Error | `.IsRequired()` cannot be called inside an optional `OwnsOne(...)` navigation |
+| `EW015` | Error | `ReplaceEntityTypes` / `[ReplaceEntity<TStub, TOwner>]` cannot replace a type with itself, target a `ReadOnly = true`, inaccessible, or non-member `TOwner`, or declare conflicting/cyclic owners |
+| `EW016` | Error | Concrete entity type referenced in `[EntityRegistry]` `Configure(...)` does not belong to that registry |
+| `EW017` | Error | `[BindEntityRegistry]` requires referencing either `EntityWarden.EfCore.PostgreSql` or `.Oracle` (not neither or both) |
+| `EW099` | Error | Both `EntityWarden.PostgreSql` and `EntityWarden.Oracle` are referenced in the same project (set `<EntityWardenAllowMultipleDialects>true</EntityWardenAllowMultipleDialects>` to opt in) |
 
 ## Manual Registration & Registry Conventions (Optional)
 
@@ -139,7 +139,7 @@ builder.SetAnnotation("Audit:TrackChanges", true);
 builder.Ignore(x => x.TransientDisplayTotal);
 builder.Ignore(x => new { x.CachedLabel, x.UiSelected });
 
-// Default OR named EF Core query filters (requires SharpPersistence.Migrator.EfCore)
+// Default OR named EF Core query filters (requires EntityWarden.EfCore)
 // Single anonymous filter:
 // builder.Ef.HasQueryFilter(x => !x.IsDeleted);
 // Or multiple named filters:
@@ -165,7 +165,7 @@ builder.HasKey(x => new { x.OrderId, x.LineNumber })
 | `ExcludeFromMigrations(bool = true)` | Keeps entity for queries/FKs and EF Core bridge (`ApplyDatabaseModelForPostgreSql` / `ApplyDatabaseModelForOracle`), but skips migration SQL |
 | `SetAnnotation<TValue>(name, value)` / `GetAnnotation<TValue>(name)` / `HasAnnotation(name)` | Attaches or reads custom entity/column metadata (forwarded by EF Core bridge) |
 | `Ignore(x => x.Prop)` | Excludes property from schema & SQL |
-| `Ef.HasQueryFilter(x => ...)` / `Ef.HasQueryFilter(key, x => ...)` | EF Core runtime query filters (`SharpPersistence.Migrator.EfCore`, zero DDL impact) |
+| `Ef.HasQueryFilter(x => ...)` / `Ef.HasQueryFilter(key, x => ...)` | EF Core runtime query filters (`EntityWarden.EfCore`, zero DDL impact) |
 | `HasKey(x => x.Id)` / `HasKey(...).HasName("pk_...")` | Single or composite PK and explicit constraint name |
 | `OwnsOne(x => x.Nav, owned => ...)` | Inline table-split owned value objects (supports nested `OwnsOne`, `Property`, `Ignore`, `HasIndex`) |
 
@@ -194,7 +194,7 @@ builder.OwnsOne(x => x.ShippingAddress, a =>
 });
 ```
 
-When the navigation property is nullable (`Address?`), all mapped owned columns automatically default to `NULL` in SQL (even if the value object's C# properties are non-nullable). Explicitly calling `.IsRequired()` inside a nullable owned navigation is rejected by both `SchemaFinalizer` and `db-migrator doctor`.
+When the navigation property is nullable (`Address?`), all mapped owned columns automatically default to `NULL` in SQL (even if the value object's C# properties are non-nullable). Explicitly calling `.IsRequired()` inside a nullable owned navigation is rejected by both `SchemaFinalizer` and `entity-warden doctor`.
 
 ## Column Configuration (`Property(x => x.Prop)`)
 
@@ -218,8 +218,8 @@ builder.Property(x => x.RowVersion)
 | **Naming & Types** | `HasColumnName`, `HasPreviousColumnName`, `HasColumnType`, `HasMaxLength`, `HasPrecision(p)` / `HasPrecision(p, s)`, `IsUnicode(bool)`, `IsRequired(bool)`, `ValidateExistingRows(bool)` |
 | **Defaults & Generation** | `HasDefaultValue<TValue>(value)`, `HasDefaultValueSql(sql)`, `HasComputedColumnSql(expr / sql)`, `IsStored(bool stored = true)`, `ValueGeneratedOnAdd(isIdentity: true)`, `UseIdentityByDefaultColumn()`, `UseIdentityAlwaysColumn()`, `HasIdentityOptions(IdentityColumnOptions)`, `ValueGeneratedOnAddOrUpdate()`, `ValueGeneratedNever()` |
 | **Concurrency & Metadata** | `IsRowVersion()`, `HasComment(text)`, `SetAnnotation<TValue>(name, value)` |
-| **EF Core Runtime-Only (`.Ef`)** | `Ef.HasSentinel(value)`, `Ef.IsConcurrencyToken(bool = true)` (in `SharpPersistence.Migrator.EfCore`, chainable with zero DDL/snapshot impact) |
-| **Type Conversions** | `HasConversion<TProvider>()` / `HasConversion(Type)`, plus `HasConversion(ValueConverter)` in `SharpPersistence.Migrator.EfCore` |
+| **EF Core Runtime-Only (`.Ef`)** | `Ef.HasSentinel(value)`, `Ef.IsConcurrencyToken(bool = true)` (in `EntityWarden.EfCore`, chainable with zero DDL/snapshot impact) |
+| **Type Conversions** | `HasConversion<TProvider>()` / `HasConversion(Type)`, plus `HasConversion(ValueConverter)` in `EntityWarden.EfCore` |
 
 ### Identity Columns
 

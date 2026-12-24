@@ -1,8 +1,0 @@
-{
-  "defaultProject": "Samples/WebApiExample/WebApiExample.csproj",
-  "projects": [
-    "Samples/WebApiExample/WebApiExample.csproj",
-    "src/SharpPersistence.Migrator/SharpPersistence.Migrator.csproj"
-  ],
-  "otherProjects": []
-}

@@ -1,9 +1,9 @@
 # PostgreSQL Features
 
-`SharpPersistence.Migrator.PostgreSql` provides first-class PostgreSQL DDL support.
+`EntityWarden.PostgreSql` provides first-class PostgreSQL DDL support.
 
 ```csharp
-using SharpPersistence.Migrator.PostgreSql;
+using EntityWarden.PostgreSql;
 ```
 
 ## Extensions & Native Enums
@@ -22,7 +22,7 @@ builder.Services.AddDbMigrator(opt =>
 });
 ```
 
-Global `CREATE`/`ALTER` statements for extensions and enums are emitted into `DbMigrator/Scripts/_global/` before registry tables are created, while `DROP EXTENSION` and `DROP TYPE` are deferred to `DbMigrator/Scripts/_deferred/` so dependent tables, columns, and indexes drop first.
+Global `CREATE`/`ALTER` statements for extensions and enums are emitted into `EntityWarden/Scripts/_global/` before registry tables are created, while `DROP EXTENSION` and `DROP TYPE` are deferred to `EntityWarden/Scripts/_deferred/` so dependent tables, columns, and indexes drop first.
 
 ## Tables: Unlogged, Tablespace & Storage Parameters
 
@@ -46,7 +46,7 @@ builder.HasIndex(x => x.Metadata)
     .UseTablespace("fast_ssd");
 ```
 
-Available `PostgresIndexMethod` values: `BTree`, `Hash`, `Gist`, `SpGist`, `Gin`, `Brin`. Note that PostgreSQL does not support default B-tree indexes on `json` or `xml` columns—`db-migrator doctor` flags these as errors (use `jsonb` or an explicit GIN/expression index instead).
+Available `PostgresIndexMethod` values: `BTree`, `Hash`, `Gist`, `SpGist`, `Gin`, `Brin`. Note that PostgreSQL does not support default B-tree indexes on `json` or `xml` columns—`entity-warden doctor` flags these as errors (use `jsonb` or an explicit GIN/expression index instead).
 
 
 ## Concurrent Indexes (`CREATE INDEX CONCURRENTLY`)
@@ -101,7 +101,7 @@ builder.HasExclusionConstraint("excl_bookings_lower_code")
 ```
 
 ::: warning Requires `btree_gist` for Scalar Columns
-When combining scalar equality (`=`) with GiST range overlaps (`&&`), add `.HasPostgresExtension("btree_gist")`. `db-migrator doctor` automatically warns if `btree_gist` is missing.
+When combining scalar equality (`=`) with GiST range overlaps (`&&`), add `.HasPostgresExtension("btree_gist")`. `entity-warden doctor` automatically warns if `btree_gist` is missing.
 :::
 
 ## `xmin` System Concurrency Token
@@ -143,18 +143,18 @@ builder.HasIndex(x => new { x.TenantId, x.Email })
 
 ## Pre-Migration Permission Preflight
 
-Before applying pending scripts, `db-migrator migrate` (and `db-migrator doctor --check-db`) inspects the pending SQL—including statements inside `DO $$ ... $$` blocks—and verifies required PostgreSQL privileges via read-only catalog checks:
+Before applying pending scripts, `entity-warden migrate` (and `entity-warden doctor --check-db`) inspects the pending SQL—including statements inside `DO $$ ... $$` blocks—and verifies required PostgreSQL privileges via read-only catalog checks:
 
 - **Database & schemas**: `CREATE` on the current database when scripts create schemas; `CREATE` (and `USAGE` for referenced schemas) on target schemas for tables, indexes, sequences, types, views, functions, and procedures.
-- **History table**: `SELECT` and `INSERT` on an existing `__db_migrator_logs` table (or `CREATE` on the history schema when it does not exist yet).
+- **History table**: `SELECT` and `INSERT` on an existing `__entity_warden_logs` table (or `CREATE` on the history schema when it does not exist yet).
 - **Existing tables**: table ownership (or superuser / owning role membership) for `ALTER TABLE` / `DROP TABLE` / `CREATE INDEX` / `DROP INDEX`, plus `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, or `SELECT` privileges when pending scripts run DML on existing tables.
 - **Extensions**: superuser or trusted-extension eligibility when scripts run `CREATE EXTENSION`.
 
-Pass `--skip-permission-check` to `db-migrator migrate` to opt out in ephemeral test containers.
+Pass `--skip-permission-check` to `entity-warden migrate` to opt out in ephemeral test containers.
 
 ## Live Data Preflight
 
-Before applying pending scripts (and during `db-migrator migrate --dry-run`), `PostgresDataPreflightChecker` inspects `pg_catalog` and runs short-circuiting `SELECT EXISTS (...)` probes (5s timeout per probe) to catch data violations before any DDL executes:
+Before applying pending scripts (and during `entity-warden migrate --dry-run`), `PostgresDataPreflightChecker` inspects `pg_catalog` and runs short-circuiting `SELECT EXISTS (...)` probes (5s timeout per probe) to catch data violations before any DDL executes:
 
 - `ADD COLUMN ... NOT NULL` without `DEFAULT`/`GENERATED` on a non-empty table.
 - `ALTER COLUMN ... SET NOT NULL` when existing rows contain `NULL`.

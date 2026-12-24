@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <RootNamespace>EntityWarden</RootNamespace>
+        <Title>EntityWarden.Abstractions</Title>
+        <PackageTags>repository generic-repository unit-of-work entity-discovery json-payload source-generator</PackageTags>
+        <NoWarn>CS1591</NoWarn>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <Description>Zero-dependency repository, query, and unit-of-work abstractions, plus compile-time entity discovery and JSON payload binding attributes and Roslyn generators.</Description>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\EntityWarden.Abstractions.Generators\EntityWarden.Abstractions.Generators.csproj"
+                          PrivateAssets="All"
+                          ReferenceOutputAssembly="false"
+                          OutputItemType="Analyzer" />
+        <ProjectReference Include="..\EntityWarden.Abstractions.CodeFixes\EntityWarden.Abstractions.CodeFixes.csproj"
+                          PrivateAssets="All"
+                          ReferenceOutputAssembly="false"
+                          OutputItemType="Analyzer" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\EntityWarden.Abstractions.Generators\bin\$(Configuration)\netstandard2.0\EntityWarden.Abstractions.Generators.dll"
+              Pack="true"
+              PackagePath="analyzers\dotnet\cs"
+              Visible="false" />
+        <None Include="..\EntityWarden.Abstractions.CodeFixes\bin\$(Configuration)\netstandard2.0\EntityWarden.Abstractions.CodeFixes.dll"
+              Pack="true"
+              PackagePath="analyzers\dotnet\cs"
+              Visible="false" />
+        <None Include="buildTransitive\EntityWarden.Abstractions.props"
+              Pack="true"
+              PackagePath="buildTransitive\EntityWarden.Abstractions.props"
+              Visible="false" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\..\skills\entity-warden-abstractions\**\*">
+            <Pack>True</Pack>
+            <Link>skills\entity-warden-abstractions\%(RecursiveDir)%(Filename)%(Extension)</Link>
+            <PackagePath>skills\entity-warden-abstractions\%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
+        </None>
+    </ItemGroup>
+
+</Project>

@@ -1,5 +1,5 @@
-using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Attributes;
+using EntityWarden.Abstractions;
+using EntityWarden.Attributes;
 
 namespace WebApiExample.Persistence;
 

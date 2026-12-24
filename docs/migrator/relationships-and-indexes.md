@@ -5,7 +5,7 @@
 Define foreign keys fluently with `HasForeignKey(...).References<TPrincipal>(...)`:
 
 ```csharp
-using SharpPersistence.Migrator.Enums;
+using EntityWarden.Enums;
 
 // Standard many-to-one foreign key
 builder.HasForeignKey(x => x.AssignedUserId)
@@ -42,7 +42,7 @@ builder.HasForeignKey(x => x.PrimaryAddressId)
     .IsCircular();
 ```
 
-`db-migrator generate` separates circular foreign keys into `DbMigrator/Scripts/_deferred/` so both tables are created before the circular `ALTER TABLE ... ADD CONSTRAINT` runs.
+`entity-warden generate` separates circular foreign keys into `EntityWarden/Scripts/_deferred/` so both tables are created before the circular `ALTER TABLE ... ADD CONSTRAINT` runs.
 
 ### Referential Actions (`DbReferentialAction`)
 
@@ -55,7 +55,7 @@ builder.HasForeignKey(x => x.PrimaryAddressId)
 ## Indexes
 
 ::: tip Explicit Index Creation (Unlike EF Core)
-Unlike EF Core, `SharpPersistence.Migrator` **does not** automatically create indexes on foreign keys. Chain `.HasIndex()` / `.HasIndex("custom_name")`—or `.HasUniqueIndex()` / `.HasUniqueIndex("custom_name")` for 1:1 relationships—directly on `HasForeignKey(...).References<T>(...)` on any foreign key you want indexed (especially on Oracle, where unindexed foreign keys can cause table locks on parent deletes/updates):
+Unlike EF Core, `EntityWarden` **does not** automatically create indexes on foreign keys. Chain `.HasIndex()` / `.HasIndex("custom_name")`—or `.HasUniqueIndex()` / `.HasUniqueIndex("custom_name")` for 1:1 relationships—directly on `HasForeignKey(...).References<T>(...)` on any foreign key you want indexed (especially on Oracle, where unindexed foreign keys can cause table locks on parent deletes/updates):
 
 ```csharp
 builder.HasForeignKey(x => x.CustomerId)
@@ -64,7 +64,7 @@ builder.HasForeignKey(x => x.CustomerId)
     .HasIndex();
 ```
 
-*(When migrating from EF Core with `db-migrator ef translate-configs`, the translator automatically emits explicit `builder.HasIndex(...)` statements for uncovered `N:1` foreign keys so your translated configs match EF Core's existing database indexes.)*
+*(When migrating from EF Core with `entity-warden ef translate-configs`, the translator automatically emits explicit `builder.HasIndex(...)` statements for uncovered `N:1` foreign keys so your translated configs match EF Core's existing database indexes.)*
 :::
 
 ```csharp
@@ -91,8 +91,8 @@ builder.HasIndex(x => new { x.TenantId, x.CreatedAt })
 | --- | --- |
 | `HasDatabaseName(name)` | Explicit index name (auto-truncated to dialect max identifier length) |
 | `IsUnique(bool = true)` | Creates `UNIQUE INDEX` |
-| `HasFilter(sql)` | PostgreSQL-only (`SharpPersistence.Migrator.PostgreSql`): raw partial index `WHERE` predicate |
-| `HasFilter(expr => ...)` | PostgreSQL-only (`SharpPersistence.Migrator.PostgreSql`): type-safe partial index `WHERE` predicate using `ISqlPredicateBuilder<TEntity>` (on Oracle, use `HasFunctionalIndex` with `Case().When(...).Then(...).End()` instead) |
+| `HasFilter(sql)` | PostgreSQL-only (`EntityWarden.PostgreSql`): raw partial index `WHERE` predicate |
+| `HasFilter(expr => ...)` | PostgreSQL-only (`EntityWarden.PostgreSql`): type-safe partial index `WHERE` predicate using `ISqlPredicateBuilder<TEntity>` (on Oracle, use `HasFunctionalIndex` with `Case().When(...).Then(...).End()` instead) |
 | `IncludeProperties(x => ...)` | Covering index `INCLUDE (...)` columns |
 | `IsDescending(params bool[])` | Per-column `ASC` / `DESC` sort order |
 | `HasMethod(...)` | PostgreSQL index method (`BTree`, `Gin`, `Gist`, `Hash`, etc.) |
@@ -130,5 +130,5 @@ builder.HasFunctionalIndex("ix_users_lower_name_trgm", ix =>
 ```
 
 ::: tip EF Core Bridge & Drift Checks
-Functional indexes are skipped automatically by the EF Core runtime model bridge (EF Core does not support expression indexes) and are verified by name and uniqueness during `db-migrator doctor --check-db`.
+Functional indexes are skipped automatically by the EF Core runtime model bridge (EF Core does not support expression indexes) and are verified by name and uniqueness during `entity-warden doctor --check-db`.
 :::

@@ -209,7 +209,7 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
             <div className="text-sm font-semibold">No pending schema changes</div>
             <p className="text-xs text-muted-foreground max-w-md">
               All {dryRun.registries.length} registries match your latest snapshots in{" "}
-              <code className="font-mono">DbMigrator/Snapshots/</code>.
+              <code className="font-mono">EntityWarden/Snapshots/</code>.
             </p>
             <Button variant="outline" size="sm" className="mt-2" disabled={loading} onClick={() => loadDryRun(true)}>
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -312,7 +312,7 @@ export function DryRunView({ dryRun, onLoaded }: Props) {
             </div>
 
             <div className="text-[11px] font-mono text-muted-foreground bg-muted/60 border border-border rounded-md px-2.5 py-1.5">
-              db-migrator generate --name &lt;Name&gt;
+              entity-warden generate --name &lt;Name&gt;
             </div>
           </div>
 

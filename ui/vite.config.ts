@@ -20,7 +20,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: "../src/SharpPersistence.Migrator.Cli/Ui",
+    outDir: "../src/EntityWarden.Cli/Ui",
     emptyOutDir: false,
     cssCodeSplit: false,
     assetsInlineLimit: 100000000,

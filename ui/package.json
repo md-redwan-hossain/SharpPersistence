@@ -1,5 +1,5 @@
 {
-  "name": "sharp-persistence-migrator-ui",
+  "name": "entity-warden-ui",
   "private": true,
   "version": "1.0.0",
   "type": "module",

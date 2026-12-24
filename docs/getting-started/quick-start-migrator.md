@@ -1,37 +1,37 @@
 # Quick Start: Database Migrator
 
-This guide walks you through installing `SharpPersistence.Migrator`, mapping entities, generating your first SQL migration script, and exploring every feature in the toolkit with working examples.
+This guide walks you through installing `EntityWarden`, mapping entities, generating your first SQL migration script, and exploring every feature in the toolkit with working examples.
 
 ## Prerequisites
 
 - .NET 10 or .NET 11 SDK
 - A PostgreSQL or Oracle database instance
-- The `db-migrator` CLI tool
+- The `entity-warden` CLI tool
 
 ## 1. Install the Packages and CLI Tool
 
-Install `SharpPersistence.Abstractions` in your domain project, the provider package in your infrastructure and migrator console projects (plus the EF Core bridge package in infrastructure if you also use EF Core `DbContext`s), and the global `db-migrator` CLI:
+Install `EntityWarden.Abstractions` in your domain project, the provider package in your infrastructure and migrator console projects (plus the EF Core bridge package in infrastructure if you also use EF Core `DbContext`s), and the global `entity-warden` CLI:
 
 ::: code-group
 
 ```powershell [PostgreSQL]
-dotnet add MyApp.Domain package SharpPersistence.Abstractions
-dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.PostgreSql
+dotnet add MyApp.Domain package EntityWarden.Abstractions
+dotnet add MyApp.Infrastructure package EntityWarden.PostgreSql
 # Optional: if bridging schemas to EF Core DbContext at runtime:
-dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.EfCore.PostgreSql
-dotnet add MyApp.DbMigrator package SharpPersistence.Migrator.PostgreSql
+dotnet add MyApp.Infrastructure package EntityWarden.EfCore.PostgreSql
+dotnet add MyApp.DbMigrator package EntityWarden.PostgreSql
 dotnet add MyApp.DbMigrator package Npgsql
-dotnet tool install --global SharpPersistence.Migrator.Cli
+dotnet tool install --global EntityWarden.Cli
 ```
 
 ```powershell [Oracle]
-dotnet add MyApp.Domain package SharpPersistence.Abstractions
-dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.Oracle
+dotnet add MyApp.Domain package EntityWarden.Abstractions
+dotnet add MyApp.Infrastructure package EntityWarden.Oracle
 # Optional: if bridging schemas to EF Core DbContext at runtime (net10.0):
-dotnet add MyApp.Infrastructure package SharpPersistence.Migrator.EfCore.Oracle
-dotnet add MyApp.DbMigrator package SharpPersistence.Migrator.Oracle
+dotnet add MyApp.Infrastructure package EntityWarden.EfCore.Oracle
+dotnet add MyApp.DbMigrator package EntityWarden.Oracle
 dotnet add MyApp.DbMigrator package Oracle.ManagedDataAccess.Core
-dotnet tool install --global SharpPersistence.Migrator.Cli
+dotnet tool install --global EntityWarden.Cli
 ```
 
 :::
@@ -43,7 +43,7 @@ Use `[Entity]` for single-registry solutions, or `[Entity<TGroup>]` when each mo
 ::: code-group
 
 ```csharp [Single App - Entity]
-using SharpPersistence.Attributes;
+using EntityWarden.Attributes;
 
 namespace MyApp.Domain;
 
@@ -65,7 +65,7 @@ public sealed class TodoItem
 ```
 
 ```csharp [Modular Monolith - Entity&lt;TGroup&gt;]
-using SharpPersistence.Attributes;
+using EntityWarden.Attributes;
 
 namespace MyApp.Sales.Domain;
 
@@ -90,10 +90,10 @@ In `MyApp.Infrastructure`, create `IEntityConfiguration<T>` classes and a `seale
 ::: code-group
 
 ```csharp [Single Registry - EntityRegistry]
-using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Attributes;
-using SharpPersistence.Migrator.Builders;
-using SharpPersistence.Migrator.Enums;
+using EntityWarden.Abstractions;
+using EntityWarden.Attributes;
+using EntityWarden.Builders;
+using EntityWarden.Enums;
 
 namespace MyApp.Infrastructure.Persistence;
 
@@ -122,9 +122,9 @@ public sealed partial class AppEntityRegistry : IEntityRegistry;
 
 ```csharp [Modular Registry - EntityRegistry&lt;TGroup&gt;]
 using MyApp.Sales.Domain;
-using SharpPersistence.Migrator.Abstractions;
-using SharpPersistence.Migrator.Attributes;
-using SharpPersistence.Migrator.Builders;
+using EntityWarden.Abstractions;
+using EntityWarden.Attributes;
+using EntityWarden.Builders;
 
 namespace MyApp.Sales.Infrastructure.Persistence;
 
@@ -155,7 +155,7 @@ public sealed partial class SalesEntityRegistry : IEntityRegistry
 In `MyApp.DbMigrator/AssemblyInfo.cs`, mark the assembly as the migrator root so `AddGeneratedEntityRegistries()` discovers all local and referenced registries at compile time:
 
 ```csharp
-using SharpPersistence.Migrator.Attributes;
+using EntityWarden.Attributes;
 
 [assembly: EntityRegistryRoot]
 ```
@@ -168,9 +168,9 @@ In `MyApp.DbMigrator/Program.cs`, register `AddDbMigrator(...)` with your databa
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using SharpPersistence.Enums;
-using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.Generated;
+using EntityWarden.Enums;
+using EntityWarden.Configuration;
+using EntityWarden.Generated;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -190,10 +190,10 @@ using var host = builder.Build();
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Oracle.ManagedDataAccess.Client;
-using SharpPersistence.Enums;
-using SharpPersistence.Migrator.Configuration;
-using SharpPersistence.Migrator.Enums;
-using SharpPersistence.Migrator.Generated;
+using EntityWarden.Enums;
+using EntityWarden.Configuration;
+using EntityWarden.Enums;
+using EntityWarden.Generated;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -216,21 +216,21 @@ using var host = builder.Build();
 
 ```powershell
 # Validate DI wiring, entity configs, and FK type compatibility offline
-db-migrator doctor --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+entity-warden doctor --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 
-# Generate idempotent SQL scripts and update DbMigrator/Snapshots/*.json
-db-migrator generate --name Initial --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+# Generate idempotent SQL scripts and update EntityWarden/Snapshots/*.json
+entity-warden generate --name Initial --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 
 # Verify permissions, server compatibility, and live drift, then apply pending scripts
-db-migrator doctor --check-db --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
-db-migrator migrate --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+entity-warden doctor --check-db --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+entity-warden migrate --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 ```
 
 ---
 
 ## Explore All Migrator Features
 
-Below is a quick hands-on tour of every feature in `SharpPersistence.Migrator` with a concrete example and a link to its full guide.
+Below is a quick hands-on tour of every feature in `EntityWarden` with a concrete example and a link to its full guide.
 
 ### Global SQL Expression Builder Configuration
 
@@ -269,7 +269,7 @@ builder.HasForeignKey(x => x.CustomerId)
 
 ### Runtime Migrations (`IDbMigrator`) & Design-Time Guard
 
-Run migrations programmatically on startup with built-in distributed locking and permission preflight, while skipping runtime execution when invoked by `db-migrator` CLI via `DbMigratorState.IsDesignTime`. See [Setup, DI & Runtime](/migrator/setup-and-di).
+Run migrations programmatically on startup with built-in distributed locking and permission preflight, while skipping runtime execution when invoked by `entity-warden` CLI via `DbMigratorState.IsDesignTime`. See [Setup, DI & Runtime](/migrator/setup-and-di).
 
 ```csharp
 if (!DbMigratorState.IsDesignTime)
@@ -371,10 +371,10 @@ registry.HasSequence<long>("order_number_seq", schema: "sales")
 
 ### Runlist & Manual Overrides
 
-Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom ordering, such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
+Script execution order is tracked in `EntityWarden/Scripts/entity-warden-runlist.jsonc` (32-char UUIDv7 IDs annotated with `// <Registry> [<name>] [<timestamp>]` comments). Add `EntityWarden/Scripts/entity-warden-runlist.overrides.jsonc` (plain `.json` is also accepted) to enforce custom ordering, such as placing a manual backfill script between expand and contract migrations. See [Runlist & Overrides](/migrator/runlist-and-overrides).
 
 ```jsonc
-// DbMigrator/Scripts/db-migrator-runlist.overrides.jsonc
+// EntityWarden/Scripts/entity-warden-runlist.overrides.jsonc
 [
   // Run expand script -> manual backfill -> contract script
   [
@@ -387,7 +387,7 @@ Script execution order is tracked in `DbMigrator/Scripts/db-migrator-runlist.jso
 
 ### Dev-Time Undo Migrations
 
-Every `generate` automatically creates a side-by-side idempotent `*.undo.sql` (excluded from publish output) and an alphabetically-sorted `DbMigrator/Snapshots/_undo/<id>.undo.json` snapshot patch. Undo is **disabled by default**; enable it explicitly with a predicate via `AllowMigrationUndoIf(...)`:
+Every `generate` automatically creates a side-by-side idempotent `*.undo.sql` (excluded from publish output) and an alphabetically-sorted `EntityWarden/Snapshots/_undo/<id>.undo.json` snapshot patch. Undo is **disabled by default**; enable it explicitly with a predicate via `AllowMigrationUndoIf(...)`:
 
 ```csharp
 services.AddDbMigrator(opt =>
@@ -397,20 +397,20 @@ services.AddDbMigrator(opt =>
 });
 ```
 
-Use the interactive `db-migrator undo` CLI command (always scoped to a required `--registry`) to cleanly cut local branch migrations before pulling another developer's changes or collapsing local iterations:
+Use the interactive `entity-warden undo` CLI command (always scoped to a required `--registry`) to cleanly cut local branch migrations before pulling another developer's changes or collapsing local iterations:
 
 ```bash
-# Undo the last 2 migrations in SalesRegistry (DB, __db_migrator_logs, snapshot, files, and runlist)
-db-migrator undo --registry SalesRegistry --steps 2
+# Undo the last 2 migrations in SalesRegistry (DB, __entity_warden_logs, snapshot, files, and runlist)
+entity-warden undo --registry SalesRegistry --steps 2
 
 # Undo all SalesRegistry migrations after a stable base script ID (before pulling main)
-db-migrator undo --registry SalesRegistry --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01
+entity-warden undo --registry SalesRegistry --to 019ac0e8b3a27f1d9c4e5b2a1f8d3c01
 
 # Preview without modifying DB or files
-db-migrator undo --registry SalesRegistry --steps 2 --dry-run
+entity-warden undo --registry SalesRegistry --steps 2 --dry-run
 
-# Resume if a previous undo was interrupted (recovers from DbMigrator/.db-migrator-runtime-state/.undo.lock)
-db-migrator undo --resume
+# Resume if a previous undo was interrupted (recovers from DbMigrator/.entity-warden-runtime-state/.undo.lock)
+entity-warden undo --resume
 ```
 
 ### PostgreSQL-Specific Features
@@ -447,7 +447,7 @@ opt.UseOracle(() => new OracleConnection(cs))
 Bind your generated `DbMigratorModel` directly to EF Core `DbContext` classes via `[BindEntityRegistry<TRegistry>]` so EF Core queries use the exact same table, column, FK, and filter metadata with zero duplicated `IEntityTypeConfiguration<T>` code. See [Runtime Model Bridge](/migrator-efcore/model-bridge).
 
 ```csharp
-using SharpPersistence.Migrator.EfCore.Attributes;
+using EntityWarden.EfCore.Attributes;
 
 // Source generator emits DbSet<T> properties, constructor, and OnModelCreating automatically
 [BindEntityRegistry<SalesEntityRegistry>]
@@ -460,24 +460,24 @@ Translate existing EF Core `IEntityTypeConfiguration<T>` files (`cc.Case()`, `Ha
 
 ```powershell
 # 1. Translate EF Core IEntityTypeConfiguration<T> files
-db-migrator ef translate-configs --source-path src/MyApp.Infrastructure
+entity-warden ef translate-configs --source-path src/MyApp.Infrastructure
 
 # 2. Translate historical EF Core migrations (in DbContext dependency order)
-db-migrator ef translate-migrations --source-path src/MyApp.Infrastructure
+entity-warden ef translate-migrations --source-path src/MyApp.Infrastructure
 
-# 3. Sync already-applied __EFMigrationsHistory rows into __db_migrator_logs
-db-migrator ef sync-history --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+# 3. Sync already-applied __EFMigrationsHistory rows into __entity_warden_logs
+entity-warden ef sync-history --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 ```
 
 ### CLI Diagnostics & Interactive Browser UI
 
-Inspect schemas, trace lazy per-column/index/FK/constraint configuration sources (**Config Sources**), filter ERD read-only entities (**Regular / Read Only / All**), preview dry-run diffs, and verify live database drift (`doctor --check-db`). See [`db-migrator` CLI Reference](/cli/commands) and [Implementation Details](/migrator/implementation-details).
+Inspect schemas, trace lazy per-column/index/FK/constraint configuration sources (**Config Sources**), filter ERD read-only entities (**Regular / Read Only / All**), preview dry-run diffs, and verify live database drift (`doctor --check-db`). See [`entity-warden` CLI Reference](/cli/commands) and [Implementation Details](/migrator/implementation-details).
 
 ```powershell
 # Launch the local browser UI (Entities + Config Sources, Dependencies, Migrations [Runlist, Pending Model Changes, Repair, Adapt], Doctor, ERD)
-db-migrator ui --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+entity-warden ui --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 
 # CI gates: fail if unapplied scripts or ungenerated model changes exist
-db-migrator pending-scripts --fail --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
-db-migrator pending-model-changes --fail --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+entity-warden pending-scripts --fail --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
+entity-warden pending-model-changes --fail --project MyApp.DbMigrator/MyApp.DbMigrator.csproj
 ```

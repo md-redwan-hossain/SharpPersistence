@@ -1,6 +1,6 @@
 # Abstractions & Discovery Attributes
 
-`SharpPersistence.Abstractions` is a **zero-dependency** package designed for your Domain and Application layers. It provides repository/unit-of-work contracts and compile-time entity discovery attributes without pulling EF Core or database drivers into your domain.
+`EntityWarden.Abstractions` is a **zero-dependency** package designed for your Domain and Application layers. It provides repository/unit-of-work contracts and compile-time entity discovery attributes without pulling EF Core or database drivers into your domain.
 
 ## Repository & Unit of Work Contracts
 
@@ -15,14 +15,14 @@ See [EF Core Repositories & Unit of Work](/core/efcore-repositories) for full us
 
 ## Entity Discovery Attributes
 
-`SharpPersistence.Abstractions` includes the compile-time entity discovery generator automatically for every project that references it (`using SharpPersistence.Attributes;`):
+`EntityWarden.Abstractions` includes the compile-time entity discovery generator automatically for every project that references it (`using EntityWarden.Attributes;`):
 
 ### Built-in `[Entity]` Marker
 
 For single-registry apps, mark domain classes with `[Entity]` (pass `ReadOnly = true` to automatically exclude read-only reference entities or views from migrations):
 
 ```csharp
-using SharpPersistence.Attributes;
+using EntityWarden.Attributes;
 
 namespace MyApp.Domain;
 
@@ -39,7 +39,7 @@ public sealed class Invoice
 In a modular monolith, declare an empty `readonly record struct` implementing `IEntityGroup` and pair `[Entity<TGroup>]` 1-to-1 with `[EntityRegistry<TGroup>]`:
 
 ```csharp
-using SharpPersistence.Attributes;
+using EntityWarden.Attributes;
 
 // Billing.Domain/BillingGroup.cs
 public readonly record struct BillingGroup : IEntityGroup;
@@ -66,7 +66,7 @@ If an assembly (such as a test or shared DTO project) should opt out of entity d
 
 ```csharp
 // AssemblyInfo.cs
-using SharpPersistence.Attributes;
+using EntityWarden.Attributes;
 
 [assembly: DisableEntityDiscovery]
 ```
@@ -75,15 +75,15 @@ You can also disable it via MSBuild: `<DisableEntityDiscovery>true</DisableEntit
 
 ## JSON Payload Discovery & Bindings
 
-`SharpPersistence.Abstractions` includes a compile-time source generator for discovering JSON payload types across assemblies without runtime reflection (`Assembly.LoadFrom`, `MakeGenericType`, or `Activator.CreateInstance`). It is completely persistence-agnostic, so Domain projects can mark payloads without referencing Dapper or any database driver.
+`EntityWarden.Abstractions` includes a compile-time source generator for discovering JSON payload types across assemblies without runtime reflection (`Assembly.LoadFrom`, `MakeGenericType`, or `Activator.CreateInstance`). It is completely persistence-agnostic, so Domain projects can mark payloads without referencing Dapper or any database driver.
 
 ### 1. Mark Domain Payloads & External Types
 
 Mark your own `public` concrete classes, structs, or records with `[JsonPayload]`, and register external or BCL types at the assembly level with `[assembly: RegisterJsonPayload<T>]`:
 
 ```csharp
-using SharpPersistence.Attributes;
-using SharpPersistence.ValueObjects;
+using EntityWarden.Attributes;
+using EntityWarden.ValueObjects;
 
 // External / BCL types (e.g., in Common.Domain/AssemblyInfo.cs)
 [assembly: RegisterJsonPayload<DateOnly>]
@@ -138,7 +138,7 @@ Decorate a `static partial class` with `[GenerateJsonPayloadBindings]` and provi
 
 ```csharp
 using Dapper;
-using SharpPersistence.Attributes;
+using EntityWarden.Attributes;
 
 namespace MyApp.AppRoot;
 
@@ -167,13 +167,13 @@ To opt an assembly out of JSON payload discovery, add `[assembly: DisableJsonPay
 
 | Diagnostic | Meaning |
 | --- | --- |
-| `SPJP001` | Type marked with `[JsonPayload]` or `[RegisterJsonPayload<T>]` must be a `public`, non-abstract, non-`ref struct`, closed concrete class or struct. |
-| `SPJP002` | Type marked with `[GenerateJsonPayloadBindings]` must be a non-generic, non-`file`-local `static partial class`. |
-| `SPJP003` | Binder class is missing a matching `static void Bind<T>([TContext context])` method (an Alt+Enter CodeFix generates the stub automatically). |
+| `EWJP001` | Type marked with `[JsonPayload]` or `[RegisterJsonPayload<T>]` must be a `public`, non-abstract, non-`ref struct`, closed concrete class or struct. |
+| `EWJP002` | Type marked with `[GenerateJsonPayloadBindings]` must be a non-generic, non-`file`-local `static partial class`. |
+| `EWJP003` | Binder class is missing a matching `static void Bind<T>([TContext context])` method (an Alt+Enter CodeFix generates the stub automatically). |
 
 ## SQL Parser, Keys, & Utility Types
 
-`SharpPersistence.Abstractions` also includes:
+`EntityWarden.Abstractions` also includes:
 * `IParsedSqlStorage` (see [SQL Parser & ParsedSqlStorage](/core/sql-parser)) and SQL value objects (`ParsedSql`, `SqlFile`, `SqlLine`, `SqlBlockInfo`).
-* Query/projection DTO helpers: `EntityKey<TKey>`, `KeyData<TKey, TData>`, and `PagedData<T>`, plus `[HideFromDbContextAssemblyScan]` (paired with `ModelBuilder.ApplyScannedConfigurationsFromAssembly(...)` / `ApplyScannedConfigurationsFromAssemblies(...)` in `SharpPersistence.EfCore`).
-* Pagination: `IOrderedEntityQuery<T>` and `IOrderedProjectedEntityQuery<T>` expose `.OffsetPaginate(page, limit)` returning `IPaginatedEntityQuery<T>` (which also exposes `.TryGetFirstAsync(ct)`). Standalone `.EnumerableOffsetPaginate(page, limit)` and `.QueryableOffsetPaginate(page, limit)` extensions live in the `SharpPersistence` package under `SharpPersistence.Extensions`).
+* Query/projection DTO helpers: `EntityKey<TKey>`, `KeyData<TKey, TData>`, and `PagedData<T>`, plus `[HideFromDbContextAssemblyScan]` (paired with `ModelBuilder.ApplyScannedConfigurationsFromAssembly(...)` / `ApplyScannedConfigurationsFromAssemblies(...)` in `EntityWarden.EfCore`).
+* Pagination: `IOrderedEntityQuery<T>` and `IOrderedProjectedEntityQuery<T>` expose `.OffsetPaginate(page, limit)` returning `IPaginatedEntityQuery<T>` (which also exposes `.TryGetFirstAsync(ct)`). Standalone `.EnumerableOffsetPaginate(page, limit)` and `.QueryableOffsetPaginate(page, limit)` extensions live in the `EntityWarden` package under `EntityWarden.Extensions`).

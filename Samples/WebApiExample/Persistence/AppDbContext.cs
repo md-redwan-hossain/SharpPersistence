@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using SharpPersistence.Migrator.EfCore.Attributes;
+using EntityWarden.EfCore.Attributes;
 
 namespace WebApiExample.Persistence;
 

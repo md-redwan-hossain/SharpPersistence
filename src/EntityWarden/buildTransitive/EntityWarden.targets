@@ -1,0 +1,69 @@
+<Project>
+  <PropertyGroup>
+    <EntityWardenAutoCopySqlFiles Condition="'$(EntityWardenAutoCopySqlFiles)' == ''">true</EntityWardenAutoCopySqlFiles>
+    <EntityWardenGenerateSqlExtensions Condition="'$(EntityWardenGenerateSqlExtensions)' == ''">true</EntityWardenGenerateSqlExtensions>
+    <EntityWardenSqlOutputFolder Condition="'$(EntityWardenSqlOutputFolder)' == ''">entity_warden_sql_files</EntityWardenSqlOutputFolder>
+    <EntityWardenAutoCopyMigrationScripts Condition="'$(EntityWardenAutoCopyMigrationScripts)' == ''">true</EntityWardenAutoCopyMigrationScripts>
+  </PropertyGroup>
+
+  <Target Name="_EntityWardenDiscoverSqlFiles"
+          BeforeTargets="AssignTargetPaths;BeforeCompile;CollectUpToDateCheckInputDesignTime"
+          Condition="'$(EntityWardenAutoCopySqlFiles)' == 'true' Or '$(EntityWardenGenerateSqlExtensions)' == 'true'">
+    <ItemGroup>
+      <_EntityWardenSqlRunlistFiles Include="$(MSBuildProjectDirectory)\**\entity-warden-runlist*.jsonc;$(MSBuildProjectDirectory)\**\entity-warden-runlist*.json"
+                                    Exclude="$(MSBuildProjectDirectory)\bin\**;$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\out\**;$(MSBuildProjectDirectory)\publish\**" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(_EntityWardenSqlRunlistFiles)' != ''">
+      <_EntityWardenSqlRunlistDirs Include="$([MSBuild]::NormalizeDirectory($([System.IO.Path]::GetDirectoryName('%(_EntityWardenSqlRunlistFiles.FullPath)'))))" />
+      <_EntityWardenSqlMigrationExcludes Include="%(_EntityWardenSqlRunlistDirs.Identity)**\*.sql" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <_EntityWardenSqlDiscovered Include="**\*.sql"
+                                  Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder);out\**;publish\**;bin\**;obj\**;EntityWarden\Scripts\**;DbMigrator\Scripts\**;MigrationScripts\**;@(EmbeddedResource);$(EntityWardenSqlExclude)" />
+      <_EntityWardenSqlDiscovered Remove="@(_EntityWardenSqlMigrationExcludes)" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(EntityWardenAutoCopySqlFiles)' == 'true' And '@(_EntityWardenSqlDiscovered)' != ''">
+      <_EntityWardenSqlCustomItems Include="@(Content)" Condition="'%(Content.TargetPath)' != ''" />
+      <_EntityWardenSqlCustomItems Include="@(None)" Condition="'%(None.TargetPath)' != ''" />
+      <_EntityWardenSqlCopyFiles Include="@(_EntityWardenSqlDiscovered)" />
+      <_EntityWardenSqlCopyFiles Remove="@(_EntityWardenSqlCustomItems)" />
+
+      <Content Remove="@(_EntityWardenSqlCopyFiles)" />
+      <None Remove="@(_EntityWardenSqlCopyFiles)" />
+      <None Include="@(_EntityWardenSqlCopyFiles)"
+            CopyToOutputDirectory="PreserveNewest"
+            CopyToPublishDirectory="PreserveNewest"
+            TargetPath="$(EntityWardenSqlOutputFolder)\$(AssemblyName)\%(_EntityWardenSqlCopyFiles.RecursiveDir)%(_EntityWardenSqlCopyFiles.Filename)%(_EntityWardenSqlCopyFiles.Extension)" />
+      <UpToDateCheckInput Include="@(_EntityWardenSqlCopyFiles)" Set="EntityWardenSql" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(EntityWardenGenerateSqlExtensions)' == 'true' And '@(_EntityWardenSqlDiscovered)' != ''">
+      <AdditionalFiles Remove="@(_EntityWardenSqlDiscovered)" />
+      <AdditionalFiles Include="@(_EntityWardenSqlDiscovered)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_EntityWardenIncludeMigrationScripts"
+          BeforeTargets="AssignTargetPaths;CollectUpToDateCheckInputDesignTime"
+          Condition="'$(EntityWardenAutoCopyMigrationScripts)' == 'true' And Exists('$(MSBuildProjectDirectory)\EntityWarden\Scripts')">
+    <ItemGroup>
+      <_EntityWardenMigrationAssets Include="$(MSBuildProjectDirectory)\EntityWarden\Scripts\**\*.sql"
+                                    Exclude="$(MSBuildProjectDirectory)\EntityWarden\Scripts\**\*.undo.sql;$(MSBuildProjectDirectory)\EntityWarden\Scripts\bin\**;$(MSBuildProjectDirectory)\EntityWarden\Scripts\obj\**" />
+      <_EntityWardenMigrationAssets Include="$(MSBuildProjectDirectory)\EntityWarden\Scripts\entity-warden-runlist*.jsonc" />
+      <_EntityWardenMigrationAssets Include="$(MSBuildProjectDirectory)\EntityWarden\Scripts\entity-warden-runlist*.json" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(_EntityWardenMigrationAssets)' != ''">
+      <Content Remove="@(_EntityWardenMigrationAssets)" />
+      <None Remove="@(_EntityWardenMigrationAssets)" />
+      <None Include="@(_EntityWardenMigrationAssets)"
+            TargetPath="$([MSBuild]::MakeRelative($(MSBuildProjectDirectory), %(_EntityWardenMigrationAssets.FullPath)))"
+            CopyToOutputDirectory="PreserveNewest"
+            CopyToPublishDirectory="PreserveNewest" />
+      <UpToDateCheckInput Include="@(_EntityWardenMigrationAssets)" Set="EntityWardenMigrations" />
+    </ItemGroup>
+  </Target>
+</Project>
