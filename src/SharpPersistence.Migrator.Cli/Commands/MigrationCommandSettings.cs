@@ -225,11 +225,26 @@ internal sealed class DoctorSettings : SharedSettings
     public bool RunlistOnly { get; init; }
 }
 
+internal sealed class StatusSettings : SharedSettings
+{
+    [CommandOption("--show-checksums")]
+    [Description("Include the normalized SHA-256 checksum column for all scripts.")]
+    public bool ShowChecksums { get; init; }
+}
+
 internal sealed class RunlistShowSettings : SharedSettings
 {
     [CommandOption("--recent <COUNT>")]
     [Description("Show only the N most recent entries of the effective runlist.")]
     public int? Recent { get; init; }
+
+    [CommandOption("--checksums")]
+    [Description("Compute and display the normalized SHA-256 checksum for each script (offline).")]
+    public bool ShowChecksums { get; init; }
+
+    [CommandOption("--script <ID_OR_NAME>")]
+    [Description("Filter to scripts matching a script ID or filename substring (prints checksum and UPDATE SQL when --checksums is set).")]
+    public string? ScriptFilter { get; init; }
 
     public override ValidationResult Validate() =>
         Recent is <= 0

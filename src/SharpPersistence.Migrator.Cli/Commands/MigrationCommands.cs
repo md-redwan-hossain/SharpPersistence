@@ -442,9 +442,9 @@ internal sealed class MigrateCommand : AsyncCommand<MigrateSettings>
     }
 }
 
-internal sealed class StatusCommand : AsyncCommand<SharedSettings>
+internal sealed class StatusCommand : AsyncCommand<StatusSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, SharedSettings settings, CancellationToken cancellationToken)
+    public override async Task<int> ExecuteAsync(CommandContext context, StatusSettings settings, CancellationToken cancellationToken)
     {
         var ct = cancellationToken.CanBeCanceled ? cancellationToken : CliEnvironment.CancellationToken;
         var (owner, manager, _) = await TargetAssemblyLoader.CreateManagerAsync(settings, ct).ConfigureAwait(false);
@@ -453,39 +453,84 @@ internal sealed class StatusCommand : AsyncCommand<SharedSettings>
             var statuses = await CliStatus.RunAsync(
                 "Checking migration status...",
                 () => manager.GetStatusAsync(ct)).ConfigureAwait(false);
-            if (statuses.Count == 0)
-            {
-                AnsiConsole.MarkupLine("[grey]No migration scripts found.[/]");
-                return 0;
-            }
-
-            var table = new Table()
-                .Border(TableBorder.Rounded)
-                .AddColumn("Registry")
-                .AddColumn("Script")
-                .AddColumn("Status")
-                .AddColumn("Applied At (Local)");
-
-            foreach (var item in statuses)
-            {
-                var stateMarkup = item.IsApplied
-                    ? (item.HasChecksumMismatch ? "[red]CHECKSUM MISMATCH[/]" : "[green]APPLIED[/]")
-                    : "[yellow]PENDING[/]";
-
-                table.AddRow(
-                    Markup.Escape(item.RegistryName),
-                    Markup.Escape(item.ScriptName),
-                    stateMarkup,
-                    item.AppliedAt?.ToLocalTime().ToString("yyyy-MM-dd hh:mm:ss tt (zzz)", System.Globalization.CultureInfo.InvariantCulture) ?? "-");
-            }
-
-            AnsiConsole.Write(table);
-            return 0;
+            return RenderStatus(statuses, manager.BuildUpdateChecksumSql, settings.ShowChecksums);
         }
         finally
         {
             await TargetAssemblyLoader.DisposeAsync(owner);
         }
+    }
+
+    internal static int RenderStatus(
+        IReadOnlyList<SharpPersistence.Migrator.Models.MigrationStatusItem> statuses,
+        Func<Guid, string, string> buildUpdateChecksumSql,
+        bool showChecksums,
+        IAnsiConsole? console = null)
+    {
+        var output = console ?? AnsiConsole.Console;
+
+        if (statuses.Count == 0)
+        {
+            output.MarkupLine("[grey]No migration scripts found.[/]");
+            return 0;
+        }
+
+        var table = new Table()
+            .Border(TableBorder.Rounded)
+            .AddColumn("Registry")
+            .AddColumn("Script")
+            .AddColumn("Status")
+            .AddColumn("Applied At (Local)");
+
+        if (showChecksums)
+        {
+            table.AddColumn("SHA-256");
+        }
+
+        foreach (var item in statuses)
+        {
+            var stateMarkup = item.IsApplied
+                ? (item.HasChecksumMismatch ? "[red]CHECKSUM MISMATCH[/]" : "[green]APPLIED[/]")
+                : "[yellow]PENDING[/]";
+
+            var appliedAt = item.AppliedAt?.ToLocalTime().ToString("yyyy-MM-dd hh:mm:ss tt (zzz)", System.Globalization.CultureInfo.InvariantCulture) ?? "-";
+
+            var cells = new List<string>(showChecksums ? 5 : 4)
+            {
+                Markup.Escape(item.RegistryName),
+                Markup.Escape(item.ScriptName),
+                stateMarkup,
+                appliedAt
+            };
+            if (showChecksums)
+            {
+                cells.Add(Markup.Escape(item.CurrentChecksumSha256 ?? "-"));
+            }
+
+            table.AddRow(cells.ToArray());
+        }
+
+        output.Write(table);
+
+        var mismatches = statuses.Where(static s => s.HasChecksumMismatch).ToList();
+        if (mismatches.Count > 0)
+        {
+            output.WriteLine();
+            output.MarkupLine($"[bold red]Checksum Mismatches ({mismatches.Count}):[/]");
+            foreach (var item in mismatches)
+            {
+                output.MarkupLine($"  [bold]{Markup.Escape(item.RegistryName)}/{Markup.Escape(item.ScriptName)}[/] [grey]({item.ScriptId:N})[/]");
+                output.MarkupLine($"    [grey]DB Hash:[/]   {Markup.Escape(item.StoredChecksumSha256 ?? "-")}");
+                output.MarkupLine($"    [grey]Disk Hash:[/] {Markup.Escape(item.CurrentChecksumSha256 ?? "-")}");
+                if (!string.IsNullOrWhiteSpace(item.CurrentChecksumSha256))
+                {
+                    var updateSql = buildUpdateChecksumSql(item.ScriptId, item.CurrentChecksumSha256);
+                    output.MarkupLine($"    [grey]Update SQL:[/] [cyan]{Markup.Escape(updateSql)}[/]");
+                }
+            }
+        }
+
+        return 0;
     }
 }
 

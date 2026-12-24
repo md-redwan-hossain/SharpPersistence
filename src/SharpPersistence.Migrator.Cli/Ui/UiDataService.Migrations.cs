@@ -128,7 +128,19 @@ internal sealed partial class UiDataService
     public async Task<UiSqlMetaDto?> GetRunlistSqlMetaAsync(string scriptId, bool undo, CancellationToken ct)
     {
         var path = ResolveRunlistSqlPath(scriptId, undo);
-        return path is not null ? await _sqlChunkReader.GetMetaAsync(path, ct).ConfigureAwait(false) : null;
+        if (path is null)
+        {
+            return null;
+        }
+
+        var meta = await _sqlChunkReader.GetMetaAsync(path, ct).ConfigureAwait(false);
+        if (undo)
+        {
+            return meta;
+        }
+
+        var checksum = await MigrationScriptStore.ComputeFileSha256Async(path, ct).ConfigureAwait(false);
+        return meta with { ChecksumSha256 = checksum };
     }
 
     public async Task<UiSqlChunkDto?> GetRunlistSqlChunkAsync(
@@ -244,6 +256,9 @@ internal sealed partial class UiDataService
                         var s = statuses[i];
                         var idText = s.ScriptId.ToString("N");
                         var hasMeta = entryMetaById.TryGetValue(idText, out var meta);
+                        var updateSql = s.HasChecksumMismatch && !string.IsNullOrWhiteSpace(s.CurrentChecksumSha256)
+                            ? _loaded.Manager.BuildUpdateChecksumSql(s.ScriptId, s.CurrentChecksumSha256)
+                            : null;
                         allScripts.Add(new UiMigrationScriptStatusDto(
                             Id: idText,
                             RegistryName: s.RegistryName,
@@ -253,7 +268,10 @@ internal sealed partial class UiDataService
                             AppliedAt: s.AppliedAt,
                             Order: hasMeta ? meta.Order : i + 1,
                             IsOverridden: hasMeta && meta.IsOverridden,
-                            HasUndoSql: hasMeta && meta.HasUndoSql));
+                            HasUndoSql: hasMeta && meta.HasUndoSql,
+                            StoredChecksumSha256: s.StoredChecksumSha256,
+                            CurrentChecksumSha256: s.CurrentChecksumSha256,
+                            UpdateChecksumSql: updateSql));
                     }
 
                     lock (_migrationStatusCacheLock)

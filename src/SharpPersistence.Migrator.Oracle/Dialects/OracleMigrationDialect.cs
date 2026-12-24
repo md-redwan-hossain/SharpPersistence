@@ -306,6 +306,17 @@ internal sealed partial class OracleMigrationDialect(
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
+    public string BuildUpdateChecksumSql(DbMigratorOptions options, Guid scriptId, string checksumSha256)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(checksumSha256);
+
+        var schema = NormalizeSchemaName(options.HistorySchema);
+        var table = Qualify(schema, DbMigratorConsts.HistoryTableName);
+        var escapedChecksum = EscapeLiteral(checksumSha256.Trim());
+        return $"""UPDATE {table} SET "checksum_sha256" = '{escapedChecksum}' WHERE "script_id" = '{scriptId:N}';""";
+    }
+
     public Task<EfCoreHistoryReadResult> ReadEfCoreMigrationIdsAsync(
         DbConnection conn,
         string? schemaFilter,

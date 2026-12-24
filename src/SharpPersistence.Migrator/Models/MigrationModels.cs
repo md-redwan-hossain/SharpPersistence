@@ -13,7 +13,9 @@ public sealed record MigrationStatusItem(
     string FullPath,
     bool IsApplied,
     bool HasChecksumMismatch,
-    DateTimeOffset? AppliedAt);
+    DateTimeOffset? AppliedAt,
+    string? StoredChecksumSha256 = null,
+    string? CurrentChecksumSha256 = null);
 
 internal sealed record GeneratedMigrationItem(
     string RegistryName,
