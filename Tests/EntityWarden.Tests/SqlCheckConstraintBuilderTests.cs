@@ -706,10 +706,6 @@ public class SqlCheckConstraintBuilderTests
 
             ((string)pascalBuilder.For<AppPolicy>().Column(x => x.IsActive).EqualTo(true)).ShouldBe("\"IsActive\" = TRUE");
             ((string)camelBuilder.For<AppPolicy>().Column(x => x.IsActive).EqualTo(true)).ShouldBe("\"isActive\" = TRUE");
-#pragma warning disable CS0618
-            new EntityWarden.SqlCheckConstraintGenerator(Rdbms.PostgreSql, SqlNamingConvention.PascalCase)
-                .EqualTo("is_active", true).ShouldBe("\"IsActive\" = TRUE");
-#pragma warning restore CS0618
         }
         finally
         {
@@ -717,21 +713,6 @@ public class SqlCheckConstraintBuilderTests
         }
     }
 
-    [Fact]
-    public void LegacySqlCheckConstraintGenerator_ValidatesUnquotedIdentifiers_AndUsesNumericBooleansOnOracleAndSqlServer()
-    {
-#pragma warning disable CS0618
-        var oracle = new EntityWarden.SqlCheckConstraintGenerator(Rdbms.Oracle, SqlNamingConvention.PascalCase);
-        var sqlServer = new EntityWarden.SqlCheckConstraintGenerator(Rdbms.SqlServer, SqlNamingConvention.PascalCase);
-
-        oracle.EqualTo("is_active", true).ShouldBe("\"IsActive\" = 1");
-        oracle.NotEqualTo("is_active", false).ShouldBe("\"IsActive\" <> 0");
-        sqlServer.EqualTo("is_active", true).ShouldBe("[IsActive] = 1");
-
-        Should.Throw<ArgumentException>(() =>
-            oracle.EqualTo("id = 1 OR 1=1 --", true, delimitLeftOperand: false));
-#pragma warning restore CS0618
-    }
 
     [Theory]
     [InlineData("orders.updated_at_utc")]

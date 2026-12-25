@@ -319,19 +319,20 @@ public sealed class ProductionAuditRegressionTests
     }
 
     [Fact]
-    public void SqlCheckConstraintGenerator_FormatsNegativeIntegersWithInvariantCulture()
+    public void SqlCheckConstraintBuilder_FormatsNegativeIntegersWithInvariantCulture()
     {
         var prev = System.Globalization.CultureInfo.CurrentCulture;
         try
         {
             System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("fi-FI");
-#pragma warning disable CS0618
-            var gen = new EntityWarden.SqlCheckConstraintGenerator(
-                EntityWarden.Rdbms.PostgreSql,
-                EntityWarden.SqlNamingConvention.LowerSnakeCase);
-            var sqlBetween = gen.Between("Balance", -100, -10);
-            var sqlIn = gen.In("Code", [-5, -1, 0]);
-#pragma warning restore CS0618
+            var builder = new SqlCheckConstraintBuilder
+            {
+                Dialect = SqlDialect.PostgreSql,
+                IdentifierCase = SqlIdentifierCase.LowerSnakeCase,
+                DelimitIdentifiers = true
+            };
+            string sqlBetween = builder.RawColumn<int>("Balance").Between(-100, -10);
+            string sqlIn = builder.RawColumn<int>("Code").In(-5, -1, 0);
 
             sqlBetween.ShouldContain("-100");
             sqlBetween.ShouldContain("-10");
@@ -344,6 +345,7 @@ public sealed class ProductionAuditRegressionTests
             System.Globalization.CultureInfo.CurrentCulture = prev;
         }
     }
+
 
     private static async Task<(ImmutableArray<CodeAction> Actions, string? FixedText)> ApplySingleCodeFixAsync(
         string source,

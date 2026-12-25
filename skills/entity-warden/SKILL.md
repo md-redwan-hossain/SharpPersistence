@@ -9,7 +9,7 @@ description: >-
 # EntityWarden Check Constraints (`SqlCheckConstraintBuilder`)
 
 Use `SqlCheckConstraintBuilder` (`using EntityWarden;`).
-Never use the obsolete `SqlCheckConstraintGenerator`, `Rdbms`, or `SqlNamingConvention`.
+Never use the removed `SqlCheckConstraintGenerator`, `Rdbms`, or `SqlNamingConvention`.
 
 ## Setup
 
